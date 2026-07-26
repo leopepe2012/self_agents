@@ -66,6 +66,56 @@ Use this workflow when a Git change set already exists and the primary objective
 
 Do not select this workflow as the primary workflow for ordinary feature or bug implementation. Those workflows already contain a code-review state. Select `wf_code_review` when review itself is the entry point or main deliverable.
 
+
+## Bug Complexity and Planning Profile Selection
+
+After `wf_bug_resolving` has enough evidence to describe the defect and probable change condition, classify the planning need before dispatching a planner.
+
+Record the decision in runtime state under:
+
+```yaml
+planning:
+  complexity: simple | standard | complex
+  risk_level: low | medium | high
+  mode: quick_fix | full
+  rationale: []
+  escalation_triggers: []
+  execution_profile:
+    preferred_model: null
+    preferred_reasoning_effort: null
+    selected_agent_type: null
+    fallback_agent_type: planner
+```
+
+### Choose the lightweight quick-fix path
+
+Use `QUICK_FIX_PLANNING` for a deterministic, localized, low-risk correction such as a syntax fix, wrong assignment, incorrect mapping, simple field update, or bounded configuration change. All quick-fix eligibility guards in the workflow must pass.
+
+Prefer:
+
+```yaml
+preferred_model: gpt-5.5
+preferred_reasoning_effort: medium
+```
+
+The output must be a concise quick-fix brief rather than an architecture-oriented implementation plan. A lightweight path still requires explicit scope approval, implementer verification, and code review.
+
+### Choose the full planning path
+
+Use `FIX_PLANNING` when the issue has uncertain root cause, cross-module scope, public contract impact, compatibility risk, schema/data implications, security concerns, concurrency or transaction behavior, messaging/cache effects, infrastructure changes, or a broad blast radius.
+
+Use the canonical full planner profile for this route.
+
+### Runtime profile handling
+
+Treat `execution_profile` as an orchestration preference:
+
+1. Use a matching configured agent profile or a supported per-dispatch model/effort selection when available.
+2. If the runtime cannot apply the preferred lightweight profile, use the canonical `planner` and constrain it to the quick-fix output contract.
+3. Do not edit agent TOML files during an active workflow instance merely to change a model.
+4. Escalate to full planning immediately when new evidence violates a quick-fix eligibility guard.
+5. Save the selected profile and rationale in runtime state and `metadata.additional_context.notes`.
+
 ## Ambiguous and Mixed Requests
 
 Apply these rules in order:

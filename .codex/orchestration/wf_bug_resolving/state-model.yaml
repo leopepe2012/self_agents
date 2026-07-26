@@ -33,6 +33,7 @@ runtime_state_template:
     bug_brief: null
     exploration_report: null
     root_cause_report: null
+    quick_fix_brief: null
     fix_plan: null
     implementation_report: null
     review_report: null
@@ -62,6 +63,17 @@ runtime_state_template:
     correlation: {}
     updated_at: null
   history: []
+  planning:
+    complexity: unknown
+    risk_level: unknown
+    mode: undecided
+    rationale: []
+    escalation_triggers: []
+    execution_profile:
+      preferred_model: null
+      preferred_reasoning_effort: null
+      selected_agent_type: null
+      fallback_agent_type: planner
 states:
   BUG_ANALYSIS:
     agent: req_analyzer
@@ -72,8 +84,10 @@ states:
     - clues
     - hypotheses
     - blocking_questions
+    - planning_classification_hint
     allowed_events:
     - bug_brief_ready
+    - quick_fix_candidate
     - clarification_needed
     - blocked
     - cancelled
@@ -142,6 +156,62 @@ states:
       - user_clarifications
       - constraints
       - notes
+  COMPLEXITY_ASSESSMENT:
+    agent: main
+    purpose: Classify the verified bug by change complexity and operational risk, then select a lightweight or full planning
+      path.
+    expected_outputs:
+    - planning_complexity
+    - risk_level
+    - planning_mode
+    - planning_rationale
+    - escalation_triggers
+    - execution_profile
+    allowed_events:
+    - quick_fix_selected
+    - full_planning_selected
+    - clarification_needed
+    - blocked
+    metadata:
+      raw_context_keys:
+      - source_snapshots
+      - agent_outputs
+      additional_context_keys:
+      - repository_rules
+      - project_skills
+      - user_clarifications
+      - constraints
+      - notes
+  QUICK_FIX_PLANNING:
+    agent: planner
+    purpose: Create a concise, implementation-ready quick-fix brief for a deterministic, localized, low-risk bug without producing
+      a full architecture plan.
+    execution_profile:
+      mode: lightweight
+      preferred_model: gpt-5.5
+      preferred_reasoning_effort: medium
+      fallback_agent_type: planner
+      note: Use a matching lightweight planner profile or per-dispatch override when available; otherwise use the canonical
+        planner with this constrained output contract.
+    expected_outputs:
+    - quick_fix_brief
+    - requested_fix_scope
+    - expected_code_change
+    - validation_strategy
+    - risk_check
+    allowed_events:
+    - quick_plan_ready
+    - escalate_to_full_planning
+    - clarification_needed
+    - blocked
+    metadata:
+      raw_context_keys:
+      - agent_outputs
+      additional_context_keys:
+      - repository_rules
+      - project_skills
+      - constraints
+      - notes
   FIX_PLANNING:
     agent: planner
     purpose: Create the smallest safe fix plan grounded in the confirmed bug contract, impact map, and root-cause evidence.
@@ -162,9 +232,15 @@ states:
       - project_skills
       - constraints
       - notes
+    execution_profile:
+      mode: full
+      preferred_model: gpt-5.6-sol
+      preferred_reasoning_effort: high
+      fallback_agent_type: planner
   PLAN_REVIEW:
     agent: main
-    purpose: Present the fix plan, expected behavior, risks, and scope for explicit user approval.
+    purpose: Present either the concise quick-fix brief or the full fix plan, expected behavior, risks, validation, and scope
+      for explicit user approval.
     approval_required: true
     expected_outputs:
     - plan_approval_status
@@ -259,6 +335,9 @@ states:
     - resume_analysis
     - resume_exploration
     - resume_implementation
+    - resume_complexity_assessment
+    - resume_quick_planning
+    - resume_full_planning
     - cancelled
     metadata:
       raw_context_keys:
@@ -298,6 +377,10 @@ transitions:
   event: bug_brief_ready
   to: IMPACT_EXPLORATION
   guard: actual_and_expected_behavior_sufficiently_defined
+- from: BUG_ANALYSIS
+  event: quick_fix_candidate
+  to: COMPLEXITY_ASSESSMENT
+  guard: deterministic_local_issue_with_verified_location_expected_behavior_and_change_condition
 - from: IMPACT_EXPLORATION
   event: impact_mapped
   to: ROOT_CAUSE_ASSESSMENT
@@ -312,16 +395,52 @@ transitions:
   guard: missing_external_or_reproduction_evidence
 - from: ROOT_CAUSE_ASSESSMENT
   event: evidence_sufficient
-  to: FIX_PLANNING
+  to: COMPLEXITY_ASSESSMENT
   guard: root_cause_or_fix_condition_supported_by_evidence
+- from: COMPLEXITY_ASSESSMENT
+  event: quick_fix_selected
+  to: QUICK_FIX_PLANNING
+  guard: all_quick_fix_eligibility_checks_pass_and_no_escalation_trigger_present
+- from: COMPLEXITY_ASSESSMENT
+  event: full_planning_selected
+  to: FIX_PLANNING
+  guard: complexity_or_risk_requires_full_planning
+- from: COMPLEXITY_ASSESSMENT
+  event: clarification_needed
+  to: CLARIFICATION_REQUIRED
+  guard: planning_classification_depends_on_missing_information_and_resume_state_recorded
+- from: COMPLEXITY_ASSESSMENT
+  event: blocked
+  to: BLOCKED
+  guard: blocker_recorded
+- from: QUICK_FIX_PLANNING
+  event: quick_plan_ready
+  to: PLAN_REVIEW
+  guard: concise_scope_change_and_validation_are_complete_and_no_escalation_trigger_present
+- from: QUICK_FIX_PLANNING
+  event: escalate_to_full_planning
+  to: FIX_PLANNING
+  guard: new_cross_cutting_risk_or_scope_uncertainty_discovered
+- from: QUICK_FIX_PLANNING
+  event: clarification_needed
+  to: CLARIFICATION_REQUIRED
+  guard: blocking_quick_plan_question_present_and_resume_state_recorded
+- from: QUICK_FIX_PLANNING
+  event: blocked
+  to: BLOCKED
+  guard: blocker_recorded
 - from: FIX_PLANNING
   event: plan_ready
   to: PLAN_REVIEW
   guard: no_blocking_plan_questions
 - from: PLAN_REVIEW
   event: changes_requested
+  to: QUICK_FIX_PLANNING
+  guard: user_requested_plan_changes_and_planning_mode_is_quick_fix
+- from: PLAN_REVIEW
+  event: changes_requested
   to: FIX_PLANNING
-  guard: user_requested_plan_changes
+  guard: user_requested_plan_changes_and_planning_mode_is_full
 - from: PLAN_REVIEW
   event: approved
   to: IMPLEMENTATION
@@ -418,3 +537,23 @@ transitions:
   event: cancelled
   to: CANCELLED
   guard: user_cancelled
+- from: CLARIFICATION_REQUIRED
+  event: clarification_received
+  to: COMPLEXITY_ASSESSMENT
+  guard: user_response_recorded_and_resume_state_is_complexity_assessment
+- from: CLARIFICATION_REQUIRED
+  event: clarification_received
+  to: QUICK_FIX_PLANNING
+  guard: user_response_recorded_and_resume_state_is_quick_fix_planning
+- from: BLOCKED
+  event: resume_complexity_assessment
+  to: COMPLEXITY_ASSESSMENT
+  guard: classification_blocker_resolved
+- from: BLOCKED
+  event: resume_quick_planning
+  to: QUICK_FIX_PLANNING
+  guard: quick_planning_blocker_resolved
+- from: BLOCKED
+  event: resume_full_planning
+  to: FIX_PLANNING
+  guard: full_planning_blocker_resolved

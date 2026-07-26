@@ -17,88 +17,244 @@ This workflow is also suitable for pre-merge checks, independent post-implementa
 - `planner`: creates a remediation plan only when findings are complex, cross-cutting, or scope-sensitive.
 - `implementer`: applies approved remediation and performs self-verification.
 
-## Flow (ASCII)
+## Flow
+
+### Review intake
 
 ```text
-PRIMARY REVIEW FLOW
++-------+
+| START |
++---+---+
+    |
+    v
++---------------+
+| REVIEW_INTAKE |
++-------+-------+
+        |
+        | review_scope_ready
+        v
++-------------+
+| DIFF_REVIEW |
++-------------+
+```
 
-  [START]
-     |
-     v
-+---------------+   review_scope_ready   +-------------+
-| REVIEW_INTAKE | ----------------------> | DIFF_REVIEW |
-+---------------+                         +-------------+
-                                                |    |    |
-                                  uncertain_findings |    | review_accepted
-                                                v    |    v
-                                  +---------------------+ +-----------+
-                                  | EVIDENCE_VERIFICATION| | COMPLETED |
-                                  +---------------------+ +-----------+
-                                                |              |
-                                         evidence_ready        v
-                                                +--------> [END]
-                                                |
-                                                v
-                                           DIFF_REVIEW
+### Evidence verification loop
 
-  DIFF_REVIEW --findings_found--> REVIEW_TRIAGE
+```text
++-------------+
+| DIFF_REVIEW |
++------+------+ 
+       |
+       | uncertain_findings
+       v
++-----------------------+
+| EVIDENCE_VERIFICATION |
++-----------+-----------+
+            |
+            | evidence_ready
+            v
++-------------+
+| DIFF_REVIEW |
++-------------+
+```
 
-TRIAGE AND REMEDIATION FLOW
+### Review outcome routing
 
+```text
++-------------+
+| DIFF_REVIEW |
++------+------+ 
+       |
+  +----+-------------------+
+  |                        |
+  | review_accepted        | findings_found
+  v                        v
++-----------+        +---------------+
+| COMPLETED |        | REVIEW_TRIAGE |
++-----+-----+        +---------------+
+      |
+      v
++-----+
+| END |
++-----+
+```
+
+### Triage routing
+
+```text
 +---------------+
 | REVIEW_TRIAGE |
++-------+-------+
+        |
+   +----+-------------------------+
+   |                              |
+   | all_findings_deferred        | complex_remediation
+   v                              v
++----------+              +----------------------+
+| DEFERRED |              | REMEDIATION_PLANNING |
++----+-----+              +----------+-----------+
+     |                                |
+     |                                | plan_ready
+     v                                v
++----+----+                   +----------------------+
+|   END   |                   | REMEDIATION_APPROVAL |
++---------+                   +----------------------+
+```
+
+```text
 +---------------+
-     |                  |                    |
-     |                  |                    |
-all_findings_deferred   | complex_remediation| direct_remediation
-     v                  v                    v
-+----------+   +----------------------+   +----------------------+
-| DEFERRED |   | REMEDIATION_PLANNING |   | REMEDIATION_APPROVAL |
-+----------+   +----------------------+   +----------------------+
-     |                  |                         |          |
-     v             plan_ready                    |          | approved
-   [END]                +------------------------+          v
-                        |                         |   +-------------+
-                        v                         |   | REMEDIATION |
-              REMEDIATION_APPROVAL               |   +-------------+
-                        ^                         |          |
-                        | changes_requested       | remediation_ready
-                        +-------------------------+          v
-                                                     +-------------------+
-                                                     | SELF_VERIFICATION |
-                                                     +-------------------+
-                                                        |             |
-                                         verification_failed          | verification_passed
-                                                        v             v
-                                                 +-------------+   +-----------+
-                                                 | REMEDIATION |   | RE_REVIEW |
-                                                 +-------------+   +-----------+
-                                                                       |      |
-                                                        findings_remain       | review_accepted
-                                                                       v      v
-                                                                REMEDIATION  COMPLETED --> [END]
+| REVIEW_TRIAGE |
++-------+-------+
+        |
+        | direct_remediation
+        v
++----------------------+
+| REMEDIATION_APPROVAL |
++----------------------+
+```
 
-  REMEDIATION_APPROVAL --rejected_or_deferred--> DEFERRED --> [END]
+### Remediation approval
 
-CLARIFICATION PATHS
+```text
++----------------------+
+| REMEDIATION_APPROVAL |
++----------+-----------+
+           |
+      +----+--------------------+
+      |                         |
+      | approved                | rejected_or_deferred
+      v                         v
++-------------+           +----------+
+| REMEDIATION |           | DEFERRED |
++-------------+           +----+-----+
+                                |
+                                v
+                            +---+---+
+                            |  END  |
+                            +-------+
+```
 
-  REVIEW_INTAKE         --clarification_needed--> CLARIFICATION_REQUIRED
-  REMEDIATION_PLANNING  --clarification_needed--> CLARIFICATION_REQUIRED
+```text
++----------------------+
+| REMEDIATION_APPROVAL |
++----------+-----------+
+           |
+           | changes_requested
+           v
++----------------------+
+| REMEDIATION_PLANNING |
++----------------------+
+```
 
-  CLARIFICATION_REQUIRED --clarification_received (intake)--> REVIEW_INTAKE
-  CLARIFICATION_REQUIRED --clarification_received (planning)--> REMEDIATION_PLANNING
-  CLARIFICATION_REQUIRED --cancelled--------------------------> CANCELLED --> [END]
+### Remediation and self-verification
 
-BLOCKED / RESUME PATHS
+```text
++-------------+<---------------------------+
+| REMEDIATION |                            |
++------+------+                            |
+       |                                   |
+       | remediation_ready                 | verification_failed
+       v                                   |
++-------------------+----------------------+
+| SELF_VERIFICATION |
++---------+---------+
+          |
+          | verification_passed
+          v
++-----------+
+| RE_REVIEW |
++-----------+
+```
 
-  REVIEW_INTAKE -----------blocked----+
-  DIFF_REVIEW -------------blocked----+
-  EVIDENCE_VERIFICATION ---blocked----+--> BLOCKED
-  REMEDIATION -------------blocked----+
+### Re-review outcome
 
-  BLOCKED --resume_intake-------> REVIEW_INTAKE
-  BLOCKED --resume_review-------> DIFF_REVIEW
-  BLOCKED --resume_remediation--> REMEDIATION
+```text
++-----------+
+| RE_REVIEW |
++-----+-----+
+      |
+ +----+-------------------+
+ |                        |
+ | review_accepted        | findings_remain
+ v                        v
++-----------+       +-------------+
+| COMPLETED |       | REMEDIATION |
++-----+-----+       +-------------+
+      |
+      v
++-----+
+| END |
++-----+
+```
+
+### Clarification routing
+
+```text
++---------------+
+| REVIEW_INTAKE |
++-------+-------+
+        |
+        | clarification_needed
+        v
++------------------------+
+| CLARIFICATION_REQUIRED |
++-----------+------------+
+            |
+       +----+-------------------+
+       |                        |
+       | clarification_received | cancelled
+       v                        v
++---------------+        +-----------+
+| REVIEW_INTAKE |        | CANCELLED |
++---------------+        +-----+-----+
+                               |
+                               v
+                           +---+---+
+                           |  END  |
+                           +-------+
+```
+
+### Blocked-state recovery
+
+```text
++------------------+
+| ANY ACTIVE STATE |
++--------+---------+
+         |
+         | blocked
+         v
++---------+
+| BLOCKED |
++----+----+
+     |
+     v
++----------------------+
+| RESUME STATE ROUTING |
++--+---------+--------+-+
+   |         |        |
+   v         v        v
++---------------+  +-------------+  +-------------+
+| REVIEW_INTAKE |  | DIFF_REVIEW |  | REMEDIATION |
++---------------+  +-------------+  +-------------+
+```
+
+### Blocked-state cancellation
+
+```text
++---------+
+| BLOCKED |
++----+----+
+     |
+     | cancelled
+     v
++-----------+
+| CANCELLED |
++-----+-----+
+      |
+      v
++-----+
+| END |
++-----+
 ```
 
 ## Key Gates

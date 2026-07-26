@@ -18,88 +18,187 @@ The workflow supports an optional design phase. The orchestrator skips design on
 - `implementer`: performs approved changes and self-verification.
 - `code_reviewer`: reviews the resulting Git change set and returns actionable findings.
 
-## Flow (ASCII)
+## Flow
+
+### Requirement and design
 
 ```text
-PRIMARY FLOW
++-------+
+| START |
++---+---+
+    |
+    v
++----------------------+
+| REQUIREMENT_ANALYSIS |
++----------+-----------+
+           |
+           | requirements_ready
+           v
++----------------------+
+| CODEBASE_EXPLORATION |
++----------+-----------+
+           |
+      +----+------------------------+
+      |                             |
+      | design_required             | design_not_required
+      v                             v
++-------------+<---------------+  +----------+
+|   DESIGN    |                |  | PLANNING |
++------+------+                |  +----------+
+       |                       |
+       | design_ready          | changes_requested
+       v                       |
++---------------+--------------+
+| DESIGN_REVIEW |
++-------+-------+
+        |
+        | approved
+        v
++----------+
+| PLANNING |
++----------+
+```
 
-  [START]
+### Planning and approval
+
+```text
++----------+<---------------------------+
+| PLANNING |                            |
++----+-----+                            |
+     |                                  |
+     | plan_ready                       | changes_requested
+     v                                  |
++-------------+-------------------------+
+| PLAN_REVIEW |
++------+------+ 
+       |
+  +----+------------------+
+  |                       |
+  | approved              | rejected
+  v                       v
++----------------+   +-----------+
+| IMPLEMENTATION |   | CANCELLED |
++----------------+   +-----+-----+
+                           |
+                           v
+                       +---+---+
+                       |  END  |
+                       +-------+
+```
+
+### Implementation and self-verification
+
+```text
++----------------+<---------------------------+
+| IMPLEMENTATION |                            |
++-------+--------+                            |
+        |                                     |
+        | implementation_ready                | verification_failed
+        v                                     |
++-------------------+-------------------------+
+| SELF_VERIFICATION |
++---------+---------+
+          |
+          | verification_passed
+          v
++-------------+
+| CODE_REVIEW |
++-------------+
+```
+
+### Review and remediation
+
+```text
++-------------------+<--------------------------+
+| SELF_VERIFICATION |                           |
++-------------------+                           | remediation_ready
+                                                |
++-------------+                                 |
+| CODE_REVIEW |                                 |
++------+------+                                 |
+       |                                        |
+  +----+--------------------+                   |
+  |                         |                   |
+  | review_accepted         | findings_found    |
+  v                         v                   |
++-----------+         +-------------+           |
+| COMPLETED |         | REMEDIATION |-----------+
++-----+-----+         +-------------+
+      |
+      v
++-----+
+| END |
++-----+
+```
+
+### Clarification routing
+
+```text
++----------------------+
+| REQUIREMENT_ANALYSIS |
++----------+-----------+
+           |
+           | clarification_needed
+           v
++------------------------+
+| CLARIFICATION_REQUIRED |
++-----------+------------+
+            |
+       +----+-------------------+
+       |                        |
+       | clarification_received | cancelled
+       v                        v
++----------------------+  +-----------+
+| RESUME STATE ROUTING |  | CANCELLED |
++----+------------+----+  +-----+-----+
+     |            |             |
+     v            v             v
++----------------------+  +----------+  +-----+
+| REQUIREMENT_ANALYSIS |  | PLANNING |  | END |
++----------------------+  +----------+  +-----+
+```
+
+### Blocked-state recovery
+
+```text
++------------------+
+| ANY ACTIVE STATE |
++--------+---------+
+         |
+         | blocked
+         v
++---------+
+| BLOCKED |
++----+----+
      |
      v
-+----------------------+     requirements_ready     +----------------------+
-| REQUIREMENT_ANALYSIS | --------------------------> | CODEBASE_EXPLORATION |
-+----------------------+                             +----------------------+
-                                                           |             |
-                                              design_required             | design_not_required
-                                                           v             v
-                                                    +------------+   +----------+
-                                                    |   DESIGN   |   | PLANNING |
-                                                    +------------+   +----------+
-                                                          |              ^
-                                                design_ready              |
-                                                          v              |
-                                                  +---------------+       |
-                                                  | DESIGN_REVIEW | ------+
-                                                  +---------------+ approved
-                                                     |
-                                         changes_requested
-                                                     v
-                                                  +--------+
-                                                  | DESIGN |
-                                                  +--------+
++----------------------+
+| RESUME STATE ROUTING |
++--+---------+--------+-+
+   |         |        |
+   v         v        v
++----------------------+  +----------+  +----------------+
+| REQUIREMENT_ANALYSIS |  | PLANNING |  | IMPLEMENTATION |
++----------------------+  +----------+  +----------------+
+```
 
-+----------+   plan_ready   +-------------+   approved   +----------------+
-| PLANNING | -------------> | PLAN_REVIEW | -----------> | IMPLEMENTATION |
-+----------+                +-------------+              +----------------+
-     ^                            |                              |
-     |                    changes_requested              implementation_ready
-     +----------------------------+                              v
-                                                       +-------------------+
-                                                       | SELF_VERIFICATION |
-                                                       +-------------------+
-                                                          |             |
-                                           verification_failed          | verification_passed
-                                                          v             v
-                                                 +----------------+  +-------------+
-                                                 | IMPLEMENTATION |  | CODE_REVIEW |
-                                                 +----------------+  +-------------+
-                                                                        |       |
-                                                           findings_found       | review_accepted
-                                                                        v       v
-                                                                +-------------+ +-----------+
-                                                                | REMEDIATION | | COMPLETED |
-                                                                +-------------+ +-----------+
-                                                                       |              |
-                                                           remediation_ready          v
-                                                                       +------> [END]
-                                                                       |
-                                                                       v
-                                                              SELF_VERIFICATION
+### Blocked-state cancellation
 
-CLARIFICATION PATHS
-
-  REQUIREMENT_ANALYSIS --clarification_needed--> CLARIFICATION_REQUIRED
-  PLANNING             --clarification_needed--> CLARIFICATION_REQUIRED
-
-  CLARIFICATION_REQUIRED --clarification_received (analysis)--> REQUIREMENT_ANALYSIS
-  CLARIFICATION_REQUIRED --clarification_received (planning)--> PLANNING
-  CLARIFICATION_REQUIRED --cancelled---------------------------> CANCELLED --> [END]
-
-BLOCKED / RESUME PATHS
-
-  REQUIREMENT_ANALYSIS ----blocked----+
-  CODEBASE_EXPLORATION ----blocked----+
-  DESIGN ------------------blocked----+--> BLOCKED
-  PLANNING ----------------blocked----+
-  IMPLEMENTATION ----------blocked----+
-
-  BLOCKED --resume_analysis--------> REQUIREMENT_ANALYSIS
-  BLOCKED --resume_planning--------> PLANNING
-  BLOCKED --resume_implementation--> IMPLEMENTATION
-
-REJECTION PATH
-
-  PLAN_REVIEW --rejected--> CANCELLED --> [END]
+```text
++---------+
+| BLOCKED |
++----+----+
+     |
+     | cancelled
+     v
++-----------+
+| CANCELLED |
++-----+-----+
+      |
+      v
++-----+
+| END |
++-----+
 ```
 
 ## Key Gates
