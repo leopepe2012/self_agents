@@ -21,10 +21,14 @@ runtime_state_template:
     acceptance_criteria: []
   artifacts:
     requirement_brief: null
+    supplied_implementation_plan: null
+    plan_review_report: null
     exploration_report: null
     design_spec: null
     implementation_plan: null
     implementation_report: null
+    documentation_updates: []
+    comment_coverage: []
     review_report: null
   approval:
     required: false
@@ -55,11 +59,13 @@ runtime_state_template:
 states:
   REQUIREMENT_ANALYSIS:
     agent: req_analyzer
-    purpose: Normalize the feature goal, scope, inputs, outputs, rules, constraints, dependencies, and acceptance criteria.
+    purpose: Normalize the feature goal and review any supplied implementation plan for reuse before new planning.
     expected_outputs:
     - requirement_brief
     - blocking_questions
     - feature_classification
+    - supplied_plan_review
+    - plan_reuse_recommendation
     allowed_events:
     - requirements_ready
     - clarification_needed
@@ -97,10 +103,12 @@ states:
     - exploration_report
     - design_requirement_decision
     - unresolved_codebase_gaps
+    - supplied_plan_validation
     allowed_events:
     - design_required
     - design_not_required
     - blocked
+    - provided_plan_ready
     metadata:
       raw_context_keys:
       - agent_outputs
@@ -139,6 +147,7 @@ states:
     - approved
     - changes_requested
     - cancelled
+    - provided_plan_ready
     metadata:
       raw_context_keys:
       - agent_outputs
@@ -148,7 +157,8 @@ states:
       - notes
   PLANNING:
     agent: planner
-    purpose: Create a codebase-grounded implementation and rollout plan based on approved requirements and design.
+    purpose: Create a codebase-grounded implementation plan, or revise a reviewed supplied plan only where evidence requires
+      changes.
     expected_outputs:
     - implementation_plan
     - plan_questions
@@ -167,7 +177,7 @@ states:
       - notes
   PLAN_REVIEW:
     agent: main
-    purpose: Present the implementation plan and scope for explicit user approval.
+    purpose: Present the reused, revised, or newly created implementation plan and scope for explicit user approval.
     approval_required: true
     expected_outputs:
     - plan_approval_status
@@ -189,6 +199,8 @@ states:
     expected_outputs:
     - changed_files
     - implementation_report
+    - documentation_updates
+    - comment_coverage
     allowed_events:
     - implementation_ready
     - blocked
@@ -207,6 +219,7 @@ states:
     - diff_summary
     - verification_commands
     - verification_result
+    - documentation_comment_check
     allowed_events:
     - verification_passed
     - verification_failed
@@ -224,6 +237,7 @@ states:
     - review_report
     - review_findings
     - review_summary
+    - documentation_comment_findings
     allowed_events:
     - review_accepted
     - findings_found
@@ -242,6 +256,8 @@ states:
     expected_outputs:
     - remediated_findings
     - remediation_report
+    - documentation_updates
+    - comment_coverage
     allowed_events:
     - remediation_ready
     - blocked
@@ -308,6 +324,10 @@ transitions:
   event: design_not_required
   to: PLANNING
   guard: implementation_surfaces_identified
+- from: CODEBASE_EXPLORATION
+  event: provided_plan_ready
+  to: PLAN_REVIEW
+  guard: supplied_plan_review_recommends_reuse_and_exploration_confirms_scope_and_design_not_required
 - from: DESIGN
   event: design_ready
   to: DESIGN_REVIEW
@@ -320,6 +340,10 @@ transitions:
   event: approved
   to: PLANNING
   guard: explicit_user_design_approval
+- from: DESIGN_REVIEW
+  event: provided_plan_ready
+  to: PLAN_REVIEW
+  guard: explicit_user_design_approval_and_supplied_plan_covers_approved_design
 - from: PLANNING
   event: plan_ready
   to: PLAN_REVIEW
@@ -339,7 +363,7 @@ transitions:
 - from: IMPLEMENTATION
   event: implementation_ready
   to: SELF_VERIFICATION
-  guard: approved_changes_applied
+  guard: approved_changes_applied_with_documentation_and_comment_coverage
 - from: SELF_VERIFICATION
   event: verification_failed
   to: IMPLEMENTATION
@@ -347,7 +371,7 @@ transitions:
 - from: SELF_VERIFICATION
   event: verification_passed
   to: CODE_REVIEW
-  guard: diff_reviewed_and_compile_or_build_passed
+  guard: diff_reviewed_compile_or_build_passed_and_documentation_comment_coverage_confirmed
 - from: CODE_REVIEW
   event: findings_found
   to: REMEDIATION
@@ -359,7 +383,7 @@ transitions:
 - from: REMEDIATION
   event: remediation_ready
   to: SELF_VERIFICATION
-  guard: accepted_findings_addressed
+  guard: accepted_findings_addressed_with_documentation_and_comment_coverage
 - from: REQUIREMENT_ANALYSIS
   event: blocked
   to: BLOCKED

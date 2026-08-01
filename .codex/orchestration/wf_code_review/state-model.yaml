@@ -28,10 +28,14 @@ runtime_state_template:
     rejected_findings: []
   artifacts:
     review_brief: null
+    supplied_remediation_plan: null
+    plan_review_report: null
     review_report: null
     evidence_report: null
     remediation_plan: null
     remediation_report: null
+    documentation_updates: []
+    comment_coverage: []
     re_review_report: null
   approval:
     required: false
@@ -62,11 +66,13 @@ runtime_state_template:
 states:
   REVIEW_INTAKE:
     agent: req_analyzer
-    purpose: Clarify review intent, requirements, expected scope, base or range, and available supporting context.
+    purpose: Clarify review scope and review any supplied remediation or implementation plan for reuse.
     expected_outputs:
     - review_brief
     - normalized_review_scope
     - blocking_questions
+    - supplied_plan_review
+    - plan_reuse_recommendation
     allowed_events:
     - review_scope_ready
     - clarification_needed
@@ -102,6 +108,7 @@ states:
     - review_report
     - review_findings
     - review_summary
+    - documentation_comment_findings
     allowed_events:
     - review_accepted
     - findings_found
@@ -143,11 +150,13 @@ states:
     - deferred_findings
     - rejected_findings
     - remediation_complexity
+    - supplied_plan_validation
     allowed_events:
     - all_findings_deferred
     - complex_remediation
     - direct_remediation
     - cancelled
+    - provided_remediation_plan_ready
     metadata:
       raw_context_keys:
       - agent_outputs
@@ -157,7 +166,8 @@ states:
       - notes
   REMEDIATION_PLANNING:
     agent: planner
-    purpose: Create a remediation plan for complex, cross-cutting, or scope-sensitive accepted findings.
+    purpose: Create a remediation plan, or revise a reviewed supplied plan, for complex, cross-cutting, or scope-sensitive
+      accepted findings.
     expected_outputs:
     - remediation_plan
     - requested_remediation_scope
@@ -176,7 +186,7 @@ states:
       - notes
   REMEDIATION_APPROVAL:
     agent: main
-    purpose: Present accepted findings and remediation scope for explicit user approval.
+    purpose: Present accepted findings and the reused, revised, or new remediation scope for explicit user approval.
     approval_required: true
     expected_outputs:
     - remediation_approval_status
@@ -199,6 +209,8 @@ states:
     - remediated_findings
     - changed_files
     - remediation_report
+    - documentation_updates
+    - comment_coverage
     allowed_events:
     - remediation_ready
     - blocked
@@ -217,6 +229,7 @@ states:
     - diff_summary
     - verification_commands
     - verification_result
+    - documentation_comment_check
     allowed_events:
     - verification_passed
     - verification_failed
@@ -234,6 +247,7 @@ states:
     - re_review_report
     - resolved_findings
     - remaining_findings
+    - documentation_comment_findings
     allowed_events:
     - review_accepted
     - findings_remain
@@ -333,6 +347,10 @@ transitions:
   event: direct_remediation
   to: REMEDIATION_APPROVAL
   guard: accepted_findings_are_scoped_and_actionable
+- from: REVIEW_TRIAGE
+  event: provided_remediation_plan_ready
+  to: REMEDIATION_APPROVAL
+  guard: accepted_findings_are_covered_by_reviewed_supplied_remediation_plan
 - from: REMEDIATION_PLANNING
   event: plan_ready
   to: REMEDIATION_APPROVAL
@@ -352,7 +370,7 @@ transitions:
 - from: REMEDIATION
   event: remediation_ready
   to: SELF_VERIFICATION
-  guard: approved_remediation_applied
+  guard: approved_remediation_applied_with_documentation_and_comment_coverage
 - from: SELF_VERIFICATION
   event: verification_failed
   to: REMEDIATION
@@ -360,7 +378,7 @@ transitions:
 - from: SELF_VERIFICATION
   event: verification_passed
   to: RE_REVIEW
-  guard: diff_reviewed_and_compile_or_build_passed
+  guard: diff_reviewed_compile_or_build_passed_and_documentation_comment_coverage_confirmed
 - from: RE_REVIEW
   event: findings_remain
   to: REMEDIATION

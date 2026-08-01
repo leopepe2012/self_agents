@@ -31,11 +31,15 @@ runtime_state_template:
     impact: []
   artifacts:
     bug_brief: null
+    supplied_fix_plan: null
+    plan_review_report: null
     exploration_report: null
     root_cause_report: null
     quick_fix_brief: null
     fix_plan: null
     implementation_report: null
+    documentation_updates: []
+    comment_coverage: []
     review_report: null
   approval:
     required: false
@@ -77,7 +81,7 @@ runtime_state_template:
 states:
   BUG_ANALYSIS:
     agent: req_analyzer
-    purpose: Build a normalized bug brief from the prompt, issue tracker, documents, logs, screenshots, and available context.
+    purpose: Build a normalized bug brief and review any supplied fix or implementation plan for reuse.
     expected_outputs:
     - bug_brief
     - facts
@@ -85,6 +89,8 @@ states:
     - hypotheses
     - blocking_questions
     - planning_classification_hint
+    - supplied_plan_review
+    - plan_reuse_recommendation
     allowed_events:
     - bug_brief_ready
     - quick_fix_candidate
@@ -167,11 +173,13 @@ states:
     - planning_rationale
     - escalation_triggers
     - execution_profile
+    - supplied_plan_validation
     allowed_events:
     - quick_fix_selected
     - full_planning_selected
     - clarification_needed
     - blocked
+    - provided_plan_ready
     metadata:
       raw_context_keys:
       - source_snapshots
@@ -184,8 +192,8 @@ states:
       - notes
   QUICK_FIX_PLANNING:
     agent: planner
-    purpose: Create a concise, implementation-ready quick-fix brief for a deterministic, localized, low-risk bug without producing
-      a full architecture plan.
+    purpose: Create or revise a concise, implementation-ready quick-fix brief for a deterministic, localized, low-risk bug
+      without producing a full architecture plan.
     execution_profile:
       mode: lightweight
       preferred_model: gpt-5.5
@@ -214,7 +222,8 @@ states:
       - notes
   FIX_PLANNING:
     agent: planner
-    purpose: Create the smallest safe fix plan grounded in the confirmed bug contract, impact map, and root-cause evidence.
+    purpose: Create or revise the smallest safe fix plan grounded in the confirmed bug contract, impact map, and root-cause
+      evidence.
     expected_outputs:
     - fix_plan
     - requested_fix_scope
@@ -239,8 +248,8 @@ states:
       fallback_agent_type: planner
   PLAN_REVIEW:
     agent: main
-    purpose: Present either the concise quick-fix brief or the full fix plan, expected behavior, risks, validation, and scope
-      for explicit user approval.
+    purpose: Present the reused, revised, or newly created fix plan, expected behavior, risks, validation, and scope for explicit
+      user approval.
     approval_required: true
     expected_outputs:
     - plan_approval_status
@@ -262,6 +271,8 @@ states:
     expected_outputs:
     - changed_files
     - implementation_report
+    - documentation_updates
+    - comment_coverage
     allowed_events:
     - fix_ready
     - blocked
@@ -281,6 +292,7 @@ states:
     - diff_summary
     - verification_commands
     - verification_result
+    - documentation_comment_check
     allowed_events:
     - verification_passed
     - verification_failed
@@ -298,6 +310,7 @@ states:
     - review_report
     - review_findings
     - review_summary
+    - documentation_comment_findings
     allowed_events:
     - review_accepted
     - findings_found
@@ -316,6 +329,8 @@ states:
     expected_outputs:
     - remediated_findings
     - remediation_report
+    - documentation_updates
+    - comment_coverage
     allowed_events:
     - remediation_ready
     - blocked
@@ -406,6 +421,10 @@ transitions:
   to: FIX_PLANNING
   guard: complexity_or_risk_requires_full_planning
 - from: COMPLEXITY_ASSESSMENT
+  event: provided_plan_ready
+  to: PLAN_REVIEW
+  guard: supplied_plan_review_recommends_reuse_and_verified_scope_root_cause_risk_and_validation_are_covered
+- from: COMPLEXITY_ASSESSMENT
   event: clarification_needed
   to: CLARIFICATION_REQUIRED
   guard: planning_classification_depends_on_missing_information_and_resume_state_recorded
@@ -452,7 +471,7 @@ transitions:
 - from: IMPLEMENTATION
   event: fix_ready
   to: SELF_VERIFICATION
-  guard: approved_fix_applied
+  guard: approved_fix_applied_with_documentation_and_comment_coverage
 - from: SELF_VERIFICATION
   event: verification_failed
   to: IMPLEMENTATION
@@ -460,7 +479,7 @@ transitions:
 - from: SELF_VERIFICATION
   event: verification_passed
   to: CODE_REVIEW
-  guard: diff_reviewed_and_compile_build_or_focused_validation_passed
+  guard: diff_reviewed_validation_passed_and_documentation_comment_coverage_confirmed
 - from: CODE_REVIEW
   event: findings_found
   to: REMEDIATION
@@ -472,7 +491,7 @@ transitions:
 - from: REMEDIATION
   event: remediation_ready
   to: SELF_VERIFICATION
-  guard: accepted_findings_addressed
+  guard: accepted_findings_addressed_with_documentation_and_comment_coverage
 - from: BUG_ANALYSIS
   event: blocked
   to: BLOCKED

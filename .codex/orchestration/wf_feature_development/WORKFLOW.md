@@ -11,11 +11,11 @@ The workflow supports an optional design phase. The orchestrator skips design on
 
 ## Agents
 
-- `req_analyzer`: normalizes the feature requirements and identifies missing information.
+- `req_analyzer`: normalizes the feature requirements, identifies missing information, and reviews supplied implementation plans for reuse.
 - `explorer`: maps the relevant codebase, project constraints, and implementation surfaces.
 - `designer`: produces or updates design artifacts when design is required.
-- `planner`: creates an implementation-ready plan and requests user approval.
-- `implementer`: performs approved changes and self-verification.
+- `planner`: creates a plan only when needed, or revises a reviewed supplied plan while preserving valid content.
+- `implementer`: exclusively performs code generation, approved code-related changes, required documentation/comments, and self-verification.
 - `code_reviewer`: reviews the resulting Git change set and returns actionable findings.
 
 ## Flow
@@ -58,6 +58,29 @@ The workflow supports an optional design phase. The orchestrator skips design on
 | PLANNING |
 +----------+
 ```
+
+
+### Reusing a supplied implementation plan
+
+```text
++----------------------+
+| REQUIREMENT_ANALYSIS |
++----------+-----------+
+           |
+           | supplied plan reviewed
+           v
++----------------------+
+| CODEBASE_EXPLORATION |
++----------+-----------+
+           |
+           | provided_plan_ready
+           v
++-------------+
+| PLAN_REVIEW |
++-------------+
+```
+
+When design is required, `provided_plan_ready` may route from `DESIGN_REVIEW` to `PLAN_REVIEW` only after the approved design remains covered by the supplied plan. Otherwise `planner` revises the existing plan.
 
 ### Planning and approval
 
@@ -205,8 +228,11 @@ The workflow supports an optional design phase. The orchestrator skips design on
 
 - Requirements must be normalized before exploration.
 - Design must be approved when the feature affects UI/UX or design-system behavior.
+- A reviewed supplied plan must be reused when it remains valid; `planner` is used only for targeted revision or replacement supported by evidence.
 - The implementation plan must receive explicit user approval.
-- Implementation must pass the implementer's diff and compile/build verification.
+- All code generation and code-related writes must be performed by `implementer`, never by the main agent.
+- Every created or modified logic unit must have documentation and intent-comment coverage reported by `implementer`.
+- Implementation must pass the implementer's diff, compile/build, and documentation/comment verification.
 - Blocking code-review findings must be remediated and re-reviewed.
 
 The YAML state model is authoritative for state definitions, metadata expectations, transition events, and guards.

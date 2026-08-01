@@ -12,6 +12,7 @@ Typical responsibilities:
 - Read requirement documents, issue-tracker items, web pages, logs, screenshots, and discussion threads.
 - Normalize feature requirements into goals, inputs, outputs, business rules, constraints, acceptance criteria, dependencies, and open questions.
 - Summarize bug reports with reproduction steps, actual and expected behavior, priority, impact, and technical clues.
+- Review supplied implementation, fix, or remediation plans for reuse, targeted revision, replacement need, and approval readiness without authoring a new plan.
 
 ## `explorer`
 
@@ -41,7 +42,7 @@ Creates an implementation-ready technical plan based on verified requirements an
 
 Typical responsibilities:
 
-- Define the proposed solution and implementation approach.
+- Define the proposed solution and implementation approach, or revise a reviewed supplied plan while preserving valid decisions and traceability.
 - Identify affected modules, interfaces, data flows, dependencies, migrations, risks, and rollout considerations.
 - Adapt the solution to the technology stack and conventions detected in the repository.
 - Identify missing information and blocking questions instead of making unsupported assumptions.
@@ -49,11 +50,12 @@ Typical responsibilities:
 
 ## `implementer`
 
-Implements approved code and configuration changes in the workspace.
+Exclusively handles code generation and approved code-related changes; the main agent must not implement or generate code directly.
 
 Typical responsibilities:
 
-- Modify production code, configuration, documentation, migrations, and related artifacts within the approved scope.
+- Generate requested code artifacts and modify production code, configuration, tests, documentation, comments, migrations, and related artifacts within the approved scope.
+- Add or update developer documentation and intent comments for every created or modified logic unit, then report coverage for review.
 - Follow project rules, coding conventions, applicable skills, and existing repository patterns.
 - Review the resulting Git diff and run appropriate compile or build validation.
 - Fix validation errors caused by its changes when they remain within the approved scope.
@@ -66,8 +68,9 @@ Reviews the current Git changes and returns actionable findings without modifyin
 Typical responsibilities:
 
 - Review staged, unstaged, and relevant untracked changes.
+- Perform the review directly and must not spawn or delegate to any subagent.
 - Check changes against project rules, review checklists, coding conventions, applicable review skills, and detected technology patterns.
-- Identify correctness, compatibility, security, performance, concurrency, data, integration, and side-effect risks.
+- Identify correctness, compatibility, security, performance, concurrency, data, integration, side-effect, and documentation/comment coverage risks.
 - Report each issue with its severity, description, file and line position, impact, evidence, and suggested fix.
 - Produce a concise review summary suitable for follow-up work assignment.
 

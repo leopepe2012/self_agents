@@ -11,10 +11,10 @@ The workflow separates verified bug facts from technical clues and root-cause hy
 
 ## Agents
 
-- `req_analyzer`: extracts bug facts, reproduction steps, actual/expected behavior, priority, impact, and clues.
+- `req_analyzer`: extracts bug facts and reviews supplied fix or implementation plans for reuse.
 - `explorer`: traces affected code paths, dependencies, and possible blast radius.
-- `planner`: creates either a concise quick-fix brief or a full fix plan.
-- `implementer`: applies the approved fix and performs self-verification.
+- `planner`: creates a plan only when needed, or revises a reviewed supplied plan using the selected complexity profile.
+- `implementer`: exclusively applies the approved fix, adds required documentation/comments, and performs self-verification.
 - `code_reviewer`: reviews the fix for regressions, side effects, and unresolved findings.
 
 ## Flow
@@ -53,6 +53,29 @@ The workflow separates verified bug facts from technical clues and root-cause hy
                   | COMPLEXITY_ASSESSMENT |
                   +-----------------------+
 ```
+
+
+### Reusing a supplied fix plan
+
+```text
++--------------+
+| BUG_ANALYSIS |
++------+-------+
+       |
+       | supplied plan reviewed
+       v
++-----------------------+
+| COMPLEXITY_ASSESSMENT |
++-----------+-----------+
+            |
+            | provided_plan_ready
+            v
++-------------+
+| PLAN_REVIEW |
++-------------+
+```
+
+The supplied plan may bypass both planning states only when verified bug scope, root cause, risk, and validation are covered. Otherwise `planner` revises the existing plan or replaces it with explicit justification.
 
 ### Planning mode selection
 
@@ -328,7 +351,10 @@ A simple planning path does **not** remove user approval, implementation self-ve
 - The bug brief must distinguish facts, clues, hypotheses, and missing evidence.
 - Root-cause assessment must have evidence tied to an execution path, contract, state transition, data condition, configuration condition, or deterministic local defect.
 - Complexity and risk must be recorded before selecting a planning profile.
-- The quick-fix brief or full fix plan and scope require explicit user approval.
+- A reviewed supplied fix plan must be reused when it remains valid; new planning is not performed merely to restate it.
+- The quick-fix brief, reused plan, revised plan, or full fix plan and scope require explicit user approval.
+- All code generation and code-related writes must be performed by `implementer`, never by the main agent.
+- Every created or modified logic unit must have documentation and intent-comment coverage reported and verified before review acceptance.
 - The fix must pass diff and compile/build or focused verification.
 - Blocking review findings must be remediated and re-reviewed.
 

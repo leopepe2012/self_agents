@@ -30,6 +30,26 @@ The clarified brief should identify:
 
 Remain in clarification when a missing fact could materially change the workflow choice, implementation scope, or approval boundary.
 
+## Supplied Implementation Plan Reuse
+
+When the user or parent supplies an implementation plan, fix plan, remediation plan, rollout plan, or equivalent execution document:
+
+1. Preserve the original document as a source artifact and dispatch `req_analyzer` in supplied-plan review mode.
+2. Require a traceable review classification: `reusable`, `reusable_with_targeted_revisions`, `not_reusable`, or `blocked_by_missing_evidence`.
+3. Validate repository-specific file, symbol, dependency, test, migration, rollout, and risk claims through the workflow's normal exploration states.
+4. When the plan is reusable and required exploration or design evidence confirms it, store it as the workflow plan artifact and route directly to the applicable user approval state. Do not dispatch `planner` merely to regenerate equivalent content.
+5. When only bounded gaps exist, dispatch `planner` to revise the supplied plan in place, preserving valid decisions and recording a revision summary.
+6. Create a replacement plan only when the supplied plan is materially incompatible, unsafe, obsolete, contradictory, or missing core decisions. Record why reuse was rejected.
+7. User approval remains mandatory before any workspace mutation, even when the supplied plan is reused unchanged.
+
+## Code Generation and Mutation Boundary
+
+- `implementer` is the exclusive agent for generating code and for modifying code, configuration, tests, schemas, migrations, build files, infrastructure-as-code, and code-adjacent documentation or comments.
+- The main agent may clarify requirements, select workflows, manage state, present approvals, and summarize results, but must not generate implementation code or perform code-related writes itself.
+- This boundary applies to direct requests, quick fixes, feature implementation, bug fixes, remediation, validation fixes, and code examples intended as deliverable output.
+- For non-mutating code generation, dispatch `implementer` with the requested output scope. For workspace writes, also provide the approved plan and exact approved scope.
+- Never bypass `implementer` because a change is small, local, mechanical, or time-sensitive.
+
 ## Workflow Selection
 
 ### Select `wf_feature_development`
@@ -69,7 +89,7 @@ Do not select this workflow as the primary workflow for ordinary feature or bug 
 
 ## Bug Complexity and Planning Profile Selection
 
-After `wf_bug_resolving` has enough evidence to describe the defect and probable change condition, classify the planning need before dispatching a planner.
+After `wf_bug_resolving` has enough evidence to describe the defect and probable change condition, first determine whether a supplied plan has been reviewed and can be reused. Route a verified reusable plan directly to `PLAN_REVIEW`. Otherwise classify the planning need before dispatching a planner.
 
 Record the decision in runtime state under:
 
@@ -193,10 +213,14 @@ For each state, provide the assigned agent with a self-contained task containing
 - Relevant artifact and metadata references.
 - Applicable project rules and skill context already loaded by the parent.
 - Approved scope, when writes are allowed.
+- Supplied-plan source, review classification, reusable scope, revision requirements, and original-plan traceability when applicable.
+- Documentation and comment coverage requirements for every code-related implementation or remediation task.
 - Expected output contract.
 - Allowed transition events.
 
 Use canonical agent types from `AGENTS.md` and `.codex/agents/*.toml`.
+
+Dispatch `code_reviewer` once per review state and require it to perform the review directly in its existing thread. Do not ask or permit `code_reviewer` to spawn, mirror, or delegate to another reviewer or subagent; uncertain evidence must be returned to the orchestrator for an explicit `explorer` dispatch when the workflow provides that state.
 
 Do not send the full conversation when a compact state snapshot is sufficient. Preserve agent outputs in `metadata.raw_context.agent_outputs` or as referenced artifacts before compacting them into normalized workflow fields.
 
@@ -226,6 +250,8 @@ The orchestrator must record:
 
 If implementation expands beyond the approved scope, return to the relevant review or approval state.
 
+Every implementation or remediation approval must include documentation and intent-comment coverage for the changed logic. The implementer must return `documentation_updates` and `comment_coverage`; missing coverage blocks successful self-verification unless a repository rule explicitly prohibits that documentation form and an equivalent approved form is used.
+
 ## Failure, Timeout, and Blocked Handling
 
 - If an agent is missing required context, move to the workflow's clarification or blocked state instead of guessing.
@@ -233,7 +259,7 @@ If implementation expands beyond the approved scope, return to the relevant revi
 - If a spawned explorer times out, the parent continues targeted exploration and does not spawn a replacement explorer for the same task.
 - If an implementer finds an out-of-scope issue, preserve the current changes, record the blocker, and return control to the orchestrator.
 - If a review finding is uncertain, gather evidence before routing it to remediation.
-- Never transition to `COMPLETED` while a required approval, blocking finding, failed verification, or unresolved mandatory artifact remains.
+- Never transition to `COMPLETED` while a required approval, blocking finding, failed verification, unresolved mandatory artifact, or missing documentation/comment coverage remains.
 
 ## Completion
 
@@ -242,5 +268,6 @@ A workflow is complete only when its terminal-state guard is satisfied and the r
 - Final outcome summary.
 - Relevant artifact references.
 - Verification and review status when applicable.
+- Documentation updates and comment coverage for every created or modified logic unit.
 - Deferred issues or residual risks.
 - Final metadata and transition history.
