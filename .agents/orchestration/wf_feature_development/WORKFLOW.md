@@ -13,7 +13,7 @@ The workflow supports an optional design phase. The orchestrator skips design on
 
 - `req_analyzer`: normalizes the feature requirements, identifies missing information, and reviews supplied implementation plans for reuse.
 - `explorer`: maps the relevant codebase, project constraints, and implementation surfaces.
-- `designer`: produces or updates design artifacts when design is required.
+- `uiux_designer`: produces or updates design artifacts when design is required.
 - `planner`: creates a plan only when needed, or revises a reviewed supplied plan while preserving valid content.
 - `implementer`: exclusively performs code generation, approved code-related changes, required documentation/comments, and self-verification.
 - `code_reviewer`: reviews the resulting Git change set and returns actionable findings.

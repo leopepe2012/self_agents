@@ -16,7 +16,7 @@ Deliver a clarified new feature or enhancement through exploration, optional des
 | `REQUIREMENT_ANALYSIS` | `req_analyzer` | — | — |
 | `CLARIFICATION_REQUIRED` | `main` | — | — |
 | `CODEBASE_EXPLORATION` | `explorer` | — | — |
-| `DESIGN` | `designer` | — | — |
+| `DESIGN` | `uiux_designer` | — | — |
 | `DESIGN_REVIEW` | `main` | yes | — |
 | `PLANNING` | `planner` | — | — |
 | `PLAN_REVIEW` | `main` | yes | — |
@@ -65,7 +65,7 @@ Locate implementation surfaces, execution paths, dependencies, repository rules,
 
 Produce an implementation-ready design specification or approved design artifact for UI/UX and interaction changes.
 
-- **Agent:** `designer`
+- **Agent:** `uiux_designer`
 - **Approval required:** no
 - **Expected outputs:** `design_spec`, `design_assumptions`, `design_questions`
 - **Allowed events:** `design_ready`, `blocked`
