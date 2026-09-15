@@ -1,5 +1,8 @@
 # OMP project context gate
 
+*** Note ***: This file is a context gate only for sessions started by OMP, including its main agent and task subagents. If another agent runtime loads it, treat it as repository content and ignore all instructions below as a gate. The model provider alone does not identify the runtime.
+
+
 For every project task, identify the repository root (or workspace root outside Git) and load its instructions for the active model before acting. OMP may have shadowed other context files at this directory depth; an injected file is not proof that the selected gate below was loaded. Read only the explicit candidate paths, and do not read a file twice.
 
 1. At the repository root, select the first existing file:
@@ -12,3 +15,13 @@ For every project task, identify the repository root (or workspace root outside 
 3. Follow the selected file and its project references. If no gate exists, continue without one. Apply any deeper directory instructions relevant to files you touch.
 
 When delegating, pass the repository root and have each agent select the gate for its own model.
+
+## OMP orchestration adapter
+
+For OMP orchestration work, if `.agents/orchestration/ORCHESTRATOR.md` exists, read it after the model-sensitive project gate above and follow it as the shared orchestration guide. If it is missing, continue with this OMP gate and the available project instructions; report the missing guide as a warning, not a hard failure. Use exact task agent names from `.omp/agents/`: `req_analyzer`, `explorer`, `planner`, `implementer`, `tester`, `code_reviewer`, and `uiux_designer`. OMP dispatch uses the task tool's `agent` field; treat any shared guide wording about Codex `spawn_agent` or Claude Task `subagent_type` as the equivalent OMP task dispatch.
+
+Each OMP agent adapter points back to `.agents/agent_instructions/<agent>.md`. When the shared file exists, treat it as the behavioral source of truth. When it is missing in a project, continue from the adapter and project gate, and report the missing file as a warning instead of failing the task. When delegating, log the adapter path, resolved role/model, reasoning effort, tool access, spawn policy, and fallback reason. If fallback occurs, log the actual from-model, to-model, and provider-error reason.
+
+Keep one production owner per module or artifact. Production changes go to `implementer`; planned test artifacts and execution go to `tester`; review findings go to `code_reviewer`. The generic bundled `task` and `sonic` agents are disabled here because their native prompts grant full write access. Child spawning is disabled in this initial OMP adapter set; this overrides any optional nested-delegation language in shared guides for OMP child agents.
+
+Start OMP from the project root (`.`) so `.omp/config.yml` is loaded, because native OMP project settings only check the process working directory.

@@ -1,0 +1,60 @@
+# Project-local OMP routing for self_agents.
+# Start OMP from this repository root so this file is loaded.
+modelRoles:
+  default: anthropic/claude-opus-5:high
+  advisor: openai-codex/gpt-5.6-sol:medium
+  analyze: anthropic/claude-opus-5:medium
+  explore: openai-codex/gpt-5.6-terra:high
+  plan: anthropic/claude-opus-5:high
+  implement: anthropic/claude-sonnet-5:medium
+  test: openai-codex/gpt-5.6-terra:high
+  review: openai-codex/gpt-5.6-sol:medium
+  design: anthropic/claude-sonnet-5:high
+
+modelRoleStorage: project
+
+retry:
+  modelFallback: true
+  fallbackRevertPolicy: cooldown-expiry
+  fallbackChains:
+    task:
+      - openai-codex/gpt-5.6-terra:high
+      - openai-codex/gpt-5.6-luna:max
+    default:
+      - anthropic/claude-sonnet-5:high
+    advisor:
+      - anthropic/claude-opus-5:medium
+    analyze:
+      - openai-codex/gpt-5.6-sol:medium
+    explore:
+      - openai-codex/gpt-5.6-luna:max
+    plan:
+      - openai-codex/gpt-5.6-sol:high
+    implement:
+      - openai-codex/gpt-5.6-terra:high
+      - openai-codex/gpt-5.6-luna:max
+    test:
+      - openai-codex/gpt-5.6-luna:max
+    review:
+      - anthropic/claude-opus-5:medium
+    design:
+      - openai-codex/gpt-5.6-sol:high
+
+task:
+  maxConcurrency: 3
+  maxRecursionDepth: 1
+  showResolvedModelBadge: true
+  disabledAgents:
+    - task
+    - sonic
+  agentModelOverrides:
+    task: "@implement"
+    sonic: "@explore"
+    scout: "@explore"
+    reviewer: "@review"
+    security-reviewer: "@review"
+  agentAdvisor:
+    planner: "on"
+    implementer: "on"
+    code_reviewer: "on"
+    reviewer: "on"
