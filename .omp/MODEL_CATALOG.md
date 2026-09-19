@@ -1,0 +1,229 @@
+# OMP Model Catalog
+
+This file is the repository-level reference for model identifiers that may be used in OMP routing.
+
+Responsibilities are intentionally separated:
+
+- `.omp/MODEL_CATALOG.md` — provider/model inventory and selection notes.
+- `.omp/config.yml` — runtime source of truth for active role routing, advisor routing, and fallback chains.
+- `.omp/WATCHDOG.yml` — advisor behavior/policy when present; it should not become the primary model-routing source.
+
+Before changing `.omp/config.yml`, resolve the target model here and verify it is still exposed by the active provider with `omp models`.
+
+> Last provider snapshot verification: 2026-09-19.
+>
+> Provider catalogs can change independently of this repository. Runtime discovery wins over this snapshot when they disagree.
+
+## Selector format
+
+OMP selectors use:
+
+```text
+<omp-provider>/<provider-model-id>:<effort>
+```
+
+Examples:
+
+```text
+anthropic/claude-opus-5:high
+openai-codex/gpt-5.6-sol:medium
+commandcode/deepseek/deepseek-v4-pro
+```
+
+Reasoning effort is not part of the base model ID. Only append an effort that the active OMP provider exposes for that model.
+
+---
+
+## Provider: `anthropic`
+
+Direct Anthropic models currently approved by this repository.
+
+| Model | OMP selector base | Repo-approved efforts | Preferred use | Current status |
+| --- | --- | --- | --- | --- |
+| Claude Opus 5 | `anthropic/claude-opus-5` | `medium`, `high` | orchestration, requirement analysis, planning, independent review | approved |
+| Claude Sonnet 5 | `anthropic/claude-sonnet-5` | `medium`, `high` | implementation, bounded engineering execution, UI/UX design | approved |
+
+### Current routing notes
+
+| Role/use | Selector |
+| --- | --- |
+| Main/default | `anthropic/claude-opus-5:high` |
+| Analyze | `anthropic/claude-opus-5:medium` |
+| Plan | `anthropic/claude-opus-5:high` |
+| Implement | `anthropic/claude-sonnet-5:medium` |
+| Design | `anthropic/claude-sonnet-5:high` |
+| Default fallback | `anthropic/claude-sonnet-5:high` |
+| Review/advisor fallback | `anthropic/claude-opus-5:medium` |
+
+---
+
+## Provider: `openai-codex`
+
+Direct OpenAI Codex models currently approved by this repository.
+
+| Model | OMP selector base | Repo-approved efforts | Preferred use | Current status |
+| --- | --- | --- | --- | --- |
+| GPT-5.6 Sol | `openai-codex/gpt-5.6-sol` | `medium`, `high` | advisor, technical reasoning, architecture challenge, code review | approved |
+| GPT-5.6 Terra | `openai-codex/gpt-5.6-terra` | `high` | exploration, testing, code execution, implementation fallback | approved |
+| GPT-5.6 Luna | `openai-codex/gpt-5.6-luna` | `max` | lower-cost fallback for bounded execution | approved fallback |
+
+### Current routing notes
+
+| Role/use | Selector |
+| --- | --- |
+| Default advisor | `openai-codex/gpt-5.6-sol:medium` |
+| Explore | `openai-codex/gpt-5.6-terra:high` |
+| Test | `openai-codex/gpt-5.6-terra:high` |
+| Review | `openai-codex/gpt-5.6-sol:medium` |
+| Planner fallback/advisor candidate | `openai-codex/gpt-5.6-sol:high` |
+| Execution fallback | `openai-codex/gpt-5.6-terra:high` |
+| Low-cost execution fallback | `openai-codex/gpt-5.6-luna:max` |
+
+---
+
+## Provider: `commandcode`
+
+Command Code is an extension-backed OMP provider. Use the provider-qualified form:
+
+```text
+commandcode/<command-code-model-id>
+```
+
+Example:
+
+```text
+commandcode/deepseek/deepseek-v4-pro
+```
+
+The provider refreshes its model inventory from the Command Code model API. Because availability and supported reasoning efforts can change, **do not copy an effort suffix from another provider**. Run `omp models` and use the exact selector/effort exposed by the installed Command Code provider.
+
+Official model catalog:
+
+- https://commandcode.ai/docs/reference/cli/models
+- https://commandcode.ai/docs/provider
+
+OMP provider integration reference:
+
+- https://github.com/patlux/pi-commandcode-provider
+
+### Current Command Code model snapshot
+
+| Origin | Model | Command Code model ID | OMP selector base | Typical fit |
+| --- | --- | --- | --- | --- |
+| Alibaba | Qwen 3.6 Max Preview | `Qwen/Qwen3.6-Max-Preview` | `commandcode/Qwen/Qwen3.6-Max-Preview` | efficient agent execution |
+| Alibaba | Qwen 3.6 Plus | `Qwen/Qwen3.6-Plus` | `commandcode/Qwen/Qwen3.6-Plus` | agentic coding/reasoning |
+| Alibaba | Qwen 3.7 Flash | `Qwen/Qwen3.7-Flash` | `commandcode/Qwen/Qwen3.7-Flash` | low-cost execution |
+| Alibaba | Qwen 3.7 Max | `Qwen/Qwen3.7-Max` | `commandcode/Qwen/Qwen3.7-Max` | long-horizon coding |
+| Alibaba | Qwen 3.7 Plus | `Qwen/Qwen3.7-Plus` | `commandcode/Qwen/Qwen3.7-Plus` | balanced coding/reasoning |
+| Alibaba | Qwen 3.8 27B | `Qwen/Qwen3.8-27B` | `commandcode/Qwen/Qwen3.8-27B` | compact agentic work |
+| Alibaba | Qwen 3.8 Flash | `Qwen/Qwen3.8-Flash` | `commandcode/Qwen/Qwen3.8-Flash` | fast low-cost coding |
+| Alibaba | Qwen 3.8 Max | `Qwen/Qwen3.8-Max` | `commandcode/Qwen/Qwen3.8-Max` | autonomous long-horizon coding |
+| Alibaba | Qwen 3.8 Max 0902 | `Qwen/Qwen3.8-Max-0902` | `commandcode/Qwen/Qwen3.8-Max-0902` | stronger coding/tool use |
+| Alibaba | Qwen 3.8 Omni Flash | `Qwen/Qwen3.8-Omni-Flash` | `commandcode/Qwen/Qwen3.8-Omni-Flash` | multimodal agent work |
+| Anthropic | Claude Fable 5 | `claude-fable-5` | `commandcode/claude-fable-5` | deep reasoning/agents |
+| Anthropic | Claude Fable 5.1 | `claude-fable-5-1` | `commandcode/claude-fable-5-1` | demanding reasoning/long-horizon agents |
+| Anthropic | Claude Haiku 4.5 | `claude-haiku-4-5` | `commandcode/claude-haiku-4-5` | fast lightweight tasks |
+| Anthropic | Claude Opus 4.7 | `claude-opus-4-7` | `commandcode/claude-opus-4-7` | agents/coding |
+| Anthropic | Claude Opus 4.8 | `claude-opus-4-8` | `commandcode/claude-opus-4-8` | agents/coding |
+| Anthropic | Claude Opus 5 | `claude-opus-5` | `commandcode/claude-opus-5` | deep reasoning/agents/coding |
+| Anthropic | Claude Sonnet 4.6 | `claude-sonnet-4-6` | `commandcode/claude-sonnet-4-6` | fast capable coding |
+| Anthropic | Claude Sonnet 5 | `claude-sonnet-5` | `commandcode/claude-sonnet-5` | balanced coding/intelligence |
+| DeepSeek | DeepSeek V4 Flash | `deepseek/deepseek-v4-flash` | `commandcode/deepseek/deepseek-v4-flash` | fast reasoning/execution |
+| DeepSeek | DeepSeek V4 Flash Fast | `deepseek/deepseek-v4-flash-fast` | `commandcode/deepseek/deepseek-v4-flash-fast` | low-latency execution |
+| DeepSeek | DeepSeek V4 Flash Vision | `deepseek/deepseek-v4-flash-vision-exp` | `commandcode/deepseek/deepseek-v4-flash-vision-exp` | reasoning with vision |
+| DeepSeek | DeepSeek V4 Pro | `deepseek/deepseek-v4-pro` | `commandcode/deepseek/deepseek-v4-pro` | long-context reasoning/advisor/execution |
+| DeepSeek | DeepSeek V4.1 Flash | `deepseek/deepseek-v4.1-flash` | `commandcode/deepseek/deepseek-v4.1-flash` | fast reasoning with vision |
+| Google | Gemini 3.1 Flash Lite | `google/gemini-3.1-flash-lite` | `commandcode/google/gemini-3.1-flash-lite` | high-volume lightweight work |
+| Google | Gemini 3.5 Flash | `google/gemini-3.5-flash` | `commandcode/google/gemini-3.5-flash` | parallel agentic coding |
+| Google | Gemini 3.5 Flash Lite | `google/gemini-3.5-flash-lite` | `commandcode/google/gemini-3.5-flash-lite` | low-cost subagents |
+| Google | Gemini 3.6 Flash | `google/gemini-3.6-flash` | `commandcode/google/gemini-3.6-flash` | fast general coding |
+| Google | Gemini 3.7 Flash | `google/gemini-3.7-flash` | `commandcode/google/gemini-3.7-flash` | coding/agentic workflows |
+| Google | Gemini 3.8 Flash | `google/gemini-3.8-flash` | `commandcode/google/gemini-3.8-flash` | newer fast reasoning |
+| inclusionAI | Ling 3.0 Flash Sante | `inclusionai/ling-3.0-flash-sante:free` | `commandcode/inclusionai/ling-3.0-flash-sante:free` | lightweight specialist/code |
+| Meituan | LongCat 2.0 | `meituan/LongCat-2.0` | `commandcode/meituan/LongCat-2.0` | long-context agentic coding |
+| Meta | Muse Spark 1.1 | `meta/muse-spark-1.1` | `commandcode/meta/muse-spark-1.1` | agentic/tool-use work |
+| Meta | Muse Spark 1.2 | `meta/muse-spark-1.2` | `commandcode/meta/muse-spark-1.2` | large-codebase agentic coding |
+| Meta | Muse Spark 1.2 Contributor | `meta/muse-spark-1.2-contributor` | `commandcode/meta/muse-spark-1.2-contributor` | low-cost agentic coding |
+| Meta | Muse Spark 1.3 | `meta/muse-spark-1.3` | `commandcode/meta/muse-spark-1.3` | multimodal long-horizon work |
+| Meta | Muse Spark 1.3 Contributor | `meta/muse-spark-1.3-contributor` | `commandcode/meta/muse-spark-1.3-contributor` | low-cost multimodal agentic work |
+| MiniMax | MiniMax M2.5 | `MiniMaxAI/MiniMax-M2.5` | `commandcode/MiniMaxAI/MiniMax-M2.5` | full-stack agentic development |
+| MiniMax | MiniMax M2.7 | `MiniMaxAI/MiniMax-M2.7` | `commandcode/MiniMaxAI/MiniMax-M2.7` | end-to-end software engineering |
+| MiniMax | MiniMax M3 | `MiniMaxAI/MiniMax-M3` | `commandcode/MiniMaxAI/MiniMax-M3` | frontier coding/agents |
+| Moonshot AI | Kimi K2.5 | `moonshotai/Kimi-K2.5` | `commandcode/moonshotai/Kimi-K2.5` | multimodal/frontend coding |
+| Moonshot AI | Kimi K2.6 | `moonshotai/Kimi-K2.6` | `commandcode/moonshotai/Kimi-K2.6` | long-horizon coding with vision |
+| Moonshot AI | Kimi K2.7 Code | `moonshotai/Kimi-K2.7-Code` | `commandcode/moonshotai/Kimi-K2.7-Code` | long-horizon coding |
+| Moonshot AI | Kimi K2.7 Code HighSpeed | `moonshotai/Kimi-K2.7-Code-Highspeed` | `commandcode/moonshotai/Kimi-K2.7-Code-Highspeed` | high-speed long-horizon coding |
+| Moonshot AI | Kimi K3 | `moonshotai/Kimi-K3` | `commandcode/moonshotai/Kimi-K3` | long-horizon coding/knowledge work |
+| NVIDIA | Nemotron 3 Ultra | `nvidia/nemotron-3-ultra-550b-a55b` | `commandcode/nvidia/nemotron-3-ultra-550b-a55b` | autonomous reasoning/agents |
+| OpenAI | GPT-5.3 Codex | `gpt-5.3-codex` | `commandcode/gpt-5.3-codex` | coding |
+| OpenAI | GPT-5.4 | `gpt-5.4` | `commandcode/gpt-5.4` | complex general work |
+| OpenAI | GPT-5.4 Mini | `gpt-5.4-mini` | `commandcode/gpt-5.4-mini` | fast cost-effective work |
+| OpenAI | GPT-5.5 | `gpt-5.5` | `commandcode/gpt-5.5` | complex general work |
+| OpenAI | GPT-5.6 Luna | `gpt-5.6-luna` | `commandcode/gpt-5.6-luna` | cost-sensitive workloads |
+| OpenAI | GPT-5.6 Sol | `gpt-5.6-sol` | `commandcode/gpt-5.6-sol` | professional reasoning |
+| OpenAI | GPT-5.6 Terra | `gpt-5.6-terra` | `commandcode/gpt-5.6-terra` | intelligence/cost balance |
+| OpenAI | GPT-6 Astra | `gpt-6-astra` | `commandcode/gpt-6-astra` | demanding reasoning/agents |
+| Poolside | Laguna S 2.1 | `poolside/laguna-s-2.1-free` | `commandcode/poolside/laguna-s-2.1-free` | agentic coding/long-horizon work |
+| Sakana AI | Fugu Ultra | `sakana/fugu-ultra` | `commandcode/sakana/fugu-ultra` | multi-agent orchestration |
+| StepFun | Step 3.5 Flash | `stepfun/Step-3.5-Flash` | `commandcode/stepfun/Step-3.5-Flash` | fast agentic reasoning |
+| StepFun | Step 3.7 Flash | `stepfun/Step-3.7-Flash` | `commandcode/stepfun/Step-3.7-Flash` | multimodal reasoning |
+| Tencent | Tencent Hy3 | `tencent/hy3-paid` | `commandcode/tencent/hy3-paid` | reasoning/tool use |
+| Tencent | Tencent Hy4 Preview | `tencent/hy4-preview` | `commandcode/tencent/hy4-preview` | sustained multi-step coding |
+| Thinking Machines | Inkling | `thinkingmachines/inkling` | `commandcode/thinkingmachines/inkling` | multimodal reasoning |
+| Thinking Machines | Inkling Small | `thinkingmachines/inkling-small` | `commandcode/thinkingmachines/inkling-small` | lower-cost reasoning |
+| xAI | Grok 4.5 | `xai/grok-4.5` | `commandcode/xai/grok-4.5` | coding/agentic/knowledge work |
+| xAI | Grok 4.6 | `xai/grok-4.6` | `commandcode/xai/grok-4.6` | coding/STEM/knowledge work |
+| Xiaomi | MiMo V2.5 | `xiaomi/mimo-v2.5` | `commandcode/xiaomi/mimo-v2.5` | efficient long-context coding |
+| Xiaomi | MiMo V2.5 Pro | `xiaomi/mimo-v2.5-pro` | `commandcode/xiaomi/mimo-v2.5-pro` | high-capability long-context coding |
+| Z AI | GLM-5 | `zai-org/GLM-5` | `commandcode/zai-org/GLM-5` | planning/reasoning |
+| Z AI | GLM-5.1 | `zai-org/GLM-5.1` | `commandcode/zai-org/GLM-5.1` | autonomous coding |
+| Z AI | GLM-5.2 | `zai-org/GLM-5.2` | `commandcode/zai-org/GLM-5.2` | long-horizon coding |
+| Z AI | GLM-5.2 Fast | `zai-org/GLM-5.2-Fast` | `commandcode/zai-org/GLM-5.2-Fast` | high-throughput coding |
+| Z AI | GLM-5.3 | `zai-org/GLM-5.3` | `commandcode/zai-org/GLM-5.3` | frontier coding |
+| Z AI | GLM-5.3 Flash | `z-ai/glm-5.3-flash` | `commandcode/z-ai/glm-5.3-flash` | fast affordable coding |
+| Z AI | GLM-5.3 FlashX | `z-ai/glm-5.3-flashx` | `commandcode/z-ai/glm-5.3-flashx` | high-speed coding |
+
+### Command Code models most relevant to `self_agents`
+
+This is a selection guide, not active routing.
+
+| Candidate | Selector base | Potential role | Why consider it |
+| --- | --- | --- | --- |
+| DeepSeek V4 Pro | `commandcode/deepseek/deepseek-v4-pro` | side advisor, planner fallback, complex implementer | long-context reasoning and coding |
+| DeepSeek V4 Flash | `commandcode/deepseek/deepseek-v4-flash` | explorer, tester, execution fallback | fast reasoning with favorable execution cost |
+| GLM-5.3 | `commandcode/zai-org/GLM-5.3` | implementation/review fallback | coding-focused frontier open model |
+| GLM-5.3 Flash | `commandcode/z-ai/glm-5.3-flash` | explorer/test/low-cost execution | fast lower-cost coding |
+| Qwen 3.8 Max 0902 | `commandcode/Qwen/Qwen3.8-Max-0902` | long-horizon implementation/exploration | stronger coding and tool use |
+| Qwen 3.8 Flash | `commandcode/Qwen/Qwen3.8-Flash` | low-cost subagent execution | fast low-cost agentic coding |
+| Kimi K3 | `commandcode/moonshotai/Kimi-K3` | long-context exploration/implementation | long-horizon coding and knowledge work |
+| MiniMax M3 | `commandcode/MiniMaxAI/MiniMax-M3` | implementation fallback | end-to-end software engineering profile |
+
+---
+
+## Configuration rules
+
+When changing model routing:
+
+1. Read this catalog first.
+2. Read the current `.omp/config.yml`; it remains the runtime source of truth.
+3. For dynamic providers such as `commandcode`, run `omp models` before writing a selector.
+4. Use the provider-qualified model ID exactly as OMP reports it.
+5. Append only an effort level that OMP exposes for the selected provider/model.
+6. Keep primary model routing, advisor routing, and fallback routing explicit.
+7. Prefer cross-family advisor routing when independent review is the objective.
+8. Do not place per-agent model selection inside WATCHDOG unless an explicit override is intentionally required.
+9. When a model disappears or is replaced upstream, mark it deprecated here before removing downstream routing references.
+
+## Adding or updating a provider
+
+Add one provider section with a table containing at least:
+
+| Field | Meaning |
+| --- | --- |
+| Model | Human-readable model name |
+| OMP selector base | Exact provider-qualified ID |
+| Effort | Supported or repository-approved reasoning effort |
+| Preferred use | Intended role/workload |
+| Status | approved, candidate, fallback-only, deprecated, or runtime-discovered |
+
+For dynamic catalogs, also record the upstream discovery command or endpoint and the last verification date.
