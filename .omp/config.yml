@@ -1,5 +1,12 @@
 # Project-local OMP routing for self_agents.
+#
+# Runtime source of truth:
+#   - model routing / fallback / advisor routing -> this file
+#   - model inventory                          -> .omp/MODEL_CATALOG.md
+#   - advisor behavior / review policy         -> .omp/WATCHDOG.yml
+#
 # Start OMP from this repository root so this file is loaded.
+
 modelRoles:
   default: anthropic/claude-opus-5:high
   advisor: openai-codex/gpt-5.6-sol:medium
@@ -16,45 +23,95 @@ modelRoleStorage: project
 retry:
   modelFallback: true
   fallbackRevertPolicy: cooldown-expiry
+
   fallbackChains:
     task:
       - openai-codex/gpt-5.6-terra:high
+      - commandcode/Qwen/Qwen3.8-Flash
       - openai-codex/gpt-5.6-luna:max
+
     default:
       - anthropic/claude-sonnet-5:high
+      - commandcode/deepseek/deepseek-v4-pro
+
     advisor:
       - anthropic/claude-opus-5:medium
+      - commandcode/deepseek/deepseek-v4-pro
+
     analyze:
       - openai-codex/gpt-5.6-sol:medium
+      - commandcode/deepseek/deepseek-v4-pro
+
     explore:
+      - commandcode/deepseek/deepseek-v4.1-flash
+      - commandcode/Qwen/Qwen3.8-Flash
       - openai-codex/gpt-5.6-luna:max
+
     plan:
       - openai-codex/gpt-5.6-sol:high
+      - commandcode/deepseek/deepseek-v4-pro
+      - commandcode/zai-org/GLM-5.2
+
     implement:
       - openai-codex/gpt-5.6-terra:high
+      - commandcode/zai-org/GLM-5.3
+      - commandcode/Qwen/Qwen3.8-Max-0902
+      - commandcode/moonshotai/Kimi-K2.7-Code
       - openai-codex/gpt-5.6-luna:max
+
     test:
+      - commandcode/deepseek/deepseek-v4.1-flash
+      - commandcode/deepseek/deepseek-v4-flash
+      - commandcode/z-ai/glm-5.3-flash
       - openai-codex/gpt-5.6-luna:max
+
     review:
       - anthropic/claude-opus-5:medium
+      - commandcode/deepseek/deepseek-v4-pro
+      - commandcode/zai-org/GLM-5.3
+
     design:
       - openai-codex/gpt-5.6-sol:high
+      - anthropic/claude-opus-5:medium
 
 task:
   maxConcurrency: 3
   maxRecursionDepth: 1
   showResolvedModelBadge: true
+
   disabledAgents:
     - task
     - sonic
+
   agentModelOverrides:
     task: "@implement"
     sonic: "@explore"
     scout: "@explore"
     reviewer: "@review"
     security-reviewer: "@review"
+
+  # Per-project-agent advisor routing.
+  #
+  # Explicit model patterns are applied as modelRoles.advisor inside each
+  # spawned child session. .omp/WATCHDOG.yml intentionally omits model:
+  # so its EngineeringGuard inherits the resolved child advisor model.
+  #
+  # Unlisted project agents remain unadvised:
+  #   - req_analyzer
+  #   - explorer
+  #   - uiux_designer
   agentAdvisor:
-    planner: "on"
-    implementer: "on"
-    code_reviewer: "on"
-    reviewer: "on"
+    # Opus planner + Sol advisor.
+    planner: "openai-codex/gpt-5.6-sol:high"
+
+    # Sonnet implementer + DeepSeek V4.1 Flash advisor.
+    # Fast implementation guard; final review remains code_reviewer-owned.
+    implementer: "commandcode/deepseek/deepseek-v4.1-flash"
+
+    # Terra tester + DeepSeek V4 Pro advisor.
+    # Deep verification-integrity and failure-classification guard.
+    tester: "commandcode/deepseek/deepseek-v4-pro"
+
+    # Sol reviewer + Opus advisor.
+    # Independent review-of-review and severity/evidence challenge.
+    code_reviewer: "anthropic/claude-opus-5:medium"
