@@ -116,10 +116,14 @@ These entries are intentionally narrower than the full upstream inventory. They 
 | --- | --- | --- | --- | --- |
 | recommended | DeepSeek V4 Pro | `commandcode/deepseek/deepseek-v4-pro` | advisor candidate, planner fallback, complex implementation fallback | strongest Command Code candidate for long-context reasoning and independent engineering review |
 | recommended | DeepSeek V4 Flash | `commandcode/deepseek/deepseek-v4-flash` | explorer, tester, execution fallback | fast reasoning/execution profile suitable for high-frequency subagents |
+| recommended | DeepSeek V4.1 Flash | `commandcode/deepseek/deepseek-v4.1-flash` | explorer, tester, multimodal execution fallback | newer fast DeepSeek option with vision support |
 | recommended | GLM-5.3 | `commandcode/zai-org/GLM-5.3` | implementation fallback, review fallback | coding-focused high-capability candidate |
 | recommended | GLM-5.3 Flash | `commandcode/z-ai/glm-5.3-flash` | explorer, tester, low-cost execution | fast lower-cost coding candidate |
+| recommended | GLM-5.2 | `commandcode/zai-org/GLM-5.2` | implementation fallback, long-horizon coding | mature long-horizon coding alternative when GLM-5.3 is unavailable or less cost-effective |
 | recommended | Qwen 3.8 Max 0902 | `commandcode/Qwen/Qwen3.8-Max-0902` | long-horizon implementation, exploration | stronger coding/tool-use candidate for larger tasks |
+| recommended | Qwen 3.8 Max | `commandcode/Qwen/Qwen3.8-Max` | implementation, exploration | autonomous long-horizon coding candidate without the version-pinned 0902 variant |
 | recommended | Qwen 3.8 Flash | `commandcode/Qwen/Qwen3.8-Flash` | low-cost exploration/execution | inexpensive high-frequency agent candidate |
+| recommended | Kimi K2.7 Code | `commandcode/moonshotai/Kimi-K2.7-Code` | long-horizon implementation, codebase exploration | coding-specialized Kimi candidate for sustained repository work |
 | candidate | Kimi K3 | `commandcode/moonshotai/Kimi-K3` | long-context exploration, implementation | useful when long-context repository work dominates |
 | candidate | MiniMax M3 | `commandcode/MiniMaxAI/MiniMax-M3` | implementation fallback | alternative end-to-end software-engineering model |
 
@@ -129,10 +133,10 @@ When several Command Code models can satisfy the same role, prefer this order of
 
 | Workload | Preferred candidates |
 | --- | --- |
-| Independent advisor / reasoning | DeepSeek V4 Pro → GLM-5.3 |
-| Implementation executor | GLM-5.3 → Qwen 3.8 Max 0902 → MiniMax M3 |
-| Exploration / repository search | DeepSeek V4 Flash → Qwen 3.8 Flash → GLM-5.3 Flash |
-| Testing / verification execution | DeepSeek V4 Flash → GLM-5.3 Flash |
+| Independent advisor / reasoning | DeepSeek V4 Pro → GLM-5.3 → GLM-5.2 |
+| Implementation executor | GLM-5.3 → Qwen 3.8 Max 0902 → Kimi K2.7 Code → Qwen 3.8 Max → GLM-5.2 → MiniMax M3 |
+| Exploration / repository search | DeepSeek V4.1 Flash → DeepSeek V4 Flash → Qwen 3.8 Flash → GLM-5.3 Flash |
+| Testing / verification execution | DeepSeek V4.1 Flash → DeepSeek V4 Flash → GLM-5.3 Flash |
 | Lowest-cost bounded execution | Qwen 3.8 Flash → GLM-5.3 Flash |
 
 This ordering is a repository preference, not a benchmark claim. Re-evaluate it when provider pricing, quality, latency, or model availability changes.
