@@ -116,7 +116,7 @@ These entries are intentionally narrower than the full upstream inventory. They 
 | --- | --- | --- | --- | --- | --- |
 | recommended | DeepSeek V4 Pro | `commandcode/deepseek/deepseek-v4-pro` | `high` | implementer/tester advisor, reasoning advisor | primary deep-reasoning guard paired with DeepSeek V4.1 Flash:max for implementation and verification sessions |
 | recommended | DeepSeek V4 Flash | `commandcode/deepseek/deepseek-v4-flash` | runtime-discovered | explorer, tester, execution fallback | fast reasoning/execution profile suitable for high-frequency subagents |
-| recommended | DeepSeek V4.1 Flash | `commandcode/deepseek/deepseek-v4.1-flash` | `max` | implementer/tester primary, exploration/execution | primary execution model for implementation and verification sessions; pair with DeepSeek V4 Pro:high advisor |
+| recommended | DeepSeek V4.1 Flash | `commandcode/deepseek/deepseek-v4.1-flash` | `high`, `max` | implementer/tester primary, explore fallback, execution | `max` for implementation/testing primary sessions; `high` for cross-provider exploration fallback; pair primary execution sessions with DeepSeek V4 Pro:high advisor |
 | recommended | GLM-5.3 | `commandcode/zai-org/GLM-5.3` | runtime-discovered | implementation fallback, review fallback | coding-focused high-capability candidate |
 | recommended | GLM-5.3 Flash | `commandcode/z-ai/glm-5.3-flash` | runtime-discovered | explorer, tester, low-cost execution | fast lower-cost coding candidate |
 | recommended | GLM-5.2 | `commandcode/zai-org/GLM-5.2` | runtime-discovered | implementation fallback, long-horizon coding | mature long-horizon coding alternative when GLM-5.3 is unavailable or less cost-effective |
@@ -137,7 +137,7 @@ When several Command Code models can satisfy the same role, prefer this order of
 | Testing / verification session | DeepSeek V4.1 Flash:max primary + DeepSeek V4 Pro:high advisor |
 | Independent advisor / reasoning | DeepSeek V4 Pro → GLM-5.3 → GLM-5.2 |
 | Alternative implementation executor | GLM-5.3 → Qwen 3.8 Max 0902 → Kimi K2.7 Code → Qwen 3.8 Max → GLM-5.2 → MiniMax M3 |
-| Exploration / repository search | DeepSeek V4.1 Flash → DeepSeek V4 Flash → Qwen 3.8 Flash → GLM-5.3 Flash |
+| Exploration / repository search | DeepSeek V4.1 Flash:high → DeepSeek V4 Flash → Qwen 3.8 Flash → GLM-5.3 Flash |
 | Alternative testing / verification executor | DeepSeek V4 Flash → GLM-5.3 Flash |
 | Lowest-cost bounded execution | Qwen 3.8 Flash → GLM-5.3 Flash |
 
