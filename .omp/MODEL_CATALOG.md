@@ -106,7 +106,42 @@ OMP provider integration reference:
 
 - https://github.com/patlux/pi-commandcode-provider
 
-### Current Command Code model snapshot
+### Recommended / approved for `self_agents`
+
+Use this table first when selecting a Command Code model for `.omp/config.yml`.
+
+These entries are intentionally narrower than the full upstream inventory. They represent the models currently considered relevant to this repository's coding-agent architecture. They are **not active runtime routing** until referenced from `.omp/config.yml`.
+
+| Status | Model | OMP selector base | Preferred role/use | Selection note |
+| --- | --- | --- | --- | --- |
+| recommended | DeepSeek V4 Pro | `commandcode/deepseek/deepseek-v4-pro` | advisor candidate, planner fallback, complex implementation fallback | strongest Command Code candidate for long-context reasoning and independent engineering review |
+| recommended | DeepSeek V4 Flash | `commandcode/deepseek/deepseek-v4-flash` | explorer, tester, execution fallback | fast reasoning/execution profile suitable for high-frequency subagents |
+| recommended | GLM-5.3 | `commandcode/zai-org/GLM-5.3` | implementation fallback, review fallback | coding-focused high-capability candidate |
+| recommended | GLM-5.3 Flash | `commandcode/z-ai/glm-5.3-flash` | explorer, tester, low-cost execution | fast lower-cost coding candidate |
+| recommended | Qwen 3.8 Max 0902 | `commandcode/Qwen/Qwen3.8-Max-0902` | long-horizon implementation, exploration | stronger coding/tool-use candidate for larger tasks |
+| recommended | Qwen 3.8 Flash | `commandcode/Qwen/Qwen3.8-Flash` | low-cost exploration/execution | inexpensive high-frequency agent candidate |
+| candidate | Kimi K3 | `commandcode/moonshotai/Kimi-K3` | long-context exploration, implementation | useful when long-context repository work dominates |
+| candidate | MiniMax M3 | `commandcode/MiniMaxAI/MiniMax-M3` | implementation fallback | alternative end-to-end software-engineering model |
+
+### Selection priority
+
+When several Command Code models can satisfy the same role, prefer this order of consideration:
+
+| Workload | Preferred candidates |
+| --- | --- |
+| Independent advisor / reasoning | DeepSeek V4 Pro → GLM-5.3 |
+| Implementation executor | GLM-5.3 → Qwen 3.8 Max 0902 → MiniMax M3 |
+| Exploration / repository search | DeepSeek V4 Flash → Qwen 3.8 Flash → GLM-5.3 Flash |
+| Testing / verification execution | DeepSeek V4 Flash → GLM-5.3 Flash |
+| Lowest-cost bounded execution | Qwen 3.8 Flash → GLM-5.3 Flash |
+
+This ordering is a repository preference, not a benchmark claim. Re-evaluate it when provider pricing, quality, latency, or model availability changes.
+
+### Available models snapshot
+
+The table below is the broader Command Code inventory snapshot. Treat these entries as **runtime-discovered / unapproved by default** unless they also appear in the recommended table above.
+
+Do not route production agents to one of these models solely because it appears in the snapshot. First verify it with `omp models`, evaluate it for the intended role, and promote it to the recommended table when appropriate.
 
 | Origin | Model | Command Code model ID | OMP selector base | Typical fit |
 | --- | --- | --- | --- | --- |
@@ -182,21 +217,6 @@ OMP provider integration reference:
 | Z AI | GLM-5.3 | `zai-org/GLM-5.3` | `commandcode/zai-org/GLM-5.3` | frontier coding |
 | Z AI | GLM-5.3 Flash | `z-ai/glm-5.3-flash` | `commandcode/z-ai/glm-5.3-flash` | fast affordable coding |
 | Z AI | GLM-5.3 FlashX | `z-ai/glm-5.3-flashx` | `commandcode/z-ai/glm-5.3-flashx` | high-speed coding |
-
-### Command Code models most relevant to `self_agents`
-
-This is a selection guide, not active routing.
-
-| Candidate | Selector base | Potential role | Why consider it |
-| --- | --- | --- | --- |
-| DeepSeek V4 Pro | `commandcode/deepseek/deepseek-v4-pro` | side advisor, planner fallback, complex implementer | long-context reasoning and coding |
-| DeepSeek V4 Flash | `commandcode/deepseek/deepseek-v4-flash` | explorer, tester, execution fallback | fast reasoning with favorable execution cost |
-| GLM-5.3 | `commandcode/zai-org/GLM-5.3` | implementation/review fallback | coding-focused frontier open model |
-| GLM-5.3 Flash | `commandcode/z-ai/glm-5.3-flash` | explorer/test/low-cost execution | fast lower-cost coding |
-| Qwen 3.8 Max 0902 | `commandcode/Qwen/Qwen3.8-Max-0902` | long-horizon implementation/exploration | stronger coding and tool use |
-| Qwen 3.8 Flash | `commandcode/Qwen/Qwen3.8-Flash` | low-cost subagent execution | fast low-cost agentic coding |
-| Kimi K3 | `commandcode/moonshotai/Kimi-K3` | long-context exploration/implementation | long-horizon coding and knowledge work |
-| MiniMax M3 | `commandcode/MiniMaxAI/MiniMax-M3` | implementation fallback | end-to-end software engineering profile |
 
 ---
 
