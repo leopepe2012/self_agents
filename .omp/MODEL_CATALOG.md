@@ -121,7 +121,7 @@ These entries are intentionally narrower than the full upstream inventory. They 
 | recommended | DeepSeek V4.1 Flash | `commandcode/deepseek/deepseek-v4.1-flash` | `high`, `max` | implementer/tester primary, explore fallback, execution | `max` for implementation/testing primary sessions; `high` for cross-provider exploration fallback; pair primary execution sessions with DeepSeek V4 Pro:high advisor |
 | recommended | GLM-5.3 | `commandcode/zai-org/GLM-5.3` | runtime-discovered | implementation fallback, review fallback | coding-focused high-capability candidate |
 | recommended | GLM-5.3 Flash | `commandcode/z-ai/glm-5.3-flash` | runtime-discovered | explorer, tester, low-cost execution | fast lower-cost coding candidate |
-| recommended | GLM-5.2 | `commandcode/zai-org/GLM-5.2` | runtime-discovered | implementation fallback, long-horizon coding | mature long-horizon coding alternative when GLM-5.3 is unavailable or less cost-effective |
+| recommended | GLM-5.2 | `commandcode/zai-org/GLM-5.2` | `high` | implementer advisor, long-horizon coding | primary side advisor for `implementer`; also a mature long-horizon coding alternative |
 | recommended | Qwen 3.8 Max 0902 | `commandcode/Qwen/Qwen3.8-Max-0902` | runtime-discovered | long-horizon implementation, exploration | stronger coding/tool-use candidate for larger tasks |
 | recommended | Qwen 3.8 Max | `commandcode/Qwen/Qwen3.8-Max` | runtime-discovered | implementation, exploration | autonomous long-horizon coding candidate without the version-pinned 0902 variant |
 | recommended | Qwen 3.8 Flash | `commandcode/Qwen/Qwen3.8-Flash` | runtime-discovered | low-cost exploration/execution | inexpensive high-frequency agent candidate |
@@ -135,7 +135,7 @@ When several Command Code models can satisfy the same role, prefer this order of
 
 | Workload | Preferred candidates |
 | --- | --- |
-| Implementation session | DeepSeek V4.1 Flash:max primary + DeepSeek V4 Pro:high advisor |
+| Implementation session | DeepSeek V4.1 Flash:max primary + GLM-5.2:high advisor |
 | Testing / verification session | DeepSeek V4.1 Flash:max primary + DeepSeek V4 Pro:high advisor |
 | Independent advisor / reasoning | DeepSeek V4 Pro → GLM-5.3 → GLM-5.2 |
 | Alternative implementation executor | GLM-5.3 → Qwen 3.8 Max 0902 → Kimi K2.7 Code → Qwen 3.8 Max → GLM-5.2 → MiniMax M3 |

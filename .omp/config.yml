@@ -102,8 +102,10 @@ task:
     # Opus planner + Sol advisor.
     planner: "openai-codex/gpt-5.6-sol:high"
 
+    # DeepSeek V4.1 Flash:max primary + GLM-5.2:high advisor.
+    implementer: "commandcode/zai-org/GLM-5.2:high"
+
     # DeepSeek V4.1 Flash:max primary + DeepSeek V4 Pro:high advisor.
-    implementer: "commandcode/deepseek/deepseek-v4-pro:high"
     tester: "commandcode/deepseek/deepseek-v4-pro:high"
 
     # Sol reviewer + Opus advisor.
