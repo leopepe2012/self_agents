@@ -112,20 +112,20 @@ Use this table first when selecting a Command Code model for `.omp/config.yml`.
 
 These entries are intentionally narrower than the full upstream inventory. They represent the models currently considered relevant to this repository's coding-agent architecture. They are **not active runtime routing** until referenced from `.omp/config.yml`.
 
-| Status | Model | OMP selector base | Preferred role/use | Selection note |
-| --- | --- | --- | --- | --- |
-| recommended | DeepSeek V4 Pro | `commandcode/deepseek/deepseek-v4-pro` | implementer/tester advisor, reasoning advisor | primary deep-reasoning guard paired with DeepSeek V4.1 Flash for implementation and verification sessions |
-| recommended | DeepSeek V4 Flash | `commandcode/deepseek/deepseek-v4-flash` | explorer, tester, execution fallback | fast reasoning/execution profile suitable for high-frequency subagents |
-| recommended | DeepSeek V4.1 Flash | `commandcode/deepseek/deepseek-v4.1-flash` | implementer/tester primary, exploration/execution | primary execution model for implementation and verification sessions; pair with DeepSeek V4 Pro advisor |
-| recommended | GLM-5.3 | `commandcode/zai-org/GLM-5.3` | implementation fallback, review fallback | coding-focused high-capability candidate |
-| recommended | GLM-5.3 Flash | `commandcode/z-ai/glm-5.3-flash` | explorer, tester, low-cost execution | fast lower-cost coding candidate |
-| recommended | GLM-5.2 | `commandcode/zai-org/GLM-5.2` | implementation fallback, long-horizon coding | mature long-horizon coding alternative when GLM-5.3 is unavailable or less cost-effective |
-| recommended | Qwen 3.8 Max 0902 | `commandcode/Qwen/Qwen3.8-Max-0902` | long-horizon implementation, exploration | stronger coding/tool-use candidate for larger tasks |
-| recommended | Qwen 3.8 Max | `commandcode/Qwen/Qwen3.8-Max` | implementation, exploration | autonomous long-horizon coding candidate without the version-pinned 0902 variant |
-| recommended | Qwen 3.8 Flash | `commandcode/Qwen/Qwen3.8-Flash` | low-cost exploration/execution | inexpensive high-frequency agent candidate |
-| recommended | Kimi K2.7 Code | `commandcode/moonshotai/Kimi-K2.7-Code` | long-horizon implementation, codebase exploration | coding-specialized Kimi candidate for sustained repository work |
-| candidate | Kimi K3 | `commandcode/moonshotai/Kimi-K3` | long-context exploration, implementation | useful when long-context repository work dominates |
-| candidate | MiniMax M3 | `commandcode/MiniMaxAI/MiniMax-M3` | implementation fallback | alternative end-to-end software-engineering model |
+| Status | Model | OMP selector base | Approved effort | Preferred role/use | Selection note |
+| --- | --- | --- | --- | --- | --- |
+| recommended | DeepSeek V4 Pro | `commandcode/deepseek/deepseek-v4-pro` | `high` | implementer/tester advisor, reasoning advisor | primary deep-reasoning guard paired with DeepSeek V4.1 Flash:max for implementation and verification sessions |
+| recommended | DeepSeek V4 Flash | `commandcode/deepseek/deepseek-v4-flash` | runtime-discovered | explorer, tester, execution fallback | fast reasoning/execution profile suitable for high-frequency subagents |
+| recommended | DeepSeek V4.1 Flash | `commandcode/deepseek/deepseek-v4.1-flash` | `max` | implementer/tester primary, exploration/execution | primary execution model for implementation and verification sessions; pair with DeepSeek V4 Pro:high advisor |
+| recommended | GLM-5.3 | `commandcode/zai-org/GLM-5.3` | runtime-discovered | implementation fallback, review fallback | coding-focused high-capability candidate |
+| recommended | GLM-5.3 Flash | `commandcode/z-ai/glm-5.3-flash` | runtime-discovered | explorer, tester, low-cost execution | fast lower-cost coding candidate |
+| recommended | GLM-5.2 | `commandcode/zai-org/GLM-5.2` | runtime-discovered | implementation fallback, long-horizon coding | mature long-horizon coding alternative when GLM-5.3 is unavailable or less cost-effective |
+| recommended | Qwen 3.8 Max 0902 | `commandcode/Qwen/Qwen3.8-Max-0902` | runtime-discovered | long-horizon implementation, exploration | stronger coding/tool-use candidate for larger tasks |
+| recommended | Qwen 3.8 Max | `commandcode/Qwen/Qwen3.8-Max` | runtime-discovered | implementation, exploration | autonomous long-horizon coding candidate without the version-pinned 0902 variant |
+| recommended | Qwen 3.8 Flash | `commandcode/Qwen/Qwen3.8-Flash` | runtime-discovered | low-cost exploration/execution | inexpensive high-frequency agent candidate |
+| recommended | Kimi K2.7 Code | `commandcode/moonshotai/Kimi-K2.7-Code` | runtime-discovered | long-horizon implementation, codebase exploration | coding-specialized Kimi candidate for sustained repository work |
+| candidate | Kimi K3 | `commandcode/moonshotai/Kimi-K3` | runtime-discovered | long-context exploration, implementation | useful when long-context repository work dominates |
+| candidate | MiniMax M3 | `commandcode/MiniMaxAI/MiniMax-M3` | runtime-discovered | implementation fallback | alternative end-to-end software-engineering model |
 
 ### Selection priority
 
@@ -133,8 +133,8 @@ When several Command Code models can satisfy the same role, prefer this order of
 
 | Workload | Preferred candidates |
 | --- | --- |
-| Implementation session | DeepSeek V4.1 Flash primary + DeepSeek V4 Pro advisor |
-| Testing / verification session | DeepSeek V4.1 Flash primary + DeepSeek V4 Pro advisor |
+| Implementation session | DeepSeek V4.1 Flash:max primary + DeepSeek V4 Pro:high advisor |
+| Testing / verification session | DeepSeek V4.1 Flash:max primary + DeepSeek V4 Pro:high advisor |
 | Independent advisor / reasoning | DeepSeek V4 Pro → GLM-5.3 → GLM-5.2 |
 | Alternative implementation executor | GLM-5.3 → Qwen 3.8 Max 0902 → Kimi K2.7 Code → Qwen 3.8 Max → GLM-5.2 → MiniMax M3 |
 | Exploration / repository search | DeepSeek V4.1 Flash → DeepSeek V4 Flash → Qwen 3.8 Flash → GLM-5.3 Flash |
