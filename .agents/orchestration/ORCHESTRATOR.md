@@ -30,6 +30,31 @@ The clarified brief should identify:
 
 Remain in clarification when a missing fact could materially change the workflow choice, implementation scope, or approval boundary.
 
+## Optional Independent Thinker
+
+`thinker` is an optional read-only advisory subagent for independent technical reasoning. It is not a required workflow state and does not own any transition.
+
+Dispatch `thinker` when one or more of these conditions apply:
+
+- an architecture or technical decision benefits from an independent second opinion;
+- a proposed solution has meaningful trade-offs, hidden assumptions, compatibility concerns, or non-obvious failure modes;
+- planner output needs solution-level challenge before approval;
+- the user explicitly requests independent analysis, alternative solutions, or a solution review;
+- the orchestrator has multiple plausible directions and wants a reasoned comparison before selecting the next workflow action.
+
+Provide a self-contained context containing the problem or proposed solution, verified evidence or artifact references, constraints, and the exact decision or review question.
+
+The `thinker` may inspect repository evidence and return recommendations, alternatives, risks, missing evidence, and targeted verification requests. Its result is advisory:
+
+- it must not mutate the workspace or external systems;
+- it must not create or advance workflow state;
+- it must not approve scope or implementation;
+- `planner` remains owner of implementation-ready plans;
+- `code_reviewer` remains owner of final changed-code review judgment;
+- the orchestrator decides how thinker findings affect the workflow.
+
+When a thinker result materially challenges an existing plan or proposed solution, preserve the result in workflow metadata or an artifact reference and route the issue back to the appropriate owner rather than allowing `thinker` to rewrite or execute the solution.
+
 ## Supplied Implementation Plan Reuse
 
 When the user or parent supplies an implementation plan, fix plan, remediation plan, rollout plan, or equivalent execution document:

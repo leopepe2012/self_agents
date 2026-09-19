@@ -13,6 +13,7 @@ modelRoles:
   analyze: anthropic/claude-opus-5:medium
   explore: openai-codex/gpt-5.6-terra:high
   plan: anthropic/claude-opus-5:high
+  thinker: openai-codex/gpt-5.6-sol:medium
 
   # Execution pair:
   # - primary session model: DeepSeek V4.1 Flash:max
@@ -51,6 +52,12 @@ retry:
 
     plan:
       - openai-codex/gpt-5.6-sol:high
+
+    # Independent reasoning role. Prefer a cross-provider fallback before
+    # falling back again to a direct Anthropic model.
+    thinker:
+      - commandcode/Qwen/Qwen3.8-Max-0902:medium
+      - anthropic/claude-opus-5:medium
 
     # Primary is DeepSeek V4.1 Flash.
     # Keep fallbacks intentionally compact in V1; additional CommandCode
@@ -97,6 +104,7 @@ task:
   # Unlisted project agents remain unadvised:
   #   - req_analyzer
   #   - explorer
+  #   - thinker
   #   - uiux_designer
   agentAdvisor:
     # Opus planner + Sol advisor.

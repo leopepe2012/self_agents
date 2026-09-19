@@ -56,6 +56,7 @@ Direct Anthropic models currently approved by this repository.
 | Design | `anthropic/claude-sonnet-5:high` |
 | Default fallback | `anthropic/claude-sonnet-5:high` |
 | Review/advisor fallback | `anthropic/claude-opus-5:medium` |
+| Thinker fallback #2 | `anthropic/claude-opus-5:medium` |
 
 ---
 
@@ -74,6 +75,7 @@ Direct OpenAI Codex models currently approved by this repository.
 | Role/use | Selector |
 | --- | --- |
 | Default advisor | `openai-codex/gpt-5.6-sol:medium` |
+| Thinker primary | `openai-codex/gpt-5.6-sol:medium` |
 | Explore | `openai-codex/gpt-5.6-terra:high` |
 | Test fallback | `openai-codex/gpt-5.6-terra:high` |
 | Review | `openai-codex/gpt-5.6-sol:medium` |
@@ -122,7 +124,7 @@ These entries are intentionally narrower than the full upstream inventory. They 
 | recommended | GLM-5.3 | `commandcode/zai-org/GLM-5.3` | runtime-discovered | implementation fallback, review fallback | coding-focused high-capability candidate |
 | recommended | GLM-5.3 Flash | `commandcode/z-ai/glm-5.3-flash` | runtime-discovered | explorer, tester, low-cost execution | fast lower-cost coding candidate |
 | recommended | GLM-5.2 | `commandcode/zai-org/GLM-5.2` | `high` | implementer advisor, long-horizon coding | primary side advisor for `implementer`; also a mature long-horizon coding alternative |
-| recommended | Qwen 3.8 Max 0902 | `commandcode/Qwen/Qwen3.8-Max-0902` | runtime-discovered | long-horizon implementation, exploration | stronger coding/tool-use candidate for larger tasks |
+| recommended | Qwen 3.8 Max 0902 | `commandcode/Qwen/Qwen3.8-Max-0902` | `medium` | thinker fallback, long-horizon implementation, exploration | cross-provider thinker fallback at medium effort; also a stronger coding/tool-use candidate for larger tasks |
 | recommended | Qwen 3.8 Max | `commandcode/Qwen/Qwen3.8-Max` | runtime-discovered | implementation, exploration | autonomous long-horizon coding candidate without the version-pinned 0902 variant |
 | recommended | Qwen 3.8 Flash | `commandcode/Qwen/Qwen3.8-Flash` | runtime-discovered | low-cost exploration/execution | inexpensive high-frequency agent candidate |
 | recommended | Kimi K2.7 Code | `commandcode/moonshotai/Kimi-K2.7-Code` | runtime-discovered | long-horizon implementation, codebase exploration | coding-specialized Kimi candidate for sustained repository work |
@@ -135,6 +137,7 @@ When several Command Code models can satisfy the same role, prefer this order of
 
 | Workload | Preferred candidates |
 | --- | --- |
+| Thinker / independent solution review | GPT-5.6 Sol:medium → Qwen 3.8 Max 0902:medium → Claude Opus 5:medium |
 | Implementation session | DeepSeek V4.1 Flash:max primary + GLM-5.2:high advisor |
 | Testing / verification session | DeepSeek V4.1 Flash:max primary + DeepSeek V4 Pro:high advisor |
 | Independent advisor / reasoning | DeepSeek V4 Pro → GLM-5.3 → GLM-5.2 |

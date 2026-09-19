@@ -46,6 +46,7 @@ Use exact OMP agent names in the task tool:
 
 - `req_analyzer`
 - `explorer`
+- `thinker`
 - `planner`
 - `implementer`
 - `tester`
@@ -54,10 +55,11 @@ Use exact OMP agent names in the task tool:
 
 Bundled OMP agents may be routed through `task.agentModelOverrides` in `.omp/config.yml`; inspect the current config instead of relying on documentation copies of those mappings.
 
-The generic bundled `task` and `sonic` agents are disabled in the current architecture because their native write surface is broader than the project-specific ownership model. Use the seven project agents instead.
+The generic bundled `task` and `sonic` agents are disabled in the current architecture because their native write surface is broader than the project-specific ownership model. Use the eight project agents instead.
 
 Production ownership remains explicit:
 
+- `thinker` is read-only and advisory: independent problem reasoning, option analysis, architecture challenge, and solution review. It owns no workflow transition or final review judgment.
 - `implementer` owns production code/runtime mutations.
 - `tester` owns test-only artifacts and verification execution.
 - `code_reviewer` owns review judgment.
@@ -73,4 +75,4 @@ Child agent spawning is closed in the initial project-agent adapters (`spawns: [
 - `omp config get task.agentModelOverrides --json`
 - `omp config get task.agentAdvisor --json`
 - `omp models`
-- Start a fresh `omp` session from the project root (`.`); verify the task tool lists the seven project agents and the resolved model badge shows the expected role model on spawn.
+- Start a fresh `omp` session from the project root (`.`); verify the task tool lists the eight project agents and the resolved model badge shows the expected role model on spawn.
