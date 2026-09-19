@@ -42,6 +42,7 @@ Direct Anthropic models currently approved by this repository.
 | --- | --- | --- | --- | --- |
 | Claude Opus 5 | `anthropic/claude-opus-5` | `medium`, `high` | orchestration, requirement analysis, planning, independent review | approved |
 | Claude Sonnet 5 | `anthropic/claude-sonnet-5` | `medium`, `high` | implementation, bounded engineering execution, UI/UX design | approved |
+| Claude Sonnet 4.6 | `anthropic/claude-sonnet-4-6` | `high` | test fallback, verification-oriented execution | approved fallback |
 
 ### Current routing notes
 
@@ -51,6 +52,7 @@ Direct Anthropic models currently approved by this repository.
 | Analyze | `anthropic/claude-opus-5:medium` |
 | Plan | `anthropic/claude-opus-5:high` |
 | Implement fallback | `anthropic/claude-sonnet-5:medium` |
+| Test fallback #1 | `anthropic/claude-sonnet-4-6:high` |
 | Design | `anthropic/claude-sonnet-5:high` |
 | Default fallback | `anthropic/claude-sonnet-5:high` |
 | Review/advisor fallback | `anthropic/claude-opus-5:medium` |
