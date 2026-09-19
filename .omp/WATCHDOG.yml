@@ -1,12 +1,13 @@
 # Project advisor policy for self_agents.
 #
 # Model routing does NOT belong here.
-# The advisor model is resolved by the owning session:
-#   - main/default advisor -> modelRoles.advisor
-#   - advised subagent    -> task.agentAdvisor.<agent>
+# Session model routing is resolved outside WATCHDOG:
+#   - primary subagent model -> adapter role alias -> modelRoles.<role>
+#   - main/default advisor   -> modelRoles.advisor
+#   - subagent advisor       -> task.agentAdvisor.<agent>
 #
-# Keep model: omitted on roster entries so per-subagent advisor routing is
-# preserved.
+# Keep model: omitted on roster entries so the resolved session advisor model
+# is preserved.
 
 maxNotesPerUpdate: 3
 

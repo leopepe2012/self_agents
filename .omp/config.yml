@@ -13,8 +13,13 @@ modelRoles:
   analyze: anthropic/claude-opus-5:medium
   explore: openai-codex/gpt-5.6-terra:high
   plan: anthropic/claude-opus-5:high
-  implement: anthropic/claude-sonnet-5:medium
-  test: openai-codex/gpt-5.6-terra:high
+
+  # Execution pair:
+  # - primary session model: DeepSeek V4.1 Flash
+  # - advisor model:         DeepSeek V4 Pro via task.agentAdvisor
+  implement: commandcode/deepseek/deepseek-v4.1-flash
+  test: commandcode/deepseek/deepseek-v4.1-flash
+
   review: openai-codex/gpt-5.6-sol:medium
   design: anthropic/claude-sonnet-5:high
 
@@ -27,52 +32,44 @@ retry:
   fallbackChains:
     task:
       - openai-codex/gpt-5.6-terra:high
-      - commandcode/Qwen/Qwen3.8-Flash
       - openai-codex/gpt-5.6-luna:max
 
     default:
       - anthropic/claude-sonnet-5:high
-      - commandcode/deepseek/deepseek-v4-pro
 
     advisor:
       - anthropic/claude-opus-5:medium
-      - commandcode/deepseek/deepseek-v4-pro
 
     analyze:
       - openai-codex/gpt-5.6-sol:medium
-      - commandcode/deepseek/deepseek-v4-pro
 
     explore:
-      - commandcode/deepseek/deepseek-v4.1-flash
-      - commandcode/Qwen/Qwen3.8-Flash
       - openai-codex/gpt-5.6-luna:max
 
     plan:
       - openai-codex/gpt-5.6-sol:high
-      - commandcode/deepseek/deepseek-v4-pro
-      - commandcode/zai-org/GLM-5.2
 
+    # Primary is DeepSeek V4.1 Flash.
+    # Keep fallbacks intentionally compact in V1; additional CommandCode
+    # candidates remain documented in MODEL_CATALOG.md until benchmarked.
     implement:
+      - anthropic/claude-sonnet-5:medium
       - openai-codex/gpt-5.6-terra:high
       - commandcode/zai-org/GLM-5.3
-      - commandcode/Qwen/Qwen3.8-Max-0902
-      - commandcode/moonshotai/Kimi-K2.7-Code
       - openai-codex/gpt-5.6-luna:max
 
+    # Primary is DeepSeek V4.1 Flash.
     test:
-      - commandcode/deepseek/deepseek-v4.1-flash
+      - openai-codex/gpt-5.6-terra:high
       - commandcode/deepseek/deepseek-v4-flash
       - commandcode/z-ai/glm-5.3-flash
       - openai-codex/gpt-5.6-luna:max
 
     review:
       - anthropic/claude-opus-5:medium
-      - commandcode/deepseek/deepseek-v4-pro
-      - commandcode/zai-org/GLM-5.3
 
     design:
       - openai-codex/gpt-5.6-sol:high
-      - anthropic/claude-opus-5:medium
 
 task:
   maxConcurrency: 3
@@ -104,14 +101,9 @@ task:
     # Opus planner + Sol advisor.
     planner: "openai-codex/gpt-5.6-sol:high"
 
-    # Sonnet implementer + DeepSeek V4.1 Flash advisor.
-    # Fast implementation guard; final review remains code_reviewer-owned.
-    implementer: "commandcode/deepseek/deepseek-v4.1-flash"
-
-    # Terra tester + DeepSeek V4 Pro advisor.
-    # Deep verification-integrity and failure-classification guard.
+    # DeepSeek V4.1 Flash primary + DeepSeek V4 Pro advisor.
+    implementer: "commandcode/deepseek/deepseek-v4-pro"
     tester: "commandcode/deepseek/deepseek-v4-pro"
 
     # Sol reviewer + Opus advisor.
-    # Independent review-of-review and severity/evidence challenge.
     code_reviewer: "anthropic/claude-opus-5:medium"

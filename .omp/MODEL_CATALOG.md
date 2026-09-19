@@ -50,7 +50,7 @@ Direct Anthropic models currently approved by this repository.
 | Main/default | `anthropic/claude-opus-5:high` |
 | Analyze | `anthropic/claude-opus-5:medium` |
 | Plan | `anthropic/claude-opus-5:high` |
-| Implement | `anthropic/claude-sonnet-5:medium` |
+| Implement fallback | `anthropic/claude-sonnet-5:medium` |
 | Design | `anthropic/claude-sonnet-5:high` |
 | Default fallback | `anthropic/claude-sonnet-5:high` |
 | Review/advisor fallback | `anthropic/claude-opus-5:medium` |
@@ -73,7 +73,7 @@ Direct OpenAI Codex models currently approved by this repository.
 | --- | --- |
 | Default advisor | `openai-codex/gpt-5.6-sol:medium` |
 | Explore | `openai-codex/gpt-5.6-terra:high` |
-| Test | `openai-codex/gpt-5.6-terra:high` |
+| Test fallback | `openai-codex/gpt-5.6-terra:high` |
 | Review | `openai-codex/gpt-5.6-sol:medium` |
 | Planner fallback/advisor candidate | `openai-codex/gpt-5.6-sol:high` |
 | Execution fallback | `openai-codex/gpt-5.6-terra:high` |
@@ -114,9 +114,9 @@ These entries are intentionally narrower than the full upstream inventory. They 
 
 | Status | Model | OMP selector base | Preferred role/use | Selection note |
 | --- | --- | --- | --- | --- |
-| recommended | DeepSeek V4 Pro | `commandcode/deepseek/deepseek-v4-pro` | tester advisor, reasoning advisor, planner/review fallback | primary deep verification advisor for `tester`; also suitable for long-context engineering review |
+| recommended | DeepSeek V4 Pro | `commandcode/deepseek/deepseek-v4-pro` | implementer/tester advisor, reasoning advisor | primary deep-reasoning guard paired with DeepSeek V4.1 Flash for implementation and verification sessions |
 | recommended | DeepSeek V4 Flash | `commandcode/deepseek/deepseek-v4-flash` | explorer, tester, execution fallback | fast reasoning/execution profile suitable for high-frequency subagents |
-| recommended | DeepSeek V4.1 Flash | `commandcode/deepseek/deepseek-v4.1-flash` | implementer advisor, explorer/test fallback | primary fast implementation guard for `implementer`; also useful for high-frequency execution |
+| recommended | DeepSeek V4.1 Flash | `commandcode/deepseek/deepseek-v4.1-flash` | implementer/tester primary, exploration/execution | primary execution model for implementation and verification sessions; pair with DeepSeek V4 Pro advisor |
 | recommended | GLM-5.3 | `commandcode/zai-org/GLM-5.3` | implementation fallback, review fallback | coding-focused high-capability candidate |
 | recommended | GLM-5.3 Flash | `commandcode/z-ai/glm-5.3-flash` | explorer, tester, low-cost execution | fast lower-cost coding candidate |
 | recommended | GLM-5.2 | `commandcode/zai-org/GLM-5.2` | implementation fallback, long-horizon coding | mature long-horizon coding alternative when GLM-5.3 is unavailable or less cost-effective |
@@ -133,12 +133,12 @@ When several Command Code models can satisfy the same role, prefer this order of
 
 | Workload | Preferred candidates |
 | --- | --- |
-| Implementer advisor | DeepSeek V4.1 Flash → DeepSeek V4 Pro |
-| Tester / verification advisor | DeepSeek V4 Pro → GLM-5.3 → GLM-5.2 |
+| Implementation session | DeepSeek V4.1 Flash primary + DeepSeek V4 Pro advisor |
+| Testing / verification session | DeepSeek V4.1 Flash primary + DeepSeek V4 Pro advisor |
 | Independent advisor / reasoning | DeepSeek V4 Pro → GLM-5.3 → GLM-5.2 |
-| Implementation executor | GLM-5.3 → Qwen 3.8 Max 0902 → Kimi K2.7 Code → Qwen 3.8 Max → GLM-5.2 → MiniMax M3 |
+| Alternative implementation executor | GLM-5.3 → Qwen 3.8 Max 0902 → Kimi K2.7 Code → Qwen 3.8 Max → GLM-5.2 → MiniMax M3 |
 | Exploration / repository search | DeepSeek V4.1 Flash → DeepSeek V4 Flash → Qwen 3.8 Flash → GLM-5.3 Flash |
-| Testing / verification execution | DeepSeek V4.1 Flash → DeepSeek V4 Flash → GLM-5.3 Flash |
+| Alternative testing / verification executor | DeepSeek V4 Flash → GLM-5.3 Flash |
 | Lowest-cost bounded execution | Qwen 3.8 Flash → GLM-5.3 Flash |
 
 This ordering is a repository preference, not a benchmark claim. Re-evaluate it when provider pricing, quality, latency, or model availability changes.
