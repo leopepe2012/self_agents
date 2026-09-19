@@ -10,35 +10,60 @@ Start OMP from the project root (`.`) so `.omp/config.yml` is loaded. Native OMP
 
 Model role changes made from OMP should stay project-local through `modelRoleStorage: project`.
 
+## Model configuration sources
+
+Model configuration is intentionally split by responsibility:
+
+| File | Responsibility |
+| --- | --- |
+| [`MODEL_CATALOG.md`](./MODEL_CATALOG.md) | Provider/model inventory, valid selector references, candidate models, and provider-specific notes. |
+| [`config.yml`](./config.yml) | Runtime source of truth for active `modelRoles`, fallback chains, task routing, and per-agent advisor routing. |
+| `WATCHDOG.yml` | Advisor behavior, review policy, tools, and intervention rules when present. It should normally avoid explicit model overrides. |
+
+Do not duplicate the active role/model matrix in this README. Read `.omp/config.yml` for the current runtime routing and `.omp/MODEL_CATALOG.md` before adding or replacing a provider/model selector.
+
+For dynamic providers such as Command Code, verify the live selector and supported effort with:
+
+```bash
+omp models
+```
+
+The catalog is a repository reference snapshot; the runtime provider registry wins when availability or effort support changes upstream.
+
 ## Roles and fallback
 
-| Role | Agent | Primary | Fallback |
-| --- | --- | --- | --- |
-| default | main orchestrator | `anthropic/claude-opus-5:medium` | `anthropic/claude-sonnet-5:high` |
-| advisor | OMP built-in advisor | `openai-codex/gpt-5.6-sol:medium` | `anthropic/claude-opus-5:medium` |
-| analyze | `req_analyzer` | `anthropic/claude-opus-5:medium` | `openai-codex/gpt-5.6-sol:medium` |
-| explore | `explorer` | `openai-codex/gpt-5.6-terra:high` | `openai-codex/gpt-5.6-luna:max` |
-| plan | `planner` | `anthropic/claude-opus-5:high` | `openai-codex/gpt-5.6-sol:high` |
-| implement | `implementer` | `anthropic/claude-sonnet-5:high` | `openai-codex/gpt-5.6-terra:high`, then `openai-codex/gpt-5.6-luna:max` |
-| test | `tester` | `openai-codex/gpt-5.6-terra:high` | `openai-codex/gpt-5.6-luna:max` |
-| review | `code_reviewer` | `openai-codex/gpt-5.6-sol:medium` | `anthropic/claude-opus-5:medium` |
-| design | `uiux_designer` | `anthropic/claude-sonnet-5:high` | `openai-codex/gpt-5.6-sol:high` |
+The adapters use one role alias each, such as `@implement`. OMP resolves the alias through `modelRoles` and applies the role-specific `retry.fallbackChains` entry when retry fallback is needed.
 
-The adapters use one role alias each, such as `@implement`. OMP 18.1.22 resolves the alias through `modelRoles` and applies the role-specific `retry.fallbackChains` entry when retry fallback is needed.
+`advisor` is a built-in model role, configured separately from task agent overrides. Its default model is resolved from `modelRoles.advisor`.
 
-`advisor` is a built-in model role, configured separately from task agent overrides. Its model applies when the OMP advisor is enabled.
+`task.agentAdvisor.<agent>` controls whether a spawned agent receives its own OMP advisor and may also select a per-agent advisor model. When the value is `"on"`, the child session uses its resolved `modelRoles.advisor`; when an explicit model selector is configured, that selector becomes the child advisor route.
 
-`task.agentAdvisor` enables a separate advisor for `planner`, `implementer`, `code_reviewer`, and the bundled `reviewer`. These advised subagents use the `advisor` model role; other project agents remain unadvised.
+WATCHDOG should normally define advisor behavior without a `model:` field so it does not override the child session's resolved advisor routing.
 
 ## Dispatch
 
-Use exact OMP agent names in the task tool: `req_analyzer`, `explorer`, `planner`, `implementer`, `tester`, `code_reviewer`, and `uiux_designer`.
+Use exact OMP agent names in the task tool:
 
-Bundled OMP agents are routed away from global defaults in this repository: `task` uses `@implement`, `sonic` and `scout` use `@explore`, and bundled reviewers use `@review`.
+- `req_analyzer`
+- `explorer`
+- `planner`
+- `implementer`
+- `tester`
+- `code_reviewer`
+- `uiux_designer`
 
-The generic bundled `task` and `sonic` agents are disabled because their native prompts grant full write access. Use the seven project agents instead, with one active owner for each production area and handoff to `tester` for planned test execution.
+Bundled OMP agents may be routed through `task.agentModelOverrides` in `.omp/config.yml`; inspect the current config instead of relying on documentation copies of those mappings.
 
-Child agent spawning is closed in this initial setup. Reopen it per agent only when a workflow needs nested delegation.
+The generic bundled `task` and `sonic` agents are disabled in the current architecture because their native write surface is broader than the project-specific ownership model. Use the seven project agents instead.
+
+Production ownership remains explicit:
+
+- `implementer` owns production code/runtime mutations.
+- `tester` owns test-only artifacts and verification execution.
+- `code_reviewer` owns review judgment.
+- The main orchestrator owns workflow state, approvals, transitions, and dispatch.
+
+Child agent spawning is closed in the initial project-agent adapters (`spawns: []`). Reopen it per agent only when a workflow explicitly requires nested delegation.
 
 ## Verification checklist
 
@@ -46,5 +71,6 @@ Child agent spawning is closed in this initial setup. Reopen it per agent only w
 - `omp config get retry.fallbackChains --json`
 - `omp config get modelRoleStorage --json`
 - `omp config get task.agentModelOverrides --json`
+- `omp config get task.agentAdvisor --json`
 - `omp models`
 - Start a fresh `omp` session from the project root (`.`); verify the task tool lists the seven project agents and the resolved model badge shows the expected role model on spawn.
