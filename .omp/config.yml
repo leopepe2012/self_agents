@@ -15,10 +15,10 @@ modelRoles:
   plan: anthropic/claude-opus-5:high
   thinker: openai-codex/gpt-5.6-sol:medium
 
-  # Execution pair:
-  # - primary session model: DeepSeek V4.1 Flash:max
-  # - advisor model:         DeepSeek V4 Pro:high via task.agentAdvisor
-  implement: commandcode/deepseek/deepseek-v4.1-flash:max
+  # Execution routing:
+  # - implementer primary: GLM-5.3 Flash:high
+  # - tester primary:      DeepSeek V4.1 Flash:max
+  implement: commandcode/z-ai/glm-5.3-flash:high
   test: commandcode/deepseek/deepseek-v4.1-flash:max
 
   review: openai-codex/gpt-5.6-sol:medium
@@ -59,7 +59,7 @@ retry:
       - commandcode/Qwen/Qwen3.8-Max-0902:medium
       - anthropic/claude-opus-5:medium
 
-    # Primary is DeepSeek V4.1 Flash.
+    # Primary is GLM-5.3 Flash:high.
     # Keep fallbacks intentionally compact in V1; additional CommandCode
     # candidates remain documented in MODEL_CATALOG.md until benchmarked.
     implement:
@@ -110,8 +110,8 @@ task:
     # Opus planner + Sol advisor.
     planner: "openai-codex/gpt-5.6-sol:high"
 
-    # DeepSeek V4.1 Flash:max primary + GLM-5.2:high advisor.
-    implementer: "commandcode/zai-org/GLM-5.2:high"
+    # GLM-5.3 Flash:high primary + DeepSeek V4 Pro:high advisor.
+    implementer: "commandcode/deepseek/deepseek-v4-pro:high"
 
     # DeepSeek V4.1 Flash:max primary + DeepSeek V4 Pro:high advisor.
     tester: "commandcode/deepseek/deepseek-v4-pro:high"
