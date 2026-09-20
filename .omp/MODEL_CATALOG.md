@@ -118,12 +118,12 @@ These entries are intentionally narrower than the full upstream inventory. They 
 
 | Status | Model | OMP selector base | Approved effort | Preferred role/use | Selection note |
 | --- | --- | --- | --- | --- | --- |
-| recommended | DeepSeek V4 Pro | `commandcode/deepseek/deepseek-v4-pro` | `high` | implementer/tester advisor, reasoning advisor | primary deep-reasoning guard for both implementation and verification sessions |
+| recommended | DeepSeek V4 Pro | `commandcode/deepseek/deepseek-v4-pro` | `high` | tester advisor, reasoning advisor | primary deep-reasoning guard for verification sessions and an independent reasoning option |
 | recommended | DeepSeek V4 Flash | `commandcode/deepseek/deepseek-v4-flash` | runtime-discovered | explorer, tester, execution fallback | fast reasoning/execution profile suitable for high-frequency subagents |
 | recommended | DeepSeek V4.1 Flash | `commandcode/deepseek/deepseek-v4.1-flash` | `high`, `max` | tester primary, explore fallback, execution | `max` for testing primary sessions; `high` for cross-provider exploration fallback; pair tester sessions with DeepSeek V4 Pro:high advisor |
 | recommended | GLM-5.3 | `commandcode/zai-org/GLM-5.3` | runtime-discovered | implementation fallback, review fallback | coding-focused high-capability candidate |
 | recommended | GLM-5.3 Flash | `commandcode/z-ai/glm-5.3-flash` | `high` | implementer primary, explorer, low-cost execution | primary implementation executor at high effort; fast lower-cost coding profile |
-| recommended | GLM-5.2 | `commandcode/zai-org/GLM-5.2` | `high` | long-horizon coding, reasoning alternative | mature long-horizon coding/reasoning alternative; no longer active implementer advisor |
+| recommended | GLM-5.2 | `commandcode/zai-org/GLM-5.2` | `high` | implementer advisor, long-horizon coding/reasoning | active side advisor for `implementer`; also a mature long-horizon coding/reasoning alternative |
 | recommended | Qwen 3.8 Max 0902 | `commandcode/Qwen/Qwen3.8-Max-0902` | `medium` | thinker fallback, long-horizon implementation, exploration | cross-provider thinker fallback at medium effort; also a stronger coding/tool-use candidate for larger tasks |
 | recommended | Qwen 3.8 Max | `commandcode/Qwen/Qwen3.8-Max` | runtime-discovered | implementation, exploration | autonomous long-horizon coding candidate without the version-pinned 0902 variant |
 | recommended | Qwen 3.8 Flash | `commandcode/Qwen/Qwen3.8-Flash` | runtime-discovered | low-cost exploration/execution | inexpensive high-frequency agent candidate |
@@ -138,7 +138,7 @@ When several Command Code models can satisfy the same role, prefer this order of
 | Workload | Preferred candidates |
 | --- | --- |
 | Thinker / independent solution review | GPT-5.6 Sol:medium → Qwen 3.8 Max 0902:medium → Claude Opus 5:medium |
-| Implementation session | GLM-5.3 Flash:high primary + DeepSeek V4 Pro:high advisor |
+| Implementation session | GLM-5.3 Flash:high primary + GLM-5.2:high advisor |
 | Testing / verification session | DeepSeek V4.1 Flash:max primary + DeepSeek V4 Pro:high advisor |
 | Independent advisor / reasoning | DeepSeek V4 Pro → GLM-5.3 → GLM-5.2 |
 | Alternative implementation executor | GLM-5.3 → Qwen 3.8 Max 0902 → Kimi K2.7 Code → Qwen 3.8 Max → GLM-5.2 → MiniMax M3 |
