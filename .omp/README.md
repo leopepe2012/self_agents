@@ -30,6 +30,18 @@ omp models
 
 The catalog is a repository reference snapshot; the runtime provider registry wins when availability or effort support changes upstream.
 
+### Current direct-provider generation baseline
+
+Current same-tier direct-provider routing uses:
+
+- Claude Opus tier: `anthropic/claude-opus-5-5`
+- OpenAI Sol tier: `openai-codex/gpt-6-sol`
+- OpenAI Luna tier: `openai-codex/gpt-6-luna`
+- OpenAI Terra tier: `openai-codex/gpt-5.6-terra`
+
+When upgrading within the same model tier, preserve the existing role and reasoning-effort policy unless a separate routing change is explicitly approved. Extension-backed provider inventories such as Command Code must be verified independently before replacing their selectors.
+
+
 ## Roles and fallback
 
 The adapters use one role alias each, such as `@implement`. OMP resolves the alias through `modelRoles` and applies the role-specific `retry.fallbackChains` entry when retry fallback is needed.

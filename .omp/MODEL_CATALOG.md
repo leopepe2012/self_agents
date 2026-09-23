@@ -10,7 +10,7 @@ Responsibilities are intentionally separated:
 
 Before changing `.omp/config.yml`, resolve the target model here and verify it is still exposed by the active provider with `omp models`.
 
-> Last provider snapshot verification: 2026-09-19.
+> Last provider snapshot verification: 2026-09-23.
 >
 > Provider catalogs can change independently of this repository. Runtime discovery wins over this snapshot when they disagree.
 
@@ -25,12 +25,24 @@ OMP selectors use:
 Examples:
 
 ```text
-anthropic/claude-opus-5:high
-openai-codex/gpt-5.6-sol:medium
+anthropic/claude-opus-5-5:high
+openai-codex/gpt-6-sol:medium
 commandcode/deepseek/deepseek-v4-pro
 ```
 
 Reasoning effort is not part of the base model ID. Only append an effort that the active OMP provider exposes for that model.
+
+
+### Current direct-provider generation baseline
+
+The active direct-provider generation baseline is:
+
+- Claude Opus tier: `anthropic/claude-opus-5-5`
+- OpenAI Sol tier: `openai-codex/gpt-6-sol`
+- OpenAI Luna tier: `openai-codex/gpt-6-luna`
+- OpenAI Terra tier remains `openai-codex/gpt-5.6-terra` until a same-tier replacement is explicitly adopted.
+
+These are direct-provider routing choices. Do not infer that an extension-backed provider such as `commandcode` exposes the same generation solely because the direct provider does; verify that provider independently before changing its selectors.
 
 ---
 
@@ -40,7 +52,7 @@ Direct Anthropic models currently approved by this repository.
 
 | Model | OMP selector base | Repo-approved efforts | Preferred use | Current status |
 | --- | --- | --- | --- | --- |
-| Claude Opus 5 | `anthropic/claude-opus-5` | `medium`, `high` | orchestration, requirement analysis, planning, independent review | approved |
+| Claude Opus 5.5 | `anthropic/claude-opus-5-5` | `medium`, `high` | orchestration, requirement analysis, planning, independent review | approved |
 | Claude Sonnet 5 | `anthropic/claude-sonnet-5` | `medium`, `high` | implementation, bounded engineering execution, UI/UX design | approved |
 | Claude Sonnet 4.6 | `anthropic/claude-sonnet-4-6` | `high` | test fallback, verification-oriented execution | approved fallback |
 
@@ -48,15 +60,15 @@ Direct Anthropic models currently approved by this repository.
 
 | Role/use | Selector |
 | --- | --- |
-| Main/default | `anthropic/claude-opus-5:high` |
-| Analyze | `anthropic/claude-opus-5:medium` |
-| Plan | `anthropic/claude-opus-5:high` |
+| Main/default | `anthropic/claude-opus-5-5:high` |
+| Analyze | `anthropic/claude-opus-5-5:medium` |
+| Plan | `anthropic/claude-opus-5-5:high` |
 | Implement fallback | `anthropic/claude-sonnet-5:medium` |
 | Test fallback #1 | `anthropic/claude-sonnet-4-6:high` |
 | Design | `anthropic/claude-sonnet-5:high` |
 | Default fallback | `anthropic/claude-sonnet-5:high` |
-| Review/advisor fallback | `anthropic/claude-opus-5:medium` |
-| Thinker fallback #2 | `anthropic/claude-opus-5:medium` |
+| Review/advisor fallback | `anthropic/claude-opus-5-5:medium` |
+| Thinker fallback #2 | `anthropic/claude-opus-5-5:medium` |
 
 ---
 
@@ -66,22 +78,22 @@ Direct OpenAI Codex models currently approved by this repository.
 
 | Model | OMP selector base | Repo-approved efforts | Preferred use | Current status |
 | --- | --- | --- | --- | --- |
-| GPT-5.6 Sol | `openai-codex/gpt-5.6-sol` | `medium`, `high` | advisor, technical reasoning, architecture challenge, code review | approved |
+| GPT-6 Sol | `openai-codex/gpt-6-sol` | `medium`, `high` | advisor, technical reasoning, architecture challenge, code review | approved |
 | GPT-5.6 Terra | `openai-codex/gpt-5.6-terra` | `high` | exploration, testing, code execution, implementation fallback | approved |
-| GPT-5.6 Luna | `openai-codex/gpt-5.6-luna` | `max` | lower-cost fallback for bounded execution | approved fallback |
+| GPT-6 Luna | `openai-codex/gpt-6-luna` | `max` | lower-cost fallback for bounded execution | approved fallback |
 
 ### Current routing notes
 
 | Role/use | Selector |
 | --- | --- |
-| Default advisor | `openai-codex/gpt-5.6-sol:medium` |
-| Thinker primary | `openai-codex/gpt-5.6-sol:medium` |
+| Default advisor | `openai-codex/gpt-6-sol:medium` |
+| Thinker primary | `openai-codex/gpt-6-sol:medium` |
 | Explore | `openai-codex/gpt-5.6-terra:high` |
 | Test fallback | `openai-codex/gpt-5.6-terra:high` |
-| Review | `openai-codex/gpt-5.6-sol:medium` |
-| Planner fallback/advisor candidate | `openai-codex/gpt-5.6-sol:high` |
+| Review | `openai-codex/gpt-6-sol:medium` |
+| Planner fallback/advisor candidate | `openai-codex/gpt-6-sol:high` |
 | Execution fallback | `openai-codex/gpt-5.6-terra:high` |
-| Low-cost execution fallback | `openai-codex/gpt-5.6-luna:max` |
+| Low-cost execution fallback | `openai-codex/gpt-6-luna:max` |
 
 ---
 
@@ -137,7 +149,7 @@ When several Command Code models can satisfy the same role, prefer this order of
 
 | Workload | Preferred candidates |
 | --- | --- |
-| Thinker / independent solution review | GPT-5.6 Sol:medium → Qwen 3.8 Max 0902:medium → Claude Opus 5:medium |
+| Thinker / independent solution review | GPT-6 Sol:medium → Qwen 3.8 Max 0902:medium → Claude Opus 5.5:medium |
 | Implementation session | GLM-5.3 Flash:high primary + GLM-5.2:high advisor |
 | Testing / verification session | DeepSeek V4.1 Flash:max primary + DeepSeek V4 Pro:high advisor |
 | Independent advisor / reasoning | DeepSeek V4 Pro → GLM-5.3 → GLM-5.2 |
