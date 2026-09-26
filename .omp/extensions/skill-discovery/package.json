@@ -1,0 +1,15 @@
+{
+  "name": "self-agents-skill-discovery-extension",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "cd ../../.. && omp",
+    "check": "tsc --noEmit",
+    "install:deps": "npm install"
+  },
+  "devDependencies": {
+    "@oh-my-pi/pi-coding-agent": "^18.3.1",
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  }
+}
