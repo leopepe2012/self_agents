@@ -5,11 +5,36 @@ import {
   score,
   TypeSafeClient,
   type ChoiceCriteria,
+  type ChoiceResponse,
   type EntryType,
   type NoulQuestion,
+  type NoulResponse,
   type Question,
   type ScoreCriteria,
+  type ScoreResponse,
+  type Usage,
 } from "@typesafe-ai/sdk";
+
+type JevToolDetails =
+  | {
+      ok: true;
+      model: string;
+      judgment:
+        | NoulResponse
+        | ScoreResponse<ScoreCriteria>
+        | ChoiceResponse<ChoiceCriteria>;
+      usage: Usage;
+    }
+  | {
+      ok: false;
+      error: string;
+    };
+
+type JevToolResult = {
+  content: Array<{ type: "text"; text: string }>;
+  details: JevToolDetails;
+  isError?: boolean;
+};
 
 let client: TypeSafeClient | undefined;
 
@@ -108,7 +133,13 @@ export default function jevExtension(pi: ExtensionAPI) {
         .optional()
         .describe("Optional TypeSafe model override. Defaults to the SDK model (currently jev-latest)."),
     }),
-    async execute(_toolCallId, params, signal) {
+    async execute(
+      _toolCallId,
+      params,
+      signal,
+      _onUpdate,
+      _ctx,
+    ): Promise<JevToolResult> {
       try {
         const question = buildQuestion(params.type, params.instructions, params.criteria);
         const response = await getClient().systemOne(
@@ -120,7 +151,8 @@ export default function jevExtension(pi: ExtensionAPI) {
           { signal },
         );
 
-        const payload = {
+        const payload: JevToolDetails = {
+          ok: true,
           model: response.model,
           judgment: response.answers.judgment,
           usage: response.usage,
@@ -136,7 +168,10 @@ export default function jevExtension(pi: ExtensionAPI) {
         return {
           content: [{ type: "text", text: `Jev judgment failed: ${message}` }],
           isError: true,
-          details: { error: message },
+          details: {
+            ok: false,
+            error: message,
+          },
         };
       }
     },
