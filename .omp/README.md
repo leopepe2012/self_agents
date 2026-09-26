@@ -88,3 +88,24 @@ Child agent spawning is closed in the initial project-agent adapters (`spawns: [
 - `omp config get task.agentAdvisor --json`
 - `omp models`
 - Start a fresh `omp` session from the project root (`.`); verify the task tool lists the eight project agents and the resolved model badge shows the expected role model on spawn.
+
+
+## TypeSafe AI / Jev
+
+Jev is integrated as a project-local decision tool, not as an OMP `modelRole`.
+
+- Canonical upstream skill copy: `.agents/skills/community/typesafe-ai/`
+- OMP skill entrypoint: `.omp/skills/typesafe-ai/SKILL.md`
+- Runtime extension: `.omp/extensions/jev/index.ts`
+- SDK dependency: `@typesafe-ai/sdk@0.6.0`
+- Runtime credential: `TYPESAFE_API_KEY`
+
+Install the extension dependency once per checkout:
+
+```bash
+npm install --prefix .omp/extensions/jev
+```
+
+Then export `TYPESAFE_API_KEY` before starting OMP. The extension registers `jev_judge`, which exposes TypeSafe's `choice`, `noul`, and `score` primitives through one OMP tool.
+
+Keep semantic judgment in Jev and workflow/execution policy in code or the orchestrating agent. Prefer narrow questions and review thresholds/questions as repository-owned constants when a use case becomes stable.
