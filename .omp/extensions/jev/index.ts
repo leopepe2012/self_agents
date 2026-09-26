@@ -108,31 +108,35 @@ function buildQuestion(
 export default function jevExtension(pi: ExtensionAPI) {
   const z = pi.zod;
 
+  const parameterSchema = z.object({
+    state: z
+      .string()
+      .describe(
+        "State to evaluate. Pass raw text, or a JSON-encoded object/array for structured state.",
+      ),
+    type: z.enum(["choice", "noul", "score"]).describe("TypeSafe judgment primitive."),
+    instructions: z.string().describe("One narrow judgment for Jev to answer."),
+    criteria: z
+      .string()
+      .optional()
+      .describe(
+        'JSON criteria. choice: object of labels; score: ordered array; noul: optional {"true":...,"false":...}.',
+      ),
+    model: z
+      .string()
+      .optional()
+      .describe(
+        "Optional TypeSafe model override. Defaults to the SDK model (currently jev-latest).",
+      ),
+  });
+
   pi.registerTool({
     name: "jev_judge",
     label: "Jev Judge",
     description:
       "Ask TypeSafe Jev for one typed System One judgment over text or JSON state. " +
       "Use choice for one-of-N selection, noul for yes/no probability, and score for an ordered rubric.",
-    parameters: z.object({
-      state: z
-        .string()
-        .describe(
-          "State to evaluate. Pass raw text, or a JSON-encoded object/array for structured state.",
-        ),
-      type: z.enum(["choice", "noul", "score"]).describe("TypeSafe judgment primitive."),
-      instructions: z.string().describe("One narrow judgment for Jev to answer."),
-      criteria: z
-        .string()
-        .optional()
-        .describe(
-          'JSON criteria. choice: object of labels; score: ordered array; noul: optional {"true":...,"false":...}.',
-        ),
-      model: z
-        .string()
-        .optional()
-        .describe("Optional TypeSafe model override. Defaults to the SDK model (currently jev-latest)."),
-    }),
+    parameters: parameterSchema,
     async execute(
       _toolCallId,
       params,
@@ -141,12 +145,13 @@ export default function jevExtension(pi: ExtensionAPI) {
       _ctx,
     ): Promise<JevToolResult> {
       try {
-        const question = buildQuestion(params.type, params.instructions, params.criteria);
+        const input = parameterSchema.parse(params);
+        const question = buildQuestion(input.type, input.instructions, input.criteria);
         const response = await getClient().systemOne(
           {
-            state: parseEntry(params.state),
+            state: parseEntry(input.state),
             questions: { judgment: question },
-            ...(params.model ? { model: params.model } : {}),
+            ...(input.model ? { model: input.model } : {}),
           },
           { signal },
         );
