@@ -264,7 +264,7 @@ For each state, provide the assigned agent with a self-contained task containing
 - Repository/workspace root.
 - Applicable project rules and skill context already discovered by the parent, as supplemental context only.
 - An explicit requirement that the child independently resolves and reads its authoritative project gate before taking task actions; parent discovery does not satisfy the child's gate.
-- Approved scope, when writes are allowed.
+- Approved scope and authoritative approval evidence, when writes are allowed.
 - Supplied-plan source, review classification, reusable scope, revision requirements, and original-plan traceability when applicable.
 - Documentation and comment coverage requirements for every code-related implementation or remediation task.
 - Expected output contract.
@@ -309,7 +309,9 @@ After a state completes:
 
 ## Approval Boundaries
 
-User approval is required before implementation when the selected workflow reaches an approval state.
+The orchestrator is the workflow approval owner. Write-owning agents verify authoritative approval evidence supplied by the orchestrator; they must not independently re-request approval when a still-valid approved scope already covers the intended mutation. A write-owning agent invoked directly outside an approved workflow must obtain explicit user approval before its first workspace mutation.
+
+User approval is required before implementation when the selected workflow reaches an approval state. Approval is scope-bound: accepted review findings that stay within the already approved production and verification scopes may proceed to the appropriate remediation owner, while findings that expand either scope must return to an explicit remediation approval state before mutation.
 
 The orchestrator must record:
 

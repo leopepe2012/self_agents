@@ -23,6 +23,7 @@ Deliver a clarified new feature or enhancement through exploration, optional des
 | `IMPLEMENTATION` | `implementer` | — | — |
 | `TESTING` | `tester` | — | — |
 | `CODE_REVIEW` | `code_reviewer` | — | — |
+| `REMEDIATION_APPROVAL` | `main` | yes | — |
 | `REMEDIATION` | `implementer` | — | — |
 | `BLOCKED` | `main` | — | — |
 | `COMPLETED` | `main` | — | yes |
@@ -139,8 +140,18 @@ Review the verified change set against repository rules, skills, contracts, side
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `repository_rules`, `project_skills`, `constraints`, `notes`
 
-### `REMEDIATION`
+### `REMEDIATION_APPROVAL`
 
+Present only the remediation scope delta that is not already covered by the recorded production or verification approval.
+
+- **Agent:** `main`
+- **Approval required:** yes
+- **Expected outputs:** `remediation_approval_status`, `requested_remediation_scope`, `requested_remediation_verification_scope`, `approved_remediation_scope`, `approved_remediation_verification_scope`
+- **Allowed events:** `approved`, `rejected_or_deferred`
+- **Metadata · raw context:** `agent_outputs`
+- **Metadata · additional context:** `user_clarifications`, `constraints`, `notes`
+
+### `REMEDIATION`
 Fix accepted review findings within the approved remediation scope.
 
 - **Agent:** `implementer`
@@ -157,7 +168,7 @@ Preserve context and resolve missing information, permission, tooling, or scope 
 - **Agent:** `main`
 - **Approval required:** no
 - **Expected outputs:** `blocker_resolution`, `resume_target`
-- **Allowed events:** `resume_analysis`, `resume_planning`, `resume_implementation`, `resume_testing`, `cancelled`
+- **Allowed events:** `resume_analysis`, `resume_planning`, `resume_implementation`, `resume_testing`, `resume_remediation_approval`, `cancelled`
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `user_clarifications`, `constraints`, `notes`
 
@@ -208,8 +219,12 @@ Every legal move. A transition may fire only when its guard holds; approval-gate
 | `TESTING` | `production_failure` | `testing_source_state_is_test_remediation` | `REMEDIATION` |
 | `TESTING` | `test_artifact_failure` | `approved_test_only_correction_scope_available` | `TESTING` |
 | `TESTING` | `testing_blocked` | `testing_blocker_recorded` | `BLOCKED` |
-| `CODE_REVIEW` | `findings_found` | `accepted_actionable_production_or_mixed_findings_present` | `REMEDIATION` |
-| `CODE_REVIEW` | `findings_found` | `accepted_actionable_test_only_findings_present` | `TESTING` |
+| `CODE_REVIEW` | `findings_found` | `accepted_actionable_production_or_mixed_findings_present_and_fully_contained_in_approved_production_scope` | `REMEDIATION` |
+| `CODE_REVIEW` | `findings_found` | `accepted_actionable_test_only_findings_present_and_fully_contained_in_approved_verification_scope` | `TESTING` |
+| `CODE_REVIEW` | `findings_found` | `accepted_actionable_findings_require_production_or_verification_scope_expansion` | `REMEDIATION_APPROVAL` |
+| `REMEDIATION_APPROVAL` | `approved` | `explicit_user_remediation_approval_and_production_or_mixed_scope_delta_recorded` | `REMEDIATION` |
+| `REMEDIATION_APPROVAL` | `approved` | `explicit_user_remediation_approval_and_test_only_verification_scope_delta_recorded` | `TESTING` |
+| `REMEDIATION_APPROVAL` | `rejected_or_deferred` | `unapproved_scope_expanding_findings_recorded_as_blocker_or_deferred_work` | `BLOCKED` |
 | `CODE_REVIEW` | `review_accepted` | `no_blocking_findings_and_completion_artifacts_present` | `COMPLETED` |
 | `REMEDIATION` | `compile_failed` | `compile_failure_within_approved_scope` | `REMEDIATION` |
 | `REMEDIATION` | `remediation_ready` | `accepted_findings_addressed_with_documentation_and_comment_coverage_and_compile_passed` | `TESTING` |
@@ -224,6 +239,7 @@ Every legal move. A transition may fire only when its guard holds; approval-gate
 | `BLOCKED` | `resume_planning` | `planning_blocker_resolved` | `PLANNING` |
 | `BLOCKED` | `resume_implementation` | `implementation_blocker_resolved_and_scope_approved` | `IMPLEMENTATION` |
 | `BLOCKED` | `resume_testing` | `testing_blocker_resolved_and_verification_scope_authoritative` | `TESTING` |
+| `BLOCKED` | `resume_remediation_approval` | `scope_expansion_decision_ready_for_user_approval` | `REMEDIATION_APPROVAL` |
 | `CLARIFICATION_REQUIRED` | `cancelled` | `user_cancelled` | `CANCELLED` |
 | `REQUIREMENT_ANALYSIS` | `cancelled` | `user_cancelled` | `CANCELLED` |
 | `DESIGN_REVIEW` | `cancelled` | `user_cancelled` | `CANCELLED` |
@@ -270,7 +286,12 @@ The orchestrator instantiates and maintains this structure per workflow run (per
     "status": "not_required",
     "requested_scope": [],
     "approved_scope": [],
-    "approved_verification_scope": []
+    "approved_verification_scope": [],
+    "remediation_status": "not_required",
+    "requested_remediation_scope": [],
+    "requested_remediation_verification_scope": [],
+    "approved_remediation_scope": [],
+    "approved_remediation_verification_scope": []
   },
   "testing": {
     "source_state": null,

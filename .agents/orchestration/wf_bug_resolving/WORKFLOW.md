@@ -195,53 +195,29 @@ Tester-owned and blocked failures route separately:
 
 ### Review and remediation
 
-```text
-+---------+<----------------------------------+
-| TESTING |                                   |
-+---------+                                   | remediation_ready
-                                              | compile_validation=passed
-                                              |
-+-------------+                               |
-| CODE_REVIEW |                               |
-+------+------+                               |
-       |                                      |
-  +----+-------------------------+            |
-  |                              |            |
-  | review_accepted              | findings_found
-  |                              | (production/mixed)
-  v                              v            |
-+-----------+              +-------------+    |
-| COMPLETED |              | REMEDIATION |----+
-+-----+-----+              +-------------+
-      |
-      v
-+-----+
-| END |
-+-----+
-```
-
-Test-only review findings remain tester-owned without introducing a separate review event name:
+Review findings are routed by both ownership and approval scope.
 
 ```text
-+-------------+
-| CODE_REVIEW |
-+------+------+ 
-       |
-       | findings_found
-       | (test-only)
-       v
-+---------------------------+
-| TESTING                   |
-| source=TEST_REMEDIATION   |
-+-------------+-------------+
-              |
-              | tests_passed
-              v
-        +-------------+
-        | CODE_REVIEW |
-        +-------------+
+CODE_REVIEW
+  |
+  +-- review_accepted ------------------------------------> COMPLETED
+  |
+  +-- production/mixed finding within approved scope ----> REMEDIATION
+  |
+  +-- test-only finding within approved verification ----> TESTING
+  |
+  +-- finding expands production or verification scope --> REMEDIATION_APPROVAL
+                                                            |
+                                                            +-- approved production/mixed --> REMEDIATION
+                                                            |
+                                                            +-- approved test-only --------> TESTING
+                                                            |
+                                                            +-- rejected/deferred ---------> BLOCKED
 ```
 
+A remediation scope expansion includes a newly affected module or artifact outside the approved scope, a new API/contract or behavior change, schema or migration work, dependency or production configuration changes, infrastructure/security boundary changes, a materially larger blast radius, or additional mandatory verification not covered by the approved verification scope.
+
+Contained findings do not require duplicate user approval. Scope-expanding findings must not be silently remediated; the orchestrator records the requested delta and presents it for explicit user approval. Test-only remediation remains tester-owned, and production/runtime remediation remains implementer-owned.
 ### Clarification routing
 
 ```text
@@ -410,7 +386,8 @@ A simple planning path does **not** remove user approval, implementer compile/bu
 - Root-cause assessment must have evidence tied to an execution path, contract, state transition, data condition, configuration condition, or deterministic local defect.
 - Complexity and risk must be recorded before selecting a planning profile.
 - A reviewed supplied fix plan must be reused when it remains valid; new planning is not performed merely to restate it. Code-changing plans must include an executable verification scope for `tester`.
-- The quick-fix brief, reused plan, revised plan, or full fix plan and scope require explicit user approval.
+- The quick-fix brief, reused plan, revised plan, or full fix plan and scope require explicit user approval. The orchestrator owns that workflow approval; write-owning agents verify the recorded approval rather than requesting it again.
+- Review remediation may proceed without another approval only when the accepted finding remains fully contained in the recorded production and verification scopes. Any scope delta requires `REMEDIATION_APPROVAL`.
 - Production code-related writes must be performed by `implementer`; approved test-only writes and planned behavioral verification are owned by `tester`, never by the main agent.
 - Every created or modified production logic unit must have documentation and intent-comment coverage reported and verified before review acceptance.
 - The fix/remediation must pass compile/build validation before tester handoff, and mandatory `TESTING` must pass before review/re-review/completion.

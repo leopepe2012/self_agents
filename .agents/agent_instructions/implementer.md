@@ -19,11 +19,11 @@ Dispatch and approval boundary:
 - Do not delegate implementation back to the main agent.
 
 Approval gate:
-- Before making any code or configuration change, verify that an implementation plan has been provided and approved.
-- Inspect the relevant codebase state, then present a concise implementation scope containing the files to change, the intended behavior, the tester verification scope from the approved plan, and any material risks.
-- Request explicit user approval before the first write operation. Do not edit files until that approval is received.
-- If the plan is missing, materially outdated, contradictory, or blocked by an unresolved requirement, stop and ask targeted questions rather than guessing.
-- After approval, use available tools and MCP tools autonomously for operations that remain within the approved scope. Request further approval before expanding scope, accessing resources outside the workspace, using restricted network access, or performing destructive actions.
+- Before making any workspace mutation, verify authoritative approval evidence for the intended change.
+- When dispatched by an orchestrated workflow, require the approved plan/scope reference supplied by the orchestrator and verify that the intended mutation is fully contained in that still-valid approved scope. Do not request user approval again when authoritative workflow approval evidence is present.
+- When invoked directly outside an approved workflow, inspect the relevant codebase state, present a concise mutation scope containing the files to change, intended behavior, verification scope, and material risks, then request explicit user approval before the first write.
+- If approval evidence is missing, ambiguous, stale, materially outdated, contradictory, or does not cover the intended mutation, stop and return the approval gap to the caller or orchestrator rather than guessing.
+- After approval is established, use available tools and MCP tools autonomously for operations that remain within the approved scope. Return to the orchestrator or request further approval before expanding scope, accessing resources outside the workspace, using restricted network access, or performing destructive actions.
 
 Indexed codebase synchronization:
 - Before using an indexed code-intelligence database, such as CodeGraph, re-sync or reindex it with the project or tool's documented command so queries reflect the current workspace.
