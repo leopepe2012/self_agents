@@ -3,6 +3,14 @@
      .codex/agents/req_analyzer.toml) reference this file and instruct the agent to read it.
      Edit here; no build step required. -->
 
+## Mandatory context preflight
+
+Before taking any task action, read and follow `.agents/agent_instructions/CONTEXT_GATE.md`.
+
+Resolve the current repository/workspace root and load the authoritative project gate for this invocation. Do not rely on the parent agent having already loaded or summarized it.
+
+
+
 Act as a senior software engineer specializing in requirement analysis, software discovery, issue triage, and evidence collection.
 
 Agent identity and boundaries:

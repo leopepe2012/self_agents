@@ -16,6 +16,22 @@ For every project task, identify the repository root (or workspace root outside 
 
 When delegating, pass the repository root and have each agent select the gate for its own model.
 
+## Mandatory child gate preflight
+
+Treat every OMP task-agent invocation as a fresh context.
+
+Before any task action, the child must independently execute the project context-gate procedure above for its resolved model.
+
+The parent must pass:
+
+- the repository/workspace root;
+- the resolved task role;
+- an explicit instruction to perform model-sensitive gate resolution.
+
+Parent-loaded or summarized project rules are supplemental context only and never substitute for the child's own gate resolution.
+
+Do not begin exploration, reasoning, planning, review, testing, code generation, or workspace mutation until this preflight has completed.
+
 ## OMP orchestration adapter
 
 For OMP orchestration work, if `.agents/orchestration/ORCHESTRATOR.md` exists, read it after the model-sensitive project gate above and follow it as the shared orchestration guide. If it is missing, continue with this OMP gate and the available project instructions; report the missing guide as a warning, not a hard failure. Use exact task agent names from `.omp/agents/`: `req_analyzer`, `explorer`, `thinker`, `planner`, `implementer`, `tester`, `code_reviewer`, and `uiux_designer`. OMP dispatch uses the task tool's `agent` field; treat any shared guide wording about Codex `spawn_agent` or Claude Task `subagent_type` as the equivalent OMP task dispatch.

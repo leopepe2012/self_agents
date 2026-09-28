@@ -2,6 +2,10 @@
 
 The operating instructions for each agent type live here **once**, tool-agnostically. Each per-tool config **references** the matching file and instructs the agent to read it at the start of a task — there is no build step and no generated files to keep in sync.
 
+## Mandatory context gate
+
+All agent types also share [`CONTEXT_GATE.md`](./CONTEXT_GATE.md). Every invocation must read it before task actions, independently resolve the repository/workspace instruction gate for its own runtime/model, and treat parent-provided rule summaries as supplemental context only.
+
 ## Files
 
 | Shared instructions (edit this) | Referenced by (Claude) | Referenced by (Codex) |

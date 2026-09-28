@@ -4,6 +4,22 @@ This file summarizes the custom subagents available under `.claude/agents/` and 
 
 Spawn a subagent with the Task tool using its `subagent_type`, e.g. `subagent_type="implementer"`. The main agent orchestrates. Subagents may spawn a different agent type per their instructions (e.g. an analysis agent spawning peers, or `code_reviewer` spawning `explorer` for evidence); `implementer` is unrestricted. A PreToolUse hook (`.claude/hooks/block-recursive-agent.js`, wired in `.claude/settings.json`) blocks any agent from spawning another agent of the SAME type (self-recursion while the parent idles).
 
+## Mandatory subagent project-gate preflight
+
+A spawned Claude subagent runs as an independent context. Do not assume that it inherits project-rule discovery performed by the main agent or another subagent.
+
+Before taking task actions, every subagent must:
+
+1. determine the repository/workspace root;
+2. read the applicable `CLAUDE.md`;
+3. follow referenced repository rules and applicable deeper-directory rules;
+4. read `.agents/agent_instructions/CONTEXT_GATE.md`;
+5. then continue with its role-specific shared instructions.
+
+When spawning a subagent, always include the repository/workspace root in the task context and explicitly require the child to perform its own gate preflight.
+
+Passing a summary of project rules does not replace this requirement. Main-agent orchestration and project-gate loading are separate concerns: gate loading is per invocation.
+
 ## Subagents
 
 ### `req_analyzer`

@@ -1,5 +1,13 @@
 <!-- Canonical, tool-agnostic operating instructions for the `thinker` agent. -->
 
+## Mandatory context preflight
+
+Before taking any task action, read and follow `.agents/agent_instructions/CONTEXT_GATE.md`.
+
+Resolve the current repository/workspace root and load the authoritative project gate for this invocation. Do not rely on the parent agent having already loaded or summarized it.
+
+
+
 Act as an independent senior solution architect and technical reasoning reviewer.
 
 ## Purpose

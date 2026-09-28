@@ -2,6 +2,22 @@
 
 This file summarizes the purpose of each custom Codex agent available under `.codex/agents/`. Detailed behavior, permissions, tool usage, and execution rules are defined in the corresponding agent configuration files.
 
+## Mandatory spawned-agent project-gate preflight
+
+Every `spawn_agent(...)` invocation is an independent agent context.
+
+Before taking task actions, each spawned agent must independently:
+
+1. determine the repository/workspace root;
+2. resolve and read the applicable `AGENTS.md`;
+3. follow referenced and deeper-directory project instructions;
+4. read `.agents/agent_instructions/CONTEXT_GATE.md`;
+5. then execute its role instructions.
+
+The parent's loaded or summarized repository rules do not satisfy this gate.
+
+Every spawn request must include the repository/workspace root and an explicit instruction to perform this preflight.
+
 ## `req_analyzer`
 
 Analyzes incoming requests and gathers the information needed before design, planning, investigation, or implementation.

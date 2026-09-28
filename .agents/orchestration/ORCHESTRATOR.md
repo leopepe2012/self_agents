@@ -261,7 +261,9 @@ For each state, provide the assigned agent with a self-contained task containing
 - Current state.
 - State objective.
 - Relevant artifact and metadata references.
-- Applicable project rules and skill context already loaded by the parent.
+- Repository/workspace root.
+- Applicable project rules and skill context already discovered by the parent, as supplemental context only.
+- An explicit requirement that the child independently resolves and reads its authoritative project gate before taking task actions; parent discovery does not satisfy the child's gate.
 - Approved scope, when writes are allowed.
 - Supplied-plan source, review classification, reusable scope, revision requirements, and original-plan traceability when applicable.
 - Documentation and comment coverage requirements for every code-related implementation or remediation task.
@@ -275,6 +277,23 @@ Use canonical agent types from `CLAUDE.md` and `.claude/agents/*.md`.
 Dispatch `code_reviewer` once per review state and require it to perform the review directly in its existing thread. It may spawn a different agent type (such as `explorer`) for supporting evidence, or return uncertain evidence to the orchestrator for an explicit `explorer` dispatch when the workflow provides that state; it must not spawn another `code_reviewer` (blocked by the recursion hook) or delegate the review judgment. In every review dispatch, instruct it to prioritize changed source code and runtime-affecting artifacts. Treat plans, handoffs, memory-bank files, and agent notes as secondary context to consult selectively unless the user explicitly requests full document review.
 
 Do not send the full conversation when a compact state snapshot is sufficient. Preserve agent outputs in `metadata.raw_context.agent_outputs` or as referenced artifacts before compacting them into normalized workflow fields.
+
+### Child Context Gate Invariant
+
+Every dispatched agent is responsible for independently loading its authoritative repository instructions before task actions.
+
+Parent discovery helps scope the task but does not satisfy the child's context gate. Each dispatch must therefore carry the repository/workspace root and explicitly require the child to perform its own gate preflight. Parent-provided project rules remain supplemental context.
+
+Conceptually, every dispatch carries:
+
+```yaml
+context_gate:
+  repository_root: <path>
+  required: true
+  inherit_parent_gate: false
+```
+
+This contract is semantic; runtimes do not need to parse this YAML literally.
 
 ## Transition Evaluation
 
