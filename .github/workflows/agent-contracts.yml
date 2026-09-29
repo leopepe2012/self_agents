@@ -1,0 +1,29 @@
+name: Agent contract validation
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".agents/**"
+      - ".claude/**"
+      - ".codex/**"
+      - ".omp/**"
+      - ".github/workflows/agent-contracts.yml"
+  pull_request:
+    paths:
+      - ".agents/**"
+      - ".claude/**"
+      - ".codex/**"
+      - ".omp/**"
+      - ".github/workflows/agent-contracts.yml"
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Validate agent contracts
+        run: python .agents/scripts/validate_agent_contracts.py

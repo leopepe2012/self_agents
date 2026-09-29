@@ -8,25 +8,22 @@ All agent types also share [`CONTEXT_GATE.md`](./CONTEXT_GATE.md). Every invocat
 
 ## Files
 
-| Shared instructions (edit this) | Referenced by (Claude) | Referenced by (Codex) |
-|---|---|---|
-| `req_analyzer.md` | `.claude/agents/req_analyzer.md` | `.codex/agents/req_analyzer.toml` |
-| `explorer.md` | `.claude/agents/explorer.md` | `.codex/agents/explorer.toml` |
-| `uiux_designer.md` | `.claude/agents/uiux_designer.md` | `.codex/agents/uiux_designer.toml` |
-| `planner.md` | `.claude/agents/planner.md` | `.codex/agents/planner.toml` |
-| `implementer.md` | `.claude/agents/implementer.md` | `.codex/agents/implementer.toml` |
-| `tester.md` | `.claude/agents/tester.md` | `.codex/agents/tester.toml` |
-| `code_reviewer.md` | `.claude/agents/code_reviewer.md` | `.codex/agents/code_reviewer.toml` |
+| Shared instructions (edit this) | Referenced by (Claude) | Referenced by (Codex) | Referenced by (OMP) |
+|---|---|---|---|
+| `req_analyzer.md` | `.claude/agents/req_analyzer.md` | `.codex/agents/req_analyzer.toml` | `.omp/agents/req_analyzer.md` |
+| `explorer.md` | `.claude/agents/explorer.md` | `.codex/agents/explorer.toml` | `.omp/agents/explorer.md` |
+| `thinker.md` | `.claude/agents/thinker.md` | `.codex/agents/thinker.toml` | `.omp/agents/thinker.md` |
+| `uiux_designer.md` | `.claude/agents/uiux_designer.md` | `.codex/agents/uiux_designer.toml` | `.omp/agents/uiux_designer.md` |
+| `planner.md` | `.claude/agents/planner.md` | `.codex/agents/planner.toml` | `.omp/agents/planner.md` |
+| `implementer.md` | `.claude/agents/implementer.md` | `.codex/agents/implementer.toml` | `.omp/agents/implementer.md` |
+| `tester.md` | `.claude/agents/tester.md` | `.codex/agents/tester.toml` | `.omp/agents/tester.md` |
+| `code_reviewer.md` | `.claude/agents/code_reviewer.md` | `.codex/agents/code_reviewer.toml` | `.omp/agents/code_reviewer.md` |
 
 ## How it works
 
 Each per-tool config keeps only its own metadata — Claude frontmatter (`name`, `description`, `model`, `effort`, `permissionMode`, plus a documented sandbox note); Codex (`model`, `model_reasoning_effort`, `sandbox_mode`, `approval_policy`, and extras like `web_search` / `nickname_candidates`).
 
-**Tool access (Claude):** most agents omit `tools` and inherit the full session tool pool — including MCP / connector tools — using `disallowedTools` as a denylist (proactive control: grant by default, block the few dangerous tools). The read-only agents (`req_analyzer`, `explorer`, `uiux_designer`, `planner`, `code_reviewer`) deny `Edit, Write, NotebookEdit` (read-only) but keep `Agent`, so they may spawn other agent types per their instructions. `implementer` is unrestricted (no allowlist or denylist). To give an agent a specific MCP server, nothing is needed (it inherits it); to remove one, add `mcp__<server>` to its `disallowedTools`. Spawn governance: a PreToolUse hook (`.claude/hooks/block-recursive-agent.js`, wired in `.claude/settings.json`) denies an agent spawning another agent of the **same** type (no self-recursion with an idle parent); different-type spawns per instructions are allowed. Its instruction body is a short pointer that tells the agent:
-
-**Exception — code_reviewer:** allows `Edit` and `Write` solely for active review reports in the workspace, as enforced by its shared instructions; it still denies `NotebookEdit`.
-
-**Exception — tester:** is write-enabled only for approved test-only artifacts and reports as enforced by its shared instructions; it denies `Agent` and `NotebookEdit`, and must not modify production code.
+**Tool access (Claude):** most agents omit `tools` and inherit the full session tool pool, including MCP / connector tools. Canonical read-only roles (`req_analyzer`, `explorer`, `thinker`, `uiux_designer`) deny `Edit, Write, NotebookEdit` and are additionally protected by `.claude/hooks/enforce-agent-boundaries.js`, which constrains shell and MCP actions. Narrow-write roles keep only the capability required by their canonical contract: `planner` may write planning documents, `code_reviewer` may write active review reports, and `tester` may write approved test-only artifacts/evidence. `implementer` retains production-write capability subject to workflow approval and scope. Spawn governance remains enforced by `.claude/hooks/block-recursive-agent.js`; runtime permissions are defense-in-depth, while the shared orchestrator performs post-run ownership validation.
 
 > Read `.agents/agent_instructions/<type>.md` in full and follow it as your operating instructions.
 
@@ -38,6 +35,16 @@ Every agent runs read-enabled, so it can load the shared file at task start.
 2. That's it — all tools pick up the change on the next run, because they read the same file. No regeneration.
 
 Only touch a per-tool config when its **metadata** changes (a model swap, a tool-access change, a new approval policy).
+
+## Contract validation
+
+Run the cross-runtime structural validator after changing canonical roles, runtime adapters, catalogs, OMP role aliases, or read/write ownership metadata:
+
+```bash
+python .agents/scripts/validate_agent_contracts.py
+```
+
+The validator derives canonical roles from this directory and verifies Claude/Codex/OMP adapter parity, canonical pointers, runtime names, read-only enforcement metadata, OMP role aliases, and catalog mappings. It only validates; it never generates or rewrites agent files. CI runs the same command for relevant pushes and pull requests.
 
 ## Trade-off
 

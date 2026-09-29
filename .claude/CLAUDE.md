@@ -47,6 +47,18 @@ Performs focused, read-only exploration of the codebase and returns implementati
 
 Read-only. Model: sonnet.
 
+### `thinker`
+
+Provides an independent technical second opinion without owning workflow state, implementation, testing, or final review judgment.
+
+- Analyze technical decisions, architecture proposals, implementation approaches, and supplied solutions from first principles.
+- Challenge assumptions, surface failure modes and trade-offs, and compare viable alternatives using repository evidence when needed.
+- Distinguish verified facts, inferences, assumptions, and missing evidence.
+- Return advisory recommendations or targeted verification requests to the orchestrator or decision owner.
+- Remain read-only and do not approve scope or mutate the workspace/external systems.
+
+Read-only. Model: opus, effort: medium.
+
 ### `uiux_designer`
 
 Handles product design, web design, application design, UI/UX, accessibility, and design-system tasks.

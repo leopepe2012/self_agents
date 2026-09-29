@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+"""Validate cross-runtime agent contracts without generating any files."""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+CANONICAL_DIR = ROOT / ".agents" / "agent_instructions"
+
+SPECIAL_CANONICAL_FILES = {"README.md", "CONTEXT_GATE.md"}
+READ_ONLY_ROLES = {"req_analyzer", "explorer", "thinker", "uiux_designer"}
+OMP_MODEL_ALIASES = {
+    "req_analyzer": "analyze",
+    "explorer": "explore",
+    "thinker": "thinker",
+    "planner": "plan",
+    "implementer": "implement",
+    "tester": "test",
+    "code_reviewer": "review",
+    "uiux_designer": "design",
+}
+
+errors: list[str] = []
+
+
+def fail(path: Path | str, message: str) -> None:
+    try:
+        shown = Path(path).relative_to(ROOT).as_posix()
+    except (TypeError, ValueError):
+        shown = str(path)
+    errors.append(f"{shown}: {message}")
+
+
+def read_text(path: Path) -> str:
+    if not path.is_file():
+        fail(path, "missing required file")
+        return ""
+    return path.read_text(encoding="utf-8")
+
+
+def canonical_roles() -> list[str]:
+    if not CANONICAL_DIR.is_dir():
+        fail(CANONICAL_DIR, "missing canonical instruction directory")
+        return []
+    return sorted(
+        path.stem
+        for path in CANONICAL_DIR.glob("*.md")
+        if path.name not in SPECIAL_CANONICAL_FILES
+    )
+
+
+def parse_frontmatter(path: Path) -> tuple[dict[str, str], str]:
+    text = read_text(path)
+    if not text:
+        return {}, ""
+    match = re.match(r"\A---\n(.*?)\n---\n", text, re.DOTALL)
+    if not match:
+        fail(path, "missing Markdown frontmatter")
+        return {}, text
+
+    fields: dict[str, str] = {}
+    for line in match.group(1).splitlines():
+        field = re.match(r"^([A-Za-z_][\w-]*):\s*(.*)$", line)
+        if field:
+            fields[field.group(1)] = field.group(2).strip()
+    return fields, text
+
+
+def parse_codex(path: Path) -> tuple[dict, str]:
+    text = read_text(path)
+    if not text:
+        return {}, ""
+    try:
+        return tomllib.loads(text), text
+    except tomllib.TOMLDecodeError as exc:
+        fail(path, f"invalid TOML: {exc}")
+        return {}, text
+
+
+def require_pointer(path: Path, text: str, role: str) -> None:
+    pointer = f".agents/agent_instructions/{role}.md"
+    if pointer not in text:
+        fail(path, f"does not reference canonical instruction {pointer}")
+
+
+def validate_claude(role: str) -> None:
+    path = ROOT / ".claude" / "agents" / f"{role}.md"
+    fields, text = parse_frontmatter(path)
+    if not text:
+        return
+    if fields.get("name") != role:
+        fail(path, f"frontmatter name must be {role!r}, got {fields.get('name')!r}")
+    require_pointer(path, text, role)
+
+    if role in READ_ONLY_ROLES:
+        denied = {
+            item.strip()
+            for item in fields.get("disallowedTools", "").split(",")
+            if item.strip()
+        }
+        missing = {"Edit", "Write", "NotebookEdit"} - denied
+        if missing:
+            fail(path, f"read-only role must deny {sorted(missing)}")
+        if fields.get("permissionMode") != "dontAsk":
+            fail(path, "read-only role must use permissionMode: dontAsk")
+
+
+def validate_codex(role: str) -> None:
+    path = ROOT / ".codex" / "agents" / f"{role}.toml"
+    data, text = parse_codex(path)
+    if not text:
+        return
+    if data.get("name") != role:
+        fail(path, f"name must be {role!r}, got {data.get('name')!r}")
+    require_pointer(path, text, role)
+
+    expected_sandbox = "read-only" if role in READ_ONLY_ROLES else "workspace-write"
+    if data.get("sandbox_mode") != expected_sandbox:
+        fail(path, f"sandbox_mode must be {expected_sandbox!r}")
+    if role in READ_ONLY_ROLES and data.get("approval_policy") != "never":
+        fail(path, "read-only role must use approval_policy = 'never'")
+
+
+def validate_omp(role: str) -> None:
+    path = ROOT / ".omp" / "agents" / f"{role}.md"
+    fields, text = parse_frontmatter(path)
+    if not text:
+        return
+    if fields.get("name") != role:
+        fail(path, f"frontmatter name must be {role!r}, got {fields.get('name')!r}")
+    require_pointer(path, text, role)
+
+    expected_alias = OMP_MODEL_ALIASES.get(role)
+    if expected_alias is None:
+        fail(path, "missing OMP model-role mapping in validator policy")
+    elif fields.get("model") != f'"@{expected_alias}"':
+        fail(path, f'model must resolve through "@{expected_alias}"')
+
+    if "spawns: []" not in text:
+        fail(path, "OMP project adapters must keep child spawning disabled")
+
+    if role in READ_ONLY_ROLES:
+        forbidden = re.findall(r"(?m)^\s+-\s+(edit|write|bash)\s*$", text)
+        if forbidden:
+            fail(path, f"read-only OMP role exposes mutating shell/write tools: {sorted(set(forbidden))}")
+
+
+def validate_no_orphan_adapters(roles: list[str]) -> None:
+    expected = set(roles)
+    runtime_dirs = (
+        (ROOT / ".claude" / "agents", ".md"),
+        (ROOT / ".codex" / "agents", ".toml"),
+        (ROOT / ".omp" / "agents", ".md"),
+    )
+    for directory, suffix in runtime_dirs:
+        if not directory.is_dir():
+            fail(directory, "missing runtime agent directory")
+            continue
+        actual = {path.stem for path in directory.glob(f"*{suffix}")}
+        orphaned = sorted(actual - expected)
+        if orphaned:
+            fail(directory, f"orphan adapters without canonical roles: {orphaned}")
+
+
+def validate_claude_hook_wiring() -> None:
+    path = ROOT / ".claude" / "settings.json"
+    text = read_text(path)
+    if not text:
+        return
+    try:
+        settings = json.loads(text)
+    except json.JSONDecodeError as exc:
+        fail(path, f"invalid JSON: {exc}")
+        return
+
+    pre_tool_use = settings.get("hooks", {}).get("PreToolUse", [])
+    serialized = json.dumps(pre_tool_use)
+    if "enforce-agent-boundaries.js" not in serialized:
+        fail(path, "read-only boundary hook is not wired under hooks.PreToolUse")
+    if "block-recursive-agent.js" not in serialized:
+        fail(path, "same-type recursion hook is not wired under hooks.PreToolUse")
+
+
+def validate_catalogs(roles: list[str]) -> None:
+    claude_path = ROOT / ".claude" / "CLAUDE.md"
+    codex_path = ROOT / ".codex" / "AGENTS.md"
+    omp_path = ROOT / ".omp" / "AGENTS.md"
+    shared_path = CANONICAL_DIR / "README.md"
+
+    claude = read_text(claude_path)
+    codex = read_text(codex_path)
+    omp = read_text(omp_path)
+    shared = read_text(shared_path)
+
+    for role in roles:
+        heading = re.compile(rf"(?m)^#{{2,3}}\s+`{re.escape(role)}`\s*$")
+        if claude and not heading.search(claude):
+            fail(claude_path, f"catalog missing role heading {role!r}")
+        if codex and not heading.search(codex):
+            fail(codex_path, f"catalog missing role heading {role!r}")
+        if omp and f"`{role}`" not in omp:
+            fail(omp_path, f"catalog/gate does not mention role {role!r}")
+
+        if shared:
+            required_fragments = (
+                f"`{role}.md`",
+                f"`.claude/agents/{role}.md`",
+                f"`.codex/agents/{role}.toml`",
+                f"`.omp/agents/{role}.md`",
+            )
+            for fragment in required_fragments:
+                if fragment not in shared:
+                    fail(shared_path, f"mapping missing {fragment}")
+
+
+def validate_read_only_hook() -> None:
+    path = ROOT / ".claude" / "hooks" / "enforce-agent-boundaries.js"
+    text = read_text(path)
+    if not text:
+        return
+    for role in sorted(READ_ONLY_ROLES):
+        if f'"{role}"' not in text:
+            fail(path, f"read-only hook does not include role {role!r}")
+
+
+def validate_omp_model_roles(roles: list[str]) -> None:
+    path = ROOT / ".omp" / "config.yml"
+    text = read_text(path)
+    if not text:
+        return
+
+    lines = text.splitlines()
+    try:
+        start = next(i for i, line in enumerate(lines) if line.strip() == "modelRoles:") + 1
+    except StopIteration:
+        fail(path, "missing modelRoles section")
+        return
+
+    aliases: set[str] = set()
+    for line in lines[start:]:
+        if line and not line.startswith((" ", "\t")):
+            break
+        match = re.match(r"^\s{2}([A-Za-z_][\w-]*):", line)
+        if match:
+            aliases.add(match.group(1))
+
+    for role in roles:
+        alias = OMP_MODEL_ALIASES.get(role)
+        if alias is None:
+            fail(path, f"validator has no OMP alias mapping for canonical role {role!r}")
+        elif alias not in aliases:
+            fail(path, f"modelRoles missing alias {alias!r} required by {role!r}")
+
+
+def main() -> int:
+    roles = canonical_roles()
+    if not roles:
+        fail(CANONICAL_DIR, "no canonical roles discovered")
+    else:
+        unknown_mappings = set(OMP_MODEL_ALIASES) - set(roles)
+        if unknown_mappings:
+            fail(
+                ".agents/scripts/validate_agent_contracts.py",
+                f"OMP alias policy contains non-canonical roles: {sorted(unknown_mappings)}",
+            )
+
+    for role in roles:
+        validate_claude(role)
+        validate_codex(role)
+        validate_omp(role)
+
+    validate_no_orphan_adapters(roles)
+    validate_catalogs(roles)
+    validate_read_only_hook()
+    validate_claude_hook_wiring()
+    validate_omp_model_roles(roles)
+
+    if errors:
+        print("Agent contract validation FAILED:", file=sys.stderr)
+        for error in errors:
+            print(f"  - {error}", file=sys.stderr)
+        return 1
+
+    print(
+        f"Agent contract validation passed: {len(roles)} canonical roles "
+        f"are aligned across Claude, Codex, and OMP."
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

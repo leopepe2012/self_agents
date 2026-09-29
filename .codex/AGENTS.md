@@ -41,6 +41,20 @@ Typical responsibilities:
 - Discover project rules, memory-bank content, agent context, and applicable project skills.
 - Report exact file paths, symbols, relationships, evidence, and unresolved gaps.
 
+## `thinker`
+
+Provides an independent technical second opinion without owning workflow state, implementation, testing, or final review judgment.
+
+Typical responsibilities:
+
+- Analyze technical decisions, architecture proposals, implementation approaches, and supplied solutions from first principles.
+- Challenge assumptions, surface failure modes and trade-offs, and compare viable alternatives using repository evidence when needed.
+- Distinguish verified facts, inferences, assumptions, and missing evidence.
+- Return advisory recommendations or targeted verification requests to the orchestrator or decision owner.
+- Remain read-only and do not approve scope or mutate the workspace or external systems.
+
+Read-only runtime profile: GPT-5.6 Sol with `medium` reasoning intent.
+
 ## `uiux_designer`
 
 Handles product design, web design, application design, UI/UX, accessibility, and design-system tasks.
@@ -96,7 +110,7 @@ Workspace-write is restricted to test-only artifacts by the shared tester instru
 
 ## `code_reviewer`
 
-Reviews the current Git changes and returns actionable findings without modifying the workspace.
+Reviews the current Git changes, returns actionable findings, and may create or update active review reports within the workspace.
 
 Typical responsibilities:
 
