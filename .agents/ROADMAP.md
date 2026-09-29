@@ -98,7 +98,40 @@ Non-goals:
 - Runtime schemas intentionally leave workflow artifact payloads extensible; they enforce the lifecycle envelope and workflow baseline rather than pretending all agent-output shapes are stable.
 - Schema-version migration tooling is deferred until a second runtime schema version is actually needed.
 
+## Batch 9 — End-to-end workflow lifecycle smoke tests
+
+Goal: verify that the documented orchestrator lifecycle, transition tables, runtime-state persistence, and runtime-state validation work together across complete workflow paths.
+
+Implementation:
+- `.agents/tests/workflow_smoke_harness.py` is a test-only lifecycle simulator. It reads the authoritative Markdown state model and transition table, materializes the embedded runtime template, applies a selected legal transition, persists JSON state, and invokes `validate_runtime_state.py` after initialization and every transition.
+- The harness does not evaluate natural-language business guards. Smoke tests explicitly declare whether the selected guard is satisfied; transitions whose guard requires `explicit_user` also require an explicit `user_approved=True` signal.
+- Multi-target events require an explicit target so the harness cannot guess between guarded alternatives.
+- Every transition updates `previous_state`, `current_state`, `active_agent`, `approval.required`, lifecycle `status`, `history`, and `metadata.updated_at` before validation.
+- Resume tests validate persisted state before loading it into the lifecycle harness.
+
+Smoke coverage:
+- feature-development happy path through planning, approval, implementation, testing, code review, and completion;
+- bug-resolution full-planning happy path through implementation, testing, review, and completion;
+- code-review remediation path through remediation approval, implementation, testing, re-review, and completion;
+- blocked/resume lifecycle;
+- explicit user approval enforcement;
+- unsatisfied-guard rejection;
+- illegal transition rejection without state mutation;
+- ambiguous multi-target transition rejection;
+- `IMPLEMENTATION -> CODE_REVIEW` bypass rejection;
+- `TESTING -> COMPLETED` bypass rejection;
+- terminal-state transition rejection;
+- valid persisted-state resume and continuation;
+- corrupted persisted-state rejection before resume;
+- transition-history and timestamp bookkeeping.
+
+Non-goals:
+- The smoke harness is test-only and is not a production workflow engine.
+- It does not infer whether natural-language transition guards are true.
+- It does not dispatch real agents or mutate production/test artifacts.
+
 ## Future candidates
 
+- **Batch 10 candidate — runtime compatibility/capability audit:** verify runtime-specific assumptions such as OMP extension loading in child sessions, resolved agent identity, Codex sandbox behavior, and child context-gate execution against supported runtime versions.
 - Add explicit runtime-state migration tooling when `runtime_schema_version` first needs to advance.
 - Tighten history-entry schema once transition-history payload shape is stable enough to standardize.

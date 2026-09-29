@@ -28,7 +28,11 @@ jobs:
       - name: Test OMP runtime boundary guard
         run: node .omp/extensions/enforce-agent-boundaries.test.cjs
       - name: Test contract validators
-        run: python -m unittest discover -s .agents/tests -p "test_*.py" -v
+        run: python -m unittest discover -s .agents/tests -p "test_contract_validators.py" -v
+      - name: Test runtime-state schemas
+        run: python -m unittest discover -s .agents/tests -p "test_runtime_state_schema.py" -v
+      - name: Test workflow lifecycle smoke paths
+        run: python -m unittest discover -s .agents/tests -p "test_workflow_lifecycle_smoke.py" -v
       - name: Validate agent contracts
         run: python .agents/scripts/validate_agent_contracts.py
       - name: Validate workflow contracts

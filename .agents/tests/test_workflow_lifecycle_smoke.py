@@ -1,0 +1,340 @@
+#!/usr/bin/env python3
+"""End-to-end smoke tests for workflow lifecycle state handling."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+from workflow_smoke_harness import LifecycleError, WorkflowLifecycle
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+class WorkflowLifecycleSmokeTests(unittest.TestCase):
+    def make_fixture(self) -> Path:
+        temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(temp_dir.cleanup)
+        root = Path(temp_dir.name)
+        source = REPO_ROOT / ".agents" / "orchestration"
+        target = root / ".agents" / "orchestration"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(source, target)
+        return root
+
+    def assert_lifecycle(
+        self,
+        workflow: WorkflowLifecycle,
+        expected_state: str,
+        expected_agent: str,
+        expected_history: int,
+        *,
+        approval_required: bool = False,
+        status: str = "running",
+    ) -> None:
+        self.assertEqual(workflow.state["current_state"], expected_state)
+        self.assertEqual(workflow.state["active_agent"], expected_agent)
+        self.assertEqual(workflow.state["approval"]["required"], approval_required)
+        self.assertEqual(workflow.state["status"], status)
+        self.assertEqual(len(workflow.state["history"]), expected_history)
+        self.assertIsInstance(workflow.state["metadata"]["updated_at"], str)
+        self.assertTrue(workflow.state["metadata"]["updated_at"])
+
+    def test_feature_happy_path_reaches_completed(self) -> None:
+        root = self.make_fixture()
+        lifecycle = WorkflowLifecycle(root, "wf_feature_development")
+        self.assert_lifecycle(lifecycle, "REQUIREMENT_ANALYSIS", "req_analyzer", 0)
+
+        lifecycle.transition("requirements_ready")
+        self.assert_lifecycle(lifecycle, "CODEBASE_EXPLORATION", "explorer", 1)
+
+        lifecycle.transition("design_not_required")
+        self.assert_lifecycle(lifecycle, "PLANNING", "planner", 2)
+
+        lifecycle.transition("plan_ready")
+        self.assert_lifecycle(
+            lifecycle,
+            "PLAN_REVIEW",
+            "main",
+            3,
+            approval_required=True,
+        )
+
+        lifecycle.transition("approved", user_approved=True)
+        self.assert_lifecycle(lifecycle, "IMPLEMENTATION", "implementer", 4)
+
+        lifecycle.transition("implementation_ready")
+        self.assert_lifecycle(lifecycle, "TESTING", "tester", 5)
+
+        lifecycle.transition("tests_passed")
+        self.assert_lifecycle(lifecycle, "CODE_REVIEW", "code_reviewer", 6)
+
+        lifecycle.transition("review_accepted")
+        self.assert_lifecycle(
+            lifecycle,
+            "COMPLETED",
+            "main",
+            7,
+            status="completed",
+        )
+        self.assertEqual(
+            [item["event"] for item in lifecycle.state["history"]],
+            [
+                "requirements_ready",
+                "design_not_required",
+                "plan_ready",
+                "approved",
+                "implementation_ready",
+                "tests_passed",
+                "review_accepted",
+            ],
+        )
+
+    def test_bug_full_planning_happy_path_reaches_completed(self) -> None:
+        root = self.make_fixture()
+        lifecycle = WorkflowLifecycle(root, "wf_bug_resolving")
+
+        lifecycle.transition("bug_brief_ready")
+        lifecycle.transition("impact_mapped")
+        lifecycle.transition("evidence_sufficient")
+        lifecycle.transition("full_planning_selected")
+        self.assert_lifecycle(lifecycle, "FIX_PLANNING", "planner", 4)
+
+        lifecycle.transition("plan_ready")
+        self.assert_lifecycle(
+            lifecycle,
+            "PLAN_REVIEW",
+            "main",
+            5,
+            approval_required=True,
+        )
+
+        lifecycle.transition("approved", user_approved=True)
+        lifecycle.transition("fix_ready")
+        lifecycle.transition("tests_passed")
+        lifecycle.transition("review_accepted")
+
+        self.assert_lifecycle(
+            lifecycle,
+            "COMPLETED",
+            "main",
+            9,
+            status="completed",
+        )
+
+    def test_code_review_remediation_happy_path_reaches_completed(self) -> None:
+        root = self.make_fixture()
+        lifecycle = WorkflowLifecycle(root, "wf_code_review")
+
+        lifecycle.transition("review_scope_ready")
+        lifecycle.transition("findings_found")
+        lifecycle.transition("direct_remediation")
+        self.assert_lifecycle(
+            lifecycle,
+            "REMEDIATION_APPROVAL",
+            "main",
+            3,
+            approval_required=True,
+        )
+
+        lifecycle.transition(
+            "approved",
+            target="REMEDIATION",
+            user_approved=True,
+        )
+        lifecycle.transition("remediation_ready")
+        lifecycle.transition("tests_passed")
+        lifecycle.transition("review_accepted")
+
+        self.assert_lifecycle(
+            lifecycle,
+            "COMPLETED",
+            "main",
+            7,
+            status="completed",
+        )
+
+    def test_blocked_resume_cycle_restores_running_state(self) -> None:
+        root = self.make_fixture()
+        lifecycle = WorkflowLifecycle(root, "wf_feature_development")
+
+        lifecycle.transition("blocked")
+        self.assert_lifecycle(
+            lifecycle,
+            "BLOCKED",
+            "main",
+            1,
+            status="blocked",
+        )
+
+        lifecycle.transition("resume_analysis")
+        self.assert_lifecycle(
+            lifecycle,
+            "REQUIREMENT_ANALYSIS",
+            "req_analyzer",
+            2,
+            status="running",
+        )
+
+    def test_approval_transition_requires_explicit_user_approval(self) -> None:
+        root = self.make_fixture()
+        lifecycle = WorkflowLifecycle(root, "wf_feature_development")
+        lifecycle.transition("requirements_ready")
+        lifecycle.transition("design_not_required")
+        lifecycle.transition("plan_ready")
+
+        before = json.dumps(lifecycle.state, sort_keys=True)
+        with self.assertRaisesRegex(
+            LifecycleError,
+            "requires explicit user approval",
+        ):
+            lifecycle.transition("approved")
+
+        self.assertEqual(json.dumps(lifecycle.state, sort_keys=True), before)
+        self.assert_lifecycle(
+            lifecycle,
+            "PLAN_REVIEW",
+            "main",
+            3,
+            approval_required=True,
+        )
+
+    def test_unsatisfied_guard_does_not_mutate_runtime_state(self) -> None:
+        root = self.make_fixture()
+        lifecycle = WorkflowLifecycle(root, "wf_feature_development")
+
+        before = json.dumps(lifecycle.state, sort_keys=True)
+        with self.assertRaisesRegex(LifecycleError, "guard .* is not satisfied"):
+            lifecycle.transition("requirements_ready", guard_satisfied=False)
+
+        self.assertEqual(json.dumps(lifecycle.state, sort_keys=True), before)
+        self.assert_lifecycle(lifecycle, "REQUIREMENT_ANALYSIS", "req_analyzer", 0)
+
+    def test_illegal_transition_is_rejected_without_mutation(self) -> None:
+        root = self.make_fixture()
+        lifecycle = WorkflowLifecycle(root, "wf_feature_development")
+
+        before = json.dumps(lifecycle.state, sort_keys=True)
+        with self.assertRaisesRegex(LifecycleError, "illegal transition"):
+            lifecycle.transition("review_accepted")
+
+        self.assertEqual(json.dumps(lifecycle.state, sort_keys=True), before)
+
+    def test_ambiguous_event_requires_explicit_target(self) -> None:
+        root = self.make_fixture()
+        lifecycle = WorkflowLifecycle(root, "wf_code_review")
+        lifecycle.transition("review_scope_ready")
+        lifecycle.transition("findings_found")
+        lifecycle.transition("direct_remediation")
+
+        with self.assertRaisesRegex(LifecycleError, "ambiguous transition"):
+            lifecycle.transition("approved", user_approved=True)
+
+        lifecycle.transition(
+            "approved",
+            target="TESTING",
+            user_approved=True,
+        )
+        self.assert_lifecycle(lifecycle, "TESTING", "tester", 4)
+
+    def test_implementation_cannot_bypass_testing(self) -> None:
+        root = self.make_fixture()
+        lifecycle = WorkflowLifecycle(root, "wf_feature_development")
+        lifecycle.transition("requirements_ready")
+        lifecycle.transition("design_not_required")
+        lifecycle.transition("plan_ready")
+        lifecycle.transition("approved", user_approved=True)
+        self.assert_lifecycle(lifecycle, "IMPLEMENTATION", "implementer", 4)
+
+        before = json.dumps(lifecycle.state, sort_keys=True)
+        with self.assertRaisesRegex(LifecycleError, "illegal transition"):
+            lifecycle.transition("implementation_ready", target="CODE_REVIEW")
+
+        self.assertEqual(json.dumps(lifecycle.state, sort_keys=True), before)
+        self.assert_lifecycle(lifecycle, "IMPLEMENTATION", "implementer", 4)
+
+    def test_testing_cannot_bypass_code_review(self) -> None:
+        root = self.make_fixture()
+        lifecycle = WorkflowLifecycle(root, "wf_feature_development")
+        lifecycle.transition("requirements_ready")
+        lifecycle.transition("design_not_required")
+        lifecycle.transition("plan_ready")
+        lifecycle.transition("approved", user_approved=True)
+        lifecycle.transition("implementation_ready")
+        self.assert_lifecycle(lifecycle, "TESTING", "tester", 5)
+
+        before = json.dumps(lifecycle.state, sort_keys=True)
+        with self.assertRaisesRegex(LifecycleError, "illegal transition"):
+            lifecycle.transition("tests_passed", target="COMPLETED")
+
+        self.assertEqual(json.dumps(lifecycle.state, sort_keys=True), before)
+        self.assert_lifecycle(lifecycle, "TESTING", "tester", 5)
+
+    def test_terminal_state_rejects_further_transitions(self) -> None:
+        root = self.make_fixture()
+        lifecycle = WorkflowLifecycle(root, "wf_code_review")
+        lifecycle.transition("review_scope_ready")
+        lifecycle.transition("review_accepted")
+
+        self.assert_lifecycle(
+            lifecycle,
+            "COMPLETED",
+            "main",
+            2,
+            status="completed",
+        )
+        with self.assertRaisesRegex(LifecycleError, "terminal state .* cannot transition"):
+            lifecycle.transition("cancelled")
+
+    def test_valid_persisted_state_can_resume_and_continue(self) -> None:
+        root = self.make_fixture()
+        lifecycle = WorkflowLifecycle(root, "wf_feature_development")
+        lifecycle.transition("requirements_ready")
+
+        resumed = WorkflowLifecycle.resume(root, lifecycle.path.relative_to(root))
+        self.assert_lifecycle(resumed, "CODEBASE_EXPLORATION", "explorer", 1)
+
+        resumed.transition("design_not_required")
+        self.assert_lifecycle(resumed, "PLANNING", "planner", 2)
+
+    def test_corrupted_persisted_state_is_rejected_before_resume(self) -> None:
+        root = self.make_fixture()
+        lifecycle = WorkflowLifecycle(root, "wf_feature_development")
+        lifecycle.transition("requirements_ready")
+
+        corrupted = json.loads(lifecycle.path.read_text(encoding="utf-8"))
+        corrupted["active_agent"] = "planner"
+        lifecycle.path.write_text(
+            json.dumps(corrupted, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+        with self.assertRaisesRegex(
+            LifecycleError,
+            "failed validation before resume",
+        ):
+            WorkflowLifecycle.resume(root, lifecycle.path.relative_to(root))
+
+    def test_history_records_previous_current_event_and_guard(self) -> None:
+        root = self.make_fixture()
+        lifecycle = WorkflowLifecycle(root, "wf_feature_development")
+        lifecycle.transition("requirements_ready")
+
+        entry = lifecycle.state["history"][0]
+        self.assertEqual(entry["sequence"], 1)
+        self.assertEqual(entry["from_state"], "REQUIREMENT_ANALYSIS")
+        self.assertEqual(entry["event"], "requirements_ready")
+        self.assertEqual(entry["to_state"], "CODEBASE_EXPLORATION")
+        self.assertEqual(entry["guard"], "goal_scope_and_acceptance_criteria_sufficient")
+        self.assertEqual(
+            lifecycle.state["previous_state"],
+            "REQUIREMENT_ANALYSIS",
+        )
+        self.assertEqual(entry["at"], lifecycle.state["metadata"]["updated_at"])
+
+
+if __name__ == "__main__":
+    unittest.main()

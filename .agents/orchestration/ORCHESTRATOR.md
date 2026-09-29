@@ -215,7 +215,15 @@ python .agents/scripts/validate_runtime_state.py --state .agents/orchestration/r
 
 For persisted instances, schema validation is supplemented with state-model semantics: `current_state` and `previous_state` must be legal, `active_agent` must own the current state, `approval.required` must match the current state's approval gate, terminal states must carry the matching terminal status, and `workflow_id` / `metadata.updated_at` must be materialized.
 
-Neither validator executes workflows, infers business guards, generates state models, or replaces manual review of workflow semantics. CI runs both together with `validate_agent_contracts.py`.
+Run the lifecycle smoke suite after changing transition semantics, approval handling, runtime persistence, or resume behavior:
+
+```bash
+python -m unittest discover -s .agents/tests -p "test_workflow_lifecycle_smoke.py" -v
+```
+
+The smoke harness is test-only. It replays explicit legal/illegal events against the Markdown transition table and validates persisted state after each simulated transition; it does not dispatch agents, infer whether natural-language guards are true, or act as a production workflow engine.
+
+Neither validator executes workflows, infers business guards, generates state models, or replaces manual review of workflow semantics. CI runs the validators and lifecycle smoke suite together with `validate_agent_contracts.py`.
 
 ## Loading a Workflow
 
