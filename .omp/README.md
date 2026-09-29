@@ -32,12 +32,23 @@ The catalog is a repository reference snapshot; the runtime provider registry wi
 
 ### Current direct-provider generation baseline
 
-Current same-tier direct-provider routing uses:
+Latest same-tier direct-provider references:
 
 - Claude Opus tier: `anthropic/claude-opus-5-5`
+- Claude Sonnet tier: `anthropic/claude-sonnet-5-5`
 - OpenAI Sol tier: `openai-codex/gpt-6-sol`
 - OpenAI Luna tier: `openai-codex/gpt-6-luna`
 - OpenAI Terra tier: `openai-codex/gpt-5.6-terra`
+
+Claude Sonnet 5.5 was announced by Anthropic on 2026-09-28 as the successor to Sonnet 5. Treat it as the preferred same-tier candidate for future Sonnet routing updates. The active runtime may still reference `anthropic/claude-sonnet-5`; `.omp/config.yml` remains authoritative until a separate routing change is approved.
+
+Before adopting Sonnet 5.5 in active routing, run:
+
+```bash
+omp models
+```
+
+and confirm the exact selector plus supported reasoning-effort levels exposed by the installed Anthropic provider.
 
 When upgrading within the same model tier, preserve the existing role and reasoning-effort policy unless a separate routing change is explicitly approved. Extension-backed provider inventories such as Command Code must be verified independently before replacing their selectors.
 

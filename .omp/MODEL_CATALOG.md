@@ -10,7 +10,7 @@ Responsibilities are intentionally separated:
 
 Before changing `.omp/config.yml`, resolve the target model here and verify it is still exposed by the active provider with `omp models`.
 
-> Last provider snapshot verification: 2026-09-23.
+> Last provider/reference verification: 2026-09-29.
 >
 > Provider catalogs can change independently of this repository. Runtime discovery wins over this snapshot when they disagree.
 
@@ -35,14 +35,17 @@ Reasoning effort is not part of the base model ID. Only append an effort that th
 
 ### Current direct-provider generation baseline
 
-The active direct-provider generation baseline is:
+The latest direct-provider generation baseline recognized by this repository is:
 
 - Claude Opus tier: `anthropic/claude-opus-5-5`
+- Claude Sonnet tier: `anthropic/claude-sonnet-5-5`
 - OpenAI Sol tier: `openai-codex/gpt-6-sol`
 - OpenAI Luna tier: `openai-codex/gpt-6-luna`
 - OpenAI Terra tier remains `openai-codex/gpt-5.6-terra` until a same-tier replacement is explicitly adopted.
 
-These are direct-provider routing choices. Do not infer that an extension-backed provider such as `commandcode` exposes the same generation solely because the direct provider does; verify that provider independently before changing its selectors.
+`claude-sonnet-5-5` is the latest Sonnet generation announced by Anthropic on 2026-09-28. It supersedes Sonnet 5 for same-tier evaluation, but active OMP routing remains whatever is explicitly configured in `.omp/config.yml` until a routing change is approved and the selector is confirmed with `omp models`.
+
+These are direct-provider reference choices. Do not infer that an extension-backed provider such as `commandcode` exposes the same generation solely because the direct provider does; verify that provider independently before changing its selectors.
 
 ---
 
@@ -53,8 +56,15 @@ Direct Anthropic models currently approved by this repository.
 | Model | OMP selector base | Repo-approved efforts | Preferred use | Current status |
 | --- | --- | --- | --- | --- |
 | Claude Opus 5.5 | `anthropic/claude-opus-5-5` | `medium`, `high` | orchestration, requirement analysis, planning, independent review | approved |
-| Claude Sonnet 5 | `anthropic/claude-sonnet-5` | `medium`, `high` | implementation, bounded engineering execution, UI/UX design | approved |
+| Claude Sonnet 5.5 | `anthropic/claude-sonnet-5-5` | runtime-verify | implementation, bounded engineering execution, UI/UX design, fast iterative coding | latest Sonnet; verify selector/effort with `omp models` |
+| Claude Sonnet 5 | `anthropic/claude-sonnet-5` | `medium`, `high` | existing implementation/design/fallback routes | approved legacy generation |
 | Claude Sonnet 4.6 | `anthropic/claude-sonnet-4-6` | `high` | test fallback, verification-oriented execution | approved fallback |
+
+### Sonnet 5.5 adoption note
+
+Anthropic positions Claude Sonnet 5.5 as the direct successor to Sonnet 5, with materially higher agentic/coding performance, 30%+ faster generation, and the same published token pricing as Sonnet 5. For this repository, prefer Sonnet 5.5 when evaluating a same-tier replacement for existing Sonnet 5 routes.
+
+Do not silently rewrite active routing from this catalog. First verify `anthropic/claude-sonnet-5-5` and its supported effort levels with `omp models`, then update `.omp/config.yml` in a separate approved routing change.
 
 ### Current routing notes
 
