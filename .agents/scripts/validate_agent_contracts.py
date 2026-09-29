@@ -16,6 +16,8 @@ CANONICAL_DIR = ROOT / ".agents" / "agent_instructions"
 
 SPECIAL_CANONICAL_FILES = {"README.md", "CONTEXT_GATE.md", "SOURCE_TRUST.md"}
 READ_ONLY_ROLES = {"req_analyzer", "explorer", "thinker", "uiux_designer"}
+RETURN_ONLY_ROLES = {"code_reviewer"}
+CODEX_READ_ONLY_ROLES = READ_ONLY_ROLES | RETURN_ONLY_ROLES
 OMP_MODEL_ALIASES = {
     "req_analyzer": "analyze",
     "explorer": "explore",
@@ -121,7 +123,7 @@ def validate_codex(role: str) -> None:
         fail(path, f"name must be {role!r}, got {data.get('name')!r}")
     require_pointer(path, text, role)
 
-    expected_sandbox = "read-only" if role in READ_ONLY_ROLES else "workspace-write"
+    expected_sandbox = "read-only" if role in CODEX_READ_ONLY_ROLES else "workspace-write"
     if data.get("sandbox_mode") != expected_sandbox:
         fail(path, f"sandbox_mode must be {expected_sandbox!r}")
     if role in READ_ONLY_ROLES and data.get("approval_policy") != "never":
@@ -150,6 +152,13 @@ def validate_omp(role: str) -> None:
         forbidden = re.findall(r"(?m)^\s+-\s+(edit|write|bash)\s*$", text)
         if forbidden:
             fail(path, f"read-only OMP role exposes mutating shell/write tools: {sorted(set(forbidden))}")
+
+    if role in RETURN_ONLY_ROLES:
+        forbidden = re.findall(r"(?m)^\s+-\s+(edit|write)\s*$", text)
+        if forbidden:
+            fail(path, f"return-only OMP role exposes workspace write tools: {sorted(set(forbidden))}")
+        if not re.search(r"(?m)^\s+-\s+bash\s*$", text):
+            fail(path, "return-only OMP role must expose bash for guarded Git inspection")
 
 
 def validate_no_orphan_adapters(roles: list[str]) -> None:
@@ -266,6 +275,26 @@ def validate_read_only_hook() -> None:
             fail(path, f"read-only hook does not include role {role!r}")
 
 
+def validate_omp_boundary_extension() -> None:
+    config_path = ROOT / ".omp" / "config.yml"
+    extension_path = ROOT / ".omp" / "extensions" / "enforce-agent-boundaries.js"
+    config = read_text(config_path)
+    extension = read_text(extension_path)
+
+    if config and "./.omp/extensions/enforce-agent-boundaries.js" not in config:
+        fail(config_path, "OMP boundary extension is not wired through project config")
+
+    if extension:
+        if 'pi.on("tool_call"' not in extension:
+            fail(extension_path, "OMP boundary extension does not register tool_call interception")
+        for role in sorted(READ_ONLY_ROLES | RETURN_ONLY_ROLES):
+            if f'"{role}"' not in extension:
+                fail(extension_path, f"OMP boundary extension does not include protected role {role!r}")
+        for tool in ("write", "edit"):
+            if f'"{tool}"' not in extension:
+                fail(extension_path, f"OMP boundary extension does not guard tool {tool!r}")
+
+
 def validate_omp_model_roles(roles: list[str]) -> None:
     path = ROOT / ".omp" / "config.yml"
     text = read_text(path)
@@ -337,6 +366,7 @@ def main(root: Path = DEFAULT_ROOT) -> int:
     validate_catalogs(roles)
     validate_read_only_hook()
     validate_claude_hook_wiring()
+    validate_omp_boundary_extension()
     validate_omp_model_roles(roles)
 
     if errors:

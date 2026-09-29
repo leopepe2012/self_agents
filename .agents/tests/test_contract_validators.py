@@ -24,6 +24,7 @@ FIXTURE_PATHS = (
     ".codex/agents",
     ".codex/AGENTS.md",
     ".omp/agents",
+    ".omp/extensions/enforce-agent-boundaries.js",
     ".omp/AGENTS.md",
     ".omp/config.yml",
 )
@@ -153,6 +154,66 @@ class ContractValidatorTests(unittest.TestCase):
             "validate_agent_contracts.py",
             root,
             "sandbox_mode must be 'read-only'",
+        )
+
+    def test_agent_contract_validator_rejects_codex_reviewer_write_sandbox(self) -> None:
+        root = self.make_fixture()
+        path = root / ".codex/agents/code_reviewer.toml"
+        self.replace_once(
+            path,
+            'sandbox_mode = "read-only"',
+            'sandbox_mode = "workspace-write"',
+        )
+
+        self.assert_validator_fails(
+            "validate_agent_contracts.py",
+            root,
+            "sandbox_mode must be 'read-only'",
+        )
+
+    def test_agent_contract_validator_preserves_codex_planner_write_scope(self) -> None:
+        root = self.make_fixture()
+        path = root / ".codex/agents/planner.toml"
+        self.replace_once(
+            path,
+            'sandbox_mode = "workspace-write"',
+            'sandbox_mode = "read-only"',
+        )
+
+        self.assert_validator_fails(
+            "validate_agent_contracts.py",
+            root,
+            "sandbox_mode must be 'workspace-write'",
+        )
+
+    def test_agent_contract_validator_rejects_omp_return_only_write_tool(self) -> None:
+        root = self.make_fixture()
+        path = root / ".omp/agents/code_reviewer.md"
+        self.replace_once(
+            path,
+            "  - bash\n  - lsp",
+            "  - bash\n  - write\n  - lsp",
+        )
+
+        self.assert_validator_fails(
+            "validate_agent_contracts.py",
+            root,
+            "return-only OMP role exposes workspace write tools: ['write']",
+        )
+
+    def test_agent_contract_validator_rejects_unwired_omp_boundary_extension(self) -> None:
+        root = self.make_fixture()
+        path = root / ".omp/config.yml"
+        self.replace_once(
+            path,
+            "./.omp/extensions/enforce-agent-boundaries.js",
+            "./.omp/extensions/disabled-agent-boundaries.js",
+        )
+
+        self.assert_validator_fails(
+            "validate_agent_contracts.py",
+            root,
+            "OMP boundary extension is not wired through project config",
         )
 
     def test_agent_contract_validator_rejects_read_only_tool_metadata_drift(self) -> None:

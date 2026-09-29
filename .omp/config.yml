@@ -7,6 +7,12 @@
 #
 # Start OMP from this repository root so this file is loaded.
 
+# Project runtime guards. OMP loads project extensions into main and child
+# sessions; the boundary guard uses ctx.agent.name to enforce role-specific
+# tool restrictions before execution.
+extensions:
+  - ./.omp/extensions/enforce-agent-boundaries.js
+
 modelRoles:
   default: anthropic/claude-opus-5-5:high
   advisor: openai-codex/gpt-6-sol:medium

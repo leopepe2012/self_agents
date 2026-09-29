@@ -25,6 +25,10 @@ Each per-tool config keeps only its own metadata — Claude frontmatter (`name`,
 
 **Tool access (Claude):** most agents omit `tools` and inherit the full session tool pool, including MCP / connector tools. Canonical read-only roles (`req_analyzer`, `explorer`, `thinker`, `uiux_designer`) deny `Edit, Write, NotebookEdit` and are additionally protected by `.claude/hooks/enforce-agent-boundaries.js`, which constrains shell and MCP actions. Narrow-write roles keep only the capability required by their canonical contract: `planner` may write planning documents, `code_reviewer` may write active review reports, and `tester` may write approved test-only artifacts/evidence. `implementer` retains production-write capability subject to workflow approval and scope. Spawn governance remains enforced by `.claude/hooks/block-recursive-agent.js`; runtime permissions are defense-in-depth, while the shared orchestrator performs post-run ownership validation.
 
+**Tool access (Codex):** canonical read-only roles plus `code_reviewer` use `sandbox_mode = "read-only"`. `code_reviewer` therefore returns the complete review through the handoff instead of persisting report files. `planner` remains `workspace-write` because planning-document persistence is an intentional canonical capability; `tester` and `implementer` also retain `workspace-write` for their owned mutations. Exact artifact ownership remains enforced by orchestrator baseline/post-run validation because Codex workspace sandboxing does not distinguish planning/test/production path classes inside the working directory.
+
+**Tool access (OMP):** canonical read-only adapters omit `bash/edit/write`. `planner` remains a scoped writer with `bash/edit/write` because planning-document persistence is intentional. `code_reviewer` is runtime return-only: its adapter omits `edit/write`, retains `bash` for Git inspection, and `.omp/extensions/enforce-agent-boundaries.js` blocks non-inspection reviewer bash commands before execution using the resolved subagent role. Tester/implementer retain mutation tools; exact approved-path ownership remains an orchestrator post-run invariant.
+
 > Read `.agents/agent_instructions/<type>.md` in full and follow it as your operating instructions.
 
 Every agent runs read-enabled, so it can load the shared file at task start.
@@ -51,6 +55,7 @@ Run the regression suite after changing validator behavior or contract structure
 
 ```bash
 python -m unittest discover -s .agents/tests -p "test_*.py" -v
+node .omp/extensions/enforce-agent-boundaries.test.cjs
 ```
 
 Run the agent validator after changing canonical roles, runtime adapters, catalogs, playbooks, OMP role aliases, or read/write ownership metadata:

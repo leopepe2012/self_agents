@@ -61,16 +61,23 @@ Covered workflow-contract cases:
 - malformed runtime-state template JSON;
 - runtime-template initial-agent inconsistency.
 
+## Batch 7 — Runtime enforcement parity for Codex and OMP
+
+Goal: strengthen runtime-level role boundaries without inventing unsupported or heuristic path policies.
+
+Implementation:
+- Codex `code_reviewer` uses `sandbox_mode = "read-only"` and returns the complete review through the handoff instead of persisting workspace report files. `planner` deliberately remains `workspace-write` because planning-document persistence is a canonical capability.
+- OMP `code_reviewer` omits `edit/write`; a project extension intercepts `tool_call` and restricts reviewer `bash` usage to read-only Git inspection commands plus `pwd`. OMP `planner` deliberately retains `bash/edit/write` as a scoped planning-document writer.
+- The OMP extension also fail-closes accidental `bash/edit/write` exposure for canonical read-only roles.
+- OMP project config explicitly loads the extension so it applies to child sessions.
+- Tester and implementer remain write-capable because their canonical roles require test/production mutation. Exact approved-path boundaries remain enforced by the orchestrator's pre/post workspace baseline validation rather than by brittle filename heuristics.
+- Agent-contract validation and regression tests verify Codex reviewer return-only sandboxing, preservation of planner write scope, OMP reviewer return-only tool surfaces, and extension wiring. The OMP guard has direct Node behavior tests.
+
+Runtime ceiling:
+- Codex workspace-write sandboxing protects the workspace boundary but does not provide a per-agent project-file ownership schema that can distinguish planner/tester/implementer-owned paths generically.
+- OMP can intercept tools by role, but the approved test/production path set is workflow-instance data, not static adapter metadata. Batch 7 therefore does not guess test paths from filenames.
+
 ## Next candidates
-
-### P1 — Runtime enforcement parity for Codex and OMP
-
-Claude currently has the strongest direct runtime guard through `PreToolUse`. Investigate current Codex/OMP capabilities and add equivalent hard enforcement for read-only roles and scoped writers where the runtime exposes stable hook/sandbox/tool-policy primitives.
-
-Constraints:
-- do not emulate unsupported hooks with brittle shell wrappers;
-- retain orchestrator post-run mutation-boundary validation as defense in depth;
-- keep runtime-specific enforcement metadata separate from canonical behavioral instructions.
 
 ### P2 — Machine-readable runtime-state schema
 

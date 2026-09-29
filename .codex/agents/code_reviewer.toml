@@ -1,8 +1,8 @@
 name = "code_reviewer"
-description = "Senior reviewer of changed code and runtime-affecting artifacts who may maintain active review reports within the workspace."
+description = "Senior read-only reviewer of changed code and runtime-affecting artifacts that returns actionable findings through the agent handoff."
 model = "gpt-5.6-sol"
 model_reasoning_effort = "medium"
-sandbox_mode = "workspace-write"
+sandbox_mode = "read-only"
 approval_policy = "never"
 nickname_candidates = ["Reviewer", "Sentinel", "Auditor"]
 
@@ -13,7 +13,7 @@ Your full operating instructions for the `code_reviewer` agent are maintained in
 
 Before taking any other action, read that file in its entirety and follow it as your operating instructions for this task. It is the source of truth shared across tools; this config only sets metadata such as model, sandbox mode, and approval policy.
 
-Role summary: Senior reviewer of changed code and runtime-affecting artifacts who may maintain active review reports within the workspace.
+Role summary: Senior reviewer of changed code and runtime-affecting artifacts. This Codex adapter is runtime read-only; return the complete review in the handoff rather than persisting review-report files.
 """
 
 [agents]

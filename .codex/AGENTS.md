@@ -79,6 +79,8 @@ Typical responsibilities:
 - Include a tester-consumable `verification_plan` with deterministic expected results for code-changing work.
 - Present the plan for user review and approval.
 
+Codex runtime profile: `planner` remains `workspace-write` because persisting planning documents is an intentional canonical capability. The orchestrator validates that planner-introduced workspace deltas remain planning-document-only.
+
 ## `implementer`
 
 Exclusively handles production code generation and approved production code-related changes; the main agent must not implement or generate code directly.
@@ -110,7 +112,7 @@ Workspace-write is restricted to test-only artifacts by the shared tester instru
 
 ## `code_reviewer`
 
-Reviews the current Git changes, returns actionable findings, and may create or update active review reports within the workspace.
+Reviews the current Git changes and returns actionable findings. In Codex this role is runtime read-only and does not persist review-report files.
 
 Typical responsibilities:
 
@@ -122,6 +124,8 @@ Typical responsibilities:
 - Identify correctness, compatibility, security, performance, concurrency, data, integration, side-effect, and documentation/comment coverage risks.
 - Report each issue with its severity, description, file and line position, impact, evidence, and suggested fix.
 - Produce a concise review summary suitable for follow-up work assignment.
+
+Codex runtime profile: `code_reviewer` is sandboxed `read-only`; return the complete review through the agent handoff instead of writing review-report files.
 
 ## Skills
 
