@@ -15,7 +15,7 @@ The workflow supports an optional design phase. The orchestrator skips design on
 - `explorer`: maps the relevant codebase, project constraints, and implementation surfaces.
 - `uiux_designer`: produces or updates design artifacts when design is required.
 - `planner`: creates a plan only when needed, or revises a reviewed supplied plan while preserving valid content; code-changing plans include a tester-consumable `verification_plan`.
-- `implementer`: exclusively performs approved production code-related changes, required documentation/comments, and compile/build validation.
+- `implementer`: exclusively performs approved production code-related changes, any documentation/comments required by the risk-based documentation policy, and compile/build validation.
 - `tester`: creates approved test-only artifacts, executes the approved verification plan, and returns result/cause/evidence.
 - `code_reviewer`: reviews the resulting Git change set and returns actionable findings.
 
@@ -266,7 +266,7 @@ Testing-specific recovery adds:
 - The implementation plan must receive explicit user approval. The orchestrator owns that workflow approval; write-owning agents verify the recorded approval rather than requesting it again.
 - Review remediation may proceed without another approval only when the accepted finding remains fully contained in the recorded production and verification scopes. Any scope delta requires `REMEDIATION_APPROVAL`.
 - Production code-related writes must be performed by `implementer`; approved test-only writes and planned behavioral verification are owned by `tester`, never by the main agent.
-- Every created or modified production logic unit must have documentation and intent-comment coverage reported by `implementer`.
+- `implementer` must return a risk-based documentation/comment assessment for changed production logic; required durable context must be present, while trivial/self-evident units may be marked `not_required` with rationale.
 - Implementation/remediation must pass compile/build validation before tester handoff, and mandatory `TESTING` must pass before code review/re-review/completion.
 - Blocking code-review findings must be remediated, retested, and re-reviewed.
 

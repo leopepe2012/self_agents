@@ -363,7 +363,7 @@ The orchestrator must record:
 
 If implementation expands beyond the approved scope, return to the relevant review or approval state.
 
-Every implementation or remediation approval must include documentation and intent-comment coverage for the changed logic. The implementer must return `documentation_updates`, `comment_coverage`, and successful `compile_validation`. The approved verification scope must cover tester-owned artifacts required by the verification plan; missing mandatory tester evidence blocks completion.
+Every implementation or remediation scope must account for the risk-based documentation/comment policy in the canonical implementer instructions. The implementer must return `documentation_updates`, a `comment_coverage` assessment including justified `not_required` entries where appropriate, and successful `compile_validation`. Missing documentation or intent context blocks handoff only when the policy requires it; trivial/self-evident logic does not require artificial comments. The approved verification scope must cover tester-owned artifacts required by the verification plan; missing mandatory tester evidence blocks completion.
 
 ## Failure, Timeout, and Blocked Handling
 
@@ -373,7 +373,7 @@ Every implementation or remediation approval must include documentation and inte
 - If an implementer finds an out-of-scope issue, preserve the current changes, record the blocker, and return control to the orchestrator.
 - If tester reports `environment_or_tooling`, `verification_plan_gap`, or `unknown`, route to the workflow's `BLOCKED` handling instead of guessing or mutating production code.
 - If a review finding is uncertain, gather evidence before routing it to remediation.
-- Never transition to `COMPLETED` while a required approval, blocking finding, failed compile/build, failed or blocked mandatory tester verification, unresolved mandatory artifact, or missing documentation/comment coverage remains.
+- Never transition to `COMPLETED` while a required approval, blocking finding, failed compile/build, failed or blocked mandatory tester verification, unresolved mandatory artifact, incomplete documentation/comment assessment, or a required documentation/comment update remains.
 
 ## Completion
 
@@ -382,7 +382,7 @@ A workflow is complete only when its terminal-state guard is satisfied and the r
 - Final outcome summary.
 - Relevant artifact references.
 - Compile/build, tester verification, and review status when applicable.
-- Documentation updates and comment coverage for every created or modified logic unit.
+- Documentation updates and risk-based comment coverage assessment, including justified `not_required` entries.
 - Deferred issues or residual risks.
 - Final metadata and transition history.
 

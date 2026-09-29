@@ -15,7 +15,7 @@ This workflow is also suitable for pre-merge checks, independent post-implementa
 - `code_reviewer`: inspects the change set directly in its assigned thread, may spawn a different-type helper (e.g. `explorer`) for evidence but never another reviewer, prioritizes changed code and runtime-affecting artifacts, and uses plan or memory files only as scoped supporting context.
 - `explorer`: verifies uncertain impact or side-effect findings when additional codebase evidence is required.
 - `planner`: creates a remediation plan only when needed, or revises a reviewed supplied plan for complex findings; code/test-changing remediation plans include a tester-consumable `verification_plan`.
-- `implementer`: exclusively applies approved production remediation, adds required documentation/comments, and performs compile/build validation.
+- `implementer`: exclusively applies approved production remediation, adds documentation/comments required by the risk-based documentation policy, and performs compile/build validation.
 - `tester`: applies approved test-only remediation where applicable, creates approved test artifacts, executes the verification plan, and returns result/cause/evidence.
 
 ## Review Scope Priority
@@ -350,7 +350,7 @@ Direct reuse is allowed only when the reviewed supplied plan covers all accepted
 - A reviewed supplied remediation plan must be reused when it covers the accepted findings; new planning is only for targeted revision or justified replacement. Mutating remediation must include an executable verification scope for `tester`.
 - Remediation requires explicit user approval and a recorded scope.
 - Production code-related remediation must be performed by `implementer`; approved test-only remediation and planned behavioral verification are owned by `tester`, never by the main agent.
-- Every created or modified production logic unit must have documentation and intent-comment coverage.
+- Changed production logic must have a risk-based documentation/comment assessment; required durable context must be present, while trivial/self-evident units may be marked `not_required` with rationale.
 - Production remediation must pass compile/build validation before tester handoff; all approved remediation must pass mandatory `TESTING` before re-review/completion.
 
 The Markdown state model (`state-model.md`) is authoritative for state definitions, metadata expectations, transition events, and guards.

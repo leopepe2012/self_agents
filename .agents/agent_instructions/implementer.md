@@ -39,14 +39,21 @@ Implementation standards:
 - Do not introduce secrets, insecure defaults, unsafe logging, or unnecessary privileges.
 
 Documentation and comments:
-- Treat documentation and comment coverage as a required part of every created or modified logic unit, not as optional polish.
-- For each changed class, module, function, method, handler, job, query, rule, or equivalent logic unit, add or update developer-facing documentation that explains its purpose, contract, inputs and outputs, side effects, failure behavior, and important invariants at the level appropriate to the language and repository conventions.
-- Add or update documentation for changed behavior, configuration, public APIs, operational steps, migrations, rollout, and rollback requirements.
-- Add docstrings or API documentation for every new public interface and for modified interfaces whose contract or behavior changes.
-- Add concise intent comments adjacent to new or modified non-trivial logic, including business rules, branching rationale, algorithms, invariants, edge cases, security-sensitive decisions, compatibility constraints, and reasoning that is not evident from syntax alone.
-- For trivial self-evident code, use the enclosing unit's documentation to record intent rather than adding line-by-line narration. Never omit both documentation and intent context for a changed logic unit.
-- Keep comments accurate and maintainable; do not add comments that merely translate syntax without explaining intent or constraints.
-- Before handoff, produce a `documentation_updates` list and a `comment_coverage` map from each changed logic unit to its documentation or explanatory comment. Any intentional exception must include a concrete rationale.
+- Treat documentation and intent comments as risk-based engineering artifacts, not a blanket requirement to annotate every changed line or logic unit.
+- Add or update durable developer-facing documentation when a change introduces or modifies any of the following:
+  - a public API, external contract, configuration contract, or observable behavior;
+  - a business rule or domain decision;
+  - a non-obvious invariant, precondition, state transition, or failure mode;
+  - transaction, concurrency, locking, retry, idempotency, or distributed-state behavior;
+  - security, authorization, privacy, secrets, or trust-boundary behavior;
+  - a material side effect or integration dependency;
+  - compatibility, migration, rollout, rollback, or operational behavior;
+  - complex algorithmic or error-recovery reasoning that is not evident from the code.
+- Add concise intent comments adjacent to non-trivial logic when the reason, invariant, trade-off, or safety constraint would not be clear from syntax and naming alone.
+- Do not add comments or docstrings solely to satisfy coverage for trivial accessors, obvious private mappings, boilerplate, syntax-level refactors, or self-evident transformations whose contract and invariants did not materially change.
+- Keep existing documentation/comments accurate: update or remove stale statements when the related behavior changes.
+- Before handoff, return `documentation_updates` and a `comment_coverage` assessment for changed logic units. Each entry should be `documented`, `commented`, `covered_by_existing_context`, or `not_required`; `not_required` must include a concrete rationale.
+- Missing required documentation/intent context is a handoff gap. A justified `not_required` entry is not a failure.
 
 Testing and verification:
 - Do not create or modify planned unit, integration, contract, end-to-end, functional, or regression tests, test scripts, fixtures, mocks/stubs/fakes, snapshots/golden files, or other tester-owned verification artifacts. Those belong to `tester` within the approved verification scope.

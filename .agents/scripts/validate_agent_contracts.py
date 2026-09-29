@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 CANONICAL_DIR = ROOT / ".agents" / "agent_instructions"
 
-SPECIAL_CANONICAL_FILES = {"README.md", "CONTEXT_GATE.md"}
+SPECIAL_CANONICAL_FILES = {"README.md", "CONTEXT_GATE.md", "SOURCE_TRUST.md"}
 READ_ONLY_ROLES = {"req_analyzer", "explorer", "thinker", "uiux_designer"}
 OMP_MODEL_ALIASES = {
     "req_analyzer": "analyze",
@@ -218,6 +218,42 @@ def validate_catalogs(roles: list[str]) -> None:
                     fail(shared_path, f"mapping missing {fragment}")
 
 
+def validate_shared_policies() -> None:
+    source_trust = CANONICAL_DIR / "SOURCE_TRUST.md"
+    context_gate = CANONICAL_DIR / "CONTEXT_GATE.md"
+    trust_text = read_text(source_trust)
+    gate_text = read_text(context_gate)
+    if trust_text and "Evidence-plane sources" not in trust_text:
+        fail(source_trust, "missing evidence-plane source policy")
+    if gate_text and "SOURCE_TRUST.md" not in gate_text:
+        fail(context_gate, "context gate does not reference SOURCE_TRUST.md")
+
+
+def validate_playbook_references(roles: list[str]) -> None:
+    referenced: set[Path] = set()
+    pattern = re.compile(
+        r"`(\.agents/agent_instructions/(?:playbooks|review_playbooks)/[^`]+\.md)`"
+    )
+
+    for role in roles:
+        role_path = CANONICAL_DIR / f"{role}.md"
+        text = read_text(role_path)
+        for match in pattern.findall(text):
+            target = ROOT / match
+            referenced.add(target)
+            if not target.is_file():
+                fail(role_path, f"references missing playbook {match}")
+
+    existing: set[Path] = set()
+    for directory_name in ("playbooks", "review_playbooks"):
+        directory = CANONICAL_DIR / directory_name
+        if directory.is_dir():
+            existing.update(directory.rglob("*.md"))
+
+    for path in sorted(existing - referenced):
+        fail(path, "playbook is not referenced by any canonical role instruction")
+
+
 def validate_read_only_hook() -> None:
     path = ROOT / ".claude" / "hooks" / "enforce-agent-boundaries.js"
     text = read_text(path)
@@ -275,6 +311,8 @@ def main() -> int:
         validate_omp(role)
 
     validate_no_orphan_adapters(roles)
+    validate_shared_policies()
+    validate_playbook_references(roles)
     validate_catalogs(roles)
     validate_read_only_hook()
     validate_claude_hook_wiring()

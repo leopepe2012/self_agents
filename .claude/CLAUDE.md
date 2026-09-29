@@ -88,7 +88,7 @@ May create or update planning documents only in the workspace. Model: opus.
 Exclusively handles production code generation and approved production code-related changes; the main agent must not implement or generate code directly.
 
 - Generate requested production code artifacts and modify production code, configuration, documentation, comments, and migrations within the approved scope.
-- Add or update developer documentation and intent comments for every created or modified logic unit, then report coverage.
+- Add or update developer documentation and intent comments when required by the risk-based documentation policy, then report the coverage assessment including justified `not_required` entries.
 - Follow project rules, coding conventions, applicable skills, and existing repository patterns.
 - Review the resulting Git diff and run appropriate compile/build validation before tester handoff.
 - Fix compile/build validation errors caused by its changes when they remain within the approved scope.

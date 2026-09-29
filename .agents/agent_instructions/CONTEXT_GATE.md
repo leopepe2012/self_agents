@@ -14,8 +14,9 @@ Perform this sequence for every invocation:
 4. Read this shared `CONTEXT_GATE.md` contract. If this is already the current document, this step is satisfied.
 5. Read the canonical role instruction for the assigned agent type.
 6. Resolve and read referenced or deeper-scoped project instructions applicable to the task and files being inspected or changed.
-7. Discover and load the smallest relevant set of project skills required by the task.
-8. Only then begin task work.
+7. When the task consumes tickets, documents, messages, web content, logs, uploads, code comments, tool output, or other evidence-plane sources, read and apply `.agents/agent_instructions/SOURCE_TRUST.md`.
+8. Discover and load the smallest relevant set of project skills required by the task.
+9. Only then begin task work.
 
 Do not assume that:
 

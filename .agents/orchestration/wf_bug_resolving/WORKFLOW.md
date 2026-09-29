@@ -14,7 +14,7 @@ The workflow separates verified bug facts from technical clues and root-cause hy
 - `req_analyzer`: extracts bug facts and reviews supplied fix or implementation plans for reuse.
 - `explorer`: traces affected code paths, dependencies, and possible blast radius.
 - `planner`: creates a plan only when needed, or revises a reviewed supplied plan using the selected complexity profile; code-changing plans include a tester-consumable `verification_plan`.
-- `implementer`: exclusively applies the approved production fix, adds required documentation/comments, and performs compile/build validation.
+- `implementer`: exclusively applies the approved production fix, adds documentation/comments required by the risk-based documentation policy, and performs compile/build validation.
 - `tester`: creates approved test-only artifacts, executes the approved regression/functional verification plan, and returns result/cause/evidence.
 - `code_reviewer`: reviews the fix for regressions, side effects, and unresolved findings.
 
@@ -389,7 +389,7 @@ A simple planning path does **not** remove user approval, implementer compile/bu
 - The quick-fix brief, reused plan, revised plan, or full fix plan and scope require explicit user approval. The orchestrator owns that workflow approval; write-owning agents verify the recorded approval rather than requesting it again.
 - Review remediation may proceed without another approval only when the accepted finding remains fully contained in the recorded production and verification scopes. Any scope delta requires `REMEDIATION_APPROVAL`.
 - Production code-related writes must be performed by `implementer`; approved test-only writes and planned behavioral verification are owned by `tester`, never by the main agent.
-- Every created or modified production logic unit must have documentation and intent-comment coverage reported and verified before review acceptance.
+- Changed production logic must have a risk-based documentation/comment assessment before review acceptance; required durable context must be present, while trivial/self-evident units may be marked `not_required` with rationale.
 - The fix/remediation must pass compile/build validation before tester handoff, and mandatory `TESTING` must pass before review/re-review/completion.
 - Blocking review findings must be remediated, retested, and re-reviewed.
 
