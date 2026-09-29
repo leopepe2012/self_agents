@@ -32,6 +32,55 @@ Ambiguity and verification rules:
 - Non-blocking assumptions may be listed explicitly, but must not be presented as verified facts.
 - For code-changing work, do not leave expected behavior so ambiguous that `tester` would need to invent an expected result or mandatory verification case.
 
+## Quick-update planning profile
+
+When dispatched for `wf_quick_update/QUICK_PLANNING`, this compact profile replaces the full **Required plan structure** for that dispatch only. It reduces planning ceremony, not the evidence bar.
+
+Before producing the brief:
+- Require the normalized `quick_update_brief` and use the targeted exploration report when one exists.
+- Inspect the minimum relevant source, tests, and configuration needed to verify the bounded change.
+- Never compensate for missing requirement or repository context with assumptions; return a clarification or targeted-exploration need.
+- Escalate when evidence reveals a new capability, broad/cross-module scope, public contract or compatibility impact, schema/data migration, dependency change, security boundary, transaction/concurrency behavior, messaging/cache/distributed state, infrastructure/deployment impact, or another material risk inconsistent with quick delivery.
+
+Return exactly two first-class planning artifacts plus any blocker/escalation note:
+
+```yaml
+quick_execution_brief:
+  objective: <one bounded change objective>
+  source_context_refs: []
+  expected_behavior: []
+  change_scope:
+    files: []
+    symbols: []
+    instructions: []
+  preserve: []
+  constraints: []
+  risk_check:
+    level: low
+    escalation_triggers: []
+
+verification_plan:
+  objective: <what verification proves>
+  source_acceptance_criteria: []
+  environment:
+    prerequisites: []
+    constraints: []
+  cases:
+    - id: VP-001
+      objective: <single behavior or quality condition>
+      level: unit | integration | functional | regression | contract
+      mandatory: true
+      setup: []
+      inputs: <explicit input or test data>
+      steps: []
+      expected_result: <deterministic expected result>
+      evidence_required: []
+  execution_order: []
+  non_goals: []
+```
+
+Keep implementation instructions concrete enough that `implementer` does not need to redesign the solution. Keep `verification_plan` separate from `quick_execution_brief`. If the work cannot remain bounded and low-risk, return an escalation recommendation instead of expanding it into a full plan inside this state.
+
 Required plan structure:
 1. Objective and acceptance criteria, plus the supplied-plan reference and revision summary when revising an existing plan.
 2. Verified current-state findings, with file paths and symbols.

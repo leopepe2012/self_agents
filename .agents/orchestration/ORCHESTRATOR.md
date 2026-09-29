@@ -12,6 +12,7 @@ Supported workflows:
 |---|---|---|
 | Feature Development | `wf_feature_development` | [`wf_feature_development/WORKFLOW.md`](./wf_feature_development/WORKFLOW.md) |
 | Bug Resolution | `wf_bug_resolving` | [`wf_bug_resolving/WORKFLOW.md`](./wf_bug_resolving/WORKFLOW.md) |
+| Quick Update | `wf_quick_update` | [`wf_quick_update/WORKFLOW.md`](./wf_quick_update/WORKFLOW.md) |
 | Code Review and Remediation | `wf_code_review` | [`wf_code_review/WORKFLOW.md`](./wf_code_review/WORKFLOW.md) |
 
 ## Clarify Before Selecting a Workflow
@@ -82,7 +83,7 @@ For code-changing work, a reusable plan must also provide a tester-consumable ve
 
 For every workflow path that mutates production code:
 
-- The approved plan must include or reference a `verification_plan` with stable case IDs and deterministic expected results for mandatory behavioral verification.
+- The approved plan or approved compact execution artifact must include or reference a `verification_plan` with stable case IDs and deterministic expected results for mandatory behavioral verification.
 - `implementer` owns diff sanity checking plus compile/build validation; it does not create or run the planned behavioral test suite.
 - `tester` materializes approved test-only artifacts, executes the approved verification plan, and returns result/cause/evidence to the orchestrator.
 - Every successful production mutation follows `IMPLEMENTATION/REMEDIATION -> TESTING -> CODE_REVIEW/RE_REVIEW`; compile/build failure remains in the current implementer-owned state.
@@ -101,6 +102,20 @@ Route tester failures by evidence classification:
 Do not automatically treat every failed test as a production-code defect, and preserve the original failing evidence when tester-owned artifacts are corrected and rerun.
 
 ## Workflow Selection
+
+### Select `wf_quick_update`
+
+Use this workflow as a low-ceremony delivery profile for a small, bounded update that is not a new feature and is likely to remain low risk after concise analysis.
+
+Typical candidates include a narrow bug/regression fix, bounded configuration or mapping update, small maintenance change, behavior-preserving refactor, or similarly scoped correction.
+
+Do not require the exact implementation target to be known before selection. `QUICK_ANALYSIS` normalizes the request, and `CONTEXT_ASSESSMENT` may dispatch `TARGETED_EXPLORATION` when planner context is incomplete. The workflow is **low-ceremony, not low-context**.
+
+Do not use it when a new user/system capability or material public-contract, compatibility, schema/data, security, transaction/concurrency, messaging/cache/distributed-state, dependency, infrastructure/deployment, or broad cross-module risk is already known.
+
+If eligibility stops holding during analysis, exploration, planning, or blocker resolution, finish the quick instance as `DEFERRED`, record the target standard workflow, and reuse gathered artifacts rather than restarting discovery.
+
+This workflow does not replace `QUICK_FIX_PLANNING` inside `wf_bug_resolving`. Use the bug workflow when a defect requires normal investigation first and is only later proven localized and low risk.
 
 ### Select `wf_feature_development`
 
@@ -136,6 +151,18 @@ Use this workflow when a Git change set already exists and the primary objective
 
 Do not select this workflow as the primary workflow for ordinary feature or bug implementation. Those workflows already contain a code-review state. Select `wf_code_review` when review itself is the entry point or main deliverable.
 
+
+## Quick Update Context and Planning Profile
+
+`wf_quick_update` shortens the path to execution by reducing planning ceremony, not by removing context acquisition or quality gates.
+
+Ownership remains unchanged: `req_analyzer` owns normalized requirement context; `explorer` owns repository evidence when targeted exploration is required; `planner` owns `quick_execution_brief` and `verification_plan`; the orchestrator owns context-sufficiency routing, approvals, transitions, and workflow handoff.
+
+`CONTEXT_ASSESSMENT` may skip `TARGETED_EXPLORATION` only when planner already has enough verified requirement and repository context. It must not author implementation decisions itself.
+
+Keep `verification_plan` separate from `quick_execution_brief`. Runtime-state JSON is canonical persistence; YAML is only a compact model-facing serialization for dispatch.
+
+Explicit user approval remains mandatory before mutation. Quick implementation follows the same compile/build -> tester verification -> code review sequence and the same remediation -> retest -> re-review loop as standard workflows.
 
 ## Bug Complexity and Planning Profile Selection
 

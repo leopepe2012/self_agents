@@ -1,0 +1,145 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "wf_quick_update.runtime-state.schema.json",
+  "title": "wf_quick_update runtime state",
+  "allOf": [
+    {
+      "$ref": "../runtime-state.common.schema.json"
+    },
+    {
+      "type": "object",
+      "required": [
+        "request",
+        "quick_update",
+        "artifacts",
+        "approval",
+        "testing",
+        "execution",
+        "metadata",
+        "history"
+      ],
+      "properties": {
+        "workflow_name": {
+          "const": "wf_quick_update"
+        },
+        "current_state": {
+          "enum": [
+            "QUICK_ANALYSIS",
+            "CLARIFICATION_REQUIRED",
+            "CONTEXT_ASSESSMENT",
+            "TARGETED_EXPLORATION",
+            "QUICK_PLANNING",
+            "PLAN_REVIEW",
+            "IMPLEMENTATION",
+            "TESTING",
+            "CODE_REVIEW",
+            "REMEDIATION_APPROVAL",
+            "REMEDIATION",
+            "BLOCKED",
+            "COMPLETED",
+            "DEFERRED",
+            "CANCELLED"
+          ]
+        },
+        "previous_state": {
+          "enum": [
+            null,
+            "QUICK_ANALYSIS",
+            "CLARIFICATION_REQUIRED",
+            "CONTEXT_ASSESSMENT",
+            "TARGETED_EXPLORATION",
+            "QUICK_PLANNING",
+            "PLAN_REVIEW",
+            "IMPLEMENTATION",
+            "TESTING",
+            "CODE_REVIEW",
+            "REMEDIATION_APPROVAL",
+            "REMEDIATION",
+            "BLOCKED",
+            "COMPLETED",
+            "DEFERRED",
+            "CANCELLED"
+          ]
+        },
+        "active_agent": {
+          "enum": [
+            "req_analyzer",
+            "main",
+            "explorer",
+            "planner",
+            "implementer",
+            "tester",
+            "code_reviewer"
+          ]
+        },
+        "request": {
+          "type": "object",
+          "required": [
+            "summary",
+            "classification",
+            "source_refs",
+            "acceptance_criteria"
+          ],
+          "properties": {
+            "summary": {},
+            "classification": {
+              "type": "string",
+              "minLength": 1
+            },
+            "source_refs": {
+              "type": "array"
+            },
+            "acceptance_criteria": {
+              "type": "array"
+            }
+          },
+          "additionalProperties": true
+        },
+        "quick_update": {
+          "type": "object",
+          "required": [
+            "kind",
+            "eligibility",
+            "context_sufficiency",
+            "risk_level",
+            "rationale",
+            "context_gaps",
+            "escalation_triggers",
+            "handoff_workflow"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string"
+            },
+            "eligibility": {
+              "type": "string"
+            },
+            "context_sufficiency": {
+              "type": "string"
+            },
+            "risk_level": {
+              "type": "string"
+            },
+            "rationale": {
+              "type": "array"
+            },
+            "context_gaps": {
+              "type": "array"
+            },
+            "escalation_triggers": {
+              "type": "array"
+            },
+            "handoff_workflow": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    }
+  ]
+}

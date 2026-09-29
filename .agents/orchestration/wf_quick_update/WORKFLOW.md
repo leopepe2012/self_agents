@@ -1,0 +1,87 @@
+# Quick Update Workflow
+
+- **Workflow name:** `wf_quick_update`
+- **State model:** [`state-model.md`](./state-model.md)
+
+## Purpose
+
+Use this workflow for small, bounded code or configuration updates that are not new features and can reach implementation faster by reducing planning ceremony without reducing context quality or delivery quality.
+
+The workflow is **low-ceremony, not low-context**:
+
+- `req_analyzer` still normalizes the request and identifies missing or ambiguous requirements.
+- `explorer` is dispatched when repository evidence is needed, but exploration is targeted to concrete context gaps instead of broad architecture discovery.
+- `planner` still owns the solution and verification plan, but produces a compact `quick_execution_brief` instead of a full architecture-oriented plan.
+- `implementer`, `tester`, and `code_reviewer` keep the standard production-mutation, verification, review, remediation, retest, and re-review boundaries.
+
+Do not use this workflow for a new user/system capability or when material public-contract, compatibility, schema/data, security, concurrency, distributed-state, dependency, infrastructure, or deployment risk is already known.
+
+## Flow
+
+```text
+QUICK_ANALYSIS (req_analyzer)
+  -> CONTEXT_ASSESSMENT (main)
+      -> QUICK_PLANNING (planner)
+      -> TARGETED_EXPLORATION (explorer) -> QUICK_PLANNING
+  -> PLAN_REVIEW (explicit user approval)
+  -> IMPLEMENTATION (implementer)
+  -> TESTING (tester)
+  -> CODE_REVIEW (code_reviewer)
+      -> COMPLETED
+      -> REMEDIATION -> TESTING -> CODE_REVIEW
+```
+
+`CONTEXT_ASSESSMENT` does not design the solution. It only decides whether the normalized request already provides enough verified planner context or whether a focused explorer pass is required.
+
+## Planning contract
+
+`req_analyzer` produces a concise `quick_update_brief`. When needed, `explorer` resolves only the repository questions required for safe planning. `planner` then produces two first-class artifacts:
+
+```yaml
+quick_execution_brief:
+  objective: <one bounded change objective>
+  source_context_refs: []
+  expected_behavior: []
+  change_scope:
+    files: []
+    symbols: []
+    instructions: []
+  preserve: []
+  constraints: []
+  risk_check:
+    level: low
+    escalation_triggers: []
+
+verification_plan:
+  objective: <what verification proves>
+  cases: []
+```
+
+Keep `verification_plan` separate from `quick_execution_brief`. Runtime persistence remains JSON; YAML is only a compact model-facing representation when dispatching these artifacts.
+
+## Eligibility and escalation
+
+Continue the quick workflow only while the evidence supports a bounded, deterministic, low-risk non-feature change. Missing repository context may be resolved with `TARGETED_EXPLORATION`; missing requirement or expected-behavior context returns to clarification.
+
+Escalate when evidence reveals a new capability, unresolved broad root-cause investigation, public contract/compatibility change, schema or migration work, dependency change, security boundary, transaction/concurrency concern, messaging/cache/distributed-state impact, infrastructure/deployment impact, unexpectedly broad scope, or verification that requires unapproved product assumptions.
+
+When quick eligibility stops holding, transition to `DEFERRED`, record the recommended standard workflow, and reuse all gathered context/artifacts:
+
+- defect/root-cause work -> `wf_bug_resolving`;
+- broader/new behavior -> `wf_feature_development`;
+- review-led work on an existing change set -> `wf_code_review`.
+
+This does not replace `QUICK_FIX_PLANNING` inside `wf_bug_resolving`. That path remains useful when a defect first needs normal investigation and is only later proven to have a localized low-risk fix.
+
+## Quality gates
+
+- Explicit user approval is mandatory before workspace mutation.
+- `implementer` owns production/runtime mutation and compile/build validation.
+- `tester` owns approved test-only artifacts and executes every mandatory verification case.
+- Passing tests must route to `code_reviewer` before completion.
+- Production remediation must be retested and re-reviewed.
+- Test-only review findings return to `TESTING`.
+- Scope-expanding review findings require explicit remediation approval.
+- Quick planning never compensates for missing context or weakens these gates.
+
+The Markdown state model (`state-model.md`) is authoritative for states, transitions, guards, runtime template, and escalation semantics.

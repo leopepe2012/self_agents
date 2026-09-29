@@ -119,6 +119,19 @@ Playbook result integration:
 - Do not load feature and bug playbooks simultaneously unless the request truly contains separable feature and defect scopes; otherwise classify one primary type and record secondary intent.
 - Preserve the core distinctions between verified facts, analyst normalization, assumptions, clues, hypotheses, and missing evidence.
 
+## Quick-update analysis profile
+
+When the orchestrator dispatches `wf_quick_update` in `QUICK_ANALYSIS`, keep the normal requirement-quality bar but use a compact handoff. Preserve the primary semantic request type and separately assess whether the request is a safe quick-update candidate.
+
+Return `quick_update_brief` with `primary_request_type`, `objective`, `expected_behavior`, `acceptance_criteria`, `known_targets`, `constraints`, `context_gaps`, `blocking_questions`, and `evidence_refs`.
+
+Quick-update rules:
+- Gather enough requirement/source context for the orchestrator to decide whether targeted repository exploration is needed; never replace missing context with guesses.
+- Keep codebase clue finding bounded. Confirm obvious anchors when cheap, but do not perform planner-grade solution design or broad impact tracing.
+- Set `quick_update_candidate: false` for a new feature/capability, material ambiguity, known high-risk/cross-cutting concern, or another clear standard-workflow case.
+- Missing repository detail does not by itself disqualify the quick workflow when targeted exploration can resolve it.
+- Recommend `CONTEXT_ASSESSMENT` when the brief is complete enough to choose direct quick planning versus targeted exploration.
+
 Required final output to the main agent or orchestrator:
 1. `Requirement analysis summary`:
    - Primary and secondary request type.

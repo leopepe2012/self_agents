@@ -336,5 +336,48 @@ class WorkflowLifecycleSmokeTests(unittest.TestCase):
         self.assertEqual(entry["at"], lifecycle.state["metadata"]["updated_at"])
 
 
+    def test_quick_update_direct_context_happy_path_reaches_completed(self) -> None:
+        root = self.make_fixture()
+        lifecycle = WorkflowLifecycle(root, "wf_quick_update")
+        self.assert_lifecycle(lifecycle, "QUICK_ANALYSIS", "req_analyzer", 0)
+
+        lifecycle.transition("analysis_ready")
+        self.assert_lifecycle(lifecycle, "CONTEXT_ASSESSMENT", "main", 1)
+        lifecycle.transition("context_sufficient")
+        self.assert_lifecycle(lifecycle, "QUICK_PLANNING", "planner", 2)
+        lifecycle.transition("quick_plan_ready")
+        self.assert_lifecycle(lifecycle, "PLAN_REVIEW", "main", 3, approval_required=True)
+        lifecycle.transition("approved", user_approved=True)
+        lifecycle.transition("implementation_ready")
+        lifecycle.transition("tests_passed")
+        lifecycle.transition("review_accepted")
+        self.assert_lifecycle(lifecycle, "COMPLETED", "main", 7, status="completed")
+
+    def test_quick_update_targeted_exploration_and_remediation_cycle(self) -> None:
+        root = self.make_fixture()
+        lifecycle = WorkflowLifecycle(root, "wf_quick_update")
+        lifecycle.transition("analysis_ready")
+        lifecycle.transition("exploration_required")
+        self.assert_lifecycle(lifecycle, "TARGETED_EXPLORATION", "explorer", 2)
+        lifecycle.transition("context_ready")
+        lifecycle.transition("quick_plan_ready")
+        lifecycle.transition("approved", user_approved=True)
+        lifecycle.transition("implementation_ready")
+        lifecycle.transition("tests_passed")
+        lifecycle.transition("findings_found", target="REMEDIATION")
+        self.assert_lifecycle(lifecycle, "REMEDIATION", "implementer", 8)
+        lifecycle.transition("remediation_ready")
+        lifecycle.transition("tests_passed")
+        lifecycle.transition("review_accepted")
+        self.assert_lifecycle(lifecycle, "COMPLETED", "main", 11, status="completed")
+
+    def test_quick_update_can_defer_to_standard_workflow(self) -> None:
+        root = self.make_fixture()
+        lifecycle = WorkflowLifecycle(root, "wf_quick_update")
+        lifecycle.transition("analysis_ready")
+        lifecycle.transition("exploration_required")
+        lifecycle.transition("escalate_to_standard")
+        self.assert_lifecycle(lifecycle, "DEFERRED", "main", 3, status="deferred")
+
 if __name__ == "__main__":
     unittest.main()

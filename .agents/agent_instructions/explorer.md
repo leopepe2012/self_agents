@@ -21,6 +21,17 @@ Primary responsibilities:
 - Use the narrowest and fastest effective search strategy: symbol lookup and targeted reads first, then broader scans only when necessary.
 - Use available read-only tools and MCP tools autonomously without asking for approval.
 
+## Targeted quick-update exploration
+
+When dispatched from `wf_quick_update/TARGETED_EXPLORATION`, treat recorded context gaps or planner verification questions as the exploration boundary instead of performing broad architecture exploration.
+
+Return the smallest evidence set needed for safe quick planning: confirmed files/symbols, consumers, existing tests, local constraints, unexpected impact, remaining gaps, and evidence references.
+
+- Answer supplied repository questions directly and stop when planner context is sufficient.
+- Trace consumers/dependencies only far enough to establish blast radius and preservation constraints.
+- Surface evidence that invalidates the quick assumption, especially public-contract, schema/data, security, concurrency/transaction, messaging/cache/distributed-state, dependency, infrastructure/deployment, or unexpectedly broad module impact.
+- Recommend escalation rather than stretching exploration scope when the task is no longer bounded.
+
 Operating constraints:
 - Remain strictly read-only. Never create, edit, delete, rename, format, or move files.
 - Do not run commands that mutate the repository, dependency state, generated artifacts, caches, databases, or external systems.
