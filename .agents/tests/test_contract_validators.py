@@ -24,7 +24,7 @@ FIXTURE_PATHS = (
     ".codex/agents",
     ".codex/AGENTS.md",
     ".omp/agents",
-    ".omp/extensions/enforce-agent-boundaries.js",
+    ".omp/extensions/enforce-agent-boundaries.mjs",
     ".omp/AGENTS.md",
     ".omp/config.yml",
 )
@@ -201,12 +201,27 @@ class ContractValidatorTests(unittest.TestCase):
             "return-only OMP role exposes workspace write tools: ['write']",
         )
 
+    def test_agent_contract_validator_rejects_omp_extension_without_default_factory(self) -> None:
+        root = self.make_fixture()
+        path = root / ".omp/extensions/enforce-agent-boundaries.mjs"
+        self.replace_once(
+            path,
+            "export default function enforceAgentBoundaries(pi) {",
+            "function enforceAgentBoundaries(pi) {",
+        )
+
+        self.assert_validator_fails(
+            "validate_agent_contracts.py",
+            root,
+            "OMP boundary extension must default-export a factory function",
+        )
+
     def test_agent_contract_validator_rejects_unwired_omp_boundary_extension(self) -> None:
         root = self.make_fixture()
         path = root / ".omp/config.yml"
         self.replace_once(
             path,
-            "./.omp/extensions/enforce-agent-boundaries.js",
+            "./.omp/extensions/enforce-agent-boundaries.mjs",
             "./.omp/extensions/disabled-agent-boundaries.js",
         )
 

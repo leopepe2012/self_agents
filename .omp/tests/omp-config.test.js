@@ -108,7 +108,7 @@ test("project adapters preserve ownership and routing boundaries", () => {
   expect(projectConfig).toMatch(/maxConcurrency:\s*[1-9]\d*/);
   expect(projectConfig).toContain("maxRecursionDepth: 1");
   expect(projectConfig).toMatch(/disabledAgents:\s+- task\s+- sonic/s);
-  expect(projectConfig).toContain("./.omp/extensions/enforce-agent-boundaries.js");
+  expect(projectConfig).toContain("./.omp/extensions/enforce-agent-boundaries.mjs");
 
   const gate = readFileSync(join(repoRoot, ".omp", "AGENTS.md"), "utf8");
   expect(gate).toContain("Mandatory child gate preflight");

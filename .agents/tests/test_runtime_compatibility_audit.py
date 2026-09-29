@@ -136,9 +136,20 @@ class RuntimeCompatibilityAuditTests(unittest.TestCase):
             "planner: expected sandbox_mode='workspace-write'",
         )
 
+    def test_omp_default_factory_contract_drift_is_rejected(self) -> None:
+        root = self.make_fixture()
+        path = root / ".omp/extensions/enforce-agent-boundaries.mjs"
+        self.replace_once(
+            path,
+            "export default function enforceAgentBoundaries(pi) {",
+            "function enforceAgentBoundaries(pi) {",
+        )
+
+        self.assert_fails(root, "missing default-exported extension factory")
+
     def test_omp_agent_identity_contract_drift_is_rejected(self) -> None:
         root = self.make_fixture()
-        path = root / ".omp/extensions/enforce-agent-boundaries.js"
+        path = root / ".omp/extensions/enforce-agent-boundaries.mjs"
         self.replace_once(
             path,
             "ctx?.agent?.name",

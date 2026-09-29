@@ -28,7 +28,7 @@ jobs:
       - name: Test Claude runtime boundary guard
         run: node .claude/hooks/enforce-agent-boundaries.test.js
       - name: Test OMP runtime boundary guard
-        run: node .omp/extensions/enforce-agent-boundaries.test.cjs
+        run: node .omp/extensions/enforce-agent-boundaries.test.mjs
       - name: Test contract validators
         run: python -m unittest discover -s .agents/tests -p "test_contract_validators.py" -v
       - name: Test runtime-state schemas

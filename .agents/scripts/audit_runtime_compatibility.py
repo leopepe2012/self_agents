@@ -256,7 +256,7 @@ def parse_omp_tools(text: str) -> set[str]:
 def audit_omp(audit: Audit) -> None:
     config = audit.read_text(".omp/config.yml", "omp", "project_config")
     required_config = [
-        "./.omp/extensions/enforce-agent-boundaries.js",
+        "./.omp/extensions/enforce-agent-boundaries.mjs",
         "maxRecursionDepth: 1",
         "- task",
         "- sonic",
@@ -268,10 +268,18 @@ def audit_omp(audit: Audit) -> None:
         audit.pass_("omp", "project_config", "project extension and recursion/agent controls are wired")
 
     extension = audit.read_text(
-        ".omp/extensions/enforce-agent-boundaries.js",
+        ".omp/extensions/enforce-agent-boundaries.mjs",
         "omp",
         "extension_contract",
     )
+    if not re.search(r"(?m)^export\s+default\s+function\b", extension):
+        audit.fail("omp", "extension_contract", "missing default-exported extension factory")
+    else:
+        audit.pass_("omp", "extension_contract", "default-exported extension factory")
+
+    if "module.exports" in extension:
+        audit.fail("omp", "extension_contract", "CommonJS module.exports is not a supported project extension contract")
+
     extension_needles = {
         "pre-exec tool_call interception": 'pi.on("tool_call"',
         "resolved agent identity": "ctx?.agent?.name",

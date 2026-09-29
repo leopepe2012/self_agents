@@ -1,5 +1,3 @@
-"use strict";
-
 /**
  * OMP runtime boundary guard for project agents.
  *
@@ -8,7 +6,7 @@
  * role should never need at runtime.
  */
 
-const CANONICAL_READ_ONLY_ROLES = new Set([
+export const CANONICAL_READ_ONLY_ROLES = new Set([
   "req_analyzer",
   "explorer",
   "thinker",
@@ -19,7 +17,7 @@ const CANONICAL_READ_ONLY_ROLES = new Set([
 // stricter runtime profile: return the review in the task handoff instead of
 // mutating the workspace. Planner remains a scoped writer because planning
 // document persistence is an intentional capability.
-const RETURN_ONLY_ROLES = new Set(["code_reviewer"]);
+export const RETURN_ONLY_ROLES = new Set(["code_reviewer"]);
 
 const FILE_MUTATION_TOOLS = new Set([
   "write",
@@ -52,7 +50,7 @@ function shellWords(command) {
     .filter(Boolean);
 }
 
-function isSafeInspectionBash(command) {
+export function isSafeInspectionBash(command) {
   const raw = String(command ?? "").trim();
   if (!raw) return false;
 
@@ -90,7 +88,7 @@ function isSafeInspectionBash(command) {
   return SAFE_GIT_SUBCOMMANDS.has(subcommand);
 }
 
-function evaluateToolCall(role, toolName, input) {
+export function evaluateToolCall(role, toolName, input) {
   const normalizedRole = String(role ?? "").trim().toLowerCase();
   const normalizedTool = String(toolName ?? "").trim().toLowerCase();
 
@@ -103,7 +101,7 @@ function evaluateToolCall(role, toolName, input) {
 
   if (RETURN_ONLY_ROLES.has(normalizedRole)) {
     if (FILE_MUTATION_TOOLS.has(normalizedTool)) {
-      return `${normalizedRole} uses a return-only runtime profile; persist the plan/review through the orchestrator instead of writing workspace files`;
+      return `${normalizedRole} uses a return-only runtime profile; persist the review through the orchestrator instead of writing workspace files`;
     }
     if (normalizedTool === "bash") {
       const command = String(input?.command ?? "");
@@ -116,7 +114,7 @@ function evaluateToolCall(role, toolName, input) {
   return null;
 }
 
-function enforceAgentBoundaries(pi) {
+export default function enforceAgentBoundaries(pi) {
   pi.on("tool_call", async (event, ctx) => {
     const role = normalizeRole(ctx);
     const reason = evaluateToolCall(role, event?.toolName, event?.input);
@@ -124,9 +122,3 @@ function enforceAgentBoundaries(pi) {
     return undefined;
   });
 }
-
-module.exports = enforceAgentBoundaries;
-module.exports.evaluateToolCall = evaluateToolCall;
-module.exports.isSafeInspectionBash = isSafeInspectionBash;
-module.exports.CANONICAL_READ_ONLY_ROLES = CANONICAL_READ_ONLY_ROLES;
-module.exports.RETURN_ONLY_ROLES = RETURN_ONLY_ROLES;

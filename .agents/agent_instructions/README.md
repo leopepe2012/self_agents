@@ -27,7 +27,7 @@ Each per-tool config keeps only its own metadata — Claude frontmatter (`name`,
 
 **Tool access (Codex):** canonical read-only roles plus `code_reviewer` use `sandbox_mode = "read-only"`. `code_reviewer` therefore returns the complete review through the handoff instead of persisting report files. `planner` remains `workspace-write` because planning-document persistence is an intentional canonical capability; `tester` and `implementer` also retain `workspace-write` for their owned mutations. Exact artifact ownership remains enforced by orchestrator baseline/post-run validation because Codex workspace sandboxing does not distinguish planning/test/production path classes inside the working directory.
 
-**Tool access (OMP):** canonical read-only adapters omit `bash/edit/write`. `planner` remains a scoped writer with `bash/edit/write` because planning-document persistence is intentional. `code_reviewer` is runtime return-only: its adapter omits `edit/write`, retains `bash` for Git inspection, and `.omp/extensions/enforce-agent-boundaries.js` blocks non-inspection reviewer bash commands before execution using the resolved subagent role. Tester/implementer retain mutation tools; exact approved-path ownership remains an orchestrator post-run invariant.
+**Tool access (OMP):** canonical read-only adapters omit `bash/edit/write`. `planner` remains a scoped writer with `bash/edit/write` because planning-document persistence is intentional. `code_reviewer` is runtime return-only: its adapter omits `edit/write`, retains `bash` for Git inspection, and `.omp/extensions/enforce-agent-boundaries.mjs` blocks non-inspection reviewer bash commands before execution using the resolved subagent role. Tester/implementer retain mutation tools; exact approved-path ownership remains an orchestrator post-run invariant.
 
 > Read `.agents/agent_instructions/<type>.md` in full and follow it as your operating instructions.
 
@@ -55,7 +55,7 @@ Run the regression suite after changing validator behavior or contract structure
 
 ```bash
 python -m unittest discover -s .agents/tests -p "test_*.py" -v
-node .omp/extensions/enforce-agent-boundaries.test.cjs
+node .omp/extensions/enforce-agent-boundaries.test.mjs
 ```
 
 Run the agent validator after changing canonical roles, runtime adapters, catalogs, playbooks, OMP role aliases, or read/write ownership metadata:

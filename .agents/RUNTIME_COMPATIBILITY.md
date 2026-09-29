@@ -18,7 +18,7 @@ This validates the runtime assumptions that are represented by repository files:
 
 - Claude `PreToolUse` hook wiring, subagent `agent_type` usage in the boundary hook, and child context-gate instructions.
 - Codex per-role sandbox/approval profiles and child context-gate instructions.
-- OMP project extension wiring, `tool_call`/agent-identity contract usage, per-agent tool surfaces, disabled generic agents, and child gate preflight.
+- OMP project extension wiring, ESM/default-exported factory contract, `tool_call`/agent-identity contract usage, per-agent tool surfaces, disabled generic agents, and child gate preflight.
 - The compatibility manifest itself, including source provenance and review date.
 
 The static audit intentionally overlaps selected contract-validator checks. Compatibility-sensitive assumptions should fail close even when they are also structural agent-contract invariants.
@@ -65,11 +65,13 @@ Claude boundary behavior:
 node .claude/hooks/enforce-agent-boundaries.test.js
 ```
 
-OMP boundary behavior:
+OMP boundary behavior and extension-module factory contract:
 
 ```bash
-node .omp/extensions/enforce-agent-boundaries.test.cjs
+node .omp/extensions/enforce-agent-boundaries.test.mjs
 ```
+
+The boundary extension is an explicit ESM module (`.mjs`) with a default-exported factory. Do not convert it to CommonJS `module.exports`; current OMP extension loading expects an importable module whose resolved factory is the module itself or its `default` export.
 
 OMP project/live compatibility probe:
 

@@ -277,14 +277,18 @@ def validate_read_only_hook() -> None:
 
 def validate_omp_boundary_extension() -> None:
     config_path = ROOT / ".omp" / "config.yml"
-    extension_path = ROOT / ".omp" / "extensions" / "enforce-agent-boundaries.js"
+    extension_path = ROOT / ".omp" / "extensions" / "enforce-agent-boundaries.mjs"
     config = read_text(config_path)
     extension = read_text(extension_path)
 
-    if config and "./.omp/extensions/enforce-agent-boundaries.js" not in config:
+    if config and "./.omp/extensions/enforce-agent-boundaries.mjs" not in config:
         fail(config_path, "OMP boundary extension is not wired through project config")
 
     if extension:
+        if not re.search(r"(?m)^export\s+default\s+function\b", extension):
+            fail(extension_path, "OMP boundary extension must default-export a factory function")
+        if "module.exports" in extension:
+            fail(extension_path, "OMP boundary extension must not use CommonJS module.exports")
         if 'pi.on("tool_call"' not in extension:
             fail(extension_path, "OMP boundary extension does not register tool_call interception")
         for role in sorted(READ_ONLY_ROLES | RETURN_ONLY_ROLES):

@@ -84,6 +84,7 @@
         "https://github.com/can1357/oh-my-pi/blob/main/docs/cli-reference.md"
       ],
       "assumptions": [
+        "Project extension modules default-export a factory function; CommonJS module.exports is not used for OMP extensions.",
         "tool_call is a pre-execution extension event and may block tool execution.",
         "Extension context exposes ctx.agent.name and ctx.agent.kind.",
         "Extension factories are rebound into spawned child sessions.",

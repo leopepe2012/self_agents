@@ -1,9 +1,10 @@
-"use strict";
+import assert from "node:assert/strict";
+import extensionFactory, {
+  evaluateToolCall,
+  isSafeInspectionBash,
+} from "./enforce-agent-boundaries.mjs";
 
-const assert = require("node:assert/strict");
-const guard = require("./enforce-agent-boundaries.js");
-
-const { evaluateToolCall, isSafeInspectionBash } = guard;
+assert.equal(typeof extensionFactory, "function");
 
 function blocked(role, tool, input = {}) {
   return Boolean(evaluateToolCall(role, tool, input));

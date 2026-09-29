@@ -11,7 +11,7 @@
 # sessions; the boundary guard uses ctx.agent.name to enforce role-specific
 # tool restrictions before execution.
 extensions:
-  - ./.omp/extensions/enforce-agent-boundaries.js
+  - ./.omp/extensions/enforce-agent-boundaries.mjs
 
 modelRoles:
   default: anthropic/claude-opus-5-5:high
