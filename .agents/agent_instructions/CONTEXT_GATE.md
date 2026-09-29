@@ -6,11 +6,16 @@ Before exploring, reasoning, planning, reviewing, testing, designing, generating
 
 ## Preflight
 
+Perform this sequence for every invocation:
+
 1. Determine the repository root, or the workspace root when operating outside Git.
-2. Resolve the applicable project instruction file for the active runtime/model.
-3. Read that file before taking task actions.
-4. Follow every referenced project rule, workflow rule, skill, and nested instruction applicable to the files being inspected or changed.
-5. When entering a deeper directory, check for more-specific applicable instruction files before operating there.
+2. Resolve the authoritative project instruction gate for the active runtime/model.
+3. Read that authoritative gate before taking task actions.
+4. Read this shared `CONTEXT_GATE.md` contract. If this is already the current document, this step is satisfied.
+5. Read the canonical role instruction for the assigned agent type.
+6. Resolve and read referenced or deeper-scoped project instructions applicable to the task and files being inspected or changed.
+7. Discover and load the smallest relevant set of project skills required by the task.
+8. Only then begin task work.
 
 Do not assume that:
 
@@ -19,14 +24,36 @@ Do not assume that:
 - a summarized parent handoff replaces reading the project instructions;
 - another agent's resolved gate applies to your runtime/model.
 
-Parent-provided project rules are supplemental context, not a substitute for loading the authoritative project gate.
+Parent-provided project rules, normalized constraints, and skill summaries are supplemental context. They may reduce redundant discovery only after this mandatory preflight has completed; they never substitute for the authoritative project gate.
+
+## Preflight receipt
+
+For delegated or orchestrated runs, include a compact preflight receipt in the handoff so the caller can verify that the gate was actually resolved:
+
+```yaml
+context_preflight:
+  status: complete
+  repository_root: <resolved path>
+  runtime: <claude|codex|omp|other>
+  resolved_model: <model-or-null>
+  authoritative_gate: <path|not_found>
+  role_instruction: <path>
+  nested_instruction_paths: []
+  skills_loaded: []
+```
+
+`authoritative_gate: not_found` is valid only when gate resolution was attempted and no applicable gate exists. Do not report `status: complete` unless every applicable preflight step was actually performed.
+
+For direct interactive runs, the receipt may remain internal unless the caller or runtime requires it. For orchestrated runs it is part of the handoff contract.
 
 ## Delegation
 
 When spawning another agent:
 
 - pass the repository/workspace root;
+- pass the assigned role and any model/runtime information needed for gate resolution;
 - explicitly instruct the child to perform this preflight itself;
-- do not claim that the child inherits your gate state.
+- do not claim that the child inherits your gate state;
+- require the child's handoff to include the preflight receipt above.
 
 A child agent must independently resolve its gate before acting.

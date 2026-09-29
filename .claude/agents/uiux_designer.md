@@ -6,12 +6,14 @@ effort: high
 permissionMode: dontAsk
 disallowedTools: Edit, Write, NotebookEdit
 # tools: omitted — inherits the full session tool pool (built-ins + MCP / connector tools),
-#   minus disallowedTools. Writes (Edit/Write/NotebookEdit) are blocked to keep it read-only.
+#   minus disallowedTools. Edit/Write/NotebookEdit are denied here, and the PreToolUse hook
+#   .claude/hooks/enforce-agent-boundaries.js additionally constrains shell and MCP actions for
+#   canonical read-only roles.
 # Agent is allowed: this agent may spawn OTHER agent types per its instructions. Spawning the
 #   SAME type (self-recursion, where the parent just idles and waits) is blocked by the PreToolUse
 #   hook .claude/hooks/block-recursive-agent.js (wired in .claude/settings.json).
 # permissionMode dontAsk maps Codex approval_policy=never. sandbox (Codex: read-only) has no
-#   per-agent Claude field; Bash is inherited, so shell read-only relies on the agent instructions.
+#   per-agent Claude field; read-only Bash/MCP enforcement is provided by the boundary hook.
 ---
 
 Your full operating instructions for the `uiux_designer` agent are maintained in a single shared, tool-agnostic file:

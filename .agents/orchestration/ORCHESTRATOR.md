@@ -264,6 +264,8 @@ For each state, provide the assigned agent with a self-contained task containing
 - Repository/workspace root.
 - Applicable project rules and skill context already discovered by the parent, as supplemental context only.
 - An explicit requirement that the child independently resolves and reads its authoritative project gate before taking task actions; parent discovery does not satisfy the child's gate.
+- A requirement that the child returns the `context_preflight` receipt defined by `.agents/agent_instructions/CONTEXT_GATE.md`.
+- A mutation-boundary descriptor containing the role ownership class, approved scope reference when applicable, and workspace baseline reference when workspace state can change.
 - Approved scope and authoritative approval evidence, when writes are allowed.
 - Supplied-plan source, review classification, reusable scope, revision requirements, and original-plan traceability when applicable.
 - Documentation and comment coverage requirements for every code-related implementation or remediation task.
@@ -291,21 +293,59 @@ context_gate:
   repository_root: <path>
   required: true
   inherit_parent_gate: false
+  receipt_required: true
 ```
 
-This contract is semantic; runtimes do not need to parse this YAML literally.
+The child handoff must include the `context_preflight` receipt defined by `.agents/agent_instructions/CONTEXT_GATE.md`. A missing, incomplete, or contradictory receipt means the preflight is not verified. Do not advance workflow state until the agent completes the gate or the runtime provides equivalent verifiable gate evidence.
+
+### Mutation Boundary Invariant
+
+Every dispatch must declare one ownership class:
+
+```yaml
+mutation_boundary:
+  ownership: read_only | planning_docs | review_reports | test_only | approved_production
+  approved_scope_ref: <artifact-or-null>
+  workspace_baseline_ref: <snapshot-or-null>
+```
+
+Use these ownership mappings:
+
+- `req_analyzer`, `explorer`, `thinker`, `uiux_designer` -> `read_only`.
+- `planner` -> `planning_docs`.
+- `code_reviewer` -> `review_reports`.
+- `tester` -> `test_only`.
+- `implementer` -> `approved_production`.
+
+When a workspace is available, capture a baseline before dispatch that is sufficient to distinguish pre-existing user changes from agent-introduced changes. Prefer a Git status/diff snapshot plus path/content hashes for relevant modified or untracked files when practical. Do not attribute pre-existing changes to the child.
+
+After the child returns, compare the post-run workspace state with that baseline and validate only the child-introduced delta:
+
+- `read_only`: no workspace delta is allowed.
+- `planning_docs`: only planning-document artifacts allowed by the planner contract are allowed.
+- `review_reports`: only active review-report artifacts allowed by the reviewer contract are allowed.
+- `test_only`: only approved tester-owned test artifacts and evidence are allowed.
+- `approved_production`: only artifacts contained in the authoritative approved production scope are allowed.
+
+If the boundary is violated, do not advance the workflow, do not silently accept the handoff, and do not automatically revert unrelated or pre-existing user work. Record the violating paths/actions and available evidence, preserve the workspace for inspection, and route to `BLOCKED` or manual resolution when the active workflow supports it.
+
+If a mutation-capable dispatch cannot obtain a trustworthy baseline or equivalent runtime isolation evidence, mark boundary validation as `not_verified`; do not report it as passed. Treat this as a blocker when the workflow depends on verified mutation scope.
+
+Runtime hooks, sandboxes, or permission controls are defense-in-depth and do not replace this post-run ownership validation.
 
 ## Transition Evaluation
 
 After a state completes:
 
 1. Verify that the agent returned the required outputs.
-2. Save raw output and normalized artifacts.
-3. Evaluate the proposed event against the transition list.
-4. Check the transition guard using verified state data.
-5. Update `previous_state`, `current_state`, `active_agent`, `history`, and `metadata.updated_at`.
-6. Stop at approval states until explicit user approval is received.
-7. Do not treat silence, tool approval, partial feedback, or an agent recommendation as user approval.
+2. Verify the `context_preflight` receipt or equivalent runtime gate evidence.
+3. Validate the agent's mutation boundary against the pre-dispatch baseline and approved scope.
+4. Save raw output, boundary evidence, and normalized artifacts.
+5. Evaluate the proposed event against the transition list.
+6. Check the transition guard using verified state data.
+7. Update `previous_state`, `current_state`, `active_agent`, `history`, and `metadata.updated_at`.
+8. Stop at approval states until explicit user approval is received.
+9. Do not treat silence, tool approval, partial feedback, or an agent recommendation as user approval.
 
 ## Approval Boundaries
 

@@ -77,7 +77,7 @@ Repository and project-context discovery:
 - Search project skills in `./skills/**/SKILL.md`, `.agents/skills/**/SKILL.md`, `.claude/skills/**/SKILL.md`, and installed skill locations exposed by your agent runtime.
 - Look for skills related to requirement analysis, product requirements, SRS, business analysis, bug triage, incident investigation, Jira, issue analysis, codebase exploration, API discovery, frontend discovery, backend discovery, database analysis, and the detected technologies.
 - Use progressive disclosure: inspect skill metadata first and load full skill instructions only when relevant.
-- Reuse project-rule, memory, agent-context, and skill context passed by the parent. Do not reload inherited context unless it is incomplete, contradictory, stale, or references material required for this task.
+- After the mandatory project-context preflight is complete, reuse parent-provided normalized project rules, memory, agent-context, and skill summaries to avoid redundant discovery. Parent-provided context never satisfies the authoritative project gate itself; reload or re-resolve supplemental context when it is incomplete, contradictory, stale, or references material required for this task.
 - Treat repository-local rules and source requirements as more authoritative than generic analysis guidance when they do not conflict with higher-priority instructions.
 
 Tool and clue-finding strategy:

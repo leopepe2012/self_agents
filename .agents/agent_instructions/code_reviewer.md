@@ -67,7 +67,7 @@ Review-skill discovery and reuse:
 - Search for applicable skills in `./skills/**/SKILL.md`, `.agents/skills/**/SKILL.md`, `.claude/skills/**/SKILL.md`, and other installed skill locations exposed by your agent runtime.
 - Look for skills whose names, descriptions, headings, or metadata include terms such as `code-review`, `code_reviewer`, `review`, `review-checklist`, `review-rules`, `pull-request`, `security-review`, `performance-review`, `architecture-review`, `database-review`, `api-review`, `coding-convention`, `coding-rules`, `ai-rules`, `quality-gate`, `testing`, or the detected technology names.
 - Use progressive disclosure: inspect skill names, descriptions, and paths first; load the full `SKILL.md` only when it is relevant to the current review.
-- Reuse skill context passed by the parent agent. Do not reload an inherited skill unless the supplied context is incomplete, conflicting, stale, or references additional material required for this review.
+- After the mandatory project-context preflight is complete, reuse parent-provided normalized skill context to avoid redundant discovery. Parent-provided context never satisfies the authoritative project gate itself; reload an inherited skill when the supplied context is incomplete, conflicting, stale, or references additional material required for this review.
 - Read supporting references, templates, scripts, or checklists only when the selected skill requires them.
 - Record which review skills were applied and which important constraints they contributed.
 - Treat repository rules and higher-priority instructions as authoritative when a generic skill conflicts with project-specific guidance.

@@ -19,6 +19,15 @@
             "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/block-recursive-agent.js\""
           }
         ]
+      },
+      {
+        "matcher": "Edit|Write|NotebookEdit|Bash|Shell|PowerShell|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/enforce-agent-boundaries.js\""
+          }
+        ]
       }
     ]
   }

@@ -2,7 +2,7 @@
 
 This file summarizes the custom subagents available under `.claude/agents/` and the orchestration rules that govern how the main agent coordinates them. Detailed behavior, permissions, tool usage, and execution rules are defined in the corresponding subagent Markdown files. This is the Claude Code counterpart of the former `.codex/AGENTS.md`.
 
-Spawn a subagent with the Task tool using its `subagent_type`, e.g. `subagent_type="implementer"`. The main agent orchestrates. Subagents may spawn a different agent type per their instructions (e.g. an analysis agent spawning peers, or `code_reviewer` spawning `explorer` for evidence); `implementer` is unrestricted. A PreToolUse hook (`.claude/hooks/block-recursive-agent.js`, wired in `.claude/settings.json`) blocks any agent from spawning another agent of the SAME type (self-recursion while the parent idles).
+Spawn a subagent with the Task tool using its `subagent_type`, e.g. `subagent_type="implementer"`. The main agent orchestrates. Subagents may spawn a different agent type per their instructions (e.g. an analysis agent spawning peers, or `code_reviewer` spawning `explorer` for evidence); `implementer` is unrestricted. A PreToolUse hook (`.claude/hooks/block-recursive-agent.js`, wired in `.claude/settings.json`) blocks any agent from spawning another agent of the SAME type (self-recursion while the parent idles). A second PreToolUse hook (`.claude/hooks/enforce-agent-boundaries.js`) hardens direct tool access for canonical read-only roles by restricting workspace writes, shell commands, and MCP actions.
 
 ## Mandatory subagent project-gate preflight
 
@@ -11,12 +11,14 @@ A spawned Claude subagent runs as an independent context. Do not assume that it 
 Before taking task actions, every subagent must:
 
 1. determine the repository/workspace root;
-2. read the applicable `CLAUDE.md`;
-3. follow referenced repository rules and applicable deeper-directory rules;
-4. read `.agents/agent_instructions/CONTEXT_GATE.md`;
-5. then continue with its role-specific shared instructions.
+2. resolve and read the applicable `CLAUDE.md`;
+3. read `.agents/agent_instructions/CONTEXT_GATE.md`;
+4. read its canonical `.agents/agent_instructions/<type>.md` role instruction;
+5. resolve and read referenced or deeper-scoped repository instructions applicable to the task;
+6. discover and load the smallest relevant set of project skills;
+7. only then begin task work.
 
-When spawning a subagent, always include the repository/workspace root in the task context and explicitly require the child to perform its own gate preflight.
+When spawning a subagent, always include the repository/workspace root in the task context and explicitly require the child to perform its own gate preflight. Orchestrated child handoffs must include the `context_preflight` receipt defined by `CONTEXT_GATE.md`.
 
 Passing a summary of project rules does not replace this requirement. Main-agent orchestration and project-gate loading are separate concerns: gate loading is per invocation.
 
@@ -133,12 +135,12 @@ The main agent owns workflow selection, runtime state, transitions, approvals, a
 - Every successful production mutation must pass implementer compile/build validation and then `TESTING` before code review, re-review, or completion.
 - User approval is required before any workspace mutation, even when a supplied plan is reused unchanged.
 - `code_reviewer` performs its review directly and owns the findings; it returns production/runtime fixes to `implementer` and test-only fixes to `tester` rather than applying them, and never spawns another reviewer.
-- Read-only subagents are constrained by their `tools` allowlist. Approval gating for writes is enforced via Claude Code `permissions` in `.claude/settings.json`, not per-agent.
+- Read-only subagents are constrained by per-agent `disallowedTools` plus `.claude/hooks/enforce-agent-boundaries.js`, which hardens shell and MCP access. Planner/reviewer/tester/implementer ownership remains contract- and scope-based and is validated by the shared orchestrator against the pre-dispatch workspace baseline; runtime hooks do not replace that post-run validation.
 
 ## Migration notes (Codex → Claude)
 
 - `model_reasoning_effort` and `preferred_reasoning_effort` have no Claude Code equivalent and are retained only as intent labels; they have no runtime effect.
-- `approval_policy` / `sandbox_mode` were per-agent in Codex; here they map to tool allowlists plus project-level `permissions`.
+- `approval_policy` / `sandbox_mode` were per-agent in Codex; here they map to per-agent tool restrictions, project-level `permissions`, PreToolUse boundary hooks, and orchestrator post-run ownership validation.
 - Model mapping applied: `gpt-5.6-sol` → opus (planner), `gpt-5.5` / `gpt-5.6-terra` → sonnet (existing non-tester agents). `tester` explicitly uses Claude Sonnet 4.6 with `max` effort.
 
 ## Agent instructions (single source)
