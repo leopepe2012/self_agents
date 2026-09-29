@@ -196,6 +196,18 @@ Apply these rules in order:
 4. If a review discovers a product requirement gap rather than a code defect, pause remediation and create a separate feature or bug workflow.
 5. Record the selected workflow and the evidence used to choose it in runtime `metadata.additional_context.workflow_selection`.
 
+## Workflow Contract Validation
+
+After changing a workflow definition, state model, transition, approval state, runtime template, or the supported-workflow catalog, run:
+
+```bash
+python .agents/scripts/validate_workflow_contracts.py
+```
+
+The validator is structural and read-only. It checks workflow identity, state/section parity, transition/event consistency, reachability, approval guards, production-mutation routing through `TESTING`, reviewer routing after passing tests, and runtime-template alignment. It does not execute workflows, infer business guards, generate state models, or replace manual review of workflow semantics.
+
+CI runs this validator together with `validate_agent_contracts.py`.
+
 ## Loading a Workflow
 
 After selection:
