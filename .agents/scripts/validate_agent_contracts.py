@@ -3,13 +3,15 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import re
 import sys
 import tomllib
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_ROOT = Path(__file__).resolve().parents[2]
+ROOT = DEFAULT_ROOT
 CANONICAL_DIR = ROOT / ".agents" / "agent_instructions"
 
 SPECIAL_CANONICAL_FILES = {"README.md", "CONTEXT_GATE.md", "SOURCE_TRUST.md"}
@@ -293,7 +295,26 @@ def validate_omp_model_roles(roles: list[str]) -> None:
             fail(path, f"modelRoles missing alias {alias!r} required by {role!r}")
 
 
-def main() -> int:
+def configure_root(root: Path) -> None:
+    global ROOT, CANONICAL_DIR
+    ROOT = root.resolve()
+    CANONICAL_DIR = ROOT / ".agents" / "agent_instructions"
+    errors.clear()
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--root",
+        type=Path,
+        default=DEFAULT_ROOT,
+        help="Repository root to validate. Defaults to the validator's repository.",
+    )
+    return parser.parse_args()
+
+
+def main(root: Path = DEFAULT_ROOT) -> int:
+    configure_root(root)
     roles = canonical_roles()
     if not roles:
         fail(CANONICAL_DIR, "no canonical roles discovered")
@@ -332,4 +353,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    args = parse_args()
+    raise SystemExit(main(args.root))

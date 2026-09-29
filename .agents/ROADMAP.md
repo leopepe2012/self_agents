@@ -29,6 +29,38 @@ The validator should keep Markdown as the authoritative human-readable workflow 
 
 CI runs this validator together with the agent contract validator.
 
+## Batch 6 — Validator regression and negative-fixture tests
+
+Goal: prove both contract validators reject known-invalid contracts for the intended reason, not merely that the current repository passes.
+
+Implementation:
+- both validators accept `--root <repository>` so tests can validate isolated fixture trees without mutating the working repository;
+- tests copy the minimal current contract tree into a temporary directory, mutate one invariant, and invoke the real validator CLI through `subprocess`;
+- every negative case asserts a specific failure message;
+- CI runs the regression suite before validating the real repository.
+
+Covered agent-contract cases:
+- valid contract baseline;
+- missing runtime adapter;
+- orphan runtime adapter;
+- missing referenced playbook;
+- orphan playbook;
+- read-only Codex sandbox drift;
+- read-only Claude tool-deny metadata drift;
+- missing Claude boundary-hook wiring.
+
+Covered workflow-contract cases:
+- valid contract baseline;
+- missing detailed state section;
+- `Allowed events` / transition-table drift;
+- invalid transition target;
+- unreachable state;
+- approval guard without explicit user approval;
+- implementer bypassing `TESTING`;
+- passing tests bypassing reviewer;
+- malformed runtime-state template JSON;
+- runtime-template initial-agent inconsistency.
+
 ## Next candidates
 
 ### P1 — Runtime enforcement parity for Codex and OMP
@@ -39,25 +71,6 @@ Constraints:
 - do not emulate unsupported hooks with brittle shell wrappers;
 - retain orchestrator post-run mutation-boundary validation as defense in depth;
 - keep runtime-specific enforcement metadata separate from canonical behavioral instructions.
-
-### P1 — Validator regression and negative-fixture tests
-
-Add deterministic tests for both validators using minimal fixture repositories/contracts. Cover at least:
-
-- missing/orphan runtime adapter;
-- missing/orphan playbook;
-- wrong read-only sandbox/tool metadata;
-- missing hook wiring;
-- workflow missing state or state section;
-- allowed-event/transition mismatch;
-- invalid transition target;
-- unreachable state;
-- approval guard without explicit user approval;
-- implementer bypassing TESTING;
-- `tests_passed` bypassing reviewer;
-- malformed or inconsistent runtime template.
-
-The tests should prove that known-invalid contracts fail for the intended reason, not merely that the current repository passes.
 
 ### P2 — Machine-readable runtime-state schema
 

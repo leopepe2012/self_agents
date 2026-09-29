@@ -45,15 +45,27 @@ Large role instructions may delegate task-specific procedures to conditional pla
 
 Only touch a per-tool config when its **metadata** changes (a model swap, a tool-access change, a new approval policy).
 
-## Contract validation
+## Contract validation and regression tests
 
-Run the cross-runtime structural validator after changing canonical roles, runtime adapters, catalogs, OMP role aliases, or read/write ownership metadata:
+Run the regression suite after changing validator behavior or contract structure:
+
+```bash
+python -m unittest discover -s .agents/tests -p "test_*.py" -v
+```
+
+Run the agent validator after changing canonical roles, runtime adapters, catalogs, playbooks, OMP role aliases, or read/write ownership metadata:
 
 ```bash
 python .agents/scripts/validate_agent_contracts.py
 ```
 
-The validator derives canonical roles from this directory and verifies Claude/Codex/OMP adapter parity, canonical pointers, runtime names, read-only enforcement metadata, OMP role aliases, and catalog mappings. It only validates; it never generates or rewrites agent files. CI runs the same command for relevant pushes and pull requests.
+Run the workflow validator after changing orchestration workflow definitions, state models, transitions, approvals, or runtime templates:
+
+```bash
+python .agents/scripts/validate_workflow_contracts.py
+```
+
+Both validators accept `--root <repository>` for isolated fixture validation. They are read-only and never generate or rewrite contract files. CI runs the regression suite first, then validates the real repository with both validators.
 
 ## Trade-off
 
