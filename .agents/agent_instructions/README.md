@@ -34,7 +34,7 @@ Every agent runs read-enabled, so it can load the shared file at task start.
 Large role instructions may delegate task-specific procedures to conditional playbooks while keeping ownership, safety, and output invariants in the canonical role file.
 
 - `playbooks/req_analyzer/` contains request-type procedures for feature analysis, bug analysis, and supplied-plan review.
-- `review_playbooks/` contains domain-specific review checks for APIs, databases, messaging, distributed state, concurrency, frontend/client code, and infrastructure/configuration.
+- `review_playbooks/` contains domain-specific review checks for business logic/behavioral flow, project conventions/clean-code discipline, APIs, databases, messaging, distributed state, concurrency, frontend/client code, and infrastructure/configuration.
 - Load only the playbooks whose trigger matches the classified request or detected changed-code domain.
 - Playbooks supplement the canonical role contract; they never grant additional tools, mutation authority, workflow ownership, or approval authority.
 

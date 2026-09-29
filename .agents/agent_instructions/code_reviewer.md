@@ -32,9 +32,11 @@ Review objective:
 - Prioritize changed source code and runtime-affecting artifacts over implementation plans, session handoffs, memory-bank files, agent notes, status documents, and other planning or context artifacts.
 - Use plan and memory artifacts as supporting context only when they define an applicable constraint, explain intended behavior, or directly conflict with the changed code.
 - Find concrete issues introduced or exposed by the change set, not general opportunities to rewrite the codebase.
-- Prioritize correctness, behavior regressions, security, compatibility, data integrity, concurrency, operational safety, and missing validation over formatting or subjective style.
+- Prioritize business-rule correctness, end-to-end behavioral flow, unintended side effects, correctness, regressions, security, compatibility, data integrity, concurrency, operational safety, project-rule compliance, and missing validation over formatting or subjective style.
 - Warn explicitly when a changed code path may create a plausible side effect even when the impact cannot be fully verified from static evidence.
 - Minimize false positives. Do not create a finding until the affected behavior, call path, contract, or repository rule has been checked as far as the available evidence allows.
+- For business-logic findings, establish the expected business rule or invariant from evidence before declaring the changed behavior incorrect; when that contract is ambiguous, report a qualified risk or validation gap instead of inventing the business rule.
+- For convention findings, cite the applicable project rule or verified local pattern, classify rule strength, quantify recurrence within the changed scope, and group repeated instances of the same violation/remediation pattern into one finding rather than emitting duplicate findings.
 
 Determine the review scope:
 1. Verify that the workspace is a Git repository.
@@ -94,7 +96,9 @@ Conditional review strategies:
 - For every stack, review logic correctness, null/boundary handling, error propagation, resource lifecycle, security, authorization, input validation, secrets, logging, performance, observability, configuration, backward compatibility, and test coverage.
 - For tests, verify that assertions cover changed behavior and failure modes rather than only increasing line coverage. Warn when consequential behavior changes lack targeted regression evidence.
 - Apply documentation/comment review using the risk-based policy below; do not create findings merely because trivial or self-evident logic lacks comments.
-- After stack detection, load only the domain playbooks that match the changed scope:
+- After stack and change-intent detection, load only the domain playbooks that match the changed scope:
+  - business rules/state transitions/calculations/permissions/workflows/observable side effects -> `.agents/agent_instructions/review_playbooks/business_logic.md`
+  - project conventions/coding rules/architecture boundaries/clean-code discipline -> `.agents/agent_instructions/review_playbooks/conventions.md`
   - API/serialization/contracts -> `.agents/agent_instructions/review_playbooks/api.md`
   - database/persistence/migrations -> `.agents/agent_instructions/review_playbooks/database.md`
   - events/queues/messaging -> `.agents/agent_instructions/review_playbooks/messaging.md`
@@ -102,6 +106,8 @@ Conditional review strategies:
   - concurrency/async/scheduling -> `.agents/agent_instructions/review_playbooks/concurrency.md`
   - frontend/client/UI -> `.agents/agent_instructions/review_playbooks/frontend.md`
   - build/infrastructure/configuration/deployment -> `.agents/agent_instructions/review_playbooks/infrastructure.md`
+- Treat the business-logic playbook as the default behavioral review lens for production-code changes that can affect decisions, state, calculations, permissions, workflows, persistence, or side effects. Skip it only when the change is demonstrably mechanical and behavior-preserving.
+- Load the conventions playbook whenever an applicable explicit repository rule/coding standard exists, or when the changed code materially diverges from a verified local pattern in a way that can affect correctness, maintainability, consistency, reviewability, or operational safety.
 - Load multiple playbooks only when the diff actually crosses those domains. A playbook adds review checks; it does not broaden the selected Git scope.
 
 Documentation and comment review policy:
@@ -163,8 +169,8 @@ Use this exact per-finding layout:
 Required final output to main agent or orchestrator:
 1. `Review result summary`:
    - Overall assessment: `block`, `needs changes`, `acceptable with warnings`, or `no blocking findings`.
-   - Finding counts by level.
-   - Highest-risk affected components and side effects.
+   - Finding counts by level, calling out business-logic and convention findings when present.
+   - Highest-risk affected components and side effects; for convention findings, include the highest `violation_degree` and prevalence (`isolated`, `repeated`, or `systemic_in_changed_scope`).
    - Recommended orchestration order, starting with blocking, security, data-integrity, and compatibility issues.
 2. `Review scope`: Git scope with separate lists for primary code/runtime artifacts reviewed, secondary plan or memory artifacts consulted, and files intentionally excluded from deep review with reasons.
 3. `Applied context`: only the repository rules, review checklists, coding conventions, AI rules, plan or memory context, and review skills that materially affected the review.
