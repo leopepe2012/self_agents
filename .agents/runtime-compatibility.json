@@ -1,0 +1,99 @@
+{
+  "schema_version": 1,
+  "reviewed_on": "2026-09-29",
+  "policy": {
+    "static_audit_required_in_ci": true,
+    "live_probe_required_in_ci": false,
+    "live_probe_missing_runtime": "warn",
+    "notes": [
+      "Static audit verifies repository/runtime integration assumptions encoded in project files.",
+      "Live probes verify installed executable/help surfaces only; they do not prove provider-backed child-session behavior.",
+      "Provider-backed child spawning and context-gate behavior remain manual runtime probes."
+    ],
+    "source_review_warning_days": 120
+  },
+  "runtimes": {
+    "claude": {
+      "executable": "claude",
+      "version_args": [
+        "--version"
+      ],
+      "help_args": [
+        "--help"
+      ],
+      "help_needles": [
+        "--disallowedtools",
+        "--permission-mode"
+      ],
+      "sources": [
+        "https://docs.anthropic.com/en/docs/claude-code/hooks",
+        "https://docs.anthropic.com/en/docs/claude-code/cli-usage"
+      ],
+      "assumptions": [
+        "PreToolUse hooks fire before tool execution and can deny a call.",
+        "Subagent tool hook input carries agent_type.",
+        "disallowedTools and permissionMode are supported agent/runtime controls."
+      ],
+      "manual_runtime_probes": [
+        "Spawn each protected custom subagent and confirm PreToolUse receives the expected agent_type.",
+        "Confirm child independently performs the project context-gate preflight."
+      ]
+    },
+    "codex": {
+      "executable": "codex",
+      "version_args": [
+        "--version"
+      ],
+      "help_args": [
+        "--help"
+      ],
+      "help_needles": [
+        "--sandbox"
+      ],
+      "sources": [
+        "https://github.com/openai/codex/blob/main/codex-rs/config/src/config_toml.rs",
+        "https://github.com/openai/codex/blob/main/codex-rs/core/config.schema.json"
+      ],
+      "assumptions": [
+        "sandbox_mode supports read-only and workspace-write profiles.",
+        "Role-specific TOML layers preserve sandbox_mode and approval_policy metadata.",
+        "Project policy does not infer planner/tester/implementer file ownership from sandbox_mode."
+      ],
+      "manual_runtime_probes": [
+        "Spawn code_reviewer and confirm effective runtime sandbox is read-only.",
+        "Spawn planner and confirm effective runtime sandbox permits approved planning-document writes.",
+        "Confirm child independently performs the project context-gate preflight."
+      ]
+    },
+    "omp": {
+      "executable": "omp",
+      "version_args": [
+        "--version"
+      ],
+      "help_args": [
+        "--help"
+      ],
+      "help_needles": [
+        "--extension",
+        "--version",
+        "--print"
+      ],
+      "sources": [
+        "https://github.com/can1357/oh-my-pi/blob/main/docs/extensions.md",
+        "https://github.com/can1357/oh-my-pi/blob/main/docs/tools/task.md",
+        "https://github.com/can1357/oh-my-pi/blob/main/docs/cli-reference.md"
+      ],
+      "assumptions": [
+        "tool_call is a pre-execution extension event and may block tool execution.",
+        "Extension context exposes ctx.agent.name and ctx.agent.kind.",
+        "Extension factories are rebound into spawned child sessions.",
+        "Project config can load extensions and project task adapters."
+      ],
+      "manual_runtime_probes": [
+        "Spawn code_reviewer and confirm the boundary extension sees ctx.agent.name=code_reviewer.",
+        "Attempt a blocked reviewer write/non-inspection bash call and confirm tool execution is refused.",
+        "Confirm child independently performs the model-sensitive project context-gate preflight."
+      ]
+    }
+  }
+}

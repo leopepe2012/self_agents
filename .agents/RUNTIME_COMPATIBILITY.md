@@ -1,0 +1,95 @@
+# Runtime Compatibility Audit
+
+This document describes how the repository verifies assumptions about the Claude Code, Codex, and OMP runtimes. It is a maintenance/audit guide, not an executable agent instruction source.
+
+The machine-readable inventory is [`runtime-compatibility.json`](./runtime-compatibility.json).
+
+## Audit layers
+
+### Static repository audit
+
+Required in CI:
+
+```bash
+python .agents/scripts/audit_runtime_compatibility.py
+```
+
+This validates the runtime assumptions that are represented by repository files:
+
+- Claude `PreToolUse` hook wiring, subagent `agent_type` usage in the boundary hook, and child context-gate instructions.
+- Codex per-role sandbox/approval profiles and child context-gate instructions.
+- OMP project extension wiring, `tool_call`/agent-identity contract usage, per-agent tool surfaces, disabled generic agents, and child gate preflight.
+- The compatibility manifest itself, including source provenance and review date.
+
+The static audit intentionally overlaps selected contract-validator checks. Compatibility-sensitive assumptions should fail close even when they are also structural agent-contract invariants.
+
+### Live executable audit
+
+Opt-in on a developer workstation:
+
+```bash
+python .agents/scripts/audit_runtime_compatibility.py --live
+```
+
+The live audit discovers `claude`, `codex`, and `omp` on `PATH`, records their version command success, and checks a small stable help surface. Missing runtimes are warnings because CI and contributor machines are not required to install all three.
+
+To require every runtime locally:
+
+```bash
+python .agents/scripts/audit_runtime_compatibility.py --strict-live
+```
+
+Machine-readable output:
+
+```bash
+python .agents/scripts/audit_runtime_compatibility.py --live --json
+```
+
+A successful version/help probe proves only that the installed executable still exposes the expected public CLI surface. It does **not** prove provider-backed child-session behavior.
+
+### Provider-backed manual probes
+
+The manifest lists runtime behaviors that require a real spawned child/session and therefore remain explicit manual probes. In particular:
+
+- Claude: protected custom subagents should surface the expected `agent_type` to `PreToolUse`; each child should independently perform context-gate preflight.
+- Codex: effective spawned-agent sandbox behavior should match the role TOML, especially read-only `code_reviewer` and write-capable `planner`; each child should perform its own context-gate preflight.
+- OMP: child sessions should load the project extension, report the expected `ctx.agent.name`, block prohibited reviewer mutations, and perform model-sensitive gate resolution.
+
+These probes should be rerun after a material runtime upgrade, after changing agent dispatch/config formats, or when observed behavior disagrees with the static contract.
+
+## Runtime-specific local tests
+
+Claude boundary behavior:
+
+```bash
+node .claude/hooks/enforce-agent-boundaries.test.js
+```
+
+OMP boundary behavior:
+
+```bash
+node .omp/extensions/enforce-agent-boundaries.test.cjs
+```
+
+OMP project/live compatibility probe:
+
+```bash
+bun test .omp/tests/omp-config.test.js
+```
+
+The OMP test derives model-role expectations from the current project config rather than duplicating the active model catalog. Its provider-free live probe automatically skips when `omp` is unavailable.
+
+## Capability source refresh
+
+`runtime-compatibility.json` records the public upstream references used to justify runtime-specific assumptions and a `reviewed_on` date. The static audit emits a warning when the review is older than 120 days.
+
+When refreshing the audit:
+
+1. Check the upstream runtime documentation/source listed in the manifest.
+2. Verify that the repository integration still uses supported public surfaces.
+3. Run static and direct hook tests.
+4. Run `--live` and the OMP live compatibility test on a workstation with the relevant runtimes installed.
+5. Perform the provider-backed manual probes for any runtime whose child/session semantics materially changed.
+6. Update `reviewed_on` only after the source review is complete.
+
+Do not encode undocumented behavior as a hard compatibility requirement merely because it happens to work in one runtime build.

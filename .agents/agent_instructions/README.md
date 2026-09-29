@@ -72,6 +72,14 @@ python .agents/scripts/validate_workflow_contracts.py
 
 Both validators accept `--root <repository>` for isolated fixture validation. They are read-only and never generate or rewrite contract files. CI runs the regression suite first, then validates the real repository with both validators.
 
+Runtime-specific assumptions are tracked separately in [`.agents/RUNTIME_COMPATIBILITY.md`](../RUNTIME_COMPATIBILITY.md) and [`.agents/runtime-compatibility.json`](../runtime-compatibility.json). Run the static compatibility audit after changing runtime adapters, hooks, extension wiring, sandbox profiles, or child-dispatch rules:
+
+```bash
+python .agents/scripts/audit_runtime_compatibility.py
+```
+
+On a workstation with the runtimes installed, use `--live` to probe the installed Claude/Codex/OMP CLI surfaces; use `--strict-live` only when all three runtimes are intentionally required.
+
 ## Trade-off
 
 This references the shared file at runtime instead of inlining it, so it depends on the agent actually reading the file (the pointer instruction is written to be unambiguous). In exchange there is no script dependency and nothing to regenerate — chosen deliberately over the earlier generator approach to avoid a build-step compatibility risk. `generate_agents.py.deprecated` is the retired generator, kept only for reference.

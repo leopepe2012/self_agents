@@ -130,8 +130,26 @@ Non-goals:
 - It does not infer whether natural-language transition guards are true.
 - It does not dispatch real agents or mutate production/test artifacts.
 
+## Batch 10 — Runtime compatibility/capability audit
+
+Goal: detect drift between repository enforcement assumptions and the evolving Claude Code, Codex, and OMP runtime surfaces without making CI depend on all external runtimes being installed.
+
+Implementation:
+- `.agents/runtime-compatibility.json` records the audited runtime capabilities, public upstream sources, stable CLI probes, manual provider-backed probes, and review date.
+- `audit_runtime_compatibility.py` performs a required static audit of Claude hook wiring/agent identity usage, Codex role sandbox profiles, OMP extension/tool surfaces, and child context-gate contracts.
+- Optional `--live` probes installed `claude`, `codex`, and `omp` executables for version/help compatibility. Missing runtimes warn; `--strict-live` makes them required for workstation verification.
+- Machine-readable `--json` output is available for automation.
+- Claude's existing boundary-hook unit test is now part of CI.
+- The legacy OMP config test is refreshed: it covers all eight project agents, derives active model-role expectations from `.omp/config.yml`, understands reviewer return-only/planner writer profiles, and skips its live portion when OMP is not installed.
+- Provider-backed child behavior remains an explicit manual probe because version/help checks cannot prove subagent hook inheritance, effective sandboxing, or context-gate execution.
+
+Compatibility policy:
+- Static repository compatibility is a CI gate.
+- External runtime installation/version pinning is not a CI requirement.
+- Upstream capability sources should be re-reviewed after material runtime upgrades; the audit warns when the recorded source review is older than 120 days.
+- Do not replace stable documented runtime APIs with shell-wrapper emulation when a capability disappears; fail the audit and reassess the integration.
+
 ## Future candidates
 
-- **Batch 10 candidate — runtime compatibility/capability audit:** verify runtime-specific assumptions such as OMP extension loading in child sessions, resolved agent identity, Codex sandbox behavior, and child context-gate execution against supported runtime versions.
 - Add explicit runtime-state migration tooling when `runtime_schema_version` first needs to advance.
 - Tighten history-entry schema once transition-history payload shape is stable enough to standardize.
