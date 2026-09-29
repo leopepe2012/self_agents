@@ -196,28 +196,40 @@ Apply these rules in order:
 4. If a review discovers a product requirement gap rather than a code defect, pause remediation and create a separate feature or bug workflow.
 5. Record the selected workflow and the evidence used to choose it in runtime `metadata.additional_context.workflow_selection`.
 
-## Workflow Contract Validation
+## Workflow and Runtime Contract Validation
 
-After changing a workflow definition, state model, transition, approval state, runtime template, or the supported-workflow catalog, run:
+After changing a workflow definition, state model, transition, approval state, runtime template, runtime-state schema, or the supported-workflow catalog, run:
 
 ```bash
 python .agents/scripts/validate_workflow_contracts.py
+python .agents/scripts/validate_runtime_state.py
 ```
 
-The validator is structural and read-only. It checks workflow identity, state/section parity, transition/event consistency, reachability, approval guards, production-mutation routing through `TESTING`, reviewer routing after passing tests, and runtime-template alignment. It does not execute workflows, infer business guards, generate state models, or replace manual review of workflow semantics.
+The workflow validator is structural and read-only. It checks workflow identity, state/section parity, transition/event consistency, reachability, approval guards, production-mutation routing through `TESTING`, reviewer routing after passing tests, and runtime-template alignment.
 
-CI runs this validator together with `validate_agent_contracts.py`.
+The runtime-state validator checks the JSON Schema Draft 2020-12 contracts under `.agents/orchestration/`, verifies each workflow schema against its Markdown state model, validates every embedded runtime template, and can validate persisted runtime-state instances:
+
+```bash
+python .agents/scripts/validate_runtime_state.py --state .agents/orchestration/runtime/<workflow_id>.json
+```
+
+For persisted instances, schema validation is supplemented with state-model semantics: `current_state` and `previous_state` must be legal, `active_agent` must own the current state, `approval.required` must match the current state's approval gate, terminal states must carry the matching terminal status, and `workflow_id` / `metadata.updated_at` must be materialized.
+
+Neither validator executes workflows, infers business guards, generates state models, or replaces manual review of workflow semantics. CI runs both together with `validate_agent_contracts.py`.
 
 ## Loading a Workflow
 
 After selection:
 
 1. Read the workflow Markdown file for intent and flow.
-2. Load the referenced `state-model.md` as the authoritative state and transition definition.
-3. Create a runtime state instance from `runtime_state_template`.
-4. Assign a unique `workflow_id` and preserve the workflow `name` exactly.
-5. Store the runtime state in a project-local location such as `.agents/orchestration/runtime/<workflow_id>.yaml` when persistence is required.
-6. Do not modify the workflow definition while a workflow instance is running. Record instance-specific data only in runtime state and artifacts.
+2. Load the referenced `state-model.md` as the authoritative state and transition definition and load that workflow's `runtime-state.schema.json`.
+3. Create a runtime state instance from the embedded runtime-state template, preserving `runtime_schema_version`.
+4. Assign a unique non-empty `workflow_id`, preserve the workflow `name` exactly, and set `metadata.updated_at`.
+5. Ensure `active_agent`, `approval.required`, and `status` are consistent with the initial state.
+6. Validate the initialized instance against the workflow runtime-state schema and state-model semantics before first persistence.
+7. Store persisted runtime state as JSON at a project-local location such as `.agents/orchestration/runtime/<workflow_id>.json`.
+8. Before resuming a persisted workflow, validate the stored instance with `validate_runtime_state.py --state <path>` or an equivalent implementation. A schema/version/semantic mismatch blocks resume until explicitly migrated or repaired.
+9. Do not modify the workflow definition while a workflow instance is running. Record instance-specific data only in runtime state and artifacts.
 
 ## Runtime State Ownership
 
@@ -234,6 +246,8 @@ At minimum, maintain:
 - `metadata` for raw and additional context.
 
 Subagents may propose a transition event, but the orchestrator must validate that the event exists for the current state and that its guard is satisfied.
+
+`runtime_schema_version` versions persisted runtime-state instances independently from the Markdown workflow definition's `schema_version`. Never silently rewrite or coerce a persisted instance from one runtime schema version to another. When a future schema version is introduced, migration must be explicit and preserve workflow history, approvals, artifact references, and unresolved blockers.
 
 ## Metadata Contract
 
@@ -355,9 +369,10 @@ After a state completes:
 4. Save raw output, boundary evidence, and normalized artifacts.
 5. Evaluate the proposed event against the transition list.
 6. Check the transition guard using verified state data.
-7. Update `previous_state`, `current_state`, `active_agent`, `history`, and `metadata.updated_at`.
-8. Stop at approval states until explicit user approval is received.
-9. Do not treat silence, tool approval, partial feedback, or an agent recommendation as user approval.
+7. Update `previous_state`, `current_state`, `active_agent`, `history`, and `metadata.updated_at`; set `approval.required` from the target state's approval metadata and set terminal `status` when entering `COMPLETED`, `DEFERRED`, or `CANCELLED`.
+8. Validate the updated runtime state against its schema and state-model semantics before persisting it or dispatching the target state.
+9. Stop at approval states until explicit user approval is received.
+10. Do not treat silence, tool approval, partial feedback, or an agent recommendation as user approval.
 
 ## Approval Boundaries
 

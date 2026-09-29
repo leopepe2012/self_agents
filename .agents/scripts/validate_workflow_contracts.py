@@ -386,6 +386,7 @@ def validate_runtime_template(model: StateModel) -> None:
         return
 
     required_common = {
+        "runtime_schema_version",
         "workflow_id",
         "workflow_name",
         "status",
@@ -419,6 +420,8 @@ def validate_runtime_template(model: StateModel) -> None:
             f"runtime active_agent {template.get('active_agent')!r} "
             f"!= initial-state agent {initial_row.agent!r}",
         )
+    if template.get("runtime_schema_version") != 1:
+        fail(path, "runtime template runtime_schema_version must be 1")
     if template.get("status") != "running":
         fail(path, "runtime template status must start as 'running'")
 

@@ -1,0 +1,142 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "wf_code_review.runtime-state.schema.json",
+  "title": "wf_code_review runtime state",
+  "allOf": [
+    {
+      "$ref": "../runtime-state.common.schema.json"
+    },
+    {
+      "type": "object",
+      "required": [
+        "request",
+        "review",
+        "artifacts",
+        "approval",
+        "testing",
+        "execution",
+        "metadata",
+        "history"
+      ],
+      "properties": {
+        "workflow_name": {
+          "const": "wf_code_review"
+        },
+        "current_state": {
+          "enum": [
+            "REVIEW_INTAKE",
+            "CLARIFICATION_REQUIRED",
+            "DIFF_REVIEW",
+            "EVIDENCE_VERIFICATION",
+            "REVIEW_TRIAGE",
+            "REMEDIATION_PLANNING",
+            "REMEDIATION_APPROVAL",
+            "REMEDIATION",
+            "TESTING",
+            "RE_REVIEW",
+            "BLOCKED",
+            "COMPLETED",
+            "DEFERRED",
+            "CANCELLED"
+          ]
+        },
+        "previous_state": {
+          "enum": [
+            null,
+            "REVIEW_INTAKE",
+            "CLARIFICATION_REQUIRED",
+            "DIFF_REVIEW",
+            "EVIDENCE_VERIFICATION",
+            "REVIEW_TRIAGE",
+            "REMEDIATION_PLANNING",
+            "REMEDIATION_APPROVAL",
+            "REMEDIATION",
+            "TESTING",
+            "RE_REVIEW",
+            "BLOCKED",
+            "COMPLETED",
+            "DEFERRED",
+            "CANCELLED"
+          ]
+        },
+        "active_agent": {
+          "enum": [
+            "req_analyzer",
+            "main",
+            "code_reviewer",
+            "explorer",
+            "planner",
+            "implementer",
+            "tester"
+          ]
+        },
+        "request": {
+          "type": "object",
+          "required": [
+            "summary",
+            "classification",
+            "source_refs",
+            "review_scope"
+          ],
+          "properties": {
+            "summary": {},
+            "classification": {
+              "type": "string",
+              "minLength": 1
+            },
+            "source_refs": {
+              "type": "array"
+            },
+            "review_scope": {}
+          },
+          "additionalProperties": true
+        },
+        "review": {
+          "type": "object",
+          "required": [
+            "reviewed_files",
+            "primary_review_files",
+            "context_files_consulted",
+            "excluded_context_files",
+            "findings",
+            "accepted_findings",
+            "finding_ownership",
+            "deferred_findings",
+            "rejected_findings"
+          ],
+          "properties": {
+            "reviewed_files": {
+              "type": "array"
+            },
+            "primary_review_files": {
+              "type": "array"
+            },
+            "context_files_consulted": {
+              "type": "array"
+            },
+            "excluded_context_files": {
+              "type": "array"
+            },
+            "findings": {
+              "type": "array"
+            },
+            "accepted_findings": {
+              "type": "array"
+            },
+            "finding_ownership": {
+              "type": "object"
+            },
+            "deferred_findings": {
+              "type": "array"
+            },
+            "rejected_findings": {
+              "type": "array"
+            }
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    }
+  ]
+}

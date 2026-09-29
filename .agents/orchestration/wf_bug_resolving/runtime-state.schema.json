@@ -1,0 +1,171 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "wf_bug_resolving.runtime-state.schema.json",
+  "title": "wf_bug_resolving runtime state",
+  "allOf": [
+    {
+      "$ref": "../runtime-state.common.schema.json"
+    },
+    {
+      "type": "object",
+      "required": [
+        "request",
+        "bug",
+        "artifacts",
+        "approval",
+        "testing",
+        "execution",
+        "metadata",
+        "history",
+        "planning"
+      ],
+      "properties": {
+        "workflow_name": {
+          "const": "wf_bug_resolving"
+        },
+        "current_state": {
+          "enum": [
+            "BUG_ANALYSIS",
+            "CLARIFICATION_REQUIRED",
+            "IMPACT_EXPLORATION",
+            "ROOT_CAUSE_ASSESSMENT",
+            "COMPLEXITY_ASSESSMENT",
+            "QUICK_FIX_PLANNING",
+            "FIX_PLANNING",
+            "PLAN_REVIEW",
+            "IMPLEMENTATION",
+            "TESTING",
+            "CODE_REVIEW",
+            "REMEDIATION_APPROVAL",
+            "REMEDIATION",
+            "BLOCKED",
+            "COMPLETED",
+            "CANCELLED"
+          ]
+        },
+        "previous_state": {
+          "enum": [
+            null,
+            "BUG_ANALYSIS",
+            "CLARIFICATION_REQUIRED",
+            "IMPACT_EXPLORATION",
+            "ROOT_CAUSE_ASSESSMENT",
+            "COMPLEXITY_ASSESSMENT",
+            "QUICK_FIX_PLANNING",
+            "FIX_PLANNING",
+            "PLAN_REVIEW",
+            "IMPLEMENTATION",
+            "TESTING",
+            "CODE_REVIEW",
+            "REMEDIATION_APPROVAL",
+            "REMEDIATION",
+            "BLOCKED",
+            "COMPLETED",
+            "CANCELLED"
+          ]
+        },
+        "active_agent": {
+          "enum": [
+            "req_analyzer",
+            "main",
+            "explorer",
+            "planner",
+            "implementer",
+            "tester",
+            "code_reviewer"
+          ]
+        },
+        "request": {
+          "type": "object",
+          "required": [
+            "summary",
+            "classification",
+            "source_refs",
+            "bug_id",
+            "priority"
+          ],
+          "properties": {
+            "summary": {},
+            "classification": {
+              "type": "string",
+              "minLength": 1
+            },
+            "source_refs": {
+              "type": "array"
+            },
+            "bug_id": {},
+            "priority": {}
+          },
+          "additionalProperties": true
+        },
+        "bug": {
+          "type": "object",
+          "required": [
+            "reproduction_steps",
+            "actual_result",
+            "expected_result",
+            "environment",
+            "facts",
+            "clues",
+            "hypotheses",
+            "impact"
+          ],
+          "properties": {
+            "reproduction_steps": {
+              "type": "array"
+            },
+            "actual_result": {},
+            "expected_result": {},
+            "environment": {},
+            "facts": {
+              "type": "array"
+            },
+            "clues": {
+              "type": "array"
+            },
+            "hypotheses": {
+              "type": "array"
+            },
+            "impact": {
+              "type": "array"
+            }
+          },
+          "additionalProperties": true
+        },
+        "planning": {
+          "type": "object",
+          "required": [
+            "complexity",
+            "risk_level",
+            "mode",
+            "rationale",
+            "escalation_triggers",
+            "execution_profile"
+          ],
+          "properties": {
+            "complexity": {
+              "type": "string"
+            },
+            "risk_level": {
+              "type": "string"
+            },
+            "mode": {
+              "type": "string"
+            },
+            "rationale": {
+              "type": "array"
+            },
+            "escalation_triggers": {
+              "type": "array"
+            },
+            "execution_profile": {
+              "type": "object"
+            }
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    }
+  ]
+}

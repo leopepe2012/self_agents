@@ -1,0 +1,262 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "runtime-state.common.schema.json",
+  "title": "Shared agent workflow runtime state",
+  "type": "object",
+  "required": [
+    "runtime_schema_version",
+    "workflow_id",
+    "workflow_name",
+    "status",
+    "current_state",
+    "previous_state",
+    "active_agent",
+    "request",
+    "artifacts",
+    "approval",
+    "testing",
+    "execution",
+    "metadata",
+    "history"
+  ],
+  "properties": {
+    "runtime_schema_version": {
+      "const": 1
+    },
+    "workflow_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "workflow_name": {
+      "type": "string",
+      "pattern": "^wf_[a-z0-9_]+$"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "running",
+        "blocked",
+        "completed",
+        "deferred",
+        "cancelled"
+      ]
+    },
+    "current_state": {
+      "type": "string",
+      "minLength": 1
+    },
+    "previous_state": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "active_agent": {
+      "type": "string",
+      "minLength": 1
+    },
+    "request": {
+      "type": "object"
+    },
+    "artifacts": {
+      "type": "object"
+    },
+    "approval": {
+      "$ref": "#/$defs/approval"
+    },
+    "testing": {
+      "$ref": "#/$defs/testing"
+    },
+    "execution": {
+      "$ref": "#/$defs/execution"
+    },
+    "metadata": {
+      "$ref": "#/$defs/metadata"
+    },
+    "history": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    }
+  },
+  "additionalProperties": true,
+  "$defs": {
+    "stringArray": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "approval": {
+      "type": "object",
+      "required": [
+        "required",
+        "status",
+        "requested_scope",
+        "approved_scope",
+        "approved_verification_scope"
+      ],
+      "properties": {
+        "required": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requested_scope": {
+          "type": "array"
+        },
+        "approved_scope": {
+          "type": "array"
+        },
+        "approved_verification_scope": {
+          "type": "array"
+        }
+      },
+      "additionalProperties": true
+    },
+    "testing": {
+      "type": "object",
+      "required": [
+        "source_state",
+        "cycle",
+        "max_cycles",
+        "last_result",
+        "last_failure_classification"
+      ],
+      "properties": {
+        "source_state": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cycle": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_cycles": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "last_result": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_failure_classification": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "execution": {
+      "type": "object",
+      "required": [
+        "retry_count",
+        "review_cycle",
+        "max_review_cycles",
+        "blocker"
+      ],
+      "properties": {
+        "retry_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "review_cycle": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_review_cycles": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "blocker": {}
+      },
+      "additionalProperties": true
+    },
+    "metadata": {
+      "type": "object",
+      "required": [
+        "raw_context",
+        "additional_context",
+        "tags",
+        "correlation",
+        "updated_at"
+      ],
+      "properties": {
+        "raw_context": {
+          "type": "object",
+          "required": [
+            "user_prompt",
+            "source_snapshots",
+            "agent_outputs"
+          ],
+          "properties": {
+            "user_prompt": {},
+            "source_snapshots": {
+              "type": "array"
+            },
+            "agent_outputs": {
+              "type": "array"
+            }
+          },
+          "additionalProperties": true
+        },
+        "additional_context": {
+          "type": "object",
+          "required": [
+            "user_clarifications",
+            "repository_rules",
+            "project_skills",
+            "constraints",
+            "notes",
+            "workflow_selection"
+          ],
+          "properties": {
+            "user_clarifications": {
+              "type": "array"
+            },
+            "repository_rules": {
+              "type": "array"
+            },
+            "project_skills": {
+              "type": "array"
+            },
+            "constraints": {
+              "type": "array"
+            },
+            "notes": {
+              "type": "array"
+            },
+            "workflow_selection": {
+              "type": "object"
+            }
+          },
+          "additionalProperties": true
+        },
+        "tags": {
+          "type": "array"
+        },
+        "correlation": {
+          "type": "object"
+        },
+        "updated_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": true
+    }
+  }
+}

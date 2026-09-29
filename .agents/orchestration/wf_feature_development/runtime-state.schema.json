@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "wf_feature_development.runtime-state.schema.json",
+  "title": "wf_feature_development runtime state",
+  "allOf": [
+    {
+      "$ref": "../runtime-state.common.schema.json"
+    },
+    {
+      "type": "object",
+      "required": [
+        "request",
+        "artifacts",
+        "approval",
+        "testing",
+        "execution",
+        "metadata",
+        "history"
+      ],
+      "properties": {
+        "workflow_name": {
+          "const": "wf_feature_development"
+        },
+        "current_state": {
+          "enum": [
+            "REQUIREMENT_ANALYSIS",
+            "CLARIFICATION_REQUIRED",
+            "CODEBASE_EXPLORATION",
+            "DESIGN",
+            "DESIGN_REVIEW",
+            "PLANNING",
+            "PLAN_REVIEW",
+            "IMPLEMENTATION",
+            "TESTING",
+            "CODE_REVIEW",
+            "REMEDIATION_APPROVAL",
+            "REMEDIATION",
+            "BLOCKED",
+            "COMPLETED",
+            "CANCELLED"
+          ]
+        },
+        "previous_state": {
+          "enum": [
+            null,
+            "REQUIREMENT_ANALYSIS",
+            "CLARIFICATION_REQUIRED",
+            "CODEBASE_EXPLORATION",
+            "DESIGN",
+            "DESIGN_REVIEW",
+            "PLANNING",
+            "PLAN_REVIEW",
+            "IMPLEMENTATION",
+            "TESTING",
+            "CODE_REVIEW",
+            "REMEDIATION_APPROVAL",
+            "REMEDIATION",
+            "BLOCKED",
+            "COMPLETED",
+            "CANCELLED"
+          ]
+        },
+        "active_agent": {
+          "enum": [
+            "req_analyzer",
+            "main",
+            "explorer",
+            "uiux_designer",
+            "planner",
+            "implementer",
+            "tester",
+            "code_reviewer"
+          ]
+        },
+        "request": {
+          "type": "object",
+          "required": [
+            "summary",
+            "classification",
+            "source_refs",
+            "acceptance_criteria"
+          ],
+          "properties": {
+            "summary": {},
+            "classification": {
+              "type": "string",
+              "minLength": 1
+            },
+            "source_refs": {
+              "type": "array"
+            },
+            "acceptance_criteria": {
+              "type": "array"
+            }
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    }
+  ]
+}

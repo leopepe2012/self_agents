@@ -77,16 +77,28 @@ Runtime ceiling:
 - Codex workspace-write sandboxing protects the workspace boundary but does not provide a per-agent project-file ownership schema that can distinguish planner/tester/implementer-owned paths generically.
 - OMP can intercept tools by role, but the approved test/production path set is workflow-instance data, not static adapter metadata. Batch 7 therefore does not guess test paths from filenames.
 
-## Next candidates
+## Batch 8 — Machine-readable runtime-state schema
 
-### P2 — Machine-readable runtime-state schema
+Goal: make persisted workflow state structurally and semantically verifiable without replacing the Markdown workflow definitions or introducing a workflow engine.
 
-After the Markdown validator is stable, consider a JSON Schema or equivalent machine-readable schema for persisted runtime-state **instances**. Keep Markdown workflow definitions authoritative unless a clear runtime engine use case justifies migrating the definitions themselves.
+Implementation:
+- JSON Schema Draft 2020-12 is used for runtime-state instances.
+- `.agents/orchestration/runtime-state.common.schema.json` defines the shared lifecycle envelope, metadata, approval, testing, execution, and history shapes.
+- Each `wf_*` directory owns a `runtime-state.schema.json` that composes the common schema and constrains workflow identity, legal states, legal agents, and required workflow-specific sections.
+- Runtime-state instances carry `runtime_schema_version: 1`, versioned independently from each Markdown state model's `schema_version`.
+- `validate_runtime_state.py` is dependency-free and validates the JSON Schema subset used by this repository, schema/state-model parity, embedded runtime templates, and optionally persisted instances supplied with `--state`.
+- Persisted-state validation additionally checks current-state ownership, approval-gate alignment, terminal status, non-empty workflow IDs, and materialized `metadata.updated_at`.
+- The orchestrator validates initialized state before first persistence, validates persisted state before resume, and revalidates after transitions before persistence/dispatch.
+- Runtime persistence is standardized on JSON under `.agents/orchestration/runtime/<workflow_id>.json`.
+- Regression tests cover valid templates/instances, missing schemas, schema enum drift, runtime schema version drift, missing persistence identity/timestamps, active-agent mismatch, approval mismatch, and terminal-status mismatch.
 
-Potential scope:
-- validate persisted runtime state before resume/transition;
-- version runtime-state schema independently from workflow prose;
-- enforce common metadata/approval/testing shapes;
-- support migration tooling between schema versions.
+Non-goals:
+- Markdown workflow/state-model definitions remain authoritative.
+- No workflow engine or generated state model is introduced.
+- Runtime schemas intentionally leave workflow artifact payloads extensible; they enforce the lifecycle envelope and workflow baseline rather than pretending all agent-output shapes are stable.
+- Schema-version migration tooling is deferred until a second runtime schema version is actually needed.
 
-Avoid introducing a workflow engine or code-generation step until there is a concrete runtime need.
+## Future candidates
+
+- Add explicit runtime-state migration tooling when `runtime_schema_version` first needs to advance.
+- Tighten history-entry schema once transition-history payload shape is stable enough to standardize.

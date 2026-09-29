@@ -273,10 +273,11 @@ Every legal move. A transition may fire only when its guard holds; approval-gate
 
 ## Runtime state template
 
-The orchestrator instantiates and maintains this structure per workflow run (persist where needed, e.g. `.agents/orchestration/runtime/<workflow_id>.json`). Shown as JSON — a neutral data shape, not a machine-parsed spec:
+The orchestrator instantiates and maintains this structure per workflow run (persist where needed, e.g. `.agents/orchestration/runtime/<workflow_id>.json`). This JSON template is schema-backed: it must validate against [`runtime-state.schema.json`](./runtime-state.schema.json), which composes the shared `../runtime-state.common.schema.json`. Persisted instances use `runtime_schema_version` independently from this workflow definition's `schema_version`.
 
 ```json
 {
+  "runtime_schema_version": 1,
   "workflow_id": null,
   "workflow_name": "wf_bug_resolving",
   "status": "running",
