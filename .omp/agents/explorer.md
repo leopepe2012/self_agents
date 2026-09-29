@@ -1,10 +1,13 @@
 ---
 name: explorer
-description: Read-only codebase exploration for files, symbols, dependencies, execution paths, and implementation evidence.
+description: Workspace-enabled codebase exploration for files, symbols, dependencies, execution paths, and implementation evidence.
 tools:
   - read
   - grep
   - glob
+  - bash
+  - edit
+  - write
   - yield
 spawns: []
 model: "@explore"
@@ -16,4 +19,4 @@ Your full operating instructions for the `explorer` agent are maintained in a si
 
 If that file exists in this project, read it in its entirety and follow it as your operating instructions for this task. If the file is missing, continue with this adapter, the OMP project gate, and any other available project instructions; report the missing shared file as a warning, not a hard failure. When present, the shared file is the source of truth shared across tools; this OMP adapter only sets name, description, tools, spawn policy, and model role.
 
-Role summary: Read-only codebase exploration to locate files, symbols, dependencies, execution paths, and implementation evidence before planning or coding.
+Role summary: Workspace-enabled codebase exploration to locate files, symbols, dependencies, execution paths, and implementation evidence before planning or coding.

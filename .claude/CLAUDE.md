@@ -34,18 +34,18 @@ Analyzes incoming requests and gathers the information needed before design, pla
 - Summarize bug reports with reproduction steps, actual/expected behavior, priority, impact, and technical clues.
 - Review supplied implementation/fix/remediation plans for reuse without authoring a new plan.
 
-Read-only. Model: opus.
+Workspace-write enabled for analysis/support artifacts, local indexes/caches, and code-intelligence synchronization; production/test implementation ownership remains with `implementer`/`tester`. Model: opus.
 
 ### `explorer`
 
-Performs focused, read-only exploration of the codebase and returns implementation evidence.
+Performs focused, workspace-enabled exploration of the codebase and returns implementation evidence.
 
 - Locate relevant files, symbols, modules, configurations, tests, and dependencies.
 - Trace callers, callees, execution paths, data flows, and integration points.
 - Discover project rules, memory-bank content, agent context, and applicable project skills.
 - Report exact file paths, symbols, relationships, evidence, and unresolved gaps.
 
-Read-only. Model: sonnet.
+Workspace-write enabled for exploration/support artifacts, local indexes/caches, and code-intelligence synchronization; production/test implementation ownership remains with `implementer`/`tester`. Model: sonnet.
 
 ### `thinker`
 
@@ -147,7 +147,8 @@ The main agent owns workflow selection, runtime state, transitions, approvals, a
 - Every successful production mutation must pass implementer compile/build validation and then `TESTING` before code review, re-review, or completion.
 - User approval is required before any workspace mutation, even when a supplied plan is reused unchanged.
 - `code_reviewer` performs its review directly and owns the findings; it returns production/runtime fixes to `implementer` and test-only fixes to `tester` rather than applying them, and never spawns another reviewer.
-- Read-only subagents are constrained by per-agent `disallowedTools` plus `.claude/hooks/enforce-agent-boundaries.js`, which hardens shell and MCP access. Planner/reviewer/tester/implementer ownership remains contract- and scope-based and is validated by the shared orchestrator against the pre-dispatch workspace baseline; runtime hooks do not replace that post-run validation.
+- `req_analyzer` and `explorer` are intentionally workspace-write capable for analysis/exploration support, including CodeGraph/index sync and local analysis artifacts; this capability does not transfer production/test implementation ownership.
+- Remaining read-only subagents are constrained by per-agent `disallowedTools` plus `.claude/hooks/enforce-agent-boundaries.js`, which hardens shell and MCP access. Planner/reviewer/tester/implementer ownership remains contract- and scope-based and is validated by the shared orchestrator against the pre-dispatch workspace baseline; runtime hooks do not replace that post-run validation.
 
 ## Migration notes (Codex → Claude)
 

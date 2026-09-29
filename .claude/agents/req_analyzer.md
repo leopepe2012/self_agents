@@ -4,16 +4,17 @@ description: Classify a software request, analyze requirement or bug evidence, a
 model: claude-opus-4-8
 effort: medium
 permissionMode: dontAsk
-disallowedTools: Edit, Write, NotebookEdit
-# tools: omitted — inherits the full session tool pool (built-ins + MCP / connector tools),
-#   minus disallowedTools. Edit/Write/NotebookEdit are denied here, and the PreToolUse hook
-#   .claude/hooks/enforce-agent-boundaries.js additionally constrains shell and MCP actions for
-#   canonical read-only roles.
+disallowedTools: NotebookEdit
+# tools: omitted — inherits the full session tool pool (built-ins + MCP / connector tools).
+#   Edit/Write and shell/MCP access are intentionally available for workspace-write analysis/
+#   exploration support; the shared canonical role contract still reserves production/test
+#   implementation ownership for implementer/tester.
 # Agent is allowed: this agent may spawn OTHER agent types per its instructions. Spawning the
 #   SAME type (self-recursion, where the parent just idles and waits) is blocked by the PreToolUse
 #   hook .claude/hooks/block-recursive-agent.js (wired in .claude/settings.json).
-# permissionMode dontAsk maps Codex approval_policy=never. sandbox (Codex: read-only) has no
-#   per-agent Claude field; read-only Bash/MCP enforcement is provided by the boundary hook.
+# permissionMode dontAsk maps Codex approval_policy=never. Claude has no per-agent workspace
+#   sandbox; the shared role contract and orchestrator mutation-boundary validation constrain
+#   how this workspace-write capability may be used.
 ---
 
 Your full operating instructions for the `req_analyzer` agent are maintained in a single shared, tool-agnostic file:

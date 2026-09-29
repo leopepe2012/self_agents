@@ -30,9 +30,11 @@ Typical responsibilities:
 - Summarize bug reports with reproduction steps, actual and expected behavior, priority, impact, and technical clues.
 - Review supplied implementation, fix, or remediation plans for reuse, targeted revision, replacement need, and approval readiness without authoring a new plan.
 
+Codex runtime profile: `workspace-write` for analysis/support artifacts, local indexes/caches, and code-intelligence synchronization. This does not grant production/test implementation ownership.
+
 ## `explorer`
 
-Performs focused, read-only exploration of the codebase and returns implementation evidence.
+Performs focused, workspace-enabled exploration of the codebase and returns implementation evidence.
 
 Typical responsibilities:
 
@@ -40,6 +42,8 @@ Typical responsibilities:
 - Trace callers, callees, execution paths, data flows, and integration points.
 - Discover project rules, memory-bank content, agent context, and applicable project skills.
 - Report exact file paths, symbols, relationships, evidence, and unresolved gaps.
+
+Codex runtime profile: `workspace-write` for exploration/support artifacts, local indexes/caches, and code-intelligence synchronization. Production/test implementation remains owned by `implementer`/`tester`.
 
 ## `thinker`
 

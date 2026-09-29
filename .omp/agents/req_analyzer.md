@@ -5,6 +5,9 @@ tools:
   - read
   - grep
   - glob
+  - bash
+  - edit
+  - write
   - web_search
   - yield
 spawns: []

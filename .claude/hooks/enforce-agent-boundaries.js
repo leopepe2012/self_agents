@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /*
- * PreToolUse guard for read-only Claude subagents.
+ * PreToolUse guard for canonical read-only Claude subagents.
  *
  * Defense-in-depth only: canonical role instructions remain authoritative.
  * This hook prevents the read-only roles from directly mutating workspace or
@@ -8,8 +8,6 @@
  */
 
 const READ_ONLY_AGENTS = new Set([
-  "req_analyzer",
-  "explorer",
   "thinker",
   "uiux_designer",
 ]);

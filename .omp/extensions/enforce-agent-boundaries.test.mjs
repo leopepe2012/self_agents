@@ -28,7 +28,11 @@ assert.equal(blocked("code_reviewer", "write", { path: "review.md" }), true);
 assert.equal(blocked("code_reviewer", "bash", { command: "git diff" }), false);
 assert.equal(blocked("code_reviewer", "bash", { command: "npm test" }), true);
 
-assert.equal(blocked("explorer", "bash", { command: "git status" }), true);
+assert.equal(blocked("req_analyzer", "write", { path: ".analysis/brief.md" }), false);
+assert.equal(blocked("req_analyzer", "bash", { command: "codegraph sync" }), false);
+assert.equal(blocked("explorer", "write", { path: ".codegraph/index.json" }), false);
+assert.equal(blocked("explorer", "edit", { path: ".analysis/findings.md" }), false);
+assert.equal(blocked("explorer", "bash", { command: "codegraph sync" }), false);
 assert.equal(blocked("thinker", "write", { path: "x.md" }), true);
 
 assert.equal(blocked("tester", "write", { path: "src/test/FooTest.java" }), false);

@@ -66,7 +66,7 @@ When the user or parent supplies an implementation plan, fix plan, remediation p
 4. When the plan is reusable and required exploration or design evidence confirms it, store it as the workflow plan artifact and route directly to the applicable user approval state. Do not dispatch `planner` merely to regenerate equivalent content.
 5. When only bounded gaps exist, dispatch `planner` to revise the supplied plan in place, preserving valid decisions and recording a revision summary.
 6. Create a replacement plan only when the supplied plan is materially incompatible, unsafe, obsolete, contradictory, or missing core decisions. Record why reuse was rejected.
-7. User approval remains mandatory before any workspace mutation, even when the supplied plan is reused unchanged.
+7. User approval remains mandatory before production/test implementation mutation, even when the supplied plan is reused unchanged. Workspace-support writes owned by `req_analyzer` or `explorer` (for example local index/cache sync, scratch analysis, or generated analysis artifacts) do not constitute implementation approval.
 
 For code-changing work, a reusable plan must also provide a tester-consumable verification plan with deterministic expected results. When production decisions remain valid but only verification detail is missing, prefer a targeted planner revision instead of replacing the whole plan.
 
@@ -162,7 +162,7 @@ Ownership remains unchanged: `req_analyzer` owns normalized requirement context;
 
 Keep `verification_plan` separate from `quick_execution_brief`. Runtime-state JSON is canonical persistence; YAML is only a compact model-facing serialization for dispatch.
 
-Explicit user approval remains mandatory before mutation. Quick implementation follows the same compile/build -> tester verification -> code review sequence and the same remediation -> retest -> re-review loop as standard workflows.
+Explicit user approval remains mandatory before implementation/test mutation. Analysis/exploration workspace-support writes may occur before that approval under their `workspace_write` boundary. Quick implementation follows the same compile/build -> tester verification -> code review sequence and the same remediation -> retest -> re-review loop as standard workflows.
 
 ## Bug Complexity and Planning Profile Selection
 
@@ -327,7 +327,7 @@ For each state, provide the assigned agent with a self-contained task containing
 - An explicit requirement that the child independently resolves and reads its authoritative project gate before taking task actions; parent discovery does not satisfy the child's gate.
 - A requirement that the child returns the `context_preflight` receipt defined by `.agents/agent_instructions/CONTEXT_GATE.md`.
 - A mutation-boundary descriptor containing the role ownership class, approved scope reference when applicable, and workspace baseline reference when workspace state can change.
-- Approved scope and authoritative approval evidence, when writes are allowed.
+- Approved scope and authoritative approval evidence when the ownership class requires approved implementation/test scope. `workspace_write` analysis/exploration support does not require production approval evidence.
 - Supplied-plan source, review classification, reusable scope, revision requirements, and original-plan traceability when applicable.
 - Documentation and comment coverage requirements for every code-related implementation or remediation task.
 - Expected output contract.
@@ -365,14 +365,15 @@ Every dispatch must declare one ownership class:
 
 ```yaml
 mutation_boundary:
-  ownership: read_only | planning_docs | review_reports | test_only | approved_production
+  ownership: read_only | workspace_write | planning_docs | review_reports | test_only | approved_production
   approved_scope_ref: <artifact-or-null>
   workspace_baseline_ref: <snapshot-or-null>
 ```
 
 Use these ownership mappings:
 
-- `req_analyzer`, `explorer`, `thinker`, `uiux_designer` -> `read_only`.
+- `req_analyzer`, `explorer` -> `workspace_write`.
+- `thinker`, `uiux_designer` -> `read_only`.
 - `planner` -> `planning_docs`.
 - `code_reviewer` -> `review_reports`.
 - `tester` -> `test_only`.
@@ -383,6 +384,7 @@ When a workspace is available, capture a baseline before dispatch that is suffic
 After the child returns, compare the post-run workspace state with that baseline and validate only the child-introduced delta:
 
 - `read_only`: no workspace delta is allowed.
+- `workspace_write`: workspace-local analysis/exploration support deltas are allowed, including tool-managed indexes/caches, scratch artifacts, normalized briefs, and generated reports. This class does not authorize production/runtime/test implementation changes, Git staging/commits, or external-system mutations unless separately assigned by a higher-priority instruction.
 - `planning_docs`: only planning-document artifacts allowed by the planner contract are allowed.
 - `review_reports`: only active review-report artifacts allowed by the reviewer contract are allowed.
 - `test_only`: only approved tester-owned test artifacts and evidence are allowed.

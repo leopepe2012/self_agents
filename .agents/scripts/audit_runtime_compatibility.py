@@ -19,7 +19,8 @@ from typing import Any
 DEFAULT_ROOT = Path(__file__).resolve().parents[2]
 MANIFEST_PATH = ".agents/runtime-compatibility.json"
 
-READ_ONLY_ROLES = {"req_analyzer", "explorer", "thinker", "uiux_designer"}
+READ_ONLY_ROLES = {"thinker", "uiux_designer"}
+WORKSPACE_WRITE_ANALYSIS_ROLES = {"req_analyzer", "explorer"}
 RETURN_ONLY_ROLES = {"code_reviewer"}
 ALL_ROLES = {
     "req_analyzer",
@@ -319,6 +320,14 @@ def audit_omp(audit: Audit) -> None:
                     "omp",
                     "agent_profiles",
                     f"{role}: read-only adapter exposes {sorted(forbidden)}",
+                )
+        elif role in WORKSPACE_WRITE_ANALYSIS_ROLES:
+            missing_tools = {"bash", "edit", "write"} - tools
+            if missing_tools:
+                audit.fail(
+                    "omp",
+                    "agent_profiles",
+                    f"{role}: workspace-write analysis profile missing {sorted(missing_tools)}",
                 )
         elif role == "code_reviewer":
             if {"edit", "write"} & tools or "bash" not in tools:

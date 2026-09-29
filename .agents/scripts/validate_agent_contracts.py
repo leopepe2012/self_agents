@@ -15,7 +15,8 @@ ROOT = DEFAULT_ROOT
 CANONICAL_DIR = ROOT / ".agents" / "agent_instructions"
 
 SPECIAL_CANONICAL_FILES = {"README.md", "CONTEXT_GATE.md", "SOURCE_TRUST.md"}
-READ_ONLY_ROLES = {"req_analyzer", "explorer", "thinker", "uiux_designer"}
+READ_ONLY_ROLES = {"thinker", "uiux_designer"}
+WORKSPACE_WRITE_ANALYSIS_ROLES = {"req_analyzer", "explorer"}
 RETURN_ONLY_ROLES = {"code_reviewer"}
 CODEX_READ_ONLY_ROLES = READ_ONLY_ROLES | RETURN_ONLY_ROLES
 OMP_MODEL_ALIASES = {
@@ -113,6 +114,16 @@ def validate_claude(role: str) -> None:
         if fields.get("permissionMode") != "dontAsk":
             fail(path, "read-only role must use permissionMode: dontAsk")
 
+    if role in WORKSPACE_WRITE_ANALYSIS_ROLES:
+        denied = {
+            item.strip()
+            for item in fields.get("disallowedTools", "").split(",")
+            if item.strip()
+        }
+        unexpected = {"Edit", "Write"} & denied
+        if unexpected:
+            fail(path, f"workspace-write analysis role must not deny {sorted(unexpected)}")
+
 
 def validate_codex(role: str) -> None:
     path = ROOT / ".codex" / "agents" / f"{role}.toml"
@@ -152,6 +163,12 @@ def validate_omp(role: str) -> None:
         forbidden = re.findall(r"(?m)^\s+-\s+(edit|write|bash)\s*$", text)
         if forbidden:
             fail(path, f"read-only OMP role exposes mutating shell/write tools: {sorted(set(forbidden))}")
+
+    if role in WORKSPACE_WRITE_ANALYSIS_ROLES:
+        exposed = set(re.findall(r"(?m)^\s+-\s+(edit|write|bash)\s*$", text))
+        missing = {"edit", "write", "bash"} - exposed
+        if missing:
+            fail(path, f"workspace-write analysis role missing tools: {sorted(missing)}")
 
     if role in RETURN_ONLY_ROLES:
         forbidden = re.findall(r"(?m)^\s+-\s+(edit|write)\s*$", text)

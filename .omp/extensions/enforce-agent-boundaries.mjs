@@ -7,11 +7,14 @@
  */
 
 export const CANONICAL_READ_ONLY_ROLES = new Set([
-  "req_analyzer",
-  "explorer",
   "thinker",
   "uiux_designer",
 ]);
+
+// req_analyzer and explorer intentionally run with workspace-write capability.
+// Their canonical role contracts still reserve production/test implementation
+// ownership for implementer/tester; this guard no longer blocks their generic
+// workspace, shell, or CodeGraph/index maintenance operations.
 
 // This role may own review-report artifacts canonically, but OMP uses the
 // stricter runtime profile: return the review in the task handoff instead of
