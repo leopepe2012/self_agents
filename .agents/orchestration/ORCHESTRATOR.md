@@ -380,11 +380,13 @@ The child handoff must include the `context_preflight` receipt defined by `.agen
 
 ### Mutation Boundary Invariant
 
-Every dispatch must declare one ownership class:
+Every dispatch must declare one ownership class and whether that specific dispatch intends to mutate the workspace:
 
 ```yaml
 mutation_boundary:
   ownership: read_only | workspace_write | planning_docs | review_reports | test_only | approved_production
+  write_intent: none | support_artifacts | planning_docs | review_reports | test_artifacts | production
+  baseline_required: true | false
   approved_scope_ref: <artifact-or-null>
   workspace_baseline_ref: <snapshot-or-null>
 ```
@@ -398,11 +400,33 @@ Use these ownership mappings:
 - `tester` -> `test_only`.
 - `implementer` -> `approved_production`.
 
-When a workspace is available, capture a baseline before dispatch that is sufficient to distinguish pre-existing user changes from agent-introduced changes. Prefer a Git status/diff snapshot plus path/content hashes for relevant modified or untracked files when practical. Do not attribute pre-existing changes to the child.
+### Baseline capture policy
 
-After the child returns, compare the post-run workspace state with that baseline and validate only the child-introduced delta:
+Do **not** capture a Git workspace baseline for every dispatch. Baseline capture is tied to actual write intent so read-only and return-only work does not repeatedly spawn `git status` / `git diff` processes.
 
-- `read_only`: no workspace delta is allowed.
+Use these defaults:
+
+- `read_only`: `write_intent: none`, `baseline_required: false`.
+- `workspace_write`: default to `write_intent: none`, `baseline_required: false` when analysis/exploration can complete without workspace mutation. Set `write_intent: support_artifacts` only when the dispatch is expected to create/update scratch artifacts, normalized briefs, generated reports, or workspace-local index/cache state.
+- `planning_docs`: use `write_intent: none`, `baseline_required: false` when the planner returns the plan in its handoff only. Use `write_intent: planning_docs`, `baseline_required: true` only when plan-document persistence is explicitly requested.
+- `review_reports`: use `write_intent: none`, `baseline_required: false` for return-only review runtimes such as the current OMP reviewer profile. Require a baseline only when an active review report will actually be persisted.
+- `test_only`: `write_intent: test_artifacts`, `baseline_required: true`.
+- `approved_production`: `write_intent: production`, `baseline_required: true`.
+
+For `workspace_write` support operations that are guaranteed by the runtime/tool to stay inside isolated tool-managed cache/index state and cannot touch tracked product/test/configuration files, a Git baseline may remain `baseline_required: false`; record the isolated path/tool scope as boundary evidence instead. If that isolation cannot be established, capture the normal baseline before allowing the write.
+
+When `baseline_required: true`, capture a baseline before dispatch that is sufficient to distinguish pre-existing user changes from agent-introduced changes. Prefer a Git status/diff snapshot plus path/content hashes for relevant modified or untracked files when practical. Do not attribute pre-existing changes to the child.
+
+When `baseline_required: false`, **do not run Git status/diff solely for mutation-boundary capture**. Set `workspace_baseline_ref: null`. The child must honor `write_intent: none`; for an isolated support-state write, record the tool/path isolation evidence instead of a repository-wide Git snapshot.
+
+After the child returns:
+
+- If `baseline_required: true`, compare the post-run workspace state with the baseline and validate only the child-introduced delta.
+- If `baseline_required: false`, do not perform a repository-wide post-run Git comparison solely for boundary validation. Validate the dispatch from runtime/tool evidence and the child handoff instead. Any observed write/edit, mutating shell/MCP action, changed-path report, or other mutation evidence that conflicts with `write_intent: none` is a boundary violation and must not be silently accepted.
+- If a no-write dispatch discovers that mutation is required, the child must return that requirement before the first write; redispatch/resume with the appropriate `write_intent` and baseline policy rather than mutating opportunistically.
+
+Allowed deltas when a baseline is required:
+
 - `workspace_write`: workspace-local analysis/exploration support deltas are allowed, including tool-managed indexes/caches, scratch artifacts, normalized briefs, and generated reports. This class does not authorize production/runtime/test implementation changes, Git staging/commits, or external-system mutations unless separately assigned by a higher-priority instruction.
 - `planning_docs`: only planning-document artifacts allowed by the planner contract are allowed.
 - `review_reports`: only active review-report artifacts allowed by the reviewer contract are allowed.
@@ -411,9 +435,9 @@ After the child returns, compare the post-run workspace state with that baseline
 
 If the boundary is violated, do not advance the workflow, do not silently accept the handoff, and do not automatically revert unrelated or pre-existing user work. Record the violating paths/actions and available evidence, preserve the workspace for inspection, and route to `BLOCKED` or manual resolution when the active workflow supports it.
 
-If a mutation-capable dispatch cannot obtain a trustworthy baseline or equivalent runtime isolation evidence, mark boundary validation as `not_verified`; do not report it as passed. Treat this as a blocker when the workflow depends on verified mutation scope.
+If a dispatch with `baseline_required: true` cannot obtain a trustworthy baseline or equivalent runtime isolation evidence, mark boundary validation as `not_verified`; do not report it as passed. Treat this as a blocker when the workflow depends on verified mutation scope. A dispatch with `baseline_required: false` is not considered unverified merely because `workspace_baseline_ref` is null; its no-write/isolation contract is the applicable boundary.
 
-Runtime hooks, sandboxes, or permission controls are defense-in-depth and do not replace this post-run ownership validation.
+Runtime hooks, sandboxes, or permission controls are defense-in-depth and do not replace the applicable boundary validation.
 
 ## Transition Evaluation
 
@@ -421,7 +445,7 @@ After a state completes:
 
 1. Verify that the agent returned the required outputs.
 2. Verify the `context_preflight` receipt or equivalent runtime gate evidence.
-3. Validate the agent's mutation boundary against the pre-dispatch baseline and approved scope.
+3. Validate the agent's mutation boundary using the declared baseline policy: compare against the pre-dispatch baseline when `baseline_required: true`; otherwise validate the no-write/isolation contract from runtime/tool evidence and the child handoff without running repository-wide Git status/diff solely for this check.
 4. Save raw output, boundary evidence, and normalized artifacts.
 5. Evaluate the proposed event against the transition list.
 6. Check the transition guard using verified state data.

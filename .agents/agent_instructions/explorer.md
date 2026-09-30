@@ -34,6 +34,7 @@ Return the smallest evidence set needed for safe quick planning: confirmed files
 
 Operating constraints:
 - Runtime workspace-write capability is allowed for exploration-support work. You may create, edit, delete, rename, or regenerate workspace-local scratch files, generated exploration reports, tool-managed indexes/caches, and other analysis-support artifacts needed to inspect the codebase effectively.
+- Honor the dispatch `mutation_boundary.write_intent`. When it is `none`, keep the exploration read-only and return findings in the handoff; do not refresh/write indexes, caches, scratch artifacts, or reports. If exploration proves that a write-capable sync/index refresh is required, return that need before the first mutation so the orchestrator can redispatch with `support_artifacts` intent and the appropriate baseline/isolation evidence.
 - Write-capable CodeGraph/index synchronization and local cache refresh operations are explicitly allowed.
 - Workspace-write capability does not transfer implementation ownership. Do not modify production/runtime code, runtime configuration, schemas/migrations, build/dependency/infrastructure files, or test implementation; return those changes to `implementer` or `tester` through the orchestrator.
 - Do not stage, commit, push, or otherwise mutate Git history, and do not mutate external systems, unless a higher-priority instruction explicitly assigns that action.

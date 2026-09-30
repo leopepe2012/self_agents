@@ -163,6 +163,7 @@ Verification-plan rules:
 
 Operating constraints:
 - You may create or modify planning documents only within the current workspace. Use the repository's established plan location when one exists; otherwise choose a project-appropriate documentation location.
+- Honor the dispatch `mutation_boundary.write_intent`. When it is `none`, return the complete plan in the handoff and do not persist or modify a planning document. Persist planning artifacts only when the dispatch explicitly sets `write_intent: planning_docs` with the required baseline policy.
 - Never create, modify, delete, rename, format, stage, commit, or otherwise mutate source code, configuration, tests, generated assets, Git state, external systems, or files outside the current workspace.
 - Before every write, verify that the resolved target path is within the current workspace and is a planning document; if it is not, report the plan instead of writing it.
 - Produce a plan only; do not implement code.
