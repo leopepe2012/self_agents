@@ -87,7 +87,7 @@ Classify the verified bug by change complexity and operational risk, then select
 
 ### `QUICK_FIX_PLANNING`
 
-Create or revise a concise, implementation-ready quick-fix brief for a deterministic, localized, low-risk bug without producing a full architecture plan.
+Create or revise a concise quick-fix execution brief for a deterministic, localized, low-risk bug. Identify targets, intended outcomes, preservation constraints, and verification without pre-writing routine implementation code.
 
 - **Agent:** `planner`
 - **Approval required:** no
@@ -98,7 +98,7 @@ Create or revise a concise, implementation-ready quick-fix brief for a determini
 
 ### `FIX_PLANNING`
 
-Create or revise the smallest safe fix plan grounded in the confirmed bug contract, impact map, and root-cause evidence.
+Create or revise the smallest safe fix plan grounded in the confirmed bug contract, impact map, and root-cause evidence. Capture solution decisions, affected targets, dependencies, constraints, and risks as a change map; leave statement-level coding choices to `implementer`.
 
 - **Agent:** `planner`
 - **Approval required:** no

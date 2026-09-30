@@ -75,7 +75,7 @@ Resolve only repository-context gaps required for safe quick planning, including
 
 ### `QUICK_PLANNING`
 
-Produce an implementation-ready quick execution brief plus a deterministic tester-consumable verification plan.
+Produce a concise quick execution brief plus a deterministic tester-consumable verification plan. The brief must identify the change map and material constraints without pre-writing routine implementation code.
 
 - **Agent:** `planner`
 - **Approval required:** no

@@ -14,7 +14,7 @@ The workflow supports an optional design phase. The orchestrator skips design on
 - `req_analyzer`: normalizes the feature requirements, identifies missing information, and reviews supplied implementation plans for reuse.
 - `explorer`: maps the relevant codebase, project constraints, and implementation surfaces.
 - `uiux_designer`: produces or updates design artifacts when design is required.
-- `planner`: creates a plan only when needed, or revises a reviewed supplied plan while preserving valid content; code-changing plans include a tester-consumable `verification_plan`.
+- `planner`: creates a plan only when needed, or revises a reviewed supplied plan while preserving valid content; planning is expressed as an outcome-oriented change map rather than a code-level implementation recipe, and code-changing plans include a tester-consumable `verification_plan`.
 - `implementer`: exclusively performs approved production code-related changes, any documentation/comments required by the risk-based documentation policy, and compile/build validation.
 - `tester`: creates approved test-only artifacts, executes the approved verification plan, and returns result/cause/evidence.
 - `code_reviewer`: reviews the resulting Git change set and returns actionable findings.
@@ -82,6 +82,14 @@ The workflow supports an optional design phase. The orchestrator skips design on
 ```
 
 When design is required, `provided_plan_ready` may route from `DESIGN_REVIEW` to `PLAN_REVIEW` only after the approved design remains covered by the supplied plan. Otherwise `planner` revises the existing plan. For code-changing work, direct plan reuse also requires a tester-consumable verification scope with deterministic expected results.
+
+### Planning granularity
+
+Feature planning follows the canonical planner granularity contract. A full feature plan may contain substantial architecture and cross-module decisions, but additional complexity does not justify pre-writing routine implementation code.
+
+The plan should identify the solution approach, affected modules/files/symbols, target responsibilities, dependencies/order where material, invariants/constraints, and special risks. Leave statement-level control flow, ordinary object construction, local variable choices, boilerplate, and repository-standard coding details to `implementer`.
+
+Use minimal code/pseudocode only when a non-obvious contract or correctness constraint cannot be communicated as precisely in prose. Keep the `verification_plan` deterministic even when implementation guidance is concise.
 
 ### Planning and approval
 

@@ -86,7 +86,7 @@ Present the design for explicit user review and approval.
 
 ### `PLANNING`
 
-Create a codebase-grounded implementation plan, or revise a reviewed supplied plan only where evidence requires changes.
+Create a codebase-grounded implementation guide, or revise a reviewed supplied plan only where evidence requires changes. Use an outcome-oriented change map that removes solution ambiguity without pre-writing routine implementation code.
 
 - **Agent:** `planner`
 - **Approval required:** no

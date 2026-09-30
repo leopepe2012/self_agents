@@ -42,10 +42,12 @@ quick_execution_brief:
   objective: <one bounded change objective>
   source_context_refs: []
   expected_behavior: []
-  change_scope:
-    files: []
-    symbols: []
-    instructions: []
+  change_map:
+    - target: <file/module/component>
+      symbols: []
+      action: create | modify | remove | inspect
+      intent: []
+      notes: []
   preserve: []
   constraints: []
   risk_check:
@@ -57,7 +59,7 @@ verification_plan:
   cases: []
 ```
 
-Keep `verification_plan` separate from `quick_execution_brief`. Runtime persistence remains JSON; YAML is only a compact model-facing representation when dispatching these artifacts.
+Keep `verification_plan` separate from `quick_execution_brief`. The brief guides `implementer` by target, intent, preservation constraints, and material notes; it must not pre-write routine code. Code/pseudocode is included only for a non-obvious correctness constraint. Runtime persistence remains JSON; YAML is only a compact model-facing representation when dispatching these artifacts.
 
 ## Eligibility and escalation
 

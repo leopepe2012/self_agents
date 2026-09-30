@@ -152,6 +152,25 @@ Use this workflow when a Git change set already exists and the primary objective
 Do not select this workflow as the primary workflow for ordinary feature or bug implementation. Those workflows already contain a code-review state. Select `wf_code_review` when review itself is the entry point or main deliverable.
 
 
+## Planner Output Granularity
+
+Every workflow that dispatches `planner` must apply the canonical planning granularity contract in `.agents/agent_instructions/planner.md`.
+
+The planner should remove **solution/design ambiguity**, not implementation-level coding discretion. Planner outputs should normally tell `implementer`:
+
+- what behavior/outcome must change;
+- where to inspect or modify (module/file/component and important symbols when verified);
+- which solution/architecture decisions are already made;
+- what must be preserved;
+- what dependencies, sequencing, invariants, or special risks matter;
+- how the result will be verified.
+
+Do not require routine line-by-line coding instructions, full method bodies, detailed object construction, boilerplate, or pseudo-implementation merely to make a plan appear complete. Small code/pseudocode examples are appropriate only for non-obvious correctness constraints that prose cannot communicate as precisely.
+
+Use an outcome-oriented **change map** for new/revised plans across `wf_feature_development`, both planning modes of `wf_bug_resolving`, and `wf_quick_update`. Existing artifact names remain authoritative; this is an output-granularity rule, not a runtime-schema migration.
+
+Keep `verification_plan` precise and deterministic even when implementation guidance is compact. Implementation detail may be delegated to `implementer`; expected behavior must not be delegated to `tester`.
+
 ## Quick Update Context and Planning Profile
 
 `wf_quick_update` shortens the path to execution by reducing planning ceremony, not by removing context acquisition or quality gates.
