@@ -143,7 +143,7 @@ class ContractValidatorTests(unittest.TestCase):
 
     def test_agent_contract_validator_rejects_read_only_sandbox_drift(self) -> None:
         root = self.make_fixture()
-        path = root / ".codex/agents/explorer.toml"
+        path = root / ".codex/agents/thinker.toml"
         self.replace_once(
             path,
             'sandbox_mode = "read-only"',
@@ -233,7 +233,7 @@ class ContractValidatorTests(unittest.TestCase):
 
     def test_agent_contract_validator_rejects_read_only_tool_metadata_drift(self) -> None:
         root = self.make_fixture()
-        path = root / ".claude/agents/explorer.md"
+        path = root / ".claude/agents/thinker.md"
         self.replace_once(
             path,
             "disallowedTools: Edit, Write, NotebookEdit",
