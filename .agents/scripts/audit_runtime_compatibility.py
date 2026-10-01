@@ -228,7 +228,7 @@ def audit_codex(audit: Audit) -> None:
 
     catalog = audit.read_text(".codex/AGENTS.md", "codex", "child_preflight")
     required_phrases = [
-        "Every spawn_agent(...) invocation is an independent agent context.",
+        "Every `spawn_agent(...)` invocation is an independent agent context.",
         "CONTEXT_GATE.md",
         "repository/workspace root",
     ]
