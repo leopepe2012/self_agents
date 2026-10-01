@@ -81,25 +81,72 @@ For code-changing work, a reusable plan must also provide a tester-consumable ve
 
 ## Testing Strategy Contract
 
-For every workflow path that mutates production code:
+For every workflow path that mutates production code, separate **verification intent** from **per-cycle execution scope**:
 
-- The approved plan or approved compact execution artifact must include or reference a `verification_plan` with stable case IDs and deterministic expected results for mandatory behavioral verification.
+- The approved plan or approved compact execution artifact must include or reference a `verification_plan` with stable case IDs, deterministic expected results, case-selection policy, impact targets, and risk/trigger metadata.
+- The `verification_plan` is the approved catalog of what may need to be proven; it is not an instruction to execute every case after every small change.
 - `implementer` owns diff sanity checking plus compile/build validation; it does not create or run the planned behavioral test suite.
-- `tester` materializes approved test-only artifacts, executes the approved verification plan, and returns result/cause/evidence to the orchestrator.
-- Every successful production mutation follows `IMPLEMENTATION/REMEDIATION -> TESTING -> CODE_REVIEW/RE_REVIEW`; compile/build failure remains in the current implementer-owned state.
-- Test-only remediation remains tester-owned and must still complete `TESTING` successfully before review/re-review.
+- Immediately before every tester dispatch, the orchestrator owns a bounded **test scope assessment** using the actual delta: changed files/symbols, implementation/remediation report, known callers/consumers/dependencies, the approved verification intent, prior test/review evidence, and material risk signals.
+- The orchestrator records that decision as a `test_execution_plan`. `tester` executes that plan and returns result/cause/evidence; it does not independently broaden the regression scope.
+- Every successful production mutation still follows `IMPLEMENTATION/REMEDIATION -> TESTING -> CODE_REVIEW/RE_REVIEW`; this optimization changes scope selection, not the quality gate.
+- Test-only remediation remains tester-owned and must still complete its selected `TESTING` scope before review/re-review.
 
-Tester dispatches must include or reference the approved verification plan, `testing_source_state`, changed-file scope, implementation/remediation report, applicable repository rules/skills, and any approved test-only review findings.
+The per-cycle plan should use this shape:
+
+```yaml
+test_execution_plan:
+  source_change_ref: <implementation/remediation reference>
+  verification_plan_ref: <approved verification intent>
+  testing_source_state: IMPLEMENTATION | REMEDIATION | TEST_REMEDIATION
+  scope_mode: focused | expanded
+
+  impact_assessment:
+    changed_targets: []
+    direct_surfaces: []
+    affected_consumers: []
+    risk_tags: []
+    confidence: high | medium | low
+
+  selected_cases:
+    direct: []
+    impacted_regression: []
+    conditional: []
+
+  excluded_cases:
+    - case_id: <verification case id>
+      reason: <why the actual delta does not require this case>
+
+  execution_order:
+    - direct
+    - impacted_regression
+    - conditional_if_triggered
+
+  expansion_triggers: []
+```
+
+Selection rules:
+
+1. Select every `always` verification case.
+2. Select an `impact_based` case only when the actual changed target or a verified consumer/dependency intersects its declared impact surface.
+3. Select a `trigger_based` case only when its approved trigger is active.
+4. Prefer focused execution. Do not select an entire module/feature suite solely because the changed file belongs to that module.
+5. Use broad regression only when justified by a concrete expansion trigger, such as low-confidence blast-radius analysis, a selected test exposing unexpected downstream behavior, shared/core utility changes, public contract/schema changes, security boundaries, transaction/concurrency semantics, messaging/cache/distributed-state behavior, global runtime configuration, or another verified cross-cutting risk.
+6. A remediation cycle must be assessed against the **remediation delta**, previous failure/review evidence, and affected neighbors. Do not automatically replay the initial implementation's entire test scope.
+7. Scope selection may narrow execution only; it must not change approved expected results. If impact analysis reveals required verification outside the approved verification scope, use the normal scope-expansion approval path instead of silently adding tests.
+
+Tester dispatches must include or reference the approved verification plan, current `test_execution_plan`, `testing_source_state`, changed-file/symbol scope, implementation/remediation report, applicable repository rules/skills, and any approved test-only review findings.
+
+A `tests_passed` transition requires all cases selected as required by the current execution plan to pass, plus every conditional case whose trigger became active. Approved cases excluded by impact assessment do not count as skipped failures when the execution plan records a concrete rationale.
 
 Route tester failures by evidence classification:
 
 - `production_code` -> `IMPLEMENTATION` for initial implementation or `REMEDIATION` for remediation.
 - `test_artifact` -> `TESTING` with approved test-only correction scope.
 - `environment_or_tooling` -> `BLOCKED`, then `resume_testing` after resolution.
-- `verification_plan_gap` -> `BLOCKED`, resolve through clarification/planner as appropriate, then `resume_testing`.
+- `verification_plan_gap` -> `BLOCKED`, resolve through clarification/planner as appropriate, then regenerate the execution plan before `resume_testing`.
 - `unknown` -> `BLOCKED` and gather additional evidence before selecting a mutation owner.
 
-Do not automatically treat every failed test as a production-code defect, and preserve the original failing evidence when tester-owned artifacts are corrected and rerun.
+Do not automatically treat every failed test as a production-code defect. Preserve original failing evidence when tester-owned artifacts are corrected and rerun, and preserve the impact/exclusion rationale for each testing cycle.
 
 ## Workflow Selection
 
@@ -169,7 +216,7 @@ Do not require routine line-by-line coding instructions, full method bodies, det
 
 Use an outcome-oriented **change map** for new/revised plans across `wf_feature_development`, both planning modes of `wf_bug_resolving`, and `wf_quick_update`. Existing artifact names remain authoritative; this is an output-granularity rule, not a runtime-schema migration.
 
-Keep `verification_plan` precise and deterministic even when implementation guidance is compact. Implementation detail may be delegated to `implementer`; expected behavior must not be delegated to `tester`.
+Keep `verification_plan` precise and deterministic even when implementation guidance is compact. Implementation detail may be delegated to `implementer`; expected behavior must not be delegated to `tester`. Per-cycle execution scope is selected later by the orchestrator from the actual delta.
 
 ## Quick Update Context and Planning Profile
 

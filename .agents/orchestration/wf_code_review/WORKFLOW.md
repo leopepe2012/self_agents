@@ -192,6 +192,8 @@ The existing `approved` event is reused; its guard determines the next write-own
 ```
 
 Compile/build failure remains in `REMEDIATION`; it does not advance to `TESTING`. Test-only remediation enters `TESTING` directly after approval with `source=TEST_REMEDIATION` and remains tester-owned.
+Before dispatching `tester`, the orchestrator derives a focused `test_execution_plan` from the approved verification intent and the actual remediation delta. Direct acceptance checks run first, impacted regression runs only for verified affected surfaces, and broad regression remains conditional on explicit blast-radius or risk triggers. Each remediation cycle is re-scoped from its own delta instead of replaying the original full test scope.
+
 
 Tester-owned and blocked failures route separately:
 
@@ -351,6 +353,6 @@ Direct reuse is allowed only when the reviewed supplied plan covers all accepted
 - Remediation requires explicit user approval and a recorded scope.
 - Production code-related remediation must be performed by `implementer`; approved test-only remediation and planned behavioral verification are owned by `tester`, never by the main agent.
 - Changed production logic must have a risk-based documentation/comment assessment; required durable context must be present, while trivial/self-evident units may be marked `not_required` with rationale.
-- Production remediation must pass compile/build validation before tester handoff; all approved remediation must pass mandatory `TESTING` before re-review/completion.
+- Production remediation must pass compile/build validation before tester handoff; all approved remediation must pass its impact-selected `TESTING` scope before re-review/completion.
 
 The Markdown state model (`state-model.md`) is authoritative for state definitions, metadata expectations, transition events, and guards.

@@ -176,6 +176,8 @@ The supplied plan may bypass both planning states only when verified bug scope, 
 ```
 
 Compile/build failure remains in `IMPLEMENTATION`; it does not advance to `TESTING`. Behavioral regression/functional verification belongs to `tester`, not `implementer`.
+Before dispatching `tester`, the orchestrator derives a focused `test_execution_plan` from the approved verification intent and the actual implementation/remediation delta. Direct acceptance checks run first, impacted regression runs only for verified affected surfaces, and broad regression remains conditional on explicit blast-radius or risk triggers. Remediation cycles are re-scoped from the remediation delta instead of replaying the original full test scope.
+
 
 Tester-owned and blocked failures route separately:
 

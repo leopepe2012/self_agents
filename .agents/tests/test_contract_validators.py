@@ -362,14 +362,29 @@ class ContractValidatorTests(unittest.TestCase):
         path = root / ".agents/orchestration/wf_feature_development/state-model.md"
         self.replace_once(
             path,
-            "| `TESTING` | `tests_passed` | `mandatory_verification_complete_and_test_report_passed` | `CODE_REVIEW` |",
-            "| `TESTING` | `tests_passed` | `mandatory_verification_complete_and_test_report_passed` | `COMPLETED` |",
+            "| `TESTING` | `tests_passed` | `selected_verification_complete_and_test_report_passed` | `CODE_REVIEW` |",
+            "| `TESTING` | `tests_passed` | `selected_verification_complete_and_test_report_passed` | `COMPLETED` |",
         )
 
         self.assert_validator_fails(
             "validate_workflow_contracts.py",
             root,
             "TESTING/tests_passed must route to a code_reviewer-owned state",
+        )
+
+    def test_workflow_validator_requires_test_execution_plan_artifact(self) -> None:
+        root = self.make_fixture()
+        path = root / ".agents/orchestration/wf_feature_development/state-model.md"
+        self.replace_once(
+            path,
+            '    "test_execution_plan": null,\n',
+            "",
+        )
+
+        self.assert_validator_fails(
+            "validate_workflow_contracts.py",
+            root,
+            "workflow with tester states must expose artifacts.test_execution_plan",
         )
 
     def test_workflow_validator_rejects_malformed_runtime_template(self) -> None:

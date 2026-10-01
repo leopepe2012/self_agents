@@ -444,6 +444,8 @@ def validate_runtime_template(model: StateModel) -> None:
             fail(path, "workflow with tester states must expose a testing runtime section")
         if not isinstance(artifacts, dict) or "test_report" not in artifacts:
             fail(path, "workflow with tester states must expose artifacts.test_report")
+        if not isinstance(artifacts, dict) or "test_execution_plan" not in artifacts:
+            fail(path, "workflow with tester states must expose artifacts.test_execution_plan")
     if "code_reviewer" in agents:
         if not isinstance(artifacts, dict) or "review_report" not in artifacts:
             fail(path, "workflow with code_reviewer states must expose artifacts.review_report")

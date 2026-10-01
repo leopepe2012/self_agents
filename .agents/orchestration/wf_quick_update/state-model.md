@@ -108,7 +108,7 @@ Apply only the approved production/runtime change and complete documentation/com
 
 ### `TESTING`
 
-Create or update approved test-only artifacts, execute mandatory verification, and classify failures without modifying production code.
+Create or update approved test-only artifacts and execute the orchestrator-selected `test_execution_plan` derived from approved verification intent plus the actual implementation/remediation delta. Focus on direct and impacted behavior; broad regression is conditional on explicit expansion triggers.
 
 - **Agent:** `tester`
 - **Approval required:** no
@@ -225,7 +225,7 @@ Record user cancellation or rejection without further mutation.
 | `IMPLEMENTATION` | `compile_failed` | `compile_failure_within_approved_scope` | `IMPLEMENTATION` |
 | `IMPLEMENTATION` | `implementation_ready` | `approved_change_applied_with_required_documentation_complete_and_comment_coverage_assessed_and_compile_passed` | `TESTING` |
 | `IMPLEMENTATION` | `blocked` | `blocker_recorded_without_out_of_scope_mutation` | `BLOCKED` |
-| `TESTING` | `tests_passed` | `mandatory_verification_complete_and_test_report_passed` | `CODE_REVIEW` |
+| `TESTING` | `tests_passed` | `selected_verification_complete_and_test_report_passed` | `CODE_REVIEW` |
 | `TESTING` | `production_failure` | `testing_source_state_is_implementation` | `IMPLEMENTATION` |
 | `TESTING` | `production_failure` | `testing_source_state_is_remediation` | `REMEDIATION` |
 | `TESTING` | `production_failure` | `testing_source_state_is_test_remediation` | `REMEDIATION` |
@@ -286,6 +286,7 @@ The orchestrator instantiates and maintains this structure per workflow run. Thi
     "exploration_report": null,
     "quick_execution_brief": null,
     "verification_plan": null,
+    "test_execution_plan": null,
     "implementation_report": null,
     "remediation_report": null,
     "documentation_updates": [],

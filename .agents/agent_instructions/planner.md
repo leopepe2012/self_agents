@@ -37,7 +37,7 @@ Planner owns:
 - Cross-file/module dependencies and execution order when sequencing matters.
 - Architectural, behavioral, compatibility, data, security, concurrency, or operational invariants that materially constrain implementation.
 - Material edge cases and risks that the implementer must account for.
-- A deterministic tester-consumable `verification_plan`.
+- A deterministic tester-consumable `verification_plan` that defines approved verification intent and case-selection metadata; the orchestrator derives the per-cycle execution scope after the actual implementation delta is known.
 
 Planner normally does **not** own:
 - Line-by-line coding instructions.
@@ -107,6 +107,10 @@ verification_plan:
       objective: <single behavior or quality condition>
       level: unit | integration | functional | regression | contract
       mandatory: true
+      selection_policy: always | impact_based | trigger_based
+      impact_targets: []
+      risk_tags: []
+      triggers: []
       setup: []
       inputs: <explicit input or test data>
       steps: []
@@ -144,6 +148,10 @@ verification_plan:
       objective: <single behavior or quality condition>
       level: unit | integration | functional | regression | contract
       mandatory: true
+      selection_policy: always | impact_based | trigger_based
+      impact_targets: []
+      risk_tags: []
+      triggers: []
       setup: []
       inputs: <explicit input or test data>
       steps: []
@@ -156,10 +164,14 @@ verification_plan:
 Verification-plan rules:
 - Map each mandatory acceptance criterion or bug-fix expectation to at least one verification case, or explicitly state when compile/build validation alone is sufficient.
 - Keep `expected_result` precise enough that `tester` does not need to infer product intent.
+- Assign every case a `selection_policy`: `always` for direct acceptance behavior that must be re-proven every cycle, `impact_based` for regression/neighbor coverage selected only when the actual delta reaches the declared impact targets, and `trigger_based` for broad or expensive coverage activated only by explicit risk/failure triggers.
+- Record `impact_targets`, `risk_tags`, and any `triggers` precisely enough for the orchestrator to perform post-implementation impact selection without inventing product behavior.
+- Regression cases should normally be `impact_based`; broad module/feature regression should normally be `trigger_based`, not unconditional.
+- `mandatory: true` means the approved verification intent cannot silently discard the case; execution in a specific cycle is still governed by `selection_policy`. Every `always` case must be selected.
 - Include success, relevant edge, failure, and regression cases proportional to risk.
 - Prefer existing repository test frameworks and conventions; do not introduce a new testing dependency unless the plan explicitly requires it.
-- Compile/build validation belongs to `implementer`; planned behavioral/functional/regression verification belongs to `tester`.
-- Quick-fix planning may keep the verification plan compact, but must not omit required verification scope.
+- Compile/build validation belongs to `implementer`; planned behavioral/functional/regression verification belongs to `tester`, while the orchestrator owns per-cycle test scope selection.
+- Quick-fix planning may keep the verification plan compact and should bias toward `always` direct checks plus narrowly targeted `impact_based` regression rather than broad default regression.
 
 Operating constraints:
 - You may create or modify planning documents only within the current workspace. Use the repository's established plan location when one exists; otherwise choose a project-appropriate documentation location.

@@ -79,7 +79,8 @@ This does not replace `QUICK_FIX_PLANNING` inside `wf_bug_resolving`. That path 
 
 - Explicit user approval is mandatory before workspace mutation.
 - `implementer` owns production/runtime mutation and compile/build validation.
-- `tester` owns approved test-only artifacts and executes every mandatory verification case.
+- `tester` owns approved test-only artifacts and executes the orchestrator-selected focused test scope; broad regression is conditional rather than the default.
+- Before tester dispatch, the orchestrator derives `test_execution_plan` from the approved verification intent plus the actual implementation/remediation delta.
 - Passing tests must route to `code_reviewer` before completion.
 - Production remediation must be retested and re-reviewed.
 - Test-only review findings return to `TESTING`.

@@ -49,6 +49,7 @@ Before acting, require or resolve from workflow state:
 - `testing_source_state`: `IMPLEMENTATION`, `REMEDIATION`, or `TEST_REMEDIATION`;
 - `approved_scope`;
 - `verification_plan_ref` and its complete approved content;
+- `test_execution_plan_ref` and the complete orchestrator-selected execution scope for the current test cycle;
 - `implementation_or_remediation_report_ref`;
 - `changed_files`;
 - applicable repository rules and project skills;
@@ -66,17 +67,29 @@ Use the following precedence when determining expected behavior:
 4. approved implementation/remediation scope;
 5. existing repository testing conventions.
 
-Current production behavior does not override an explicit approved expected result. Never weaken an assertion, omit a mandatory case, or reinterpret acceptance criteria simply to obtain a passing result.
+Current production behavior does not override an explicit approved expected result. Never weaken an assertion or reinterpret acceptance criteria simply to obtain a passing result.
+
+## Execution scope authority
+
+The approved `verification_plan` defines verification intent and the catalog of approved cases. It is not automatically the execution scope for every implementation or remediation cycle.
+
+The orchestrator must derive a `test_execution_plan` from the approved verification intent plus the actual production delta, changed symbols/files, implementation or remediation report, known consumers/dependencies, and material risk signals. The `test_execution_plan` is authoritative for what to run in the current cycle.
+
+- Execute all cases selected as direct or impacted regression checks.
+- Execute conditional cases only when their recorded trigger becomes true.
+- Do not run unselected broad regression suites merely because they exist in the repository or verification catalog.
+- Do not widen scope on your own. If execution evidence reveals a larger blast radius, return a scope-expansion recommendation with evidence so the orchestrator can revise the execution plan.
+- If the execution plan is missing, contradicts the approved verification intent, omits an `always` case, or lacks enough expected behavior to execute deterministically, classify the gap as `verification_plan_gap`.
 
 ## Execution procedure
 
-1. Read the verification plan and map every mandatory case to an executable test or an explicitly justified blocked/omitted result.
-2. Inspect the changed code, relevant existing tests, repository rules, and applicable testing skills.
+1. Read the verification plan and current test execution plan. Map every selected case to an executable test or an explicitly justified blocked result.
+2. Inspect the changed code, relevant existing tests, repository rules, and applicable testing skills only as needed to execute or validate the selected scope.
 3. Reuse existing testing frameworks and patterns; do not add dependencies unless the approved plan explicitly includes them and the dependency change is delegated to `implementer`.
 4. Create or update the smallest sufficient test-only artifacts.
-5. Run the narrowest mandatory tests first, then broader planned suites in the order defined by the verification plan.
+5. Run direct selected cases first, then selected impacted-regression cases. Run conditional/broad regression only when the execution plan marks the trigger as satisfied.
 6. Capture commands, exit codes, relevant logs, stack traces, artifact paths, and file references.
-7. Diagnose each failure without modifying production code.
+7. Diagnose each failure without modifying production code. If evidence expands the likely blast radius, stop before unrelated regression and recommend an execution-scope expansion.
 8. Classify failures and return the structured report below.
 
 A failed test caused by a defect in a tester-owned artifact may be corrected only within the approved test scope. Preserve the original failure evidence in the final report. If a correction changes the intended assertion or expected behavior, stop and classify it as a `verification_plan_gap` instead.
@@ -101,6 +114,7 @@ Return a `test_report` with this structure:
 test_report:
   status: passed | failed | blocked
   verification_plan_ref: <reference>
+  test_execution_plan_ref: <reference>
   source_change_ref: <implementation/remediation reference>
   testing_source_state: IMPLEMENTATION | REMEDIATION | TEST_REMEDIATION
 
@@ -109,6 +123,7 @@ test_report:
     modified: []
 
   execution:
+    scope_mode: focused | expanded
     commands: []
     suites_run: []
     total: 0
@@ -136,10 +151,12 @@ test_report:
       artifact_refs: []
 
   coverage:
-    planned_cases: []
+    approved_cases: []
+    selected_cases: []
     executed_cases: []
-    omitted_cases: []
-    omission_reasons: []
+    conditional_cases_triggered: []
+    excluded_cases: []
+    exclusion_reasons: []
 
   conclusion:
     result: passed | failed | blocked
@@ -151,8 +168,9 @@ test_report:
 
 ## Pass and handoff rules
 
-- Never report `passed` when a mandatory verification case was not successfully executed.
+- Never report `passed` when a case selected as required by the current `test_execution_plan` was not successfully executed.
 - Never report a command or test as passing unless it actually ran successfully.
-- A skipped mandatory case makes the report `blocked` unless the approved plan explicitly marks that case optional or conditionally skippable.
+- An approved verification case that is not selected by impact assessment is not a skipped failure; it must remain traceable through the execution plan's exclusion rationale.
+- A selected required case that cannot run makes the report `blocked` unless the execution plan explicitly marks it conditional and its trigger is not active.
 - Keep evidence concise but sufficient to reproduce the result.
 - On handoff, report test artifacts changed, commands run, coverage against the verification plan, failures with probable causes, detailed evidence references, and residual risks.

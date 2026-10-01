@@ -131,7 +131,7 @@ Implement the approved fix without expanding scope.
 
 ### `TESTING`
 
-Create or update approved test-only artifacts, execute the approved regression/functional verification plan, and return evidence without modifying production code.
+Create or update approved test-only artifacts and execute the orchestrator-selected `test_execution_plan` derived from approved verification intent plus the actual implementation/remediation delta. Focus on direct and impacted behavior; broad regression is conditional on explicit expansion triggers.
 
 - **Agent:** `tester`
 - **Approval required:** no
@@ -186,7 +186,7 @@ Resolve missing evidence, access, tooling, approval, or scope blockers while pre
 
 ### `COMPLETED`
 
-Record the resolved behavior, changed scope, verification, review outcome, and residual risks. When production code changed, completion requires successful compile/build evidence and a passing mandatory tester report.
+Record the resolved behavior, changed scope, verification, review outcome, and residual risks. When production code changed, completion requires successful compile/build evidence and a passing impact-selected tester report.
 
 - **Agent:** `main`
 - **Approval required:** no
@@ -233,7 +233,7 @@ Every legal move. A transition may fire only when its guard holds; approval-gate
 | `PLAN_REVIEW` | `rejected` | `user_rejected_plan` | `CANCELLED` |
 | `IMPLEMENTATION` | `compile_failed` | `compile_failure_within_approved_scope` | `IMPLEMENTATION` |
 | `IMPLEMENTATION` | `fix_ready` | `approved_fix_applied_with_required_documentation_complete_and_comment_coverage_assessed_and_compile_passed` | `TESTING` |
-| `TESTING` | `tests_passed` | `mandatory_verification_complete_and_test_report_passed` | `CODE_REVIEW` |
+| `TESTING` | `tests_passed` | `selected_verification_complete_and_test_report_passed` | `CODE_REVIEW` |
 | `TESTING` | `production_failure` | `testing_source_state_is_implementation` | `IMPLEMENTATION` |
 | `TESTING` | `production_failure` | `testing_source_state_is_remediation` | `REMEDIATION` |
 | `TESTING` | `production_failure` | `testing_source_state_is_test_remediation` | `REMEDIATION` |
@@ -310,6 +310,7 @@ The orchestrator instantiates and maintains this structure per workflow run (per
     "quick_fix_brief": null,
     "fix_plan": null,
     "verification_plan": null,
+    "test_execution_plan": null,
     "implementation_report": null,
     "documentation_updates": [],
     "comment_coverage": [],

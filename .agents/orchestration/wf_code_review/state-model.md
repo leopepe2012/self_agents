@@ -118,7 +118,7 @@ Fix only accepted production/runtime findings within the approved remediation sc
 
 ### `TESTING`
 
-Apply approved test-only remediation when applicable, execute the approved verification plan, and return evidence without modifying production code.
+Apply approved test-only remediation when applicable, execute the orchestrator-selected `test_execution_plan` derived from approved verification intent and the current remediation delta, and return evidence without modifying production code.
 
 - **Agent:** `tester`
 - **Approval required:** no
@@ -152,7 +152,7 @@ Resolve missing scope, evidence, tooling, approval, or write-boundary blockers.
 
 ### `COMPLETED`
 
-Record the final review outcome, resolved findings, verification, and remaining risks. When remediation changed production or test artifacts, completion requires the applicable compile/build evidence and a passing mandatory tester report.
+Record the final review outcome, resolved findings, verification, and remaining risks. When remediation changed production or test artifacts, completion requires the applicable compile/build evidence and a passing impact-selected tester report.
 
 - **Agent:** `main`
 - **Approval required:** no
@@ -203,7 +203,7 @@ Every legal move. A transition may fire only when its guard holds; approval-gate
 | `REMEDIATION_APPROVAL` | `rejected_or_deferred` | `user_rejected_or_deferred_remediation` | `DEFERRED` |
 | `REMEDIATION` | `compile_failed` | `compile_failure_within_approved_scope` | `REMEDIATION` |
 | `REMEDIATION` | `remediation_ready` | `approved_remediation_applied_with_required_documentation_complete_and_comment_coverage_assessed_and_compile_passed` | `TESTING` |
-| `TESTING` | `tests_passed` | `mandatory_verification_complete_and_test_report_passed` | `RE_REVIEW` |
+| `TESTING` | `tests_passed` | `selected_verification_complete_and_test_report_passed` | `RE_REVIEW` |
 | `TESTING` | `production_failure` | `production_behavior_failure_after_remediation` | `REMEDIATION` |
 | `TESTING` | `test_artifact_failure` | `approved_test_only_correction_scope_available` | `TESTING` |
 | `TESTING` | `testing_blocked` | `testing_blocker_recorded` | `BLOCKED` |
@@ -265,6 +265,7 @@ The orchestrator instantiates and maintains this structure per workflow run (per
     "evidence_report": null,
     "remediation_plan": null,
     "verification_plan": null,
+    "test_execution_plan": null,
     "remediation_report": null,
     "documentation_updates": [],
     "comment_coverage": [],
