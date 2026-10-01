@@ -30,6 +30,76 @@ const FILE_MUTATION_TOOLS = new Set([
   "notebook_edit",
 ]);
 
+const MCP_READ_VERBS = new Set([
+  "callers",
+  "callees",
+  "check",
+  "compare",
+  "explore",
+  "fetch",
+  "files",
+  "find",
+  "get",
+  "impact",
+  "inspect",
+  "list",
+  "lookup",
+  "node",
+  "query",
+  "read",
+  "retrieve",
+  "search",
+  "status",
+  "view",
+]);
+
+const MCP_MUTATION_VERBS = new Set([
+  "accept",
+  "add",
+  "apply",
+  "approve",
+  "archive",
+  "assign",
+  "cancel",
+  "close",
+  "commit",
+  "create",
+  "decline",
+  "delete",
+  "draft",
+  "edit",
+  "grant",
+  "label",
+  "mark",
+  "merge",
+  "move",
+  "patch",
+  "post",
+  "publish",
+  "push",
+  "remove",
+  "rename",
+  "reopen",
+  "reply",
+  "request",
+  "resolve",
+  "respond",
+  "restore",
+  "revoke",
+  "send",
+  "set",
+  "share",
+  "star",
+  "submit",
+  "sync",
+  "trash",
+  "unresolve",
+  "unstar",
+  "update",
+  "upload",
+  "write",
+]);
+
 const SAFE_GIT_SUBCOMMANDS = new Set([
   "diff",
   "grep",
@@ -44,6 +114,42 @@ const SAFE_GIT_SUBCOMMANDS = new Set([
 
 function normalizeRole(ctx) {
   return String(ctx?.agent?.name ?? "").trim().toLowerCase();
+}
+
+function extractXdDevice(input) {
+  const path = String(input?.path ?? "").trim().toLowerCase();
+  if (!path.startsWith("xd://")) return null;
+  return path.slice("xd://".length);
+}
+
+export function classifyMcpToolName(toolName) {
+  const normalized = String(toolName ?? "").trim().toLowerCase();
+  if (!normalized.startsWith("mcp__")) return "not_mcp";
+
+  const words = normalized
+    .slice("mcp__".length)
+    .split(/[_-]+/)
+    .filter(Boolean);
+
+  if (!words.length) return "unknown";
+
+  // Mutation wins even when a compound tool name also contains a read verb
+  // (for example: get_and_update).
+  if (words.some(word => MCP_MUTATION_VERBS.has(word))) return "mutating";
+  if (words.some(word => MCP_READ_VERBS.has(word))) return "read_only";
+  return "unknown";
+}
+
+function classifyXdMcpCall(toolName, input) {
+  if (String(toolName ?? "").trim().toLowerCase() !== "write") return null;
+
+  const device = extractXdDevice(input);
+  if (!device || !device.startsWith("mcp__")) return null;
+
+  return {
+    device,
+    classification: classifyMcpToolName(device),
+  };
 }
 
 function shellWords(command) {
@@ -94,6 +200,35 @@ export function isSafeInspectionBash(command) {
 export function evaluateToolCall(role, toolName, input) {
   const normalizedRole = String(role ?? "").trim().toLowerCase();
   const normalizedTool = String(toolName ?? "").trim().toLowerCase();
+
+  const protectedRole =
+    CANONICAL_READ_ONLY_ROLES.has(normalizedRole) ||
+    RETURN_ONLY_ROLES.has(normalizedRole);
+
+  if (!protectedRole) return null;
+
+  // OMP mounts discoverable MCP tools behind the built-in write transport:
+  // write(path="xd://mcp__...", content=...). This is device dispatch, not a
+  // filesystem write. Allow only MCP tools whose registered names can be
+  // conservatively classified as read-only; fail closed for mutation/unknown.
+  const xdMcp = classifyXdMcpCall(normalizedTool, input);
+  if (xdMcp) {
+    if (xdMcp.classification === "read_only") return null;
+    if (xdMcp.classification === "mutating") {
+      return `${normalizedRole} may not call mutating MCP device '${xdMcp.device}'`;
+    }
+    return `${normalizedRole} may not call unclassified MCP device '${xdMcp.device}'`;
+  }
+
+  // Directly exposed MCP tools use the same read/mutation classification.
+  const directMcpClass = classifyMcpToolName(normalizedTool);
+  if (directMcpClass === "mutating") {
+    return `${normalizedRole} may not call mutating MCP tool '${normalizedTool}'`;
+  }
+  if (directMcpClass === "unknown") {
+    return `${normalizedRole} may not call unclassified MCP tool '${normalizedTool}'`;
+  }
+  if (directMcpClass === "read_only") return null;
 
   if (CANONICAL_READ_ONLY_ROLES.has(normalizedRole)) {
     if (normalizedTool === "bash" || FILE_MUTATION_TOOLS.has(normalizedTool)) {

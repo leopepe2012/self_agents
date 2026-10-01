@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import extensionFactory, {
+  classifyMcpToolName,
   evaluateToolCall,
   isSafeInspectionBash,
 } from "./enforce-agent-boundaries.mjs";
@@ -19,12 +20,38 @@ assert.equal(isSafeInspectionBash("git status && rm -rf build"), false);
 assert.equal(isSafeInspectionBash("cat README.md"), false);
 assert.equal(isSafeInspectionBash("git diff | head"), false);
 
+assert.equal(classifyMcpToolName("mcp__codegraph_explore"), "read_only");
+assert.equal(classifyMcpToolName("mcp__codegraph_search"), "read_only");
+assert.equal(classifyMcpToolName("mcp__codegraph_callers"), "read_only");
+assert.equal(classifyMcpToolName("mcp__github_get_issue"), "read_only");
+assert.equal(classifyMcpToolName("mcp__github_create_issue"), "mutating");
+assert.equal(classifyMcpToolName("mcp__foo_get_and_update"), "mutating");
+assert.equal(classifyMcpToolName("mcp__custom_magic"), "unknown");
+
 assert.equal(blocked("planner", "write", { path: "PLAN.md" }), false);
 assert.equal(blocked("planner", "edit", { path: "PLAN.md" }), false);
 assert.equal(blocked("planner", "bash", { command: "git status --short" }), false);
 assert.equal(blocked("planner", "bash", { command: "git add ." }), false);
 
 assert.equal(blocked("code_reviewer", "write", { path: "review.md" }), true);
+assert.equal(
+  blocked("code_reviewer", "write", { path: "xd://mcp__codegraph_explore", content: "{}" }),
+  false,
+);
+assert.equal(
+  blocked("code_reviewer", "write", { path: "xd://mcp__github_get_issue", content: "{}" }),
+  false,
+);
+assert.equal(
+  blocked("code_reviewer", "write", { path: "xd://mcp__github_create_issue", content: "{}" }),
+  true,
+);
+assert.equal(
+  blocked("code_reviewer", "write", { path: "xd://mcp__custom_magic", content: "{}" }),
+  true,
+);
+assert.equal(blocked("code_reviewer", "mcp__codegraph_explore", {}), false);
+assert.equal(blocked("code_reviewer", "mcp__github_create_issue", {}), true);
 assert.equal(blocked("code_reviewer", "bash", { command: "git diff" }), false);
 assert.equal(blocked("code_reviewer", "bash", { command: "npm test" }), true);
 
@@ -34,6 +61,14 @@ assert.equal(blocked("explorer", "write", { path: ".codegraph/index.json" }), fa
 assert.equal(blocked("explorer", "edit", { path: ".analysis/findings.md" }), false);
 assert.equal(blocked("explorer", "bash", { command: "codegraph sync" }), false);
 assert.equal(blocked("thinker", "write", { path: "x.md" }), true);
+assert.equal(
+  blocked("thinker", "write", { path: "xd://mcp__codegraph_explore", content: "{}" }),
+  false,
+);
+assert.equal(
+  blocked("thinker", "write", { path: "xd://mcp__github_update_issue", content: "{}" }),
+  true,
+);
 
 assert.equal(blocked("tester", "write", { path: "src/test/FooTest.java" }), false);
 assert.equal(blocked("tester", "bash", { command: "mvn test" }), false);
