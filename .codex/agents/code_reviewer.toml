@@ -1,6 +1,6 @@
 name = "code_reviewer"
 description = "Senior read-only reviewer of changed code and runtime-affecting artifacts that returns actionable findings through the agent handoff."
-model = "gpt-5.6-sol"
+model = "gpt-6.1-sol"
 model_reasoning_effort = "medium"
 sandbox_mode = "read-only"
 approval_policy = "never"
