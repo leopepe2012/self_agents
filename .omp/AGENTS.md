@@ -32,6 +32,10 @@ Parent-loaded or summarized project rules are supplemental context only and neve
 
 Do not begin exploration, reasoning, planning, review, testing, code generation, or workspace mutation until this preflight has completed.
 
+## Testing Strategy
+
+Canonical role instructions and `.agents/orchestration/ORCHESTRATOR.md` define verification behavior. The default flow has one tester phase: upstream intent, verified existing checks, planner mapping, and the orchestrator's compact handoff guide it. Artifact reuse is separate from evidence reuse, which must meet the shared freshness and invalidation rules.
+
 ## OMP orchestration adapter
 
 For OMP orchestration work, if `.agents/orchestration/ORCHESTRATOR.md` exists, read it after the model-sensitive project gate above and follow it as the shared orchestration guide. If it is missing, continue with this OMP gate and the available project instructions; report the missing guide as a warning, not a hard failure. Use exact task agent names from `.omp/agents/`: `req_analyzer`, `explorer`, `thinker`, `planner`, `implementer`, `tester`, `code_reviewer`, and `uiux_designer`. OMP dispatch uses the task tool's `agent` field; treat any shared guide wording about Codex `spawn_agent` or Claude Task `subagent_type` as the equivalent OMP task dispatch.

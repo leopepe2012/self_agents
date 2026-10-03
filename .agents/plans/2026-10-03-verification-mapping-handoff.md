@@ -50,3 +50,11 @@ Giới hạn: validators chỉ xác nhận declarations/lifecycle, không đo ch
 - Review phát hiện CR-001 (Low), key `existing_checks` trùng trong template. Implementer sửa một dòng; tester kiểm tra riêng MAP-04 và reviewer đóng finding. Không compile hoặc replay suites cho correction chỉ đổi template.
 - Final review không còn actionable/blocking findings. Năm config delta có trước task giữ nguyên theo SHA-256 baseline.
 - Test/review reports: `.agents/orchestration/runtime/verification-mapping-handoff-20261003-test-report.md`, `verification-mapping-handoff-20261003-remediation-test-report.md`, `verification-mapping-handoff-20261003-review-report.md`.
+
+## OMP adapter follow-up
+
+Người dùng yêu cầu thay đổi áp dụng cả OMP agent config. Main/orchestrator tiếp tục sở hữu thinking/planning. Các adapter OMP đã trỏ tới canonical instructions; scope bổ sung là descriptions/role summaries của `.omp/agents/{req_analyzer,explorer,planner,implementer,tester}.md` và một tóm tắt/link test strategy trong `.omp/AGENTS.md`. Không sao chép templates hoặc đổi model aliases, tools, spawns, context routing, guards hay `.omp/config.yml` (model settings hiện tại thuộc commit riêng `a947368`).
+
+Verification intent: OMP-01 cả năm adapter tiếp tục resolve đúng canonical file và có responsibility summary nhất quán; OMP-02 gate nhắc upstream mapping, compact handoff và phân biệt artifact/evidence reuse; OMP-03 permissions/model/tool routing không đổi. Tester dùng validator hiện có và source/diff walkthrough; không tạo test mới hoặc replay suites vì executable code, permissions và topology không đổi. Review targeted sau tester; runtime evidence vẫn ignored. Đây là bổ sung cho scope commit đã được yêu cầu trong session.
+
+Kết quả OMP follow-up: validator agent pass một lần; OMP-01..03 pass, tools/spawns/model aliases và các config baseline giữ nguyên. Reviewer không có actionable/blocking findings. Không compile, replay 54 tests hoặc chạy live OMP session cho delta Markdown này; chưa đo live context/time savings. Test/review reports nằm trong runtime ignored `verification-mapping-omp-20261003-{test,review}-report.md`.
