@@ -129,6 +129,22 @@ test_execution_plan:
     - conditional_if_triggered
 
   expansion_triggers: []
+
+  verification_handoff:
+    approved_expectations: []
+    actual_delta_and_consumers: []
+    coverage_gaps: []
+    execution_and_evidence_decisions: []
+    constraints: []
+    source_refs: []
+    existing_checks:
+      - ref: <check reference>
+        proven_coverage: <verified assertion>
+        command: <command or null>
+        cwd: <working directory or null>
+        prerequisites: []
+        verification_status: verified | gap | unknown
+        artifact_action: reuse | extend | create
 ```
 
 Selection rules:
@@ -143,7 +159,9 @@ Selection rules:
 8. Reuse only a passed, traceable execution from the same workflow instance. It must point directly to the original executed evidence (never reset its timestamp, overwrite it, or form a reference cycle) and retain check identity, scope, proven expectation, result/exit/log reference, relevant input snapshot (including dirty tracked and relevant untracked files plus adds/deletes/renames), and compatible environment/toolchain/profile. Record the original-snapshot-to-current delta with safe fingerprints/references, never secret values, and check the snapshot again before accepting the gate.
 9. Reuse is invalid after a relevant input/dependency/configuration change, missing/unreadable metadata or first-run origin, failed/blocked/unknown/flaky result, assertion-invalidating finding, changed expectation, `fresh_required`, or unverifiable mutable external environment. Unknown dependency/input scope requires conservative execution. A repaired failure reruns the check that detected it; an earlier pass cannot satisfy the repair. Mutable external environments default to `fresh_required` unless approved pinned state/version identity is verifiable. Invalid reuse falls back to execution within scope, or blocks when it cannot execute.
 
-Tester dispatches must include or reference the approved verification plan, current `test_execution_plan`, `testing_source_state`, changed-file/symbol scope, implementation/remediation report, applicable repository rules/skills, and any approved test-only review findings.
+The orchestrator assembles `verification_handoff` inline before tester dispatch from selected approved expectations, actual delta/consumers, verified checks, gaps, decisions, constraints, and source references. References do not replace essential content; legacy missing mapping/handoff is reconstructed only from approved known facts or returned as a context gap. Tester dispatches include this handoff plus the approved verification plan, `testing_source_state`, implementation/remediation report, applicable rules/skills, and approved test-only findings.
+
+Command metadata documents a check; it is not executed evidence. The shared path is upstream intent → verified existing checks → planner mapping → inline handoff; planners map approved obligations and do not produce exhaustive branch-level test recipes. Default delivery has one tester phase. The orchestrator may request only conditional early support: feasibility is return-only; preparation/reproducer or parallel work requires approved verification scope, an explicit rationale and ownership boundary, frozen interface/expectation, and a checked source snapshot, without adding a state or changing approval.
 
 A `tests_passed` transition requires all selected required cases and triggered conditional cases to have passed current execution or valid reuse evidence. `executed`, `reused`, and `satisfied` counts remain distinct; `commands` lists only this cycle's executions. Approved cases excluded by impact assessment do not count as skipped failures when the execution plan records a concrete rationale. Missing evidence blocks review and completion.
 

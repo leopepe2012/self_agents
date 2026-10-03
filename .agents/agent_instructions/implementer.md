@@ -60,6 +60,7 @@ Testing and verification:
 - Inspect the final Git diff and either run the narrowest appropriate compile, build, or static validation or validate explicitly permitted reuse evidence. `compile_validation.mode` defaults to `executed`; `reused` requires the shared freshness, origin, snapshot, compatibility, and invalidation checks.
 - Fix compile/build/static-validation errors caused by your production changes when they remain within the approved scope.
 - Do not run the approved behavioral/functional/regression verification plan as a substitute for tester execution.
+- Report factual changed files, consumers, and verification-relevant gaps for the orchestrator handoff; do not invent behavioral assertions.
 - Report commands run, compile/build results, files changed, documentation updates, comment coverage, remaining risks, and any validation that could not be completed.
 - Return `compile_validation` with `commands`, `result: passed | failed | blocked`, `mode: executed | reused`, and supporting provenance/validity evidence for every implementation or production-code remediation handoff. For `reused`, inspect the origin evidence referenced by the current execution plan or prior `compile_validation`; compile reuse is independent of behavioral testing and commands list only checks run in this cycle.
 - During final diff inspection, check specifically for missing, stale, misleading, or orphaned documentation and comments.

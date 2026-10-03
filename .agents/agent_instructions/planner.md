@@ -118,6 +118,12 @@ verification_plan:
       expected_result: <deterministic expected result>
       evidence_required: []
   execution_order: []
+  verification_mapping:
+    - requirement_or_case_ids: []
+      expected_result: <implementation-independent approved behavior>
+      existing_check: <reference or null>
+      coverage_gap: <gap or none>
+      artifact_action: reuse | extend | create
   non_goals: []
 ```
 
@@ -160,11 +166,18 @@ verification_plan:
       expected_result: <deterministic expected result>
       evidence_required: []
   execution_order: []
+  verification_mapping:
+    - requirement_or_case_ids: []
+      expected_result: <implementation-independent approved behavior>
+      existing_check: <reference or null>
+      coverage_gap: <gap or none>
+      artifact_action: reuse | extend | create
   non_goals: []
 ```
 
 Verification-plan rules:
 - Map each mandatory acceptance criterion or bug-fix expectation to at least one verification case, or explicitly state when compile/build validation alone is sufficient.
+- Include `verification_mapping` for approved obligations. Its `artifact_action: reuse` means reuse an existing test artifact; it is distinct from per-cycle evidence `mode: reuse`, which remains subject to freshness and invalidation.
 - Keep `expected_result` precise enough that `tester` does not need to infer product intent.
 - Assign every case a `selection_policy`: `always` for direct acceptance behavior that must be selected every cycle, `impact_based` for regression/neighbor coverage selected only when the actual delta reaches the declared impact targets, and `trigger_based` for broad or expensive coverage activated only by explicit risk/failure triggers. Assign `freshness_policy`: `fresh_required` requires a new execution; `reuse_if_valid` permits reuse only under the shared evidence contract. Legacy plans without it default to `fresh_required`.
 - Record `impact_targets`, `risk_tags`, and any `triggers` precisely enough for the orchestrator to perform post-implementation impact selection without inventing product behavior.

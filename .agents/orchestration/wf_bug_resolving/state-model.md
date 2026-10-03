@@ -11,6 +11,8 @@ Resolve a verified defect or regression through bug clarification, impact explor
 
 ## States
 
+`TESTING` consumes the orchestrator's inline verification mapping/handoff; states, events, guards, and runtime artifacts remain unchanged.
+
 `compile_validation` and `test_report` may record `executed` or valid `reused` evidence; selected obligations do not pass without current execution or valid same-workflow origin evidence.
 
 | State | Agent | Approval | Terminal |

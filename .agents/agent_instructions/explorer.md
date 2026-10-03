@@ -47,3 +47,5 @@ Expected output:
 - Cite concrete file paths, symbols, and line ranges whenever possible.
 - List important dependencies, tests, conventions, and risks discovered during exploration.
 - Return concise findings that a planner or implementer can directly use.
+
+For verification work, include `existing_checks`: each check reference, the assertion it actually covers, verified command/working directory/prerequisites when available, and coverage gaps or uncertainty. A check name alone is not proof of coverage or a passing run.

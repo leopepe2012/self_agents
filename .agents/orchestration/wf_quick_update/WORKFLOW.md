@@ -77,6 +77,8 @@ This does not replace `QUICK_FIX_PLANNING` inside `wf_bug_resolving`. That path 
 
 ## Quality gates
 
+Plans map approved verification obligations to existing checks and coverage gaps; the orchestrator sends the selected mapping and actual delta inline to the single tester phase.
+
 Selected verification cases require either current execution or valid same-workflow reuse evidence. Legacy freshness defaults to `fresh_required`; missing or invalid evidence executes or blocks before review.
 
 - Explicit user approval is mandatory before workspace mutation.

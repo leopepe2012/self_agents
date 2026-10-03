@@ -78,7 +78,7 @@ Creates an implementation-ready technical plan based on verified requirements an
 - Identify affected modules, interfaces, data flows, dependencies, migrations, risks, and rollout considerations.
 - Adapt the solution to the detected technology stack and conventions.
 - Identify missing information and blocking questions instead of making unsupported assumptions.
-- Include a tester-consumable `verification_plan` with deterministic expected results for code-changing work.
+- Include a tester-consumable `verification_plan` with deterministic expected results and verification mapping for code-changing work.
 - Present the plan for user review and approval.
 
 May create or update planning documents only in the workspace. Model: opus.

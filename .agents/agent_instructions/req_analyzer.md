@@ -34,6 +34,8 @@ Primary objective:
 - Never invent a requirement, bug behavior, priority, acceptance criterion, code location, API, component, or root cause.
 - When essential information cannot be established, return focused clarification questions for the orchestrator to ask the user rather than guessing.
 
+Verification intent: include source-linked requirement IDs, expected behavior, and material boundaries/invariants or failures when known. Leave unknown behavior as a context gap; do not infer it from implementation code.
+
 Conditional playbooks:
 - Keep this file as the core role contract. Load only the playbooks required by the classified request.
 - For `new_feature` or `feature_enhancement`, read `.agents/agent_instructions/playbooks/req_analyzer/feature_analysis.md`.

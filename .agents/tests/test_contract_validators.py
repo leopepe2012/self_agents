@@ -289,6 +289,35 @@ class ContractValidatorTests(unittest.TestCase):
                     diagnostic,
                 )
 
+    def test_workflow_validator_rejects_missing_mapping_and_handoff_declarations(self) -> None:
+        cases = (
+            (
+                ".agents/agent_instructions/planner.md",
+                "verification_mapping:",
+                2,
+                "missing verification mapping declaration",
+            ),
+            (
+                ".agents/orchestration/ORCHESTRATOR.md",
+                "verification_handoff:",
+                1,
+                "orchestrator missing verification handoff declaration",
+            ),
+        )
+
+        for relative, marker, expected_count, diagnostic in cases:
+            with self.subTest(marker=marker):
+                root = self.make_fixture()
+                path = root / relative
+                text = path.read_text(encoding="utf-8")
+                self.assertEqual(text.count(marker), expected_count)
+                path.write_text(text.replace(marker, "", expected_count), encoding="utf-8")
+                self.assert_validator_fails(
+                    "validate_workflow_contracts.py",
+                    root,
+                    diagnostic,
+                )
+
     def test_workflow_validator_rejects_missing_state_section(self) -> None:
         root = self.make_fixture()
         path = root / ".agents/orchestration/wf_code_review/state-model.md"

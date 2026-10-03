@@ -1,4 +1,7 @@
 .agents/skills/skill-map.md
 __pycache__/
 
+# Generated workflow state and reports.
+/.agents/orchestration/runtime/
+
 .omp/extensions/jev/node_modules/

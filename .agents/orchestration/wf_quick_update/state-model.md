@@ -11,6 +11,8 @@ Deliver a small, bounded non-feature update through concise requirement analysis
 
 ## States
 
+`TESTING` consumes the orchestrator's inline verification mapping/handoff; states, events, guards, and runtime artifacts remain unchanged.
+
 `compile_validation` and `test_report` may record `executed` or valid `reused` evidence; selected obligations do not pass without current execution or valid same-workflow origin evidence.
 
 | State | Agent | Approval | Terminal |

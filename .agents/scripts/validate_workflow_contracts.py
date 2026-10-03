@@ -456,15 +456,19 @@ def validate_runtime_template(model: StateModel) -> None:
 def validate_reuse_contract(workflow_dir: Path, model: StateModel) -> None:
     """Check declared evidence gates; dynamic evidence validity remains tester work."""
     shared_contract_text = read_text(ORCHESTRATOR_PATH)
+    planner_text = read_text(ROOT / ".agents" / "agent_instructions" / "planner.md")
     state_text = read_text(model.path)
     required_shared_markers = {
         "freshness_policy": "orchestrator missing reuse/freshness declaration",
         "original executed evidence": "orchestrator missing reuse origin declaration",
         "Reuse is invalid": "orchestrator missing reuse invalidation declaration",
+        "verification_handoff:": "orchestrator missing verification handoff declaration",
     }
     for marker, message in required_shared_markers.items():
         if marker not in shared_contract_text:
             fail(ORCHESTRATOR_PATH, message)
+    if "verification_mapping:" not in planner_text:
+        fail(ROOT / ".agents" / "agent_instructions" / "planner.md", "missing verification mapping declaration")
     if "valid `reused` evidence" not in state_text:
         fail(model.path, "missing executed/reused evidence state description")
     for transition in model.transitions:

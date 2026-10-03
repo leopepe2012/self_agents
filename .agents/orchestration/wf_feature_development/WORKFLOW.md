@@ -270,6 +270,8 @@ Testing-specific recovery adds:
 
 ## Key Gates
 
+Plans map approved verification obligations to existing checks and coverage gaps; the orchestrator sends the selected mapping and actual delta inline to the single tester phase.
+
 Selected verification cases require either current execution or valid same-workflow reuse evidence. Legacy freshness defaults to `fresh_required`; missing or invalid evidence executes or blocks before review.
 
 - Requirements must be normalized before exploration.
