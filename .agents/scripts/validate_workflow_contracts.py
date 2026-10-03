@@ -453,6 +453,27 @@ def validate_runtime_template(model: StateModel) -> None:
         fail(path, "workflow with approval states must expose an approval runtime section")
 
 
+def validate_reuse_contract(workflow_dir: Path, model: StateModel) -> None:
+    """Check declared evidence gates; dynamic evidence validity remains tester work."""
+    shared_contract_text = read_text(ORCHESTRATOR_PATH)
+    state_text = read_text(model.path)
+    required_shared_markers = {
+        "freshness_policy": "orchestrator missing reuse/freshness declaration",
+        "original executed evidence": "orchestrator missing reuse origin declaration",
+        "Reuse is invalid": "orchestrator missing reuse invalidation declaration",
+    }
+    for marker, message in required_shared_markers.items():
+        if marker not in shared_contract_text:
+            fail(ORCHESTRATOR_PATH, message)
+    if "valid `reused` evidence" not in state_text:
+        fail(model.path, "missing executed/reused evidence state description")
+    for transition in model.transitions:
+        if transition.event == "tests_passed" and "valid_evidence" not in transition.guard:
+            fail(model.path, "tests_passed guard must require valid evidence")
+        if transition.source in {"IMPLEMENTATION", "REMEDIATION"} and transition.event in {"implementation_ready", "fix_ready", "remediation_ready"} and "compile_evidence_valid" not in transition.guard:
+            fail(model.path, f"{transition.source}/{transition.event} must require valid compile evidence")
+
+
 def parse_orchestrator_workflows() -> set[str]:
     text = read_text(ORCHESTRATOR_PATH)
     names: set[str] = set()
@@ -526,6 +547,7 @@ def main(root: Path = DEFAULT_ROOT) -> int:
         validate_transitions(model)
         validate_reachability(model)
         validate_runtime_template(model)
+        validate_reuse_contract(workflow_dir, model)
 
     if errors:
         print("Workflow contract validation FAILED:", file=sys.stderr)

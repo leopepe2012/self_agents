@@ -77,6 +77,8 @@ This does not replace `QUICK_FIX_PLANNING` inside `wf_bug_resolving`. That path 
 
 ## Quality gates
 
+Selected verification cases require either current execution or valid same-workflow reuse evidence. Legacy freshness defaults to `fresh_required`; missing or invalid evidence executes or blocks before review.
+
 - Explicit user approval is mandatory before workspace mutation.
 - `implementer` owns production/runtime mutation and compile/build validation.
 - `tester` owns approved test-only artifacts and executes the orchestrator-selected focused test scope; broad regression is conditional rather than the default.

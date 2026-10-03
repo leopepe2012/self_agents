@@ -90,7 +90,7 @@ Exclusively handles production code generation and approved production code-rela
 - Generate requested production code artifacts and modify production code, configuration, documentation, comments, and migrations within the approved scope.
 - Add or update developer documentation and intent comments when required by the risk-based documentation policy, then report the coverage assessment including justified `not_required` entries.
 - Follow project rules, coding conventions, applicable skills, and existing repository patterns.
-- Review the resulting Git diff and run appropriate compile/build validation before tester handoff.
+- Review the resulting Git diff and return valid compile evidence (`executed` or permitted `reused`) before tester handoff.
 - Fix compile/build validation errors caused by its changes when they remain within the approved scope.
 - Return a concise implementation and compile/build validation summary.
 
@@ -103,7 +103,7 @@ Workspace-write. Model: sonnet.
 Creates approved test-only artifacts, executes the approved verification plan, and returns evidence without modifying production code.
 
 - Add or update test source, test scripts, fixtures, mocks/stubs/fakes, snapshots/golden files, and test-only harness configuration within approved verification scope.
-- Run mandatory verification cases and broader planned suites.
+- Execute or validate valid reuse evidence for mandatory selected verification cases and broader planned suites.
 - Report result, probable cause on failure, commands, coverage, logs/exit codes, and detailed evidence.
 - Classify failures as `production_code`, `test_artifact`, `environment_or_tooling`, `verification_plan_gap`, or `unknown` for orchestrator routing.
 - Never modify production code or choose workflow transitions.

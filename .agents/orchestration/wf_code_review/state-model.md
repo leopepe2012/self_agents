@@ -11,6 +11,8 @@ Review an existing Git change set, triage findings, optionally remediate approve
 
 ## States
 
+`compile_validation` and `test_report` may record `executed` or valid `reused` evidence; selected obligations do not pass without current execution or valid same-workflow origin evidence.
+
 | State | Agent | Approval | Terminal |
 |---|---|---|---|
 | `REVIEW_INTAKE` | `req_analyzer` | — | — |
@@ -202,8 +204,8 @@ Every legal move. A transition may fire only when its guard holds; approval-gate
 | `REMEDIATION_APPROVAL` | `approved` | `explicit_user_approval_and_scope_recorded_and_test_only_findings_approved` | `TESTING` |
 | `REMEDIATION_APPROVAL` | `rejected_or_deferred` | `user_rejected_or_deferred_remediation` | `DEFERRED` |
 | `REMEDIATION` | `compile_failed` | `compile_failure_within_approved_scope` | `REMEDIATION` |
-| `REMEDIATION` | `remediation_ready` | `approved_remediation_applied_with_required_documentation_complete_and_comment_coverage_assessed_and_compile_passed` | `TESTING` |
-| `TESTING` | `tests_passed` | `selected_verification_complete_and_test_report_passed` | `RE_REVIEW` |
+| `REMEDIATION` | `remediation_ready` | `approved_remediation_applied_with_required_documentation_complete_and_comment_coverage_assessed_and_compile_evidence_valid` | `TESTING` |
+| `TESTING` | `tests_passed` | `selected_verification_satisfied_with_valid_evidence_and_test_report_passed` | `RE_REVIEW` |
 | `TESTING` | `production_failure` | `production_behavior_failure_after_remediation` | `REMEDIATION` |
 | `TESTING` | `test_artifact_failure` | `approved_test_only_correction_scope_available` | `TESTING` |
 | `TESTING` | `testing_blocked` | `testing_blocker_recorded` | `BLOCKED` |

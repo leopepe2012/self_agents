@@ -1,0 +1,30 @@
+{
+  "workflow_id": "verification-evidence-reuse-patch1-20261002",
+  "workflow_name": "wf_feature_development",
+  "verification_plan_ref": ".agents/plans/2026-10-02-verification-evidence-reuse.md#verification-plan",
+  "testing_source_state": "IMPLEMENTATION",
+  "scope_mode": "focused",
+  "selected_cases": {
+    "direct": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-05", "VP-06", "VP-07", "VP-08", "VP-09"],
+    "impacted_regression": ["contract validators", "runtime state schema", "workflow lifecycle smoke", "runtime compatibility audit"],
+    "conditional": []
+  },
+  "evidence_policy": "Run planned automated checks fresh for this patch. Walkthrough cases verify documentation semantics only, not live agent execution or a cache engine.",
+  "test_artifact_scope": [".agents/tests/test_contract_validators.py"],
+  "execution_order": [
+    "Small fixture regression group for missing freshness, origin and invalidation requirements",
+    "python .agents/scripts/validate_agent_contracts.py",
+    "python .agents/scripts/validate_workflow_contracts.py",
+    "python -m unittest discover -s .agents/tests -p test_contract_validators.py -v",
+    "python -m unittest discover -s .agents/tests -p test_runtime_state_schema.py -v",
+    "python -m unittest discover -s .agents/tests -p test_workflow_lifecycle_smoke.py -v",
+    "python -m unittest discover -s .agents/tests -p test_runtime_compatibility_audit.py -v",
+    "Contract walkthrough for VP-03 through VP-09; record exact evidence and limitations"
+  ],
+  "excluded_cases": [
+    {"suite": "Claude and OMP boundary hook tests", "reason": "No hook implementation, permissions, or ownership boundary changes in approved patch."},
+    {"suite": "Live workflow timing pilot", "reason": "Not required for static contract patch completion; do not claim runtime speedup or dynamic evidence enforcement without a separate measured pilot."}
+  ],
+  "expansion_triggers": ["Unexpected changes to runtime boundaries", "Schema or lifecycle failure attributable to patch", "Review identifies an uncovered safety contract"],
+  "approval_ref": "User message: Oke điều phối thực thi patch 1"
+}

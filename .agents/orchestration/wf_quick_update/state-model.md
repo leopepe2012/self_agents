@@ -11,6 +11,8 @@ Deliver a small, bounded non-feature update through concise requirement analysis
 
 ## States
 
+`compile_validation` and `test_report` may record `executed` or valid `reused` evidence; selected obligations do not pass without current execution or valid same-workflow origin evidence.
+
 | State | Agent | Approval | Terminal |
 |---|---|---|---|
 | `QUICK_ANALYSIS` | `req_analyzer` | — | — |
@@ -223,9 +225,9 @@ Record user cancellation or rejection without further mutation.
 | `PLAN_REVIEW` | `approved` | `explicit_user_plan_approval_and_production_and_verification_scope_recorded` | `IMPLEMENTATION` |
 | `PLAN_REVIEW` | `rejected` | `user_rejected_plan` | `CANCELLED` |
 | `IMPLEMENTATION` | `compile_failed` | `compile_failure_within_approved_scope` | `IMPLEMENTATION` |
-| `IMPLEMENTATION` | `implementation_ready` | `approved_change_applied_with_required_documentation_complete_and_comment_coverage_assessed_and_compile_passed` | `TESTING` |
+| `IMPLEMENTATION` | `implementation_ready` | `approved_change_applied_with_required_documentation_complete_and_comment_coverage_assessed_and_compile_evidence_valid` | `TESTING` |
 | `IMPLEMENTATION` | `blocked` | `blocker_recorded_without_out_of_scope_mutation` | `BLOCKED` |
-| `TESTING` | `tests_passed` | `selected_verification_complete_and_test_report_passed` | `CODE_REVIEW` |
+| `TESTING` | `tests_passed` | `selected_verification_satisfied_with_valid_evidence_and_test_report_passed` | `CODE_REVIEW` |
 | `TESTING` | `production_failure` | `testing_source_state_is_implementation` | `IMPLEMENTATION` |
 | `TESTING` | `production_failure` | `testing_source_state_is_remediation` | `REMEDIATION` |
 | `TESTING` | `production_failure` | `testing_source_state_is_test_remediation` | `REMEDIATION` |
@@ -240,7 +242,7 @@ Record user cancellation or rejection without further mutation.
 | `REMEDIATION_APPROVAL` | `approved` | `explicit_user_remediation_approval_and_test_only_verification_scope_delta_recorded` | `TESTING` |
 | `REMEDIATION_APPROVAL` | `rejected_or_deferred` | `unapproved_scope_expanding_findings_recorded_as_blocker_or_deferred_work` | `BLOCKED` |
 | `REMEDIATION` | `compile_failed` | `compile_failure_within_approved_scope` | `REMEDIATION` |
-| `REMEDIATION` | `remediation_ready` | `accepted_findings_addressed_with_required_documentation_complete_and_comment_coverage_assessed_and_compile_passed` | `TESTING` |
+| `REMEDIATION` | `remediation_ready` | `accepted_findings_addressed_with_required_documentation_complete_and_comment_coverage_assessed_and_compile_evidence_valid` | `TESTING` |
 | `REMEDIATION` | `blocked` | `blocker_recorded_without_out_of_scope_mutation` | `BLOCKED` |
 | `BLOCKED` | `resume_analysis` | `analysis_blocker_resolved` | `QUICK_ANALYSIS` |
 | `BLOCKED` | `resume_context_assessment` | `context_assessment_blocker_resolved` | `CONTEXT_ASSESSMENT` |

@@ -271,6 +271,24 @@ class ContractValidatorTests(unittest.TestCase):
             "Workflow contract validation passed",
         )
 
+    def test_workflow_validator_rejects_missing_reuse_contract_declarations(self) -> None:
+        path = ".agents/orchestration/ORCHESTRATOR.md"
+        cases = (
+            ("freshness_policy", "orchestrator missing reuse/freshness declaration"),
+            ("original executed evidence", "orchestrator missing reuse origin declaration"),
+            ("Reuse is invalid", "orchestrator missing reuse invalidation declaration"),
+        )
+
+        for marker, diagnostic in cases:
+            with self.subTest(marker=marker):
+                root = self.make_fixture()
+                self.replace_once(root / path, marker, "")
+                self.assert_validator_fails(
+                    "validate_workflow_contracts.py",
+                    root,
+                    diagnostic,
+                )
+
     def test_workflow_validator_rejects_missing_state_section(self) -> None:
         root = self.make_fixture()
         path = root / ".agents/orchestration/wf_code_review/state-model.md"
@@ -347,8 +365,8 @@ class ContractValidatorTests(unittest.TestCase):
         path = root / ".agents/orchestration/wf_feature_development/state-model.md"
         self.replace_once(
             path,
-            "| `IMPLEMENTATION` | `implementation_ready` | `approved_changes_applied_with_required_documentation_complete_and_comment_coverage_assessed_and_compile_passed` | `TESTING` |",
-            "| `IMPLEMENTATION` | `implementation_ready` | `approved_changes_applied_with_required_documentation_complete_and_comment_coverage_assessed_and_compile_passed` | `CODE_REVIEW` |",
+            "| `IMPLEMENTATION` | `implementation_ready` | `approved_changes_applied_with_required_documentation_complete_and_comment_coverage_assessed_and_compile_evidence_valid` | `TESTING` |",
+            "| `IMPLEMENTATION` | `implementation_ready` | `approved_changes_applied_with_required_documentation_complete_and_comment_coverage_assessed_and_compile_evidence_valid` | `CODE_REVIEW` |",
         )
 
         self.assert_validator_fails(
@@ -362,8 +380,8 @@ class ContractValidatorTests(unittest.TestCase):
         path = root / ".agents/orchestration/wf_feature_development/state-model.md"
         self.replace_once(
             path,
-            "| `TESTING` | `tests_passed` | `selected_verification_complete_and_test_report_passed` | `CODE_REVIEW` |",
-            "| `TESTING` | `tests_passed` | `selected_verification_complete_and_test_report_passed` | `COMPLETED` |",
+            "| `TESTING` | `tests_passed` | `selected_verification_satisfied_with_valid_evidence_and_test_report_passed` | `CODE_REVIEW` |",
+            "| `TESTING` | `tests_passed` | `selected_verification_satisfied_with_valid_evidence_and_test_report_passed` | `COMPLETED` |",
         )
 
         self.assert_validator_fails(

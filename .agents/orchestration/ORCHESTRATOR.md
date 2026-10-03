@@ -112,6 +112,13 @@ test_execution_plan:
     impacted_regression: []
     conditional: []
 
+  decisions:
+    - case_id: <verification case id>
+      mode: execute | reuse
+      reason: <why this case needs execution or reuse is valid>
+      evidence_ref: <origin evidence reference or null>
+      validity_assessment: <current-delta assessment>
+
   excluded_cases:
     - case_id: <verification case id>
       reason: <why the actual delta does not require this case>
@@ -126,17 +133,21 @@ test_execution_plan:
 
 Selection rules:
 
-1. Select every `always` verification case.
+1. Select every `always` verification case. Selection requires a per-case `execute` or `reuse` decision; legacy/missing `freshness_policy` is `fresh_required`.
 2. Select an `impact_based` case only when the actual changed target or a verified consumer/dependency intersects its declared impact surface.
 3. Select a `trigger_based` case only when its approved trigger is active.
 4. Prefer focused execution. Do not select an entire module/feature suite solely because the changed file belongs to that module.
 5. Use broad regression only when justified by a concrete expansion trigger, such as low-confidence blast-radius analysis, a selected test exposing unexpected downstream behavior, shared/core utility changes, public contract/schema changes, security boundaries, transaction/concurrency semantics, messaging/cache/distributed-state behavior, global runtime configuration, or another verified cross-cutting risk.
 6. A remediation cycle must be assessed against the **remediation delta**, previous failure/review evidence, and affected neighbors. Do not automatically replay the initial implementation's entire test scope.
 7. Scope selection may narrow execution only; it must not change approved expected results. If impact analysis reveals required verification outside the approved verification scope, use the normal scope-expansion approval path instead of silently adding tests.
+8. Reuse only a passed, traceable execution from the same workflow instance. It must point directly to the original executed evidence (never reset its timestamp, overwrite it, or form a reference cycle) and retain check identity, scope, proven expectation, result/exit/log reference, relevant input snapshot (including dirty tracked and relevant untracked files plus adds/deletes/renames), and compatible environment/toolchain/profile. Record the original-snapshot-to-current delta with safe fingerprints/references, never secret values, and check the snapshot again before accepting the gate.
+9. Reuse is invalid after a relevant input/dependency/configuration change, missing/unreadable metadata or first-run origin, failed/blocked/unknown/flaky result, assertion-invalidating finding, changed expectation, `fresh_required`, or unverifiable mutable external environment. Unknown dependency/input scope requires conservative execution. A repaired failure reruns the check that detected it; an earlier pass cannot satisfy the repair. Mutable external environments default to `fresh_required` unless approved pinned state/version identity is verifiable. Invalid reuse falls back to execution within scope, or blocks when it cannot execute.
 
 Tester dispatches must include or reference the approved verification plan, current `test_execution_plan`, `testing_source_state`, changed-file/symbol scope, implementation/remediation report, applicable repository rules/skills, and any approved test-only review findings.
 
-A `tests_passed` transition requires all cases selected as required by the current execution plan to pass, plus every conditional case whose trigger became active. Approved cases excluded by impact assessment do not count as skipped failures when the execution plan records a concrete rationale.
+A `tests_passed` transition requires all selected required cases and triggered conditional cases to have passed current execution or valid reuse evidence. `executed`, `reused`, and `satisfied` counts remain distinct; `commands` lists only this cycle's executions. Approved cases excluded by impact assessment do not count as skipped failures when the execution plan records a concrete rationale. Missing evidence blocks review and completion.
+
+Compile assessment is independent of behavioral test freshness. `compile_validation` records `mode: executed | reused`; reuse needs the same origin, snapshot, compatibility, and invalidation checks above, with an explicit per-cycle validity assessment rather than an inferred test policy.
 
 Route tester failures by evidence classification:
 

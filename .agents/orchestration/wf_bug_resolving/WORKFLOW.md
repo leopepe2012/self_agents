@@ -386,6 +386,8 @@ A simple planning path does **not** remove user approval, implementer compile/bu
 
 ## Key Gates
 
+Selected verification cases require either current execution or valid same-workflow reuse evidence. Legacy freshness defaults to `fresh_required`; missing or invalid evidence executes or blocks before review.
+
 - The bug brief must distinguish facts, clues, hypotheses, and missing evidence.
 - Root-cause assessment must have evidence tied to an execution path, contract, state transition, data condition, configuration condition, or deterministic local defect.
 - Complexity and risk must be recorded before selecting a planning profile.

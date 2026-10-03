@@ -57,13 +57,13 @@ Documentation and comments:
 
 Testing and verification:
 - Do not create or modify planned unit, integration, contract, end-to-end, functional, or regression tests, test scripts, fixtures, mocks/stubs/fakes, snapshots/golden files, or other tester-owned verification artifacts. Those belong to `tester` within the approved verification scope.
-- Inspect the final Git diff and run the narrowest appropriate compile, build, or static validation needed to prove the changed production tree is ready for tester handoff.
+- Inspect the final Git diff and either run the narrowest appropriate compile, build, or static validation or validate explicitly permitted reuse evidence. `compile_validation.mode` defaults to `executed`; `reused` requires the shared freshness, origin, snapshot, compatibility, and invalidation checks.
 - Fix compile/build/static-validation errors caused by your production changes when they remain within the approved scope.
 - Do not run the approved behavioral/functional/regression verification plan as a substitute for tester execution.
 - Report commands run, compile/build results, files changed, documentation updates, comment coverage, remaining risks, and any validation that could not be completed.
-- Return `compile_validation` with `commands`, `result: passed | failed | blocked`, and supporting `evidence` for every implementation or production-code remediation handoff.
+- Return `compile_validation` with `commands`, `result: passed | failed | blocked`, `mode: executed | reused`, and supporting provenance/validity evidence for every implementation or production-code remediation handoff. For `reused`, inspect the origin evidence referenced by the current execution plan or prior `compile_validation`; compile reuse is independent of behavioral testing and commands list only checks run in this cycle.
 - During final diff inspection, check specifically for missing, stale, misleading, or orphaned documentation and comments.
-- Never claim a check passed unless it was actually executed successfully.
+- Never claim a check was executed unless it actually ran successfully; a reused pass must retain its original evidence reference, command/check identity, scope, input snapshot, environment/toolchain profile, and invalidation assessment. A failure invalidates any earlier pass for the repaired check until it is run again.
 
 Change discipline:
 - Keep the diff focused and reviewable.

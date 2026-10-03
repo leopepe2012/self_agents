@@ -11,6 +11,8 @@ Resolve a verified defect or regression through bug clarification, impact explor
 
 ## States
 
+`compile_validation` and `test_report` may record `executed` or valid `reused` evidence; selected obligations do not pass without current execution or valid same-workflow origin evidence.
+
 | State | Agent | Approval | Terminal |
 |---|---|---|---|
 | `BUG_ANALYSIS` | `req_analyzer` | — | — |
@@ -232,8 +234,8 @@ Every legal move. A transition may fire only when its guard holds; approval-gate
 | `PLAN_REVIEW` | `approved` | `explicit_user_plan_approval_and_production_and_verification_scope_recorded` | `IMPLEMENTATION` |
 | `PLAN_REVIEW` | `rejected` | `user_rejected_plan` | `CANCELLED` |
 | `IMPLEMENTATION` | `compile_failed` | `compile_failure_within_approved_scope` | `IMPLEMENTATION` |
-| `IMPLEMENTATION` | `fix_ready` | `approved_fix_applied_with_required_documentation_complete_and_comment_coverage_assessed_and_compile_passed` | `TESTING` |
-| `TESTING` | `tests_passed` | `selected_verification_complete_and_test_report_passed` | `CODE_REVIEW` |
+| `IMPLEMENTATION` | `fix_ready` | `approved_fix_applied_with_required_documentation_complete_and_comment_coverage_assessed_and_compile_evidence_valid` | `TESTING` |
+| `TESTING` | `tests_passed` | `selected_verification_satisfied_with_valid_evidence_and_test_report_passed` | `CODE_REVIEW` |
 | `TESTING` | `production_failure` | `testing_source_state_is_implementation` | `IMPLEMENTATION` |
 | `TESTING` | `production_failure` | `testing_source_state_is_remediation` | `REMEDIATION` |
 | `TESTING` | `production_failure` | `testing_source_state_is_test_remediation` | `REMEDIATION` |
@@ -247,7 +249,7 @@ Every legal move. A transition may fire only when its guard holds; approval-gate
 | `REMEDIATION_APPROVAL` | `rejected_or_deferred` | `unapproved_scope_expanding_findings_recorded_as_blocker_or_deferred_work` | `BLOCKED` |
 | `CODE_REVIEW` | `review_accepted` | `expected_behavior_restored_and_no_blocking_findings` | `COMPLETED` |
 | `REMEDIATION` | `compile_failed` | `compile_failure_within_approved_scope` | `REMEDIATION` |
-| `REMEDIATION` | `remediation_ready` | `accepted_findings_addressed_with_required_documentation_complete_and_comment_coverage_assessed_and_compile_passed` | `TESTING` |
+| `REMEDIATION` | `remediation_ready` | `accepted_findings_addressed_with_required_documentation_complete_and_comment_coverage_assessed_and_compile_evidence_valid` | `TESTING` |
 | `BUG_ANALYSIS` | `blocked` | `blocker_recorded` | `BLOCKED` |
 | `IMPACT_EXPLORATION` | `blocked` | `blocker_recorded` | `BLOCKED` |
 | `ROOT_CAUSE_ASSESSMENT` | `blocked` | `blocker_recorded` | `BLOCKED` |

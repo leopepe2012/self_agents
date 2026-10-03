@@ -346,6 +346,8 @@ Direct reuse is allowed only when the reviewed supplied plan covers all accepted
 
 ## Key Gates
 
+Selected verification cases require either current execution or valid same-workflow reuse evidence. Legacy freshness defaults to `fresh_required`; missing or invalid evidence executes or blocks before review.
+
 - Review scope must be explicit: workspace diff, staged diff, commit range, branch comparison, or supplied files. Within that scope, changed code and runtime-affecting artifacts take priority over plan and memory artifacts.
 - Findings must contain evidence, severity, position, impact or side effect, and a fix suggestion when possible.
 - Uncertain findings require evidence verification before remediation.

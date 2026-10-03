@@ -270,6 +270,8 @@ Testing-specific recovery adds:
 
 ## Key Gates
 
+Selected verification cases require either current execution or valid same-workflow reuse evidence. Legacy freshness defaults to `fresh_required`; missing or invalid evidence executes or blocks before review.
+
 - Requirements must be normalized before exploration.
 - Design must be approved when the feature affects UI/UX or design-system behavior.
 - A reviewed supplied plan must be reused when it remains valid; `planner` is used only for targeted revision or replacement supported by evidence. Code-changing plans must include an executable verification scope for `tester`.

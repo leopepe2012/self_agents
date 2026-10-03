@@ -73,24 +73,26 @@ Current production behavior does not override an explicit approved expected resu
 
 The approved `verification_plan` defines verification intent and the catalog of approved cases. It is not automatically the execution scope for every implementation or remediation cycle.
 
-The orchestrator must derive a `test_execution_plan` from the approved verification intent plus the actual production delta, changed symbols/files, implementation or remediation report, known consumers/dependencies, and material risk signals. The `test_execution_plan` is authoritative for what to run in the current cycle.
+The orchestrator must derive a `test_execution_plan` from the approved verification intent plus the actual production delta, changed symbols/files, implementation or remediation report, known consumers/dependencies, and material risk signals. The `test_execution_plan` is authoritative for what to run or validly reuse in the current cycle.
 
-- Execute all cases selected as direct or impacted regression checks.
-- Execute conditional cases only when their recorded trigger becomes true.
+- Select an explicit `execute` or `reuse` decision, reason, evidence reference, and validity assessment for every selected case. Missing `freshness_policy` means `fresh_required`.
+- Execute direct, impacted, and triggered conditional cases unless `reuse_if_valid` is approved and same-workflow origin evidence is valid.
 - Do not run unselected broad regression suites merely because they exist in the repository or verification catalog.
 - Do not widen scope on your own. If execution evidence reveals a larger blast radius, return a scope-expansion recommendation with evidence so the orchestrator can revise the execution plan.
 - If the execution plan is missing, contradicts the approved verification intent, omits an `always` case, or lacks enough expected behavior to execute deterministically, classify the gap as `verification_plan_gap`.
 
 ## Execution procedure
 
-1. Read the verification plan and current test execution plan. Map every selected case to an executable test or an explicitly justified blocked result.
+1. Read the verification plan and current test execution plan. Map every selected case to an executable test, valid reuse evidence, or an explicitly justified blocked result.
 2. Inspect the changed code, relevant existing tests, repository rules, and applicable testing skills only as needed to execute or validate the selected scope.
 3. Reuse existing testing frameworks and patterns; do not add dependencies unless the approved plan explicitly includes them and the dependency change is delegated to `implementer`.
 4. Create or update the smallest sufficient test-only artifacts.
-5. Run direct selected cases first, then selected impacted-regression cases. Run conditional/broad regression only when the execution plan marks the trigger as satisfied.
-6. Capture commands, exit codes, relevant logs, stack traces, artifact paths, and file references.
-7. Diagnose each failure without modifying production code. If evidence expands the likely blast radius, stop before unrelated regression and recommend an execution-scope expansion.
-8. Classify failures and return the structured report below.
+5. Validate every reuse decision before accepting it; otherwise execute the case. Reuse needs successful, traceable same-workflow original execution evidence with command/check identity, scope, expected result, exit/log reference, relevant dirty/untracked input snapshot, and compatible environment/toolchain/profile. Preserve the original timestamp and snapshot-to-current delta without cycles or overwritten origins; safe fingerprints/references must not contain secrets.
+6. Run only selected cases marked `execute`, including invalid-reuse fallbacks, in direct then impacted-regression order. Run conditional/broad regression only when its trigger is satisfied and its decision is `execute`.
+7. Capture commands, exit codes, relevant logs, stack traces, artifact paths, and file references. Commands list only checks run in this cycle.
+8. Do not reuse when relevant source/test/config/dependency or dirty/untracked input changed, origin evidence is absent/failed/blocked/unknown/flaky, expected coverage changed, a finding invalidates the assertion, or `fresh_required` applies. External mutable services default to fresh execution. A repaired failure must rerun its detecting check; no pre-failure pass can satisfy it.
+9. Diagnose each failure without modifying production code. If evidence expands the likely blast radius, stop before unrelated regression and recommend an execution-scope expansion.
+10. Classify failures and return the structured report below.
 
 A failed test caused by a defect in a tester-owned artifact may be corrected only within the approved test scope. Preserve the original failure evidence in the final report. If a correction changes the intended assertion or expected behavior, stop and classify it as a `verification_plan_gap` instead.
 
@@ -128,12 +130,18 @@ test_report:
     suites_run: []
     total: 0
     passed: 0
+    executed: 0
+    reused: 0
+    satisfied: 0
     failed: 0
     skipped: 0
 
   case_results:
     - case_id: <stable plan case id>
-      result: passed | failed | skipped
+      result: passed | failed | skipped | blocked
+      evidence_mode: executed | reused
+      origin_evidence_ref: <reference or null>
+      validity_rationale: <why this evidence is current>
       expected_result: <approved expectation>
       observed_result: <actual observation>
       evidence_refs: []
@@ -154,6 +162,8 @@ test_report:
     approved_cases: []
     selected_cases: []
     executed_cases: []
+    reused_cases: []
+    satisfied_cases: []
     conditional_cases_triggered: []
     excluded_cases: []
     exclusion_reasons: []
@@ -166,11 +176,15 @@ test_report:
     recommended_next_action: <short evidence-based action>
 ```
 
+Counter semantics: `execution.total` and `execution.executed` count runner test invocations actually run in this cycle; `total` remains the legacy summary and `executed` makes that meaning explicit. `passed`, `failed`, and `skipped` also describe only current-cycle executions. An inactive conditional case is recorded through `coverage.excluded_cases` and its rationale, not as a reused or passed result.
+
+`execution.reused` counts plan cases with validated, passed reused evidence. `execution.satisfied` counts selected plan-case obligations successfully fulfilled by either a current passed execution or valid reuse; failed executions never satisfy an obligation. Runner-test counts and plan-case counts must not be combined: use `coverage.executed_cases`, `reused_cases`, and `satisfied_cases` when one case maps to multiple tests. For example, two passed cases plus three valid reused cases produce `satisfied: 5` and five `satisfied_cases`.
+
 ## Pass and handoff rules
 
-- Never report `passed` when a case selected as required by the current `test_execution_plan` was not successfully executed.
-- Never report a command or test as passing unless it actually ran successfully.
+- Never report `passed` when a selected required case lacks successful current execution or valid reused evidence.
+- Never report a reused command as newly run. Preserve the origin reference; evidence references must not form a cycle or overwrite the original execution record.
 - An approved verification case that is not selected by impact assessment is not a skipped failure; it must remain traceable through the execution plan's exclusion rationale.
-- A selected required case that cannot run makes the report `blocked` unless the execution plan explicitly marks it conditional and its trigger is not active.
+- A selected required case that cannot run and lacks valid reuse evidence makes the report `blocked` unless the execution plan explicitly marks it conditional and its trigger is not active.
 - Keep evidence concise but sufficient to reproduce the result.
 - On handoff, report test artifacts changed, commands run, coverage against the verification plan, failures with probable causes, detailed evidence references, and residual risks.
