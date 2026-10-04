@@ -78,15 +78,20 @@ The project-local extension is discovered automatically from:
 .omp/extensions/jev/
 ```
 
-## Tool
+## Tools
 
 The extension auto-registers:
 
 ```text
 jev_judge
+jev_judge_batch
 ```
 
 Jev is intentionally exposed as an OMP tool rather than configured as an OMP `modelRole`.
+
+### `jev_judge`
+
+Use `jev_judge` for one typed TypeSafe System One judgment over one state.
 
 The tool supports all three TypeSafe System One primitives:
 
@@ -104,11 +109,74 @@ Parameter notes:
 - `state`: accepts raw text. If the string is valid JSON it is parsed and sent as structured state.
 - `model`: optional TypeSafe model override. If omitted, the SDK default is used.
 
-The TypeSafe client is initialized lazily on the first tool execution. OMP can therefore start without an API key; the first Jev call will return an authentication/configuration error until `TYPESAFE_API_KEY` is available.
+### `jev_judge_batch`
+
+Use `jev_judge_batch` when several independent judgments share the same state. The extension sends one TypeSafe `systemOne` request containing one shared state and a named question map.
+
+`questions` is a native nested object keyed by caller-supplied question ID. Each entry uses the same `type`, `instructions`, and optional JSON-encoded `criteria` contract as `jev_judge`.
+
+Example:
+
+```yaml
+state: |
+  {
+    "change": {
+      "changed_symbols": ["PaymentService.confirmPayment"],
+      "verified_consumers": ["PaymentCallbackHandler"]
+    }
+  }
+
+questions:
+  VP-002:
+    type: noul
+    instructions: >-
+      Does the supplied production delta materially affect the behavior verified
+      by VP-002, using only the supplied structural relationship evidence?
+    criteria: >-
+      {"true":"The changed behavior materially affects this verification case.",
+       "false":"The verified relation exists but the changed behavior does not materially affect this case."}
+
+  VP-005:
+    type: noul
+    instructions: >-
+      Does the supplied production delta materially affect the behavior verified
+      by VP-005, using only the supplied structural relationship evidence?
+```
+
+A successful result preserves the question IDs:
+
+```yaml
+ok: true
+model: jev-latest
+judgments:
+  VP-002: <typed TypeSafe response>
+  VP-005: <typed TypeSafe response>
+usage: <TypeSafe usage>
+```
+
+Batch validation is fail-fast:
+
+- `questions` must be non-empty;
+- question IDs must be non-empty;
+- each entry must use `choice`, `noul`, or `score`;
+- primitive-specific criteria are validated with the same question builder as `jev_judge`;
+- any invalid entry rejects the whole batch before the TypeSafe request is sent.
+
+The TypeSafe client remains lazily initialized on the first actual SDK call.
+
+## Impact-aware test selector usage
+
+The impact-aware test-scope selector may use `jev_judge_batch` to resolve semantic relevance for a bounded set of verification cases that already have verified structural relationships.
+
+Jev judgments are **advisory semantic signals**. They do not own final test execution decisions. The orchestrator policy remains authoritative for deterministic requirements, risk overrides, rollout mode, freshness/reuse checks, and the final `test_execution_plan`.
+
+Do not use Jev to discover repository dependencies or to filter an entire verification catalog when deterministic impact discovery is incomplete.
+
+If Jev is unavailable, authentication fails, the service times out, or a response cannot be used, the workflow should continue through the standard conservative test-scope selector. Jev unavailability alone must not block normal testing.
 
 ## Verify the integration
 
-Example agent request:
+Single-judgment example agent request:
 
 ```text
 Use jev_judge.
@@ -132,6 +200,12 @@ criteria:
 ```
 
 A successful call returns structured output containing the TypeSafe model, judgment result, probabilities/confidence where applicable, and token usage.
+
+Run the extension typecheck from the repository root:
+
+```bash
+npm run check --prefix .omp/extensions/jev
+```
 
 ## Related files
 
@@ -157,6 +231,12 @@ Dependency definition:
 
 ```text
 .omp/extensions/jev/package.json
+```
+
+Impact-aware selector policy:
+
+```text
+.agents/orchestration/TEST_SCOPE_SELECTOR.md
 ```
 
 ## Troubleshooting
@@ -186,4 +266,4 @@ omp
 
 ### Jev call fails but OMP starts normally
 
-This is expected when the TypeSafe API key or network access is unavailable. The Jev client is initialized lazily so Jev configuration problems do not prevent OMP startup.
+This is expected when the TypeSafe API key or network access is unavailable. The Jev client is initialized lazily so Jev configuration problems do not prevent OMP startup, and the standard test-scope selector can continue without Jev.

@@ -15,14 +15,28 @@ import {
   type Usage,
 } from "@typesafe-ai/sdk";
 
+type JevJudgment =
+  | NoulResponse
+  | ScoreResponse<ScoreCriteria>
+  | ChoiceResponse<ChoiceCriteria>;
+
 type JevToolDetails =
   | {
       ok: true;
       model: string;
-      judgment:
-        | NoulResponse
-        | ScoreResponse<ScoreCriteria>
-        | ChoiceResponse<ChoiceCriteria>;
+      judgment: JevJudgment;
+      usage: Usage;
+    }
+  | {
+      ok: false;
+      error: string;
+    };
+
+type JevBatchToolDetails =
+  | {
+      ok: true;
+      model: string;
+      judgments: Record<string, JevJudgment>;
       usage: Usage;
     }
   | {
@@ -34,6 +48,18 @@ type JevToolResult = {
   content: Array<{ type: "text"; text: string }>;
   details: JevToolDetails;
   isError?: boolean;
+};
+
+type JevBatchToolResult = {
+  content: Array<{ type: "text"; text: string }>;
+  details: JevBatchToolDetails;
+  isError?: boolean;
+};
+
+type JevQuestionInput = {
+  type: "choice" | "noul" | "score";
+  instructions: string;
+  criteria?: string;
 };
 
 let client: TypeSafeClient | undefined;
@@ -105,6 +131,26 @@ function buildQuestion(
   return noul(instructions, criteria as NoulQuestion["criteria"]);
 }
 
+function buildQuestionMap(questions: Record<string, JevQuestionInput>): Record<string, Question> {
+  const entries = Object.entries(questions);
+  if (entries.length === 0) {
+    throw new Error("questions must be a non-empty object");
+  }
+
+  const questionMap: Record<string, Question> = {};
+  for (const [questionId, question] of entries) {
+    if (questionId.trim() === "") {
+      throw new Error("question IDs must be non-empty");
+    }
+    questionMap[questionId] = buildQuestion(
+      question.type,
+      question.instructions,
+      question.criteria,
+    );
+  }
+  return questionMap;
+}
+
 export default function jevExtension(pi: ExtensionAPI) {
   const z = pi.zod;
 
@@ -121,6 +167,36 @@ export default function jevExtension(pi: ExtensionAPI) {
       .optional()
       .describe(
         'JSON criteria. choice: object of labels; score: ordered array; noul: optional {"true":...,"false":...}.',
+      ),
+    model: z
+      .string()
+      .optional()
+      .describe(
+        "Optional TypeSafe model override. Defaults to the SDK model (currently jev-latest).",
+      ),
+  });
+
+  const batchQuestionSchema = z.object({
+    type: z.enum(["choice", "noul", "score"]).describe("TypeSafe judgment primitive."),
+    instructions: z.string().describe("One narrow judgment for Jev to answer."),
+    criteria: z
+      .string()
+      .optional()
+      .describe(
+        'JSON criteria. choice: object of labels; score: ordered array; noul: optional {"true":...,"false":...}.',
+      ),
+  });
+
+  const batchParameterSchema = z.object({
+    state: z
+      .string()
+      .describe(
+        "Shared state to evaluate. Pass raw text, or a JSON-encoded object/array for structured state.",
+      ),
+    questions: z
+      .record(z.string(), batchQuestionSchema)
+      .describe(
+        "Named independent judgments evaluated over the same shared state. Question IDs are preserved in the response.",
       ),
     model: z
       .string()
@@ -172,6 +248,58 @@ export default function jevExtension(pi: ExtensionAPI) {
         pi.logger.warn("Jev judgment failed", { message });
         return {
           content: [{ type: "text", text: `Jev judgment failed: ${message}` }],
+          isError: true,
+          details: {
+            ok: false,
+            error: message,
+          },
+        };
+      }
+    },
+  });
+
+  pi.registerTool({
+    name: "jev_judge_batch",
+    label: "Jev Judge Batch",
+    description:
+      "Ask TypeSafe Jev for multiple independent typed System One judgments over one shared text or JSON state. " +
+      "Question IDs are preserved in the response; invalid questions reject the batch before network execution.",
+    parameters: batchParameterSchema,
+    async execute(
+      _toolCallId,
+      params,
+      signal,
+      _onUpdate,
+      _ctx,
+    ): Promise<JevBatchToolResult> {
+      try {
+        const input = batchParameterSchema.parse(params);
+        const questions = buildQuestionMap(input.questions);
+        const response = await getClient().systemOne(
+          {
+            state: parseEntry(input.state),
+            questions,
+            ...(input.model ? { model: input.model } : {}),
+          },
+          { signal },
+        );
+
+        const payload: JevBatchToolDetails = {
+          ok: true,
+          model: response.model,
+          judgments: response.answers,
+          usage: response.usage,
+        };
+
+        return {
+          content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+          details: payload,
+        };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        pi.logger.warn("Jev batch judgment failed", { message });
+        return {
+          content: [{ type: "text", text: `Jev batch judgment failed: ${message}` }],
           isError: true,
           details: {
             ok: false,
