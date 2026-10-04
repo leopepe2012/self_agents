@@ -121,6 +121,8 @@ test_execution_plan:
   decisions:
     - case_id: <verification case id>
       mode: execute | reuse
+      selection_source: deterministic | risk_override | jev_promoted | jev_narrowed | shadow_baseline | fallback_conservative
+      assessment_ref: <semantic assessment reference or null>
       reason: <why this case needs execution or reuse is valid>
       evidence_ref: <origin evidence reference or null>
       validity_assessment: <current-delta assessment>

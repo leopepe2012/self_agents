@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""Regression tests for the impact-aware test-scope selector contract validator."""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SCRIPTS_DIR = REPO_ROOT / ".agents" / "scripts"
+
+FIXTURE_PATHS = (
+    ".agents/agent_instructions/planner.md",
+    ".agents/agent_instructions/implementer.md",
+    ".agents/agent_instructions/tester.md",
+    ".agents/orchestration/ORCHESTRATOR.md",
+    ".agents/orchestration/TEST_SCOPE_SELECTOR.md",
+    ".agents/orchestration/wf_feature_development/WORKFLOW.md",
+    ".agents/orchestration/wf_bug_resolving/WORKFLOW.md",
+    ".agents/orchestration/wf_quick_update/WORKFLOW.md",
+    ".agents/orchestration/wf_code_review/WORKFLOW.md",
+    ".omp/extensions/jev/index.ts",
+    ".omp/extensions/jev/README.md",
+)
+
+
+class TestScopeSelectorContractTests(unittest.TestCase):
+    def make_fixture(self) -> Path:
+        temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(temp_dir.cleanup)
+        root = Path(temp_dir.name)
+
+        for relative in FIXTURE_PATHS:
+            source = REPO_ROOT / relative
+            target = root / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+
+        return root
+
+    def run_validator(self, root: Path) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPTS_DIR / "validate_test_scope_selector.py"),
+                "--root",
+                str(root),
+            ],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def assert_passes(self, root: Path) -> None:
+        result = self.run_validator(root)
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, output)
+        self.assertIn("Test-scope selector contract validation passed", output)
+
+    def assert_fails(self, root: Path, expected: str) -> None:
+        result = self.run_validator(root)
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, output)
+        self.assertIn(expected, output)
+
+    def replace_once(self, root: Path, relative: str, old: str, new: str) -> None:
+        path = root / relative
+        content = path.read_text(encoding="utf-8")
+        self.assertIn(old, content, f"fixture mutation anchor missing in {relative}")
+        path.write_text(content.replace(old, new, 1), encoding="utf-8")
+
+    def test_accepts_current_selector_contract_tree(self) -> None:
+        self.assert_passes(self.make_fixture())
+
+    def test_rejects_workflow_without_shared_selector_reference(self) -> None:
+        root = self.make_fixture()
+        self.replace_once(
+            root,
+            ".agents/orchestration/wf_quick_update/WORKFLOW.md",
+            "[`TEST_SCOPE_SELECTOR.md`](../TEST_SCOPE_SELECTOR.md)",
+            "`TEST_SCOPE_SELECTOR.md`",
+        )
+        self.assert_fails(root, "workflow must reference the shared test-scope selector contract")
+
+    def test_rejects_shadow_rollout_drift(self) -> None:
+        root = self.make_fixture()
+        self.replace_once(
+            root,
+            ".agents/orchestration/ORCHESTRATOR.md",
+            "The initial operational mode is `shadow`",
+            "The initial operational mode is `assist`",
+        )
+        self.assert_fails(root, "must declare shadow as the initial semantic-selector mode")
+
+    def test_rejects_missing_decision_provenance(self) -> None:
+        root = self.make_fixture()
+        self.replace_once(
+            root,
+            ".agents/orchestration/ORCHESTRATOR.md",
+            "selection_source:",
+            "selection_origin:",
+        )
+        self.assert_fails(root, "test execution decisions must expose selection provenance")
+
+    def test_rejects_missing_implementer_impact_evidence_field(self) -> None:
+        root = self.make_fixture()
+        self.replace_once(
+            root,
+            ".agents/agent_instructions/implementer.md",
+            "verification_relevant_gaps:",
+            "verification_gaps:",
+        )
+        self.assert_fails(root, "implementer impact_handoff missing verification_relevant_gaps")
+
+    def test_rejects_tester_semantic_resolver_ownership_drift(self) -> None:
+        root = self.make_fixture()
+        self.replace_once(
+            root,
+            ".agents/agent_instructions/tester.md",
+            "Do not call Jev or another semantic resolver",
+            "Call Jev when semantic evidence is unclear",
+        )
+        self.assert_fails(root, "tester must not invoke semantic resolver independently")
+
+    def test_rejects_missing_jev_batch_registration(self) -> None:
+        root = self.make_fixture()
+        self.replace_once(
+            root,
+            ".omp/extensions/jev/index.ts",
+            'name: "jev_judge_batch"',
+            'name: "jev_batch_disabled"',
+        )
+        self.assert_fails(root, "jev_judge_batch tool must be registered")
+
+    def test_rejects_batch_network_before_validation(self) -> None:
+        root = self.make_fixture()
+        path = root / ".omp/extensions/jev/index.ts"
+        content = path.read_text(encoding="utf-8")
+        batch = content.find('name: "jev_judge_batch"')
+        parse = content.find("batchParameterSchema.parse(params)", batch)
+        client = content.find("getClient().systemOne", batch)
+        self.assertGreaterEqual(batch, 0)
+        self.assertGreater(parse, batch)
+        self.assertGreater(client, parse)
+        mutated = content[:parse] + content[parse:client].replace(
+            "batchParameterSchema.parse(params)",
+            "params",
+            1,
+        ) + content[client:]
+        path.write_text(mutated, encoding="utf-8")
+        self.assert_fails(root, "batch validation/build must precede TypeSafe client/network invocation")
+
+    def test_rejects_missing_shadow_telemetry_contract(self) -> None:
+        root = self.make_fixture()
+        self.replace_once(
+            root,
+            ".agents/orchestration/TEST_SCOPE_SELECTOR.md",
+            "Shadow Calibration Telemetry",
+            "Calibration Notes",
+        )
+        self.assert_fails(root, "missing shadow calibration telemetry contract")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -514,7 +514,133 @@ Semantic provenance is informational for tester execution. Tester must not:
 
 If execution reveals a previously unknown affected surface, tester reports that evidence to the orchestrator, which rebuilds the assessment/frontier as necessary.
 
-## 15. Validation Requirements
+## 15. Shadow Calibration Telemetry
+
+Shadow rollout must produce calibration-ready evidence without introducing a new workflow state, runtime schema version, or tester-owned semantic report.
+
+### 15.1 Correlation Keys
+
+Join existing workflow artifacts using stable identifiers already available in the execution context:
+
+```text
+workflow_id
++
+source_change_ref
++
+case_id
++
+assessment_ref (semantic candidates only)
+```
+
+`assessment_ref` links a semantic candidate to the canonical final decision. `source_change_ref` separates implementation/remediation cycles so a later remediation assessment is not accidentally compared with the original implementation frontier.
+
+### 15.2 Selection-Time Signals
+
+`test_execution_plan.impact_assessment.semantic_selector` provides the selector-side calibration inputs:
+
+- frontier status and candidate counts;
+- relation type and frontier reason;
+- structural confidence/completeness and explicit unknowns;
+- raw resolver result and normalized semantic outcome;
+- policy outcome and reasons;
+- fallback reason when semantic resolution is unavailable or disallowed;
+- canonical final decision provenance through `selection_source` and `assessment_ref`.
+
+Do not duplicate this trace into `test_report`.
+
+### 15.3 Outcome-Time Signals
+
+Use existing downstream artifacts instead:
+
+- `test_report.case_results` for executed/reused result and evidence;
+- `test_report.failures` for evidence-based failure classification;
+- review/re-review output for regressions or affected surfaces discovered after testing.
+
+A semantic low-impact result is **not** a false-negative signal merely because execution was blocked or a test artifact/environment failed. Treat it as a meaningful semantic false-negative proxy only when later evidence materially contradicts the low-impact judgment, for example:
+
+- the corresponding selected case fails with `classification: production_code` for the behavior being assessed; or
+- code review/re-review establishes a related regression/affected surface that the semantic assessment considered low-impact.
+
+When review evidence cannot be mapped reliably to a candidate relation/behavior, keep it as an unmapped cycle-level signal rather than fabricating a case-level association.
+
+### 15.4 Derived Calibration Record
+
+Calibration tooling or manual review may derive a record such as:
+
+```yaml
+shadow_evaluation:
+  workflow_id: <workflow instance>
+  source_change_ref: <implementation/remediation reference>
+  case_id: VP-002
+  assessment_ref: JIA-001
+
+  relation_type: consumer
+  structural_confidence: high
+  structural_completeness: complete
+
+  semantic_outcome: low_impact
+  policy_outcome: narrowing_eligible
+
+  baseline_decision:
+    mode: execute
+    selection_source: shadow_baseline
+
+  execution_result: passed | failed | blocked | not_executed
+  failure_classification: production_code | test_artifact | environment_or_tooling | verification_plan_gap | unknown | null
+
+  review_signal: none | related_finding | unmapped_finding | not_available
+  fallback_reason: null
+```
+
+This is a **derived calibration view**, not a required persisted runtime artifact and not a completion gate.
+
+### 15.5 Initial Metrics
+
+Shadow evaluation should be able to aggregate at least:
+
+```text
+frontier size and candidate/catalog ratio
+candidate distribution by relation type
+semantic outcome distribution
+policy outcome distribution
+resolver fallback rate
+baseline-vs-semantic disagreement rate
+production-failure contradiction rate for low-impact assessments
+mapped review-finding contradiction rate
+```
+
+Do not convert these observations into one global narrowing threshold. Calibration remains relation/risk/structural-confidence aware.
+
+### 15.6 Manual Shadow Scenarios
+
+Before considering `assist`, exercise at least:
+
+```text
+small localized bug fix
+quick bounded update
+verified consumer change
+shared/core utility change
+small review remediation
+transaction/concurrency-sensitive change
+resolver unavailable/failing
+unexpectedly broad frontier
+```
+
+For each scenario compare:
+
+```text
+baseline selector scope
+vs
+Jev semantic/policy recommendation
+vs
+actual test outcome
+vs
+review/re-review findings
+```
+
+Only after this evidence is reviewed should rollout policy move beyond `shadow`.
+
+## 16. Validation Requirements
 
 Contract-level scenarios must cover at least:
 
@@ -535,7 +661,7 @@ tester lifecycle/ownership remains unchanged
 
 Existing workflow lifecycle validators/smoke tests must remain green because this selector adds no workflow state or transition.
 
-## 16. MVP Non-Goals
+## 17. MVP Non-Goals
 
 The first selector rollout must not:
 

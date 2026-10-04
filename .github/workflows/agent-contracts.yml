@@ -35,12 +35,16 @@ jobs:
         run: python -m unittest discover -s .agents/tests -p "test_runtime_state_schema.py" -v
       - name: Test workflow lifecycle smoke paths
         run: python -m unittest discover -s .agents/tests -p "test_workflow_lifecycle_smoke.py" -v
+      - name: Test test-scope selector contract
+        run: python -m unittest discover -s .agents/tests -p "test_test_scope_selector_contract.py" -v
       - name: Test runtime compatibility audit
         run: python -m unittest discover -s .agents/tests -p "test_runtime_compatibility_audit.py" -v
       - name: Validate agent contracts
         run: python .agents/scripts/validate_agent_contracts.py
       - name: Validate workflow contracts
         run: python .agents/scripts/validate_workflow_contracts.py
+      - name: Validate test-scope selector contract
+        run: python .agents/scripts/validate_test_scope_selector.py
       - name: Validate runtime-state schemas
         run: python .agents/scripts/validate_runtime_state.py
       - name: Audit runtime compatibility
