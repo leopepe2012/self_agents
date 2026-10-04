@@ -96,8 +96,6 @@ def validate_orchestrator() -> None:
             "orchestrator must wire the Jev batch resolver",
         "Build one shared state":
             "orchestrator must use one shared state for batch assessment",
-        "must explicitly forbid inference of undocumented dependencies":
-            "orchestrator must constrain resolver dependency inference",
         "`semantic_selector.fallback_reason`":
             "orchestrator must record resolver fallback reason",
         "Resolver failure alone must not block `TESTING`":
@@ -111,6 +109,13 @@ def validate_orchestrator() -> None:
     }
     for marker, message in markers.items():
         require(ORCHESTRATOR_PATH, content, marker, message)
+
+    normalized = " ".join(content.split())
+    if "must explicitly forbid inference of undocumented dependencies" not in normalized:
+        fail(
+            ROOT / ORCHESTRATOR_PATH,
+            "orchestrator must constrain resolver dependency inference",
+        )
 
 
 def validate_workflow_references() -> None:
