@@ -81,6 +81,8 @@ Plans map approved verification obligations to existing checks and coverage gaps
 
 Selected verification cases require either current execution or valid same-workflow reuse evidence. Legacy freshness defaults to `fresh_required`; missing or invalid evidence executes or blocks before review.
 
+Per-cycle scope construction follows the shared [`TEST_SCOPE_SELECTOR.md`](../TEST_SCOPE_SELECTOR.md). Quick-update eligibility does not weaken impact discovery. The initial semantic-resolver mode is `shadow`: optional Jev assessment may add semantic/policy provenance for bounded ambiguous `impact_based` candidates, but it must not change the baseline execution scope. Resolver failure follows the selector's conservative fallback and does not block `TESTING`.
+
 - Explicit user approval is mandatory before workspace mutation.
 - `implementer` owns production/runtime mutation and compile/build validation.
 - `tester` owns approved test-only artifacts and executes the orchestrator-selected focused test scope; broad regression is conditional rather than the default.

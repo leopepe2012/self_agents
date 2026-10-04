@@ -86,7 +86,7 @@ For every workflow path that mutates production code, separate **verification in
 - The approved plan or approved compact execution artifact must include or reference a `verification_plan` with stable case IDs, deterministic expected results, case-selection policy, impact targets, and risk/trigger metadata.
 - The `verification_plan` is the approved catalog of what may need to be proven; it is not an instruction to execute every case after every small change.
 - `implementer` owns diff sanity checking plus compile/build validation; it does not create or run the planned behavioral test suite.
-- Immediately before every tester dispatch, the orchestrator owns a bounded **test scope assessment** using the actual delta: changed files/symbols, implementation/remediation report, known callers/consumers/dependencies, the approved verification intent, prior test/review evidence, and material risk signals.
+- Immediately before every tester dispatch, the orchestrator owns a bounded **test scope assessment** using the actual delta: changed files/symbols, implementation/remediation report and factual `impact_handoff` when available, known callers/consumers/dependencies, the approved verification intent, prior test/review evidence, and material risk signals.
 - The orchestrator records that decision as a `test_execution_plan`. `tester` executes that plan and returns result/cause/evidence; it does not independently broaden the regression scope.
 - Every successful production mutation still follows `IMPLEMENTATION/REMEDIATION -> TESTING -> CODE_REVIEW/RE_REVIEW`; this optimization changes scope selection, not the quality gate.
 - Test-only remediation remains tester-owned and must still complete its selected `TESTING` scope before review/re-review.
@@ -185,6 +185,33 @@ Preserve this ordering before every tester dispatch:
 8. reduce semantic results through orchestrator policy;
 9. validate reuse/freshness requirements;
 10. persist the final `test_execution_plan` and dispatch `tester`.
+
+The initial operational mode is `shadow`. When the frontier is non-empty,
+bounded, structurally evidenced, and eligible for semantic assessment, use the
+registered `jev_judge_batch` tool when available rather than issuing independent
+single-case calls. Build one shared state from the current delta, approved
+behavior references, verified structural relations, material risk signals, and
+explicit unknowns. Add one `noul` question per candidate keyed by its stable case
+ID (or another stable assessment key linked back to the case). Each question asks
+only whether the supplied delta materially affects the behavior verified by that
+case using the supplied structural evidence; it must explicitly forbid inference
+of undocumented dependencies.
+
+Do not invoke Jev when the frontier is empty, structurally insufficient, or
+already forced down a deterministic/risk fallback path. Validate the complete
+batch before the SDK/network call. Preserve the returned judgment under the
+matching assessment/case identity, then derive the normalized semantic and
+policy outcomes defined by `TEST_SCOPE_SELECTOR.md`.
+
+If `jev_judge_batch` is unavailable, authentication/configuration is missing, the
+request times out, the response is malformed/incomplete, or another resolver
+failure occurs, record `semantic_selector.fallback_reason` and continue with the
+existing conservative selector. Resolver failure alone must not block `TESTING`.
+
+In `shadow` mode, first compute the normal baseline selected/excluded scope and
+keep that scope authoritative. Jev may populate semantic and hypothetical policy
+provenance, including `narrowing_eligible`, but no shadow assessment may remove a
+case the baseline would execute or bypass a deterministic selection.
 
 `impact_assessment.confidence` is structural confidence: it describes confidence
 in the verified blast-radius evidence, not confidence in a Jev judgment. Preserve
@@ -487,7 +514,7 @@ For each state, provide the assigned agent with a self-contained task containing
 - Expected output contract.
 - Allowed transition events.
 
-For `TESTING`, also provide the approved `verification_plan` reference, `testing_source_state`, changed files, implementation/remediation report reference, and any approved test-only findings to remediate.
+For `TESTING`, also provide the complete current `test_execution_plan` (or an exact accessible reference plus the selected expectations/decisions inline), the approved `verification_plan` reference, `testing_source_state`, changed files, implementation/remediation report reference, and any approved test-only findings to remediate. When semantic-selector trace exists, include it only as provenance; `selected_cases`, `excluded_cases`, and `decisions` remain the tester's execution authority.
 
 Use canonical agent types from `CLAUDE.md` and `.claude/agents/*.md`.
 
