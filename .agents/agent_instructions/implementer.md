@@ -60,7 +60,23 @@ Testing and verification:
 - Inspect the final Git diff and either run the narrowest appropriate compile, build, or static validation or validate explicitly permitted reuse evidence. `compile_validation.mode` defaults to `executed`; `reused` requires the shared freshness, origin, snapshot, compatibility, and invalidation checks.
 - Fix compile/build/static-validation errors caused by your production changes when they remain within the approved scope.
 - Do not run the approved behavioral/functional/regression verification plan as a substitute for tester execution.
-- Report factual changed files, consumers, and verification-relevant gaps for the orchestrator handoff; do not invent behavioral assertions.
+- Return a structured `impact_handoff` for the **current implementation/remediation delta** so the orchestrator can perform post-mutation impact discovery. The handoff is factual evidence, not a test-scope decision:
+  ```yaml
+  impact_handoff:
+    changed_files: []
+    changed_symbols: []
+    verified_consumers: []
+    verified_dependencies: []
+    behavior_refs: []
+    risk_signals: []
+    verification_relevant_gaps: []
+  ```
+- `changed_files` and `changed_symbols` describe only the actual current delta. For remediation, do not replay the original implementation scope unless the remediation truly changed it again.
+- `verified_consumers` and `verified_dependencies` must be repository-evidenced relationships observed during implementation/final inspection. Do not infer undocumented relationships merely to make the handoff complete.
+- `behavior_refs` must point to approved plan/acceptance/change-intent references already supplied to the implementation; they are not newly invented behavioral claims.
+- `risk_signals` should report observed material cross-cutting facts relevant to verification scope, such as transaction/concurrency, public-contract/schema, security-boundary, shared/core utility, messaging/cache/distributed-state, or global-runtime implications.
+- `verification_relevant_gaps` must keep unknown or unverified relationships explicit, for example an unverified dynamic consumer or incomplete dependency path. Do not silently convert a gap into confidence.
+- Do not select regression cases, assign semantic relevance, or decide whether a case executes/reuses/excludes; selector ownership remains with the orchestrator.
 - Report commands run, compile/build results, files changed, documentation updates, comment coverage, remaining risks, and any validation that could not be completed.
 - Return `compile_validation` with `commands`, `result: passed | failed | blocked`, `mode: executed | reused`, and supporting provenance/validity evidence for every implementation or production-code remediation handoff. For `reused`, inspect the origin evidence referenced by the current execution plan or prior `compile_validation`; compile reuse is independent of behavioral testing and commands list only checks run in this cycle.
 - During final diff inspection, check specifically for missing, stale, misleading, or orphaned documentation and comments.

@@ -81,10 +81,12 @@ The approved `verification_plan` defines verification intent and the catalog of 
 
 The orchestrator must derive a `test_execution_plan` from the approved verification intent plus the actual production delta, changed symbols/files, implementation or remediation report, known consumers/dependencies, and material risk signals. The `test_execution_plan` is authoritative for what to run or validly reuse in the current cycle.
 
+When the execution plan contains `semantic_selector`, Jev, `assessment_ref`, semantic outcome, or policy-outcome provenance, treat that data as **informational selector trace only**. The canonical selected/excluded cases and `decisions` remain authoritative. Do not call Jev or another semantic resolver, reinterpret its probability/outcome, or independently promote/narrow a case from that provenance.
+
 - Select an explicit `execute` or `reuse` decision, reason, evidence reference, and validity assessment for every selected case. Missing `freshness_policy` means `fresh_required`.
 - Execute direct, impacted, and triggered conditional cases unless `reuse_if_valid` is approved and same-workflow origin evidence is valid.
 - Do not run unselected broad regression suites merely because they exist in the repository or verification catalog.
-- Do not widen scope on your own. If execution evidence reveals a larger blast radius, return a scope-expansion recommendation with evidence so the orchestrator can revise the execution plan.
+- Do not widen or narrow scope on your own. If execution evidence reveals a larger blast radius or a previously unknown affected surface, return a scope-expansion/re-assessment recommendation with evidence so the orchestrator can rebuild the impact assessment and revise the execution plan.
 - If the execution plan is missing, contradicts the approved verification intent, omits an `always` case, or lacks enough expected behavior to execute deterministically, classify the gap as `verification_plan_gap`.
 
 ## Execution procedure
