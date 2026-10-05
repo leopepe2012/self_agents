@@ -36,9 +36,15 @@ Do not begin exploration, reasoning, planning, review, testing, code generation,
 
 Canonical role instructions and `.agents/orchestration/ORCHESTRATOR.md` define verification behavior. The default flow has one tester phase: upstream intent, verified existing checks, planner mapping, and the orchestrator's compact handoff guide it. Artifact reuse is separate from evidence reuse, which must meet the shared freshness and invalidation rules.
 
-## OMP orchestration adapter
+## OMP entry routing and orchestration adapter
 
-For OMP orchestration work, if `.agents/orchestration/ORCHESTRATOR.md` exists, read it after the model-sensitive project gate above and follow it as the shared orchestration guide. If it is missing, continue with this OMP gate and the available project instructions; report the missing guide as a warning, not a hard failure. Use exact task agent names from `.omp/agents/`: `req_analyzer`, `explorer`, `thinker`, `planner`, `implementer`, `tester`, `code_reviewer`, and `uiux_designer`. OMP dispatch uses the task tool's `agent` field; treat any shared guide wording about Codex `spawn_agent` or Claude Task `subagent_type` as the equivalent OMP task dispatch.
+For every top-level OMP request, after the model-sensitive project gate above, apply `.omp/WORKFLOW_ROUTER.md` when it exists and choose the lightest valid entry mode: `DIRECT`, `CLARIFICATION`, or `WORKFLOW`. The entry router is not a workflow and does not create workflow runtime state.
+
+Do **not** load `.agents/orchestration/ORCHESTRATOR.md` merely because the request is repository work. Load the full orchestrator only after the entry router selects `WORKFLOW`. `DIRECT` and `CLARIFICATION` stay outside workflow state while preserving the ownership and project-boundary rules in this gate. If the router is missing, fall back to the existing conservative orchestration behavior and report the missing router as a warning when relevant.
+
+Task subagents do not perform top-level entry routing. They execute the role/task dispatched by their parent after completing their own mandatory project-gate preflight.
+
+When `WORKFLOW` is selected, if `.agents/orchestration/ORCHESTRATOR.md` exists, read it and follow it as the shared orchestration guide. If it is missing, continue with this OMP gate and the available project instructions; report the missing guide as a warning, not a hard failure. Use exact task agent names from `.omp/agents/`: `req_analyzer`, `explorer`, `thinker`, `planner`, `implementer`, `tester`, `code_reviewer`, and `uiux_designer`. OMP dispatch uses the task tool's `agent` field; treat any shared guide wording about Codex `spawn_agent` or Claude Task `subagent_type` as the equivalent OMP task dispatch.
 
 Each OMP agent adapter points back to `.agents/agent_instructions/<agent>.md`. When the shared file exists, treat it as the behavioral source of truth. When it is missing in a project, continue from the adapter and project gate, and report the missing file as a warning instead of failing the task. When delegating, log the adapter path, resolved role/model, reasoning effort, tool access, spawn policy, and fallback reason. If fallback occurs, log the actual from-model, to-model, and provider-error reason.
 

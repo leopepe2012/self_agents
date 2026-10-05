@@ -4,6 +4,8 @@
 
 This guide defines how the main agent or orchestrator selects and executes one of the supported software-delivery workflows after the request has been clarified.
 
+For OMP, this guide applies after the top-level entry router in `.omp/WORKFLOW_ROUTER.md` selects `WORKFLOW`. OMP `DIRECT` and `CLARIFICATION` entry modes do not create workflow runtime state and do not require this guide to be loaded. Other runtimes may continue to enter this orchestrator directly according to their own project gates.
+
 The orchestrator owns workflow selection, runtime state, transitions, approvals, artifact references, retries, and completion. Subagents perform only the state assigned to them and must not advance the workflow independently.
 
 Supported workflows:
