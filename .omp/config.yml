@@ -7,11 +7,13 @@
 #
 # Start OMP from this repository root so this file is loaded.
 
-# Project runtime guards. OMP loads project extensions into main and child
-# sessions; the boundary guard uses ctx.agent.name to enforce role-specific
-# tool restrictions before execution.
+# Project runtime extensions. OMP loads them into main and child sessions.
+# The boundary guard uses ctx.agent.name for role-specific tool enforcement;
+# the bootstrap reminder uses ctx.agent.kind to scope first-turn routing guidance
+# to the top-level session.
 extensions:
   - ./.omp/extensions/enforce-agent-boundaries.mjs
+  - ./.omp/extensions/workflow-bootstrap-reminder.mjs
 
 modelRoles:
   default: anthropic/claude-opus-5-5:high

@@ -4,7 +4,7 @@ This project uses OMP-native adapters in `.omp/agents/*.md`. Each adapter keeps 
 
 The shared instruction file is optional for projects that do not carry `.agents/agent_instructions/*.md`. A missing shared file should be reported as a warning, not thrown as a hard task failure.
 
-The orchestration guide `.agents/orchestration/ORCHESTRATOR.md` is also optional. When it is unavailable, OMP continues with `.omp/AGENTS.md` and the project gate, and reports a warning rather than failing the task.
+The top-level OMP entry-routing policy lives in `.omp/WORKFLOW_ROUTER.md`. It selects the lightest valid entry mode (`DIRECT`, `CLARIFICATION`, or `WORKFLOW`) before the full workflow orchestrator is loaded. The orchestration guide `.agents/orchestration/ORCHESTRATOR.md` is loaded only after `WORKFLOW` is selected. Missing router/orchestrator guidance degrades to the conservative project gate with a warning rather than making the task fail solely because optional orchestration guidance is unavailable.
 
 Start OMP from the project root (`.`) so `.omp/config.yml` is loaded. Native OMP project settings only check the current working directory's `.omp/`; they do not walk up to an ancestor `.omp/`.
 
@@ -62,6 +62,37 @@ The adapters use one role alias each, such as `@implement`. OMP resolves the ali
 `task.agentAdvisor.<agent>` controls whether a spawned agent receives its own OMP advisor and may also select a per-agent advisor model. When the value is `"on"`, the child session uses its resolved `modelRoles.advisor`; when an explicit model selector is configured, that selector becomes the child advisor route.
 
 WATCHDOG should normally define advisor behavior without a `model:` field so it does not override the child session's resolved advisor routing.
+
+## Entry routing bootstrap
+
+OMP loads two independent project extensions from `.omp/config.yml`:
+
+- `.omp/extensions/enforce-agent-boundaries.mjs` is hard runtime defense-in-depth for role/tool boundaries.
+- `.omp/extensions/workflow-bootstrap-reminder.mjs` is behavioral orchestration hardening. It injects one hidden reminder on the first top-level `before_agent_start` event and does not select a workflow or mutate workflow state.
+
+The bootstrap reminder requires OMP **18.3.2+**, where extension context exposes `ctx.agent` identity including task depth/top-level versus subagent information. The extension fails closed when agent identity is unavailable so it does not accidentally inject top-level routing guidance into a child agent.
+
+The authoritative routing policy is [`WORKFLOW_ROUTER.md`](./WORKFLOW_ROUTER.md):
+
+```text
+first top-level request
+        |
+        v
+DIRECT | CLARIFICATION | WORKFLOW
+                            |
+                            v
+                 .agents/orchestration/ORCHESTRATOR.md
+```
+
+`DIRECT` is not an alias for `wf_quick_update`. It is an entry path for explicit, bounded, sufficiently grounded work that does not need workflow lifecycle coordination. Agent ownership and mutation boundaries remain active, and scope/risk growth must escalate to clarification or a workflow before out-of-scope mutation.
+
+The reminder latch is runtime-local rather than persisted in workflow state. Subsequent prompts in the same extension runtime are not re-injected; a fresh/reloaded runtime receives a new first-turn reminder.
+
+Run the lightweight extension tests with:
+
+```bash
+node --test .omp/extensions/workflow-bootstrap-reminder.test.mjs
+```
 
 ## Dispatch
 
