@@ -464,6 +464,18 @@ class ContractValidatorTests(unittest.TestCase):
             "runtime active_agent 'planner' != initial-state agent 'req_analyzer'",
         )
 
+    def test_workflow_validator_rejects_schema_version_other_than_definition_version(self) -> None:
+        """State-model schema_version must equal the workflow definition version (3), not merely be >= 3."""
+        for workflow in ("wf_feature_development", "wf_bug_resolving", "wf_quick_update"):
+            with self.subTest(workflow=workflow):
+                root = self.make_fixture()
+                self.mutate_state_model(root, workflow, r"`schema_version: 3`", "`schema_version: 4`")
+                self.assert_validator_fails(
+                    "validate_workflow_contracts.py",
+                    root,
+                    "schema_version must equal workflow definition version 3, got 4",
+                )
+
     # VP-002..VP-004 (CR-001): each negative fixture mutates one state-model row and is pinned to
     # the validator's row-specific message (validate_workflow_contracts.py), not a broad substring.
 
@@ -678,17 +690,23 @@ class ContractValidatorTests(unittest.TestCase):
         """VP-005: removing any two-phase marker for planner revision or execute-only feedback fails."""
         cases = [
             (".agents/agent_instructions/planner.md",
-             "must not bypass planner revision", "VP-005"),
+             "lacks a core requirement, behavior, observable interface, or deterministic expected result must not bypass planner revision",
+             "VP-005"),
             (".agents/agent_instructions/planner.md",
-             "record `zero_obligation_rationale` instead", "VP-005"),
+             "When compile/build validation alone is sufficient, record `zero_obligation_rationale` instead",
+             "VP-005"),
             (".agents/agent_instructions/implementer.md",
-             "execute-only local feedback", "VP-005"),
+             "Approved baseline feedback is execute-only local feedback: re-run exactly the commands listed in the approved `base_spec_test_manifest`",
+             "VP-005"),
             (".agents/agent_instructions/implementer.md",
-             "Record it under `implementation_feedback`", "VP-005"),
+             "Record it under `implementation_feedback` as `[] {artifact_id, command, exit_code, result: passed | failed}`",
+             "VP-005"),
             (".agents/agent_instructions/implementer.md",
-             "is not final evidence", "VP-005"),
+             "`implementation_feedback` is not final evidence, is not reusable by `TESTING`, and is never copied into `test_report.case_results`",
+             "VP-005"),
             (".agents/agent_instructions/tester.md",
-             "PRE observations are not final evidence", "VP-005"),
+             "PRE observations are not final evidence: they raise no final coverage counter and cannot satisfy `tests_passed`",
+             "VP-005"),
         ]
         for relative, marker, vp_case in cases:
             with self.subTest(marker=marker):
@@ -712,12 +730,14 @@ class ContractValidatorTests(unittest.TestCase):
             (".agents/agent_instructions/tester.md",
              "observation: expected_red | passed | not_executed | blocked", "VP-006"),
             (".agents/agent_instructions/tester.md",
-             "`not_executed` creates no pass evidence", "VP-006"),
+             "a narrow readiness exception with a stated reason; `not_executed` creates no pass evidence",
+             "VP-006"),
             (".agents/agent_instructions/tester.md",
              "arbitrary import error, missing tool/service/credential, and harness failure are not red",
              "VP-006"),
             (".agents/orchestration/ORCHESTRATOR.md",
-             "`planned_missing_contract` is a readiness classification, not a compile pass", "VP-006"),
+             "creates no evidence reusable for `tests_passed`. `planned_missing_contract` is a readiness classification, not a compile pass",
+             "VP-006"),
         ]
         for relative, marker, vp_case in cases:
             with self.subTest(marker=marker):
@@ -734,23 +754,44 @@ class ContractValidatorTests(unittest.TestCase):
     def test_agent_contract_validator_rejects_missing_vp008_markers(self) -> None:
         """VP-008: removing any two-phase marker for design budget, stop conditions, or report fields fails."""
         cases = [
-            (".agents/agent_instructions/tester.md", "new_harness_or_dependency", "VP-008"),
-            (".agents/agent_instructions/tester.md", "unverified_behavior_or_consumer", "VP-008"),
-            (".agents/agent_instructions/tester.md", "second_batch_required", "VP-008"),
-            (".agents/agent_instructions/tester.md", "budget_exhausted", "VP-008"),
-            (".agents/agent_instructions/tester.md", "Amendment classes:", "VP-008"),
-            (".agents/agent_instructions/tester.md", "Retire a baseline artifact only", "VP-008"),
-            (".agents/agent_instructions/tester.md", "runner_seconds", "VP-008"),
+            (".agents/agent_instructions/tester.md",
+             "`new_harness_or_dependency` (a new harness, framework, dependency, or integration environment is needed)",
+             "VP-008"),
+            (".agents/agent_instructions/tester.md",
+             "`unverified_behavior_or_consumer` (a new behavior/contract expectation or broader unverified consumer surface appears)",
+             "VP-008"),
+            (".agents/agent_instructions/tester.md",
+             "`second_batch_required` (a second expanding amendment batch is needed)", "VP-008"),
+            (".agents/agent_instructions/tester.md",
+             "`budget_exhausted` (the cycle's finite design budget is used)", "VP-008"),
+            (".agents/agent_instructions/tester.md",
+             "1. Setup/fixture/adapter change with unchanged behavior and assertions: allowed within approved verification scope",
+             "VP-008"),
+            (".agents/agent_instructions/tester.md",
+             "Retire a baseline artifact only when its requirement has an approved retirement or another artifact fully replaces its coverage",
+             "VP-008"),
+            (".agents/agent_instructions/tester.md",
+             "design budget against actual usage with expansion reasons, runner time separately, and residual risks",
+             "VP-008"),
+            (".agents/agent_instructions/tester.md", "runner_seconds: 0", "VP-008"),
             (".agents/agent_instructions/tester.md",
              "action: kept | updated | added | retired", "VP-008"),
             (".agents/agent_instructions/tester.md",
-             "Stop and return `gap_report[] {", "VP-008"),
+             "Stop and return `gap_report[] {gap_id, requirement_or_case_ids, mandatory, evidence_refs, impacted_obligations, smallest_remaining_scope, estimate_minutes, stop_reason}`",
+             "VP-008"),
             (".agents/agent_instructions/tester.md",
-             "Never report `passed` while a mandatory `gap_report` entry is unresolved", "VP-008"),
+             "Never report `passed` while a mandatory `gap_report` entry is unresolved or a mandatory core obligation lacks a concrete assertion",
+             "VP-008"),
             (".agents/orchestration/ORCHESTRATOR.md",
-             "one consolidated assessment/amendment batch", "VP-008"),
-            (".agents/orchestration/ORCHESTRATOR.md", "cumulative design budget", "VP-008"),
-            (".agents/orchestration/ORCHESTRATOR.md", "a mandatory gap blocks completion", "VP-008"),
+             "`TESTING` performs one consolidated assessment/amendment batch by default", "VP-008"),
+            (".agents/orchestration/ORCHESTRATOR.md",
+             "Redispatch carries the cumulative design budget, actual usage, and expansion history; never reset it implicitly",
+             "VP-008"),
+            (".agents/orchestration/ORCHESTRATOR.md",
+             "runner time (`runner_seconds`) is tracked separately, and required checks are never cut to fit a design estimate",
+             "VP-008"),
+            (".agents/orchestration/ORCHESTRATOR.md",
+             "a mandatory gap blocks completion and routes to `BLOCKED`/planning handling", "VP-008"),
         ]
         for relative, marker, vp_case in cases:
             with self.subTest(marker=marker):

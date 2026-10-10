@@ -484,7 +484,11 @@ class PreImplementTestingSchemaTests(RuntimeSchemaFixtureMixin, unittest.TestCas
         state["artifacts"]["base_spec_test_manifest"] = None
         state["artifacts"]["pre_test_report"] = ".agents/orchestration/runtime/fake-pre-test-report.md"
         path = self.persist_state(root, state, "fixture-legacy-not-run-invalid")
-        self.assert_fails(root, "legacy_not_run", path.relative_to(root))
+        self.assert_fails(
+            root,
+            "$.artifacts.pre_test_report: testing.pre_implementation.status 'legacy_not_run'",
+            path.relative_to(root),
+        )
 
     # CR-004 / VP-009: a migrated record (v3) re-entering PRE through a v3 route.
 
@@ -516,7 +520,11 @@ class PreImplementTestingSchemaTests(RuntimeSchemaFixtureMixin, unittest.TestCas
         root = self.make_fixture()
         state = self._migrated_pre_entry_state("legacy_not_run", None)
         path = self.persist_state(root, state, "fixture-migrated-pre-reentry-legacy")
-        self.assert_fails(root, "legacy_not_run", path.relative_to(root))
+        self.assert_fails(
+            root,
+            "$.artifacts.pre_test_execution_plan: testing.pre_implementation.status 'legacy_not_run'",
+            path.relative_to(root),
+        )
 
 
 if __name__ == "__main__":

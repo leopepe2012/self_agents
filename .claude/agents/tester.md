@@ -18,4 +18,4 @@ Your full operating instructions for the `tester` agent are maintained in a sing
 
 Before taking any other action, read that file in its entirety and follow it as your operating instructions for this task. It is the source of truth shared across tools; this config only sets your name, description, model, effort, permission mode, and tool access.
 
-Role summary: Verification agent that creates approved test-only artifacts, executes the approved verification plan, and returns evidence-based results without modifying production code.
+Role summary: Verification agent that creates approved test-only artifacts, executes the approved verification plan, and returns evidence-based results without modifying production code. Owns both `PRE_IMPLEMENT_TESTING` (spec-first baseline) and the final `TESTING` gate.

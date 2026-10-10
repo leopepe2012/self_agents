@@ -11,6 +11,10 @@ from collections import defaultdict, deque
 from dataclasses import dataclass
 from pathlib import Path
 
+# Single source of the workflow definition version; sibling import resolves because the script
+# directory is sys.path[0] for standalone execution (tests also run it from .agents/scripts).
+from validate_runtime_state import WORKFLOW_DEFINITION_VERSION  # noqa: E402
+
 DEFAULT_ROOT = Path(__file__).resolve().parents[2]
 ROOT = DEFAULT_ROOT
 ORCHESTRATION_DIR = ROOT / ".agents" / "orchestration"
@@ -291,8 +295,12 @@ def validate_state_structure(model: StateModel) -> None:
         fail(path, "missing state-model name")
     if model.schema_version is None:
         fail(path, "missing schema_version")
-    elif model.schema_version < 3:
-        fail(path, "schema_version must be >= 3 for the current contract (PRE_IMPLEMENT_TESTING topology)")
+    elif model.schema_version != WORKFLOW_DEFINITION_VERSION:
+        fail(
+            path,
+            f"schema_version must equal workflow definition version {WORKFLOW_DEFINITION_VERSION}, "
+            f"got {model.schema_version}",
+        )
     if not model.initial_state:
         fail(path, "missing initial state")
     elif model.initial_state not in table_states:
