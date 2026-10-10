@@ -33,6 +33,10 @@ The clarified brief should identify:
 
 Remain in clarification when a missing fact could materially change the workflow choice, implementation scope, or approval boundary.
 
+## Optional Semantic Decision Support
+
+For bounded workflow ambiguity remaining after existing guards, prefer an already-available, suitable lightweight decision tool (such as Jev or another System One tool) when it can simplify assessment. Do not require a specific provider or add setup/discovery work. Ask one narrow question using concise verified facts and explicit gaps. Tool output is advice, not new evidence or permission to bypass transition guards; the orchestrator owns the final event. If no suitable tool is available or its output is inconclusive, use normal assessment without retry.
+
 ## Optional Independent Thinker
 
 `thinker` is an optional read-only advisory subagent for independent technical reasoning. It is not a required workflow state and does not own any transition.
