@@ -502,6 +502,17 @@ Additional rules:
 - broaden scope when review/test evidence establishes a wider blast radius;
 - keep scope outside the approved verification catalog behind the normal approval path.
 
+### 13.1 Pre-implementation phase and initial post cycle
+
+Pre-implementation phase is outside this selector. `PRE_IMPLEMENT_TESTING` is driven by the approved `verification_plan` and `pre_test_execution_plan`; it has no implementation delta, so it builds no frontier and makes no `impact_based` or `trigger_based` selection. Jev is not invoked in `PRE_IMPLEMENT_TESTING`.
+
+Evidence from that phase never enters the selector's reuse path:
+
+- pre-implementation evidence is not reusable by `TESTING`, even when the file set is unchanged;
+- `implementation_feedback` is not reusable and is never counted as `executed` or `satisfied`;
+- the first post-implementation cycle fresh-runs every direct base obligation, then applies this selector (including `impact_based` and `trigger_based` selection) to the actual delta;
+- later remediation cycles remain delta-based under section 13.
+
 ## 14. Tester Boundary
 
 `tester` receives the final `test_execution_plan` and executes it.
@@ -657,9 +668,12 @@ unexpectedly broad frontier falls back conservatively
 Jev failure falls back to baseline
 remediation uses remediation delta
 tester lifecycle/ownership remains unchanged
+pre-implementation phase excluded; no Jev in PRE_IMPLEMENT_TESTING
+PRE evidence and implementation_feedback never reused
+first post-implementation cycle fresh-runs direct base obligations
 ```
 
-Existing workflow lifecycle validators/smoke tests must remain green because this selector adds no workflow state or transition.
+Existing workflow lifecycle validators/smoke tests must remain green. The selector itself adds no workflow state or transition; the separate `PRE_IMPLEMENT_TESTING` state is defined by the workflow state models.
 
 ## 17. MVP Non-Goals
 

@@ -15,6 +15,9 @@ ROOT = DEFAULT_ROOT
 ORCHESTRATION_DIR = ROOT / ".agents" / "orchestration"
 DRAFT_2020_12 = "https://json-schema.org/draft/2020-12/schema"
 RUNTIME_SCHEMA_VERSION = 1
+# Current workflow definition version: Markdown `schema_version` header and template `workflow_definition_version`.
+WORKFLOW_DEFINITION_VERSION = 3
+PRE_ARTIFACT_SLOTS = ("pre_test_execution_plan", "base_spec_test_manifest", "pre_test_report")
 
 errors: list[str] = []
 _schema_cache: dict[Path, dict[str, Any]] = {}
@@ -309,7 +312,59 @@ def validate_schema_contracts() -> None:
 
         if template is not None:
             validate_value(template, schema, schema_path, "$")
+            validate_template_definition(template, model_path)
             validate_semantics(template, directory.name, states, model_path, persisted=False)
+
+
+def validate_template_definition(template: dict[str, Any], model_path: Path) -> None:
+    """Keep the state-model header, embedded template, and this validator on one definition version."""
+    if template.get("workflow_definition_version") != WORKFLOW_DEFINITION_VERSION:
+        fail(
+            model_path,
+            f"$.workflow_definition_version: template must declare {WORKFLOW_DEFINITION_VERSION}",
+        )
+    header = re.search(r"`schema_version:\s*(\d+)`", model_path.read_text(encoding="utf-8"))
+    if header is None or int(header.group(1)) != WORKFLOW_DEFINITION_VERSION:
+        fail(
+            model_path,
+            f"state-model schema_version must equal workflow definition version {WORKFLOW_DEFINITION_VERSION}",
+        )
+    testing = template.get("testing")
+    pre = testing.get("pre_implementation") if isinstance(testing, dict) else None
+    if not isinstance(pre, dict) or pre.get("status") != "not_started" or pre.get("source_state") is not None:
+        fail(
+            model_path,
+            "$.testing.pre_implementation: template must start as {status: not_started, source_state: null}",
+        )
+
+
+def validate_definition_policy(state: dict[str, Any], terminal: bool, source_path: Path) -> None:
+    """Enforce the resume policy for persisted records against the current definition version.
+
+    Terminal records stay readable (historical/read-only) at any version. A nonterminal record must carry the
+    current version, so a missing or older one is blocked until explicitly migrated. A migrated record marks
+    `legacy_not_run` and must not carry fabricated PRE evidence.
+    """
+    version = state.get("workflow_definition_version")
+    if not terminal and version != WORKFLOW_DEFINITION_VERSION:
+        fail(
+            source_path,
+            f"$.workflow_definition_version: nonterminal record has {version!r}, current definition is "
+            f"{WORKFLOW_DEFINITION_VERSION}; resume is blocked until the record is explicitly migrated "
+            "(ORCHESTRATOR.md, Definition-version resume and migration)",
+        )
+
+    testing = state.get("testing")
+    pre = testing.get("pre_implementation") if isinstance(testing, dict) else None
+    if isinstance(pre, dict) and pre.get("status") == "legacy_not_run":
+        artifacts = state.get("artifacts")
+        for slot in PRE_ARTIFACT_SLOTS:
+            if isinstance(artifacts, dict) and artifacts.get(slot) is not None:
+                fail(
+                    source_path,
+                    f"$.artifacts.{slot}: testing.pre_implementation.status 'legacy_not_run' requires "
+                    "null PRE artifact slots; a migrated record must not carry retrospective PRE evidence",
+                )
 
 
 def validate_semantics(
@@ -358,6 +413,7 @@ def validate_semantics(
         )
 
     if persisted:
+        validate_definition_policy(state, terminal, source_path)
         workflow_id = state.get("workflow_id")
         if not isinstance(workflow_id, str) or not workflow_id.strip():
             fail(source_path, "$.workflow_id: persisted runtime state requires a non-empty string")

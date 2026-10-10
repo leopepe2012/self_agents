@@ -98,11 +98,11 @@ Typical responsibilities:
 - Fix compile/build validation errors caused by its changes when they remain within the approved scope.
 - Return a concise implementation and compile/build validation summary.
 
-Planned test creation and execution belong to `tester`.
+Planned test creation and execution belong to `tester`. Re-running approved baseline manifest commands is execute-only local feedback (`implementation_feedback`), never final evidence.
 
 ## `tester`
 
-Creates approved test-only artifacts, executes the approved verification plan, and returns evidence without modifying production code.
+Creates approved test-only artifacts, builds the spec-first baseline in `PRE_IMPLEMENT_TESTING`, executes the approved verification plan in the final `TESTING` gate, and returns evidence without modifying production code.
 
 Typical responsibilities:
 
@@ -146,4 +146,4 @@ Repository-local skills live under [`.agents/skills/`](../.agents/skills/). Agen
 
 Workflow selection and orchestration rules are defined separately in [`.codex/orchestration/ORCHESTRATOR.md`](./.codex/ORCHESTRATOR.md).
 
-The main agent owns workflow selection, runtime state, transitions, approvals, and completion. Every successful production mutation must pass implementer compile/build validation and then `TESTING` before code review, re-review, or completion.
+The main agent owns workflow selection, runtime state, transitions, approvals, and completion. Approval and review never bypass `PRE_IMPLEMENT_TESTING`: from review/approval states the only direct route into an implementer state is a contained finding with `approved_detecting_check_present`; tester `production_failure` and `BLOCKED` resume transitions return to implementer states directly. Every production mutation then needs implementer compile/build validation and `TESTING` before code review, re-review, or completion.

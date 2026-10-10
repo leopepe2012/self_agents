@@ -1,6 +1,6 @@
 # State Model — Quick Update
 
-`name: wf_quick_update` · `schema_version: 2`
+`name: wf_quick_update` · `schema_version: 3`
 
 Deliver a small, bounded non-feature update through concise requirement analysis, evidence-proportional exploration, compact planning, explicit approval, implementation, tester verification, review, and remediation.
 
@@ -11,7 +11,7 @@ Deliver a small, bounded non-feature update through concise requirement analysis
 
 ## States
 
-`TESTING` consumes the orchestrator's inline verification mapping/handoff; states, events, guards, and runtime artifacts remain unchanged.
+`PRE_IMPLEMENT_TESTING` is the tester-owned spec-first baseline phase between approval and production mutation; `TESTING` remains the final post-implementation gate and consumes the orchestrator's inline verification mapping/handoff. Both phases are defined in [`ORCHESTRATOR.md`](../ORCHESTRATOR.md#two-phase-testing-contract).
 
 `compile_validation` and `test_report` may record `executed` or valid `reused` evidence; selected obligations do not pass without current execution or valid same-workflow origin evidence.
 
@@ -23,6 +23,7 @@ Deliver a small, bounded non-feature update through concise requirement analysis
 | `TARGETED_EXPLORATION` | `explorer` | — | — |
 | `QUICK_PLANNING` | `planner` | — | — |
 | `PLAN_REVIEW` | `main` | yes | — |
+| `PRE_IMPLEMENT_TESTING` | `tester` | — | — |
 | `IMPLEMENTATION` | `implementer` | — | — |
 | `TESTING` | `tester` | — | — |
 | `CODE_REVIEW` | `code_reviewer` | — | — |
@@ -84,7 +85,7 @@ Produce a concise quick execution brief plus a deterministic tester-consumable v
 - **Agent:** `planner`
 - **Approval required:** no
 - **Expected outputs:** `quick_execution_brief`, `verification_plan`, `requested_scope`, `requested_verification_scope`, `risk_check`, `escalation_triggers`
-- **Allowed events:** `quick_plan_ready`, `clarification_needed`, `exploration_required`, `escalate_to_standard`, `blocked`
+- **Allowed events:** `quick_plan_ready`, `plan_revision_ready`, `clarification_needed`, `exploration_required`, `escalate_to_standard`, `blocked`
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `constraints`, `notes`
 
@@ -99,9 +100,21 @@ Present the compact execution brief, verification plan, risks, and bounded scope
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `constraints`, `notes`
 
+### `PRE_IMPLEMENT_TESTING`
+
+Create or normalize the minimal spec-first test baseline from the approved `verification_plan` and return `base_spec_test_manifest` plus `pre_test_report`, keeping the baseline minimal and preserving quick eligibility. Observations (`expected_red`, `passed`, `not_executed`, `blocked`) are readiness data for `IMPLEMENTATION`/`REMEDIATION`, never final evidence. Zero-obligation scope still runs this state with an empty manifest.
+
+- **Agent:** `tester`
+- **Approval required:** no
+- **Expected outputs:** `pre_test_report`, `base_spec_test_manifest`, `test_artifacts`
+- **Allowed events:** `baseline_ready`, `test_artifact_failure`, `pre_testing_blocked`, `spec_or_scope_change_required`
+- The PRE source is `IMPLEMENTATION` or `REMEDIATION`, recorded in `testing.pre_implementation.source_state` and kept across spec loops.
+- **Metadata · raw context:** `agent_outputs`
+- **Metadata · additional context:** `constraints`, `notes`
+
 ### `IMPLEMENTATION`
 
-Apply only the approved production/runtime change and complete documentation/comment coverage and compile/build validation.
+Apply only the approved production/runtime change and complete documentation/comment coverage and compile/build validation. Re-running the approved `base_spec_test_manifest` commands is execute-only local feedback recorded as `implementation_feedback`; it is not final evidence.
 
 - **Agent:** `implementer`
 - **Approval required:** no
@@ -112,7 +125,7 @@ Apply only the approved production/runtime change and complete documentation/com
 
 ### `TESTING`
 
-Create or update approved test-only artifacts and execute the orchestrator-selected `test_execution_plan` derived from approved verification intent plus the actual implementation/remediation delta. Focus on direct and impacted behavior; broad regression is conditional on explicit expansion triggers.
+Final post-implementation gate: re-assess the PRE baseline against the approved spec and the actual delta, amend test-only artifacts within the bounded design budget, then execute the orchestrator-selected `test_execution_plan` derived from approved verification intent plus the actual implementation/remediation delta. Focus on direct and impacted behavior; broad regression is conditional on explicit expansion triggers. PRE results and `implementation_feedback` are not reusable here.
 
 - **Agent:** `tester`
 - **Approval required:** no
@@ -161,7 +174,7 @@ Resolve evidence, access, tooling, environment, approval, or unexpected-scope bl
 - **Agent:** `main`
 - **Approval required:** no
 - **Expected outputs:** `blocker_resolution`, `resume_target`, `standard_workflow_handoff`
-- **Allowed events:** `resume_analysis`, `resume_context_assessment`, `resume_exploration`, `resume_planning`, `resume_implementation`, `resume_testing`, `resume_remediation_approval`, `escalate_to_standard`, `cancelled`
+- **Allowed events:** `resume_analysis`, `resume_context_assessment`, `resume_exploration`, `resume_planning`, `resume_implementation`, `resume_pre_testing`, `resume_testing`, `resume_remediation_approval`, `escalate_to_standard`, `cancelled`
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `constraints`, `notes`
 
@@ -219,13 +232,20 @@ Record user cancellation or rejection without further mutation.
 | `TARGETED_EXPLORATION` | `escalate_to_standard` | `exploration_reveals_non_quick_scope_or_risk_and_handoff_target_recorded` | `DEFERRED` |
 | `TARGETED_EXPLORATION` | `blocked` | `blocker_recorded` | `BLOCKED` |
 | `QUICK_PLANNING` | `quick_plan_ready` | `quick_execution_brief_and_verification_plan_complete_and_scope_bounded_and_quick_eligibility_holds` | `PLAN_REVIEW` |
+| `QUICK_PLANNING` | `plan_revision_ready` | `pre_revision_delta_within_approved_production_and_verification_scope_and_approved_expected_results_and_public_contracts_unchanged_and_quick_eligibility_holds` | `PRE_IMPLEMENT_TESTING` |
 | `QUICK_PLANNING` | `clarification_needed` | `blocking_plan_question_present_and_resume_state_recorded` | `CLARIFICATION_REQUIRED` |
 | `QUICK_PLANNING` | `exploration_required` | `planner_identifies_specific_unverified_repository_context_needed_for_safe_planning` | `TARGETED_EXPLORATION` |
 | `QUICK_PLANNING` | `escalate_to_standard` | `planner_identifies_non_quick_scope_or_risk_and_handoff_target_recorded` | `DEFERRED` |
 | `QUICK_PLANNING` | `blocked` | `blocker_recorded` | `BLOCKED` |
 | `PLAN_REVIEW` | `changes_requested` | `user_requested_quick_plan_changes` | `QUICK_PLANNING` |
-| `PLAN_REVIEW` | `approved` | `explicit_user_plan_approval_and_production_and_verification_scope_recorded` | `IMPLEMENTATION` |
+| `PLAN_REVIEW` | `approved` | `explicit_user_plan_approval_and_production_and_verification_scope_recorded` | `PRE_IMPLEMENT_TESTING` |
 | `PLAN_REVIEW` | `rejected` | `user_rejected_plan` | `CANCELLED` |
+| `PRE_IMPLEMENT_TESTING` | `baseline_ready` | `pre_test_report_ready_and_manifest_recorded_and_pre_source_is_implementation` | `IMPLEMENTATION` |
+| `PRE_IMPLEMENT_TESTING` | `baseline_ready` | `pre_test_report_ready_and_manifest_recorded_and_pre_source_is_remediation` | `REMEDIATION` |
+| `PRE_IMPLEMENT_TESTING` | `test_artifact_failure` | `approved_test_only_correction_scope_available` | `PRE_IMPLEMENT_TESTING` |
+| `PRE_IMPLEMENT_TESTING` | `pre_testing_blocked` | `pre_testing_blocker_recorded_with_resume_target` | `BLOCKED` |
+| `PRE_IMPLEMENT_TESTING` | `spec_or_scope_change_required` | `spec_change_recorded_and_pre_source_is_implementation` | `QUICK_PLANNING` |
+| `PRE_IMPLEMENT_TESTING` | `spec_or_scope_change_required` | `spec_change_recorded_and_pre_source_is_remediation` | `REMEDIATION_APPROVAL` |
 | `IMPLEMENTATION` | `compile_failed` | `compile_failure_within_approved_scope` | `IMPLEMENTATION` |
 | `IMPLEMENTATION` | `implementation_ready` | `approved_change_applied_with_required_documentation_complete_and_comment_coverage_assessed_and_compile_evidence_valid` | `TESTING` |
 | `IMPLEMENTATION` | `blocked` | `blocker_recorded_without_out_of_scope_mutation` | `BLOCKED` |
@@ -235,12 +255,13 @@ Record user cancellation or rejection without further mutation.
 | `TESTING` | `production_failure` | `testing_source_state_is_test_remediation` | `REMEDIATION` |
 | `TESTING` | `test_artifact_failure` | `approved_test_only_correction_scope_available` | `TESTING` |
 | `TESTING` | `testing_blocked` | `testing_blocker_recorded` | `BLOCKED` |
-| `CODE_REVIEW` | `findings_found` | `accepted_actionable_production_or_mixed_findings_present_and_fully_contained_in_approved_production_scope` | `REMEDIATION` |
+| `CODE_REVIEW` | `findings_found` | `accepted_actionable_production_or_mixed_findings_present_and_fully_contained_in_approved_production_scope_and_approved_detecting_check_present` | `REMEDIATION` |
+| `CODE_REVIEW` | `findings_found` | `accepted_actionable_production_or_mixed_findings_present_and_fully_contained_in_approved_production_scope_and_approved_detecting_check_missing` | `PRE_IMPLEMENT_TESTING` |
 | `CODE_REVIEW` | `findings_found` | `accepted_actionable_test_only_findings_present_and_fully_contained_in_approved_verification_scope` | `TESTING` |
 | `CODE_REVIEW` | `findings_found` | `accepted_actionable_findings_require_production_or_verification_scope_expansion` | `REMEDIATION_APPROVAL` |
 | `CODE_REVIEW` | `review_accepted` | `approved_expected_behavior_verified_and_no_blocking_findings` | `COMPLETED` |
 | `CODE_REVIEW` | `blocked` | `blocker_recorded` | `BLOCKED` |
-| `REMEDIATION_APPROVAL` | `approved` | `explicit_user_remediation_approval_and_production_or_mixed_scope_delta_recorded` | `REMEDIATION` |
+| `REMEDIATION_APPROVAL` | `approved` | `explicit_user_remediation_approval_and_production_or_mixed_scope_delta_recorded` | `PRE_IMPLEMENT_TESTING` |
 | `REMEDIATION_APPROVAL` | `approved` | `explicit_user_remediation_approval_and_test_only_verification_scope_delta_recorded` | `TESTING` |
 | `REMEDIATION_APPROVAL` | `rejected_or_deferred` | `unapproved_scope_expanding_findings_recorded_as_blocker_or_deferred_work` | `BLOCKED` |
 | `REMEDIATION` | `compile_failed` | `compile_failure_within_approved_scope` | `REMEDIATION` |
@@ -252,6 +273,7 @@ Record user cancellation or rejection without further mutation.
 | `BLOCKED` | `resume_planning` | `planning_blocker_resolved` | `QUICK_PLANNING` |
 | `BLOCKED` | `resume_implementation` | `implementation_blocker_resolved_and_scope_approved` | `IMPLEMENTATION` |
 | `BLOCKED` | `resume_testing` | `testing_blocker_resolved_and_verification_scope_authoritative` | `TESTING` |
+| `BLOCKED` | `resume_pre_testing` | `pre_testing_blocker_resolved_and_resume_target_is_pre_implement_testing_and_verification_scope_authoritative` | `PRE_IMPLEMENT_TESTING` |
 | `BLOCKED` | `resume_remediation_approval` | `scope_expansion_decision_ready_for_user_approval` | `REMEDIATION_APPROVAL` |
 | `BLOCKED` | `escalate_to_standard` | `blocker_resolution_establishes_non_quick_scope_or_risk_and_handoff_target_recorded` | `DEFERRED` |
 | `BLOCKED` | `cancelled` | `user_cancelled` | `CANCELLED` |
@@ -263,6 +285,7 @@ The orchestrator instantiates and maintains this structure per workflow run. Thi
 ```json
 {
   "runtime_schema_version": 1,
+  "workflow_definition_version": 3,
   "workflow_id": null,
   "workflow_name": "wf_quick_update",
   "status": "running",
@@ -291,6 +314,9 @@ The orchestrator instantiates and maintains this structure per workflow run. Thi
     "quick_execution_brief": null,
     "verification_plan": null,
     "test_execution_plan": null,
+    "pre_test_execution_plan": null,
+    "base_spec_test_manifest": null,
+    "pre_test_report": null,
     "implementation_report": null,
     "remediation_report": null,
     "documentation_updates": [],
@@ -317,7 +343,17 @@ The orchestrator instantiates and maintains this structure per workflow run. Thi
     "cycle": 0,
     "max_cycles": 3,
     "last_result": null,
-    "last_failure_classification": null
+    "last_failure_classification": null,
+    "pre_implementation": {
+      "status": "not_started",
+      "source_state": null
+    },
+    "design_budget": {
+      "estimate_minutes": null,
+      "used_minutes": 0,
+      "batches_used": 0,
+      "expansions": []
+    }
   },
   "execution": {
     "retry_count": 0,

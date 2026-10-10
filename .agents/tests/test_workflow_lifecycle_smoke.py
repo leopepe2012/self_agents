@@ -64,20 +64,23 @@ class WorkflowLifecycleSmokeTests(unittest.TestCase):
         )
 
         lifecycle.transition("approved", user_approved=True)
-        self.assert_lifecycle(lifecycle, "IMPLEMENTATION", "implementer", 4)
+        self.assert_lifecycle(lifecycle, "PRE_IMPLEMENT_TESTING", "tester", 4)
+
+        lifecycle.transition("baseline_ready", target="IMPLEMENTATION")
+        self.assert_lifecycle(lifecycle, "IMPLEMENTATION", "implementer", 5)
 
         lifecycle.transition("implementation_ready")
-        self.assert_lifecycle(lifecycle, "TESTING", "tester", 5)
+        self.assert_lifecycle(lifecycle, "TESTING", "tester", 6)
 
         lifecycle.transition("tests_passed")
-        self.assert_lifecycle(lifecycle, "CODE_REVIEW", "code_reviewer", 6)
+        self.assert_lifecycle(lifecycle, "CODE_REVIEW", "code_reviewer", 7)
 
         lifecycle.transition("review_accepted")
         self.assert_lifecycle(
             lifecycle,
             "COMPLETED",
             "main",
-            7,
+            8,
             status="completed",
         )
         self.assertEqual(
@@ -87,6 +90,7 @@ class WorkflowLifecycleSmokeTests(unittest.TestCase):
                 "design_not_required",
                 "plan_ready",
                 "approved",
+                "baseline_ready",
                 "implementation_ready",
                 "tests_passed",
                 "review_accepted",
@@ -113,6 +117,11 @@ class WorkflowLifecycleSmokeTests(unittest.TestCase):
         )
 
         lifecycle.transition("approved", user_approved=True)
+        self.assert_lifecycle(lifecycle, "PRE_IMPLEMENT_TESTING", "tester", 6)
+
+        lifecycle.transition("baseline_ready", target="IMPLEMENTATION")
+        self.assert_lifecycle(lifecycle, "IMPLEMENTATION", "implementer", 7)
+
         lifecycle.transition("fix_ready")
         lifecycle.transition("tests_passed")
         lifecycle.transition("review_accepted")
@@ -121,7 +130,7 @@ class WorkflowLifecycleSmokeTests(unittest.TestCase):
             lifecycle,
             "COMPLETED",
             "main",
-            9,
+            10,
             status="completed",
         )
 
@@ -142,9 +151,14 @@ class WorkflowLifecycleSmokeTests(unittest.TestCase):
 
         lifecycle.transition(
             "approved",
-            target="REMEDIATION",
+            target="PRE_IMPLEMENT_TESTING",
             user_approved=True,
         )
+        self.assert_lifecycle(lifecycle, "PRE_IMPLEMENT_TESTING", "tester", 4)
+
+        lifecycle.transition("baseline_ready")
+        self.assert_lifecycle(lifecycle, "REMEDIATION", "implementer", 5)
+
         lifecycle.transition("remediation_ready")
         lifecycle.transition("tests_passed")
         lifecycle.transition("review_accepted")
@@ -153,7 +167,7 @@ class WorkflowLifecycleSmokeTests(unittest.TestCase):
             lifecycle,
             "COMPLETED",
             "main",
-            7,
+            8,
             status="completed",
         )
 
@@ -247,14 +261,17 @@ class WorkflowLifecycleSmokeTests(unittest.TestCase):
         lifecycle.transition("design_not_required")
         lifecycle.transition("plan_ready")
         lifecycle.transition("approved", user_approved=True)
-        self.assert_lifecycle(lifecycle, "IMPLEMENTATION", "implementer", 4)
+        self.assert_lifecycle(lifecycle, "PRE_IMPLEMENT_TESTING", "tester", 4)
+
+        lifecycle.transition("baseline_ready", target="IMPLEMENTATION")
+        self.assert_lifecycle(lifecycle, "IMPLEMENTATION", "implementer", 5)
 
         before = json.dumps(lifecycle.state, sort_keys=True)
         with self.assertRaisesRegex(LifecycleError, "illegal transition"):
             lifecycle.transition("implementation_ready", target="CODE_REVIEW")
 
         self.assertEqual(json.dumps(lifecycle.state, sort_keys=True), before)
-        self.assert_lifecycle(lifecycle, "IMPLEMENTATION", "implementer", 4)
+        self.assert_lifecycle(lifecycle, "IMPLEMENTATION", "implementer", 5)
 
     def test_testing_cannot_bypass_code_review(self) -> None:
         root = self.make_fixture()
@@ -263,15 +280,18 @@ class WorkflowLifecycleSmokeTests(unittest.TestCase):
         lifecycle.transition("design_not_required")
         lifecycle.transition("plan_ready")
         lifecycle.transition("approved", user_approved=True)
+        self.assert_lifecycle(lifecycle, "PRE_IMPLEMENT_TESTING", "tester", 4)
+
+        lifecycle.transition("baseline_ready", target="IMPLEMENTATION")
         lifecycle.transition("implementation_ready")
-        self.assert_lifecycle(lifecycle, "TESTING", "tester", 5)
+        self.assert_lifecycle(lifecycle, "TESTING", "tester", 6)
 
         before = json.dumps(lifecycle.state, sort_keys=True)
         with self.assertRaisesRegex(LifecycleError, "illegal transition"):
             lifecycle.transition("tests_passed", target="COMPLETED")
 
         self.assertEqual(json.dumps(lifecycle.state, sort_keys=True), before)
-        self.assert_lifecycle(lifecycle, "TESTING", "tester", 5)
+        self.assert_lifecycle(lifecycle, "TESTING", "tester", 6)
 
     def test_terminal_state_rejects_further_transitions(self) -> None:
         root = self.make_fixture()
@@ -348,10 +368,15 @@ class WorkflowLifecycleSmokeTests(unittest.TestCase):
         lifecycle.transition("quick_plan_ready")
         self.assert_lifecycle(lifecycle, "PLAN_REVIEW", "main", 3, approval_required=True)
         lifecycle.transition("approved", user_approved=True)
+        self.assert_lifecycle(lifecycle, "PRE_IMPLEMENT_TESTING", "tester", 4)
+
+        lifecycle.transition("baseline_ready", target="IMPLEMENTATION")
+        self.assert_lifecycle(lifecycle, "IMPLEMENTATION", "implementer", 5)
+
         lifecycle.transition("implementation_ready")
         lifecycle.transition("tests_passed")
         lifecycle.transition("review_accepted")
-        self.assert_lifecycle(lifecycle, "COMPLETED", "main", 7, status="completed")
+        self.assert_lifecycle(lifecycle, "COMPLETED", "main", 8, status="completed")
 
     def test_quick_update_targeted_exploration_and_remediation_cycle(self) -> None:
         root = self.make_fixture()
@@ -362,14 +387,15 @@ class WorkflowLifecycleSmokeTests(unittest.TestCase):
         lifecycle.transition("context_ready")
         lifecycle.transition("quick_plan_ready")
         lifecycle.transition("approved", user_approved=True)
+        lifecycle.transition("baseline_ready", target="IMPLEMENTATION")
         lifecycle.transition("implementation_ready")
         lifecycle.transition("tests_passed")
         lifecycle.transition("findings_found", target="REMEDIATION")
-        self.assert_lifecycle(lifecycle, "REMEDIATION", "implementer", 8)
+        self.assert_lifecycle(lifecycle, "REMEDIATION", "implementer", 9)
         lifecycle.transition("remediation_ready")
         lifecycle.transition("tests_passed")
         lifecycle.transition("review_accepted")
-        self.assert_lifecycle(lifecycle, "COMPLETED", "main", 11, status="completed")
+        self.assert_lifecycle(lifecycle, "COMPLETED", "main", 12, status="completed")
 
     def test_quick_update_can_defer_to_standard_workflow(self) -> None:
         root = self.make_fixture()
@@ -378,6 +404,64 @@ class WorkflowLifecycleSmokeTests(unittest.TestCase):
         lifecycle.transition("exploration_required")
         lifecycle.transition("escalate_to_standard")
         self.assert_lifecycle(lifecycle, "DEFERRED", "main", 3, status="deferred")
+
+    # VP-010: new tests for PRE_IMPLEMENT_TESTING routing.
+
+    def test_pre_implement_testing_blocked_and_resumed_via_resume_pre_testing(self) -> None:
+        """VP-010: PRE_IMPLEMENT_TESTING can block and resume via resume_pre_testing."""
+        root = self.make_fixture()
+        lifecycle = WorkflowLifecycle(root, "wf_feature_development")
+        lifecycle.transition("requirements_ready")
+        lifecycle.transition("design_not_required")
+        lifecycle.transition("plan_ready")
+
+        lifecycle.transition("approved", user_approved=True)
+        self.assert_lifecycle(lifecycle, "PRE_IMPLEMENT_TESTING", "tester", 4)
+
+        lifecycle.transition("pre_testing_blocked")
+        self.assert_lifecycle(lifecycle, "BLOCKED", "main", 5, status="blocked")
+
+        lifecycle.transition("resume_pre_testing")
+        self.assert_lifecycle(lifecycle, "PRE_IMPLEMENT_TESTING", "tester", 6)
+
+    def test_code_review_test_only_remediation_bypasses_pre(self) -> None:
+        """VP-010: code_review test-only remediation goes to TESTING directly, not through PRE.
+
+        This path exists pre-implementation; observation: passed.
+        """
+        root = self.make_fixture()
+        lifecycle = WorkflowLifecycle(root, "wf_code_review")
+
+        lifecycle.transition("review_scope_ready")
+        lifecycle.transition("findings_found")
+        lifecycle.transition("direct_remediation")
+        self.assert_lifecycle(
+            lifecycle,
+            "REMEDIATION_APPROVAL",
+            "main",
+            3,
+            approval_required=True,
+        )
+
+        lifecycle.transition("approved", target="TESTING", user_approved=True)
+        self.assert_lifecycle(lifecycle, "TESTING", "tester", 4)
+
+    def test_feature_spec_change_from_pre_routes_through_planning_and_back(self) -> None:
+        """VP-010: spec_or_scope_change_required from PRE goes to PLANNING; plan_revision_ready returns."""
+        root = self.make_fixture()
+        lifecycle = WorkflowLifecycle(root, "wf_feature_development")
+        lifecycle.transition("requirements_ready")
+        lifecycle.transition("design_not_required")
+        lifecycle.transition("plan_ready")
+
+        lifecycle.transition("approved", user_approved=True)
+        self.assert_lifecycle(lifecycle, "PRE_IMPLEMENT_TESTING", "tester", 4)
+
+        lifecycle.transition("spec_or_scope_change_required", target="PLANNING")
+        self.assert_lifecycle(lifecycle, "PLANNING", "planner", 5)
+
+        lifecycle.transition("plan_revision_ready")
+        self.assert_lifecycle(lifecycle, "PRE_IMPLEMENT_TESTING", "tester", 6)
 
 if __name__ == "__main__":
     unittest.main()

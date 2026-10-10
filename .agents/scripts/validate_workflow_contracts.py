@@ -18,6 +18,94 @@ ORCHESTRATOR_PATH = ORCHESTRATION_DIR / "ORCHESTRATOR.md"
 
 errors: list[str] = []
 
+PRE_STATE = "PRE_IMPLEMENT_TESTING"
+PRE_EVENTS = frozenset(
+    {"baseline_ready", "test_artifact_failure", "pre_testing_blocked", "spec_or_scope_change_required"}
+)
+PRE_RESUME_EVENT = "resume_pre_testing"
+
+# Required rows, each (source, event, target, guard fragments), derived from the approved
+# "Transition rows từ PRE" table. Fragments keep the checks tolerant of guard wording order
+# while still pinning the semantics that matter (source of PRE, planning mode, eligibility).
+_BASELINE_READY_GUARD = ("pre_test_report_ready", "manifest_recorded")
+_PLAN_REVISION_GUARD = ("approved_expected_results_and_public_contracts_unchanged",)
+_PRE_ROWS_COMMON = (
+    (PRE_STATE, "baseline_ready", "REMEDIATION", _BASELINE_READY_GUARD + ("pre_source_is_remediation",)),
+    (PRE_STATE, "test_artifact_failure", PRE_STATE, ("approved_test_only_correction_scope_available",)),
+    (PRE_STATE, "pre_testing_blocked", "BLOCKED", ("pre_testing_blocker_recorded_with_resume_target",)),
+    (
+        "BLOCKED",
+        PRE_RESUME_EVENT,
+        PRE_STATE,
+        (
+            "pre_testing_blocker_resolved",
+            "resume_target_is_pre_implement_testing",
+            "verification_scope_authoritative",
+        ),
+    ),
+)
+_PRE_ROWS_IMPLEMENTATION_SOURCE = (
+    (PRE_STATE, "baseline_ready", "IMPLEMENTATION", _BASELINE_READY_GUARD + ("pre_source_is_implementation",)),
+    ("PLAN_REVIEW", "approved", PRE_STATE, ("explicit_user",)),
+    (PRE_STATE, "spec_or_scope_change_required", "REMEDIATION_APPROVAL", ("spec_change_recorded", "pre_source_is_remediation")),
+    ("REMEDIATION_APPROVAL", "approved", PRE_STATE, ("production_or_mixed",)),
+    ("CODE_REVIEW", "findings_found", PRE_STATE, ("production_or_mixed", "approved_detecting_check_missing")),
+    ("CODE_REVIEW", "findings_found", "REMEDIATION", ("production_or_mixed", "approved_detecting_check_present")),
+)
+_PRODUCTION_REVISION_GUARD = (
+    "pre_revision_delta_within_approved_production_and_verification_scope",
+) + _PLAN_REVISION_GUARD
+PRE_ROWS_BY_WORKFLOW: dict[str, tuple] = {
+    "wf_feature_development": _PRE_ROWS_COMMON
+    + _PRE_ROWS_IMPLEMENTATION_SOURCE
+    + (
+        (PRE_STATE, "spec_or_scope_change_required", "PLANNING", ("spec_change_recorded", "pre_source_is_implementation")),
+        ("PLANNING", "plan_revision_ready", PRE_STATE, _PRODUCTION_REVISION_GUARD),
+    ),
+    "wf_bug_resolving": _PRE_ROWS_COMMON
+    + _PRE_ROWS_IMPLEMENTATION_SOURCE
+    + (
+        (
+            PRE_STATE,
+            "spec_or_scope_change_required",
+            "QUICK_FIX_PLANNING",
+            ("spec_change_recorded", "pre_source_is_implementation", "planning_mode_is_quick_fix"),
+        ),
+        (
+            PRE_STATE,
+            "spec_or_scope_change_required",
+            "FIX_PLANNING",
+            ("spec_change_recorded", "pre_source_is_implementation", "planning_mode_is_full"),
+        ),
+        ("QUICK_FIX_PLANNING", "plan_revision_ready", PRE_STATE, _PRODUCTION_REVISION_GUARD),
+        ("FIX_PLANNING", "plan_revision_ready", PRE_STATE, _PRODUCTION_REVISION_GUARD),
+        ("COMPLEXITY_ASSESSMENT", "provided_plan_ready", "PLAN_REVIEW", ("planning_mode_recorded",)),
+    ),
+    "wf_quick_update": _PRE_ROWS_COMMON
+    + _PRE_ROWS_IMPLEMENTATION_SOURCE
+    + (
+        (PRE_STATE, "spec_or_scope_change_required", "QUICK_PLANNING", ("spec_change_recorded", "pre_source_is_implementation")),
+        ("QUICK_PLANNING", "plan_revision_ready", PRE_STATE, _PRODUCTION_REVISION_GUARD + ("quick_eligibility_holds",)),
+        # Pin the pre-existing eligibility guards on the CONTEXT_ASSESSMENT and QUICK_PLANNING exits
+        # (context_sufficient, quick_plan_ready); other quick-eligibility rows are not pinned here.
+        ("CONTEXT_ASSESSMENT", "context_sufficient", "QUICK_PLANNING", ("quick_eligibility_holds",)),
+        ("QUICK_PLANNING", "quick_plan_ready", "PLAN_REVIEW", ("quick_eligibility_holds",)),
+    ),
+    "wf_code_review": _PRE_ROWS_COMMON
+    + (
+        (PRE_STATE, "spec_or_scope_change_required", "REMEDIATION_PLANNING", ("spec_change_recorded",)),
+        (
+            "REMEDIATION_PLANNING",
+            "plan_revision_ready",
+            PRE_STATE,
+            ("pre_revision_delta_within_approved_remediation_scope",) + _PLAN_REVISION_GUARD,
+        ),
+        ("REMEDIATION_APPROVAL", "approved", PRE_STATE, ("production_or_mixed",)),
+        ("RE_REVIEW", "findings_remain", PRE_STATE, ("production_or_mixed", "approved_detecting_check_missing")),
+        ("RE_REVIEW", "findings_remain", "REMEDIATION", ("production_or_mixed", "approved_detecting_check_present")),
+    ),
+}
+
 
 @dataclass(frozen=True)
 class StateRow:
@@ -203,8 +291,8 @@ def validate_state_structure(model: StateModel) -> None:
         fail(path, "missing state-model name")
     if model.schema_version is None:
         fail(path, "missing schema_version")
-    elif model.schema_version < 2:
-        fail(path, "schema_version must be >= 2 for the current contract")
+    elif model.schema_version < 3:
+        fail(path, "schema_version must be >= 3 for the current contract (PRE_IMPLEMENT_TESTING topology)")
     if not model.initial_state:
         fail(path, "missing initial state")
     elif model.initial_state not in table_states:
@@ -379,6 +467,80 @@ def validate_reachability(model: StateModel) -> None:
         fail(path, f"terminal state {terminal!r} is unreachable from the initial state")
 
 
+def validate_pre_implement_testing(model: StateModel, workflow_name: str) -> None:
+    """Check the two-phase testing topology: PRE ownership, routing, and approval non-bypass."""
+    path = model.path
+    pre_row = model.state_table.get(PRE_STATE)
+    if pre_row is None:
+        fail(path, f"{PRE_STATE} must be declared as a tester-owned state")
+        return
+    if pre_row.agent != "tester":
+        fail(path, f"{PRE_STATE} must be owned by tester, got {pre_row.agent!r}")
+    if pre_row.approval or pre_row.terminal:
+        fail(path, f"{PRE_STATE} must be a non-approval, non-terminal state")
+
+    for transition in model.transitions:
+        source_row = model.state_table.get(transition.source)
+        target_row = model.state_table.get(transition.target)
+        label = f"{transition.source}/{transition.event}"
+
+        if transition.source == PRE_STATE and transition.event not in PRE_EVENTS:
+            if transition.event == "tests_passed":
+                fail(path, f"{label}: tests_passed may only be emitted from final TESTING, never from {PRE_STATE}")
+            else:
+                fail(path, f"{label}: event is not permitted from {PRE_STATE}; allowed {sorted(PRE_EVENTS)}")
+
+        if transition.event == "tests_passed" and (
+            transition.source == PRE_STATE or not source_row or source_row.agent != "tester"
+        ):
+            fail(path, f"{label}: tests_passed must originate from a tester-owned final TESTING state")
+
+        if transition.event == "baseline_ready":
+            if transition.source != PRE_STATE:
+                fail(path, f"{label}: baseline_ready may only be emitted from {PRE_STATE}")
+            if not target_row or target_row.agent != "implementer":
+                fail(path, f"{label}: baseline_ready must route to an implementer-owned state, got {transition.target}")
+
+        # Entering a production-mutation state: only PRE (baseline_ready), tester failure routing,
+        # BLOCKED resume, or an in-place retry may do so; review/approval/planning sources must
+        # prove an approved detecting check exists, otherwise approval would bypass PRE.
+        if target_row and target_row.agent == "implementer" and transition.source != transition.target:
+            direct_allowed = (
+                transition.source == "BLOCKED"
+                or (source_row is not None and source_row.agent == "tester")
+            )
+            if not direct_allowed and "approved_detecting_check_present" not in transition.guard:
+                fail(
+                    path,
+                    f"{label} -> {transition.target}: routes directly to an implementer-owned state and "
+                    f"bypasses {PRE_STATE}; a direct route requires approved_detecting_check_present in the guard",
+                )
+
+        if transition.source == "BLOCKED" and transition.target == PRE_STATE and transition.event != PRE_RESUME_EVENT:
+            fail(path, f"{label}: a PRE blocker may only resume through {PRE_RESUME_EVENT}")
+        if transition.event == PRE_RESUME_EVENT and (
+            transition.source != "BLOCKED" or transition.target != PRE_STATE
+        ):
+            fail(path, f"{label}: {PRE_RESUME_EVENT} must route BLOCKED -> {PRE_STATE}")
+
+    for source, event, target, fragments in PRE_ROWS_BY_WORKFLOW.get(workflow_name, ()):
+        matches = [
+            transition
+            for transition in model.transitions
+            if (transition.source, transition.event, transition.target) == (source, event, target)
+        ]
+        if not matches:
+            fail(path, f"missing required transition {source}/{event} -> {target}")
+            continue
+        for fragment in fragments:
+            if not any(fragment in transition.guard for transition in matches):
+                fail(path, f"{source}/{event} -> {target}: guard must contain {fragment!r}")
+
+    blocked_section = model.state_sections.get("BLOCKED")
+    if blocked_section and PRE_RESUME_EVENT not in blocked_section.allowed_events:
+        fail(path, f"BLOCKED: allowed events must include {PRE_RESUME_EVENT}")
+
+
 def validate_runtime_template(model: StateModel) -> None:
     path = model.path
     template = model.runtime_template
@@ -424,6 +586,23 @@ def validate_runtime_template(model: StateModel) -> None:
         fail(path, "runtime template runtime_schema_version must be 1")
     if template.get("status") != "running":
         fail(path, "runtime template status must start as 'running'")
+
+    if template.get("workflow_definition_version") != model.schema_version:
+        fail(
+            path,
+            "runtime template workflow_definition_version "
+            f"{template.get('workflow_definition_version')!r} != state-model schema_version {model.schema_version!r}",
+        )
+    if PRE_STATE in model.state_table:
+        template_artifacts = template.get("artifacts")
+        for slot in ("pre_test_execution_plan", "base_spec_test_manifest", "pre_test_report"):
+            if not isinstance(template_artifacts, dict) or slot not in template_artifacts:
+                fail(path, f"workflow with {PRE_STATE} must expose artifacts.{slot}")
+        template_testing = template.get("testing")
+        if not isinstance(template_testing, dict) or not all(
+            key in template_testing for key in ("pre_implementation", "design_budget")
+        ):
+            fail(path, f"workflow with {PRE_STATE} must expose testing.pre_implementation and testing.design_budget")
 
     metadata = template.get("metadata")
     if not isinstance(metadata, dict):
@@ -549,6 +728,7 @@ def main(root: Path = DEFAULT_ROOT) -> int:
         validate_workflow_definition(workflow_dir, model)
         validate_state_structure(model)
         validate_transitions(model)
+        validate_pre_implement_testing(model, workflow_dir.name)
         validate_reachability(model)
         validate_runtime_template(model)
         validate_reuse_contract(workflow_dir, model)

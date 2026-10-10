@@ -23,6 +23,10 @@
     "runtime_schema_version": {
       "const": 1
     },
+    "workflow_definition_version": {
+      "type": "integer",
+      "minimum": 1
+    },
     "workflow_id": {
       "type": [
         "string",
@@ -154,6 +158,98 @@
             "string",
             "null"
           ]
+        },
+        "pre_implementation": {
+          "type": "object",
+          "required": [
+            "status",
+            "source_state"
+          ],
+          "properties": {
+            "status": {
+              "enum": [
+                "not_started",
+                "baseline_ready",
+                "blocked",
+                "legacy_not_run"
+              ]
+            },
+            "source_state": {
+              "enum": [
+                null,
+                "implementation",
+                "remediation"
+              ]
+            }
+          },
+          "additionalProperties": true
+        },
+        "design_budget": {
+          "type": "object",
+          "required": [
+            "estimate_minutes",
+            "used_minutes",
+            "batches_used",
+            "expansions"
+          ],
+          "properties": {
+            "estimate_minutes": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0
+            },
+            "used_minutes": {
+              "type": "number",
+              "minimum": 0
+            },
+            "batches_used": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "expansions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "cycle",
+                  "reason",
+                  "revised_estimate_minutes",
+                  "decided_by",
+                  "ref"
+                ],
+                "properties": {
+                  "cycle": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "revised_estimate_minutes": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "decided_by": {
+                    "enum": [
+                      "orchestrator",
+                      "user"
+                    ]
+                  },
+                  "ref": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "additionalProperties": true
+              }
+            }
+          },
+          "additionalProperties": true
         }
       },
       "additionalProperties": true

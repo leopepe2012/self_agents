@@ -79,6 +79,20 @@ def validate_selector_spec() -> None:
             "missing production-failure calibration signal classification",
         "one global narrowing threshold":
             "missing no-global-threshold calibration invariant",
+        "Pre-implementation phase is outside this selector":
+            "missing pre-phase selector exclusion",
+        "Jev is not invoked in `PRE_IMPLEMENT_TESTING`":
+            "missing no-Jev-in-PRE declaration",
+        "the first post-implementation cycle fresh-runs every direct base obligation":
+            "missing initial post-cycle fresh-run rule for direct base obligations",
+        "pre-implementation evidence is not reusable by `TESTING`":
+            "missing pre-evidence non-reuse rule",
+        "`implementation_feedback` is not reusable":
+            "missing implementation_feedback non-reuse rule",
+        "rerun the check that exposed the repaired defect":
+            "missing detecting-check rerun rule",
+        "Always rebuild impact assessment from the **current remediation delta**":
+            "missing remediation-delta selection rule",
     }
     for marker, message in markers.items():
         require(SELECTOR_PATH, content, marker, message)
@@ -191,7 +205,7 @@ def validate_agent_handoffs() -> None:
         require(
             TESTER_PATH,
             tester,
-            "Do not call Jev or another semantic resolver",
+            "Do not call Jev or another semantic resolver, reinterpret its probability/outcome",
             "tester must not invoke semantic resolver independently",
         )
 

@@ -12,7 +12,7 @@ The workflow is **low-ceremony, not low-context**:
 - `req_analyzer` still normalizes the request and identifies missing or ambiguous requirements.
 - `explorer` is dispatched when repository evidence is needed, but exploration is targeted to concrete context gaps instead of broad architecture discovery.
 - `planner` still owns the solution and verification plan, but produces a compact `quick_execution_brief` instead of a full architecture-oriented plan.
-- `implementer`, `tester`, and `code_reviewer` keep the standard production-mutation, verification, review, remediation, retest, and re-review boundaries.
+- `implementer`, `tester`, and `code_reviewer` keep the standard production-mutation, verification, review, remediation, retest, and re-review boundaries. `tester` also owns the minimal spec-first baseline in `PRE_IMPLEMENT_TESTING`.
 
 Do not use this workflow for a new user/system capability or when material public-contract, compatibility, schema/data, security, concurrency, distributed-state, dependency, infrastructure, or deployment risk is already known.
 
@@ -24,16 +24,20 @@ QUICK_ANALYSIS (req_analyzer)
       -> QUICK_PLANNING (planner)
       -> TARGETED_EXPLORATION (explorer) -> QUICK_PLANNING
   -> PLAN_REVIEW (explicit user approval)
+  -> PRE_IMPLEMENT_TESTING (tester; minimal spec-first baseline, empty manifest when zero-obligation)
   -> IMPLEMENTATION (implementer)
   -> TESTING (tester)
   -> CODE_REVIEW (code_reviewer)
       -> COMPLETED
-      -> REMEDIATION -> TESTING -> CODE_REVIEW
+      -> REMEDIATION (detecting check present) -> TESTING -> CODE_REVIEW
+      -> PRE_IMPLEMENT_TESTING (detecting check missing) -> REMEDIATION -> TESTING -> CODE_REVIEW
 ```
 
 `CONTEXT_ASSESSMENT` does not design the solution. It only decides whether the normalized request already provides enough verified planner context or whether a focused explorer pass is required.
 
 At `CONTEXT_ASSESSMENT`, apply existing clarification, eligibility, risk, and blocker guards first. If planner readiness remains genuinely ambiguous, prefer available lightweight semantic decision support under the shared orchestration guidance. Ask whether verified requirement and repository context are sufficient for a safe `quick_execution_brief` without more inspection. The advice may inform routing, but `context_sufficient` still requires verified planner context and `exploration_required` requires a concrete repository gap. Otherwise use normal assessment; escalation remains under existing rules.
+
+`PRE_IMPLEMENT_TESTING` follows `PLAN_REVIEW --approved--` and every production/mixed remediation approval; it never skips, even for zero-obligation scope. `spec_or_scope_change_required` returns to `QUICK_PLANNING` (implementation source) or `REMEDIATION_APPROVAL` (remediation source). `plan_revision_ready` re-enters PRE without approval only while quick eligibility still holds and the delta stays inside approved scope and expected results; otherwise use `quick_plan_ready` to `PLAN_REVIEW` or `escalate_to_standard`. The two-phase contract and legacy-record policy live in [`ORCHESTRATOR.md`](../ORCHESTRATOR.md#two-phase-testing-contract).
 
 ## Planning contract
 
@@ -79,7 +83,7 @@ This does not replace `QUICK_FIX_PLANNING` inside `wf_bug_resolving`. That path 
 
 ## Quality gates
 
-Plans map approved verification obligations to existing checks and coverage gaps; the orchestrator sends the selected mapping and actual delta inline to the single tester phase.
+Plans map approved verification obligations to existing checks and coverage gaps; the orchestrator sends the selected mapping and actual delta inline to the tester for the `PRE_IMPLEMENT_TESTING` baseline and again for the final `TESTING` gate.
 
 Selected verification cases require either current execution or valid same-workflow reuse evidence. Legacy freshness defaults to `fresh_required`; missing or invalid evidence executes or blocks before review.
 
@@ -87,7 +91,7 @@ Per-cycle scope construction follows the shared [`TEST_SCOPE_SELECTOR.md`](../TE
 
 - Explicit user approval is mandatory before workspace mutation.
 - `implementer` owns production/runtime mutation and compile/build validation.
-- `tester` owns approved test-only artifacts and executes the orchestrator-selected focused test scope; broad regression is conditional rather than the default.
+- `tester` owns approved test-only artifacts, the minimal PRE baseline, and the orchestrator-selected focused final test scope; broad regression is conditional rather than the default. PRE results and `implementation_feedback` never satisfy `tests_passed`.
 - Before tester dispatch, the orchestrator derives `test_execution_plan` from the approved verification intent plus the actual implementation/remediation delta.
 - Passing tests must route to `code_reviewer` before completion.
 - Production remediation must be retested and re-reviewed.

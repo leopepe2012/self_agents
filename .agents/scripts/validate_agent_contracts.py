@@ -32,6 +32,47 @@ OMP_MODEL_ALIASES = {
 
 errors: list[str] = []
 
+# Two-phase testing contract markers: relative file -> ((marker, verification case), ...).
+# Short stable strings that the canonical files must keep; they pin the role/orchestrator
+# declarations that cannot be checked structurally (VP-005, VP-006, VP-008).
+TWO_PHASE_MARKERS: dict[str, tuple[tuple[str, str], ...]] = {
+    ".agents/agent_instructions/planner.md": (
+        ("must not bypass planner revision", "VP-005"),
+        ("record `zero_obligation_rationale` instead", "VP-005"),
+    ),
+    ".agents/agent_instructions/implementer.md": (
+        ("execute-only local feedback", "VP-005"),
+        ("Record it under `implementation_feedback`", "VP-005"),
+        ("is not final evidence", "VP-005"),
+    ),
+    ".agents/agent_instructions/tester.md": (
+        ("`expected_red` with reason `behavioral_mismatch`", "VP-006"),
+        ("`expected_red` with reason `planned_missing_contract`", "VP-006"),
+        ("observation: expected_red | passed | not_executed | blocked", "VP-006"),
+        ("`not_executed` creates no pass evidence", "VP-006"),
+        ("arbitrary import error, missing tool/service/credential, and harness failure are not red", "VP-006"),
+        ("PRE observations are not final evidence", "VP-005"),
+        ("new_harness_or_dependency", "VP-008"),
+        ("unverified_behavior_or_consumer", "VP-008"),
+        ("second_batch_required", "VP-008"),
+        ("budget_exhausted", "VP-008"),
+        ("Amendment classes:", "VP-008"),
+        ("Retire a baseline artifact only", "VP-008"),
+        ("runner_seconds", "VP-008"),
+        ("action: kept | updated | added | retired", "VP-008"),
+        ("Stop and return `gap_report[] {", "VP-008"),
+        ("Never report `passed` while a mandatory `gap_report` entry is unresolved", "VP-008"),
+    ),
+    ".agents/orchestration/ORCHESTRATOR.md": (
+        ("Approval never bypasses PRE_IMPLEMENT_TESTING", "VP-002"),
+        ("`planned_missing_contract` is a readiness classification, not a compile pass", "VP-006"),
+        ("one consolidated assessment/amendment batch", "VP-008"),
+        ("cumulative design budget", "VP-008"),
+        ("a mandatory gap blocks completion", "VP-008"),
+        ("### Definition-version resume and migration", "VP-009"),
+    ),
+}
+
 
 def fail(path: Path | str, message: str) -> None:
     try:
@@ -345,6 +386,17 @@ def validate_omp_model_roles(roles: list[str]) -> None:
             fail(path, f"modelRoles missing alias {alias!r} required by {role!r}")
 
 
+def validate_two_phase_markers() -> None:
+    for relative, markers in TWO_PHASE_MARKERS.items():
+        path = ROOT / relative
+        text = read_text(path)
+        if not text:
+            continue
+        for marker, vp_case in markers:
+            if marker not in text:
+                fail(path, f"missing two-phase testing contract marker ({vp_case}): {marker!r}")
+
+
 def configure_root(root: Path) -> None:
     global ROOT, CANONICAL_DIR
     ROOT = root.resolve()
@@ -389,6 +441,7 @@ def main(root: Path = DEFAULT_ROOT) -> int:
     validate_claude_hook_wiring()
     validate_omp_boundary_extension()
     validate_omp_model_roles(roles)
+    validate_two_phase_markers()
 
     if errors:
         print("Agent contract validation FAILED:", file=sys.stderr)

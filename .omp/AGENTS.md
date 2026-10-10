@@ -34,7 +34,7 @@ Do not begin exploration, reasoning, planning, review, testing, code generation,
 
 ## Testing Strategy
 
-Canonical role instructions and `.agents/orchestration/ORCHESTRATOR.md` define verification behavior. The default flow has one tester phase: upstream intent, verified existing checks, planner mapping, and the orchestrator's compact handoff guide it. Artifact reuse is separate from evidence reuse, which must meet the shared freshness and invalidation rules.
+Canonical role instructions and `.agents/orchestration/ORCHESTRATOR.md` define verification behavior. The default flow has two tester phases, `PRE_IMPLEMENT_TESTING` (spec-first baseline) and the final `TESTING` gate: upstream intent, verified existing checks, planner mapping, and the orchestrator's compact handoff guide them. Artifact reuse is separate from evidence reuse, which must meet the shared freshness and invalidation rules; PRE results and implementer `implementation_feedback` are never final evidence.
 
 ## OMP entry routing and orchestration adapter
 

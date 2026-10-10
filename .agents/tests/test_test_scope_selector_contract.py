@@ -119,10 +119,16 @@ class TestScopeSelectorContractTests(unittest.TestCase):
 
     def test_rejects_tester_semantic_resolver_ownership_drift(self) -> None:
         root = self.make_fixture()
+        path = root / ".agents/agent_instructions/tester.md"
+        content = path.read_text(encoding="utf-8")
+        # Anchor on the frozen post-TESTING selector-trace sentence; the PRE-profile sentence
+        # ("Do not call Jev or another semantic resolver.") must not satisfy the check alone.
+        marker = "Do not call Jev or another semantic resolver, reinterpret its probability/outcome"
+        self.assertEqual(content.count(marker), 1, "frozen post-TESTING anchor must be unique")
         self.replace_once(
             root,
             ".agents/agent_instructions/tester.md",
-            "Do not call Jev or another semantic resolver",
+            marker,
             "Call Jev when semantic evidence is unclear",
         )
         self.assert_fails(root, "tester must not invoke semantic resolver independently")
@@ -164,6 +170,52 @@ class TestScopeSelectorContractTests(unittest.TestCase):
             "Calibration Notes",
         )
         self.assert_fails(root, "missing shadow calibration telemetry contract")
+
+    # VP-007: pre-phase selector exclusion and freshness markers.
+
+    def test_rejects_missing_vp007_selector_markers(self) -> None:
+        """VP-007: removing any pre-phase selector marker from TEST_SCOPE_SELECTOR.md fails."""
+        cases = [
+            (
+                "Pre-implementation phase is outside this selector",
+                "missing pre-phase selector exclusion",
+            ),
+            (
+                "Jev is not invoked in `PRE_IMPLEMENT_TESTING`",
+                "missing no-Jev-in-PRE declaration",
+            ),
+            (
+                "the first post-implementation cycle fresh-runs every direct base obligation",
+                "missing initial post-cycle fresh-run rule for direct base obligations",
+            ),
+            (
+                "pre-implementation evidence is not reusable by `TESTING`",
+                "missing pre-evidence non-reuse rule",
+            ),
+            (
+                "`implementation_feedback` is not reusable",
+                "missing implementation_feedback non-reuse rule",
+            ),
+            (
+                "rerun the check that exposed the repaired defect",
+                "missing detecting-check rerun rule",
+            ),
+            (
+                "Always rebuild impact assessment from the **current remediation delta**",
+                "missing remediation-delta selection rule",
+            ),
+        ]
+        for marker, expected_msg in cases:
+            with self.subTest(marker=marker):
+                root = self.make_fixture()
+                self.replace_once(
+                    root,
+                    ".agents/orchestration/TEST_SCOPE_SELECTOR.md",
+                    marker,
+                    "",
+                )
+                self.assert_fails(root, expected_msg)
+
 
 
 if __name__ == "__main__":

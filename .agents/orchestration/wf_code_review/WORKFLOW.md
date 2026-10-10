@@ -16,7 +16,7 @@ This workflow is also suitable for pre-merge checks, independent post-implementa
 - `explorer`: verifies uncertain impact or side-effect findings when additional codebase evidence is required.
 - `planner`: creates a remediation plan only when needed, or revises a reviewed supplied plan for complex findings; code/test-changing remediation plans include a tester-consumable `verification_plan`.
 - `implementer`: exclusively applies approved production remediation, adds documentation/comments required by the risk-based documentation policy, and performs compile/build validation.
-- `tester`: applies approved test-only remediation where applicable, creates approved test artifacts, executes the verification plan, and returns result/cause/evidence.
+- `tester`: owns both testing phases. In `PRE_IMPLEMENT_TESTING` it creates or normalizes the minimal spec-first baseline for production/mixed remediation; in `TESTING` it applies approved test-only remediation where applicable, re-assesses the baseline against the actual remediation delta, executes the verification plan, and returns result/cause/evidence.
 
 ## Review Scope Priority
 
@@ -138,9 +138,9 @@ The existing `approved` event is reused; its guard determines the next write-own
                  | approved                            | approved
                  | production/mixed                    | test-only
                  v                                     v
-           +-------------+                       +---------+
-           | REMEDIATION |                       | TESTING |
-           +-------------+                       +---------+
+           +-----------------------+           +---------+
+           | PRE_IMPLEMENT_TESTING |           | TESTING |
+           +-----------------------+           +---------+
 
                          +----------------------+
                          | REMEDIATION_APPROVAL |
@@ -169,6 +169,21 @@ The existing `approved` event is reused; its guard determines the next write-own
 | REMEDIATION_PLANNING |
 +----------------------+
 ```
+
+### Pre-implementation testing
+
+```text
+REMEDIATION_APPROVAL --approved (production/mixed)--> PRE_IMPLEMENT_TESTING <-- plan_revision_ready -- REMEDIATION_PLANNING
+RE_REVIEW --findings_remain (detecting check missing)--> PRE_IMPLEMENT_TESTING
+                              |   ^
+                              |   +-- test_artifact_failure (stays in PRE)
+                              |
+                              +-- baseline_ready ---------------> REMEDIATION
+                              +-- spec_or_scope_change_required -> REMEDIATION_PLANNING
+                              +-- pre_testing_blocked ----------> BLOCKED
+```
+
+Review-only completion never enters PRE, and test-only remediation goes `REMEDIATION_APPROVAL -> TESTING` directly. Approval never bypasses `PRE_IMPLEMENT_TESTING` for production/mixed remediation, including zero-obligation scope: PRE then runs with an empty manifest and a recorded `zero_obligation_rationale`. `baseline_ready` confirms manifest/artifact readiness only; it is not behavior-correctness or final evidence. The two-phase contract, observation classification, and legacy-record policy live in [`ORCHESTRATOR.md`](../ORCHESTRATOR.md#two-phase-testing-contract).
 
 ### Remediation and testing
 
@@ -236,7 +251,7 @@ The existing `findings_remain` event is reused; the guard routes by ownership.
 +-----+
 ```
 
-Production/mixed findings return through `REMEDIATION -> TESTING -> RE_REVIEW`; test-only findings return through `TESTING -> RE_REVIEW`.
+Production/mixed findings return through `REMEDIATION -> TESTING -> RE_REVIEW` when an approved detecting check is present, otherwise through `PRE_IMPLEMENT_TESTING -> REMEDIATION -> TESTING -> RE_REVIEW`; test-only findings return through `TESTING -> RE_REVIEW`.
 
 ### Clarification routing
 
@@ -303,6 +318,8 @@ Testing-specific recovery adds:
 +---------+
 ```
 
+PRE-specific recovery: `pre_testing_blocked` records `execution.blocker.resume_target: PRE_IMPLEMENT_TESTING`; only `resume_pre_testing` resumes it, never `resume_testing` or `resume_remediation`.
+
 ### Blocked-state cancellation
 
 ```text
@@ -347,7 +364,7 @@ Direct reuse is allowed only when the reviewed supplied plan covers all accepted
 
 ## Key Gates
 
-Plans map approved verification obligations to existing checks and coverage gaps; the orchestrator sends the selected mapping and actual delta inline to the single tester phase.
+Plans map approved verification obligations to existing checks and coverage gaps; the orchestrator sends the selected mapping and actual delta inline to the tester for the `PRE_IMPLEMENT_TESTING` baseline (production/mixed remediation) and again for the final `TESTING` gate.
 
 Selected verification cases require either current execution or valid same-workflow reuse evidence. Legacy freshness defaults to `fresh_required`; missing or invalid evidence executes or blocks before review.
 
@@ -359,5 +376,6 @@ Selected verification cases require either current execution or valid same-workf
 - Production code-related remediation must be performed by `implementer`; approved test-only remediation and planned behavioral verification are owned by `tester`, never by the main agent.
 - Changed production logic must have a risk-based documentation/comment assessment; required durable context must be present, while trivial/self-evident units may be marked `not_required` with rationale.
 - Production remediation must pass compile/build validation before tester handoff; all approved remediation must pass its impact-selected `TESTING` scope before re-review/completion.
+- `PRE_IMPLEMENT_TESTING` runs after every production/mixed remediation approval and before every production remediation reached from approval or review, except a contained finding with `approved_detecting_check_present`; tester `production_failure` and `BLOCKED` resume transitions return to implementer states directly. Final `TESTING` fresh-runs every direct base obligation; PRE results and `implementation_feedback` never satisfy `tests_passed`.
 
 The Markdown state model (`state-model.md`) is authoritative for state definitions, metadata expectations, transition events, and guards.

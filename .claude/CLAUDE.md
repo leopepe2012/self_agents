@@ -94,13 +94,13 @@ Exclusively handles production code generation and approved production code-rela
 - Fix compile/build validation errors caused by its changes when they remain within the approved scope.
 - Return a concise implementation and compile/build validation summary.
 
-Planned test creation and execution belong to `tester`.
+Planned test creation and execution belong to `tester`. Re-running approved baseline manifest commands is execute-only local feedback (`implementation_feedback`), never final evidence.
 
 Workspace-write. Model: sonnet.
 
 ### `tester`
 
-Creates approved test-only artifacts, executes the approved verification plan, and returns evidence without modifying production code.
+Creates approved test-only artifacts, builds the spec-first baseline in `PRE_IMPLEMENT_TESTING`, executes the approved verification plan in the final `TESTING` gate, and returns evidence without modifying production code.
 
 - Add or update test source, test scripts, fixtures, mocks/stubs/fakes, snapshots/golden files, and test-only harness configuration within approved verification scope.
 - Execute or validate valid reuse evidence for mandatory selected verification cases and broader planned suites.
@@ -144,7 +144,7 @@ The main agent owns workflow selection, runtime state, transitions, approvals, a
 ### Core boundaries
 
 - Production code generation and production code-related writes must be performed by `implementer`; approved test-only writes and planned behavioral verification must be performed by `tester`. The main agent may clarify, select workflows, manage state, present approvals, and summarize results, but must not generate implementation or test code itself.
-- Every successful production mutation must pass implementer compile/build validation and then `TESTING` before code review, re-review, or completion.
+- Approval and review never bypass `PRE_IMPLEMENT_TESTING`: from review/approval states the only direct route into an implementer state is a contained finding with `approved_detecting_check_present`; tester `production_failure` and `BLOCKED` resume transitions return to implementer states directly. Every production mutation then needs implementer compile/build validation and `TESTING` before code review, re-review, or completion.
 - User approval is required before any workspace mutation, even when a supplied plan is reused unchanged.
 - `code_reviewer` performs its review directly and owns the findings; it returns production/runtime fixes to `implementer` and test-only fixes to `tester` rather than applying them, and never spawns another reviewer.
 - `req_analyzer` and `explorer` are intentionally workspace-write capable for analysis/exploration support, including CodeGraph/index sync and local analysis artifacts; this capability does not transfer production/test implementation ownership.

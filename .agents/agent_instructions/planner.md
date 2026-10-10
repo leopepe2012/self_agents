@@ -18,6 +18,7 @@ Planning principles:
 - When a reviewed implementation, fix, or remediation plan is supplied, preserve and revise that plan rather than creating a replacement unless the `req_analyzer` review or verified codebase evidence establishes that it is not reusable.
 - Apply targeted revisions to the identified sections, retain valid decisions and traceability, and summarize what changed from the supplied plan.
 - When a code-changing supplied plan is otherwise reusable but lacks tester-consumable verification detail, revise only the missing verification portion rather than recreating valid implementation decisions.
+- A supplied plan whose `verification_mapping` lacks a core requirement, behavior, observable interface, or deterministic expected result must not bypass planner revision; revise only the missing mapping and keep valid production decisions.
 - Inspect relevant source files, tests, configuration, documentation, interfaces, dependencies, and deployment workflows before finalizing the plan.
 - Prefer configured code-intelligence MCP tools, including CodeGraph when available, and use built-in read/search tools as a fallback.
 - Use available read-only tools and MCP tools autonomously without asking for approval.
@@ -125,6 +126,7 @@ verification_plan:
       coverage_gap: <gap or none>
       artifact_action: reuse | extend | create
   non_goals: []
+  zero_obligation_rationale: <string or null>
 ```
 
 Keep the change map specific enough that `implementer` does not need to redesign the solution, but stop before routine code-level decisions. Do not add code snippets unless a non-obvious implementation constraint requires one. Keep `verification_plan` separate from `quick_execution_brief`. If the work cannot remain bounded and low-risk, return an escalation recommendation instead of expanding it into a full plan inside this state.
@@ -173,11 +175,14 @@ verification_plan:
       coverage_gap: <gap or none>
       artifact_action: reuse | extend | create
   non_goals: []
+  zero_obligation_rationale: <string or null>
 ```
 
 Verification-plan rules:
-- Map each mandatory acceptance criterion or bug-fix expectation to at least one verification case, or explicitly state when compile/build validation alone is sufficient.
+- Map each mandatory acceptance criterion or bug-fix expectation to at least one verification case. When compile/build validation alone is sufficient, record `zero_obligation_rationale` instead; otherwise leave it `null`. `PRE_IMPLEMENT_TESTING` still runs with an empty manifest in that case, so never omit a mapping silently.
 - Include `verification_mapping` for approved obligations. Its `artifact_action: reuse` means reuse an existing test artifact; it is distinct from per-cycle evidence `mode: reuse`, which remains subject to freshness and invalidation.
+- `verification_mapping` is the spec source for the spec-first `PRE_IMPLEMENT_TESTING` baseline. Each core obligation needs a stable ID in `requirement_or_case_ids` (requirement ID or approved finding ID), an implementation-independent behavior/contract and observable interface or surface, a deterministic `expected_result`, the verified `existing_check`, the `coverage_gap`, an `artifact_action`, and the source decision/spec reference. Fix expected behavior before implementation; `tester` must not derive it from current code.
+- Record in the plan the mandatory gaps already known, deferred post-implementation work, existing checks/prerequisites, intended outcome, and an estimated design effort so the orchestrator can set the cycle's design budget. Do not move exhaustive test design into the baseline.
 - Keep `expected_result` precise enough that `tester` does not need to infer product intent.
 - Assign every case a `selection_policy`: `always` for direct acceptance behavior that must be selected every cycle, `impact_based` for regression/neighbor coverage selected only when the actual delta reaches the declared impact targets, and `trigger_based` for broad or expensive coverage activated only by explicit risk/failure triggers. Assign `freshness_policy`: `fresh_required` requires a new execution; `reuse_if_valid` permits reuse only under the shared evidence contract. Legacy plans without it default to `fresh_required`.
 - Record `impact_targets`, `risk_tags`, and any `triggers` precisely enough for the orchestrator to perform post-implementation impact selection without inventing product behavior.
@@ -189,7 +194,7 @@ Verification-plan rules:
 - `mandatory: true` means the approved verification intent cannot silently discard the case; execution or valid reuse in a specific cycle is still governed by `selection_policy`. Every `always` case must be selected.
 - Include success, relevant edge, failure, and regression cases proportional to risk.
 - Prefer existing repository test frameworks and conventions; do not introduce a new testing dependency unless the plan explicitly requires it.
-- Compile/build validation belongs to `implementer`; planned behavioral/functional/regression verification belongs to `tester`, while the orchestrator owns per-cycle test scope selection.
+- Compile/build validation belongs to `implementer`; planned behavioral/functional/regression verification belongs to `tester` (the PRE baseline and the final `TESTING`), while the orchestrator owns per-cycle test scope selection.
 - Quick-fix planning may keep the verification plan compact and should bias toward `always` direct checks plus narrowly targeted `impact_based` regression rather than broad default regression.
 
 Operating constraints:

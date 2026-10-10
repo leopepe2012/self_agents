@@ -15,7 +15,7 @@ The workflow separates verified bug facts from technical clues and root-cause hy
 - `explorer`: traces affected code paths, dependencies, and possible blast radius.
 - `planner`: creates a plan only when needed, or revises a reviewed supplied plan using the selected complexity profile; both quick and full plans use an outcome-oriented change map instead of routine code-level instructions, and code-changing plans include a tester-consumable `verification_plan`.
 - `implementer`: exclusively applies the approved production fix, adds documentation/comments required by the risk-based documentation policy, and performs compile/build validation.
-- `tester`: creates approved test-only artifacts, executes the approved regression/functional verification plan, and returns result/cause/evidence.
+- `tester`: owns both testing phases. In `PRE_IMPLEMENT_TESTING` it creates or normalizes the minimal spec-first baseline, preferring the bug reproducer; in `TESTING` it re-assesses that baseline against the actual delta, executes the approved regression/functional verification plan, and returns result/cause/evidence.
 - `code_reviewer`: reviews the fix for regressions, side effects, and unresolved findings.
 
 ## Flow
@@ -76,7 +76,7 @@ The workflow separates verified bug facts from technical clues and root-cause hy
 +-------------+
 ```
 
-The supplied plan may bypass both planning states only when verified bug scope, root cause, risk, and validation are covered. For code-changing work, validation must include a tester-consumable verification scope with deterministic expected results. Otherwise `planner` revises the existing plan or replaces it with explicit justification.
+The supplied plan may bypass both planning states only when verified bug scope, root cause, risk, and validation are covered. For code-changing work, validation must include a tester-consumable verification scope with deterministic expected results. Otherwise `planner` revises the existing plan or replaces it with explicit justification. `COMPLEXITY_ASSESSMENT` records `planning.mode` (`quick_fix` or `full`) on this route too (`provided_plan_ready` guard `planning_mode_recorded`), so a later `changes_requested` or `spec_or_scope_change_required` routes to the right planning state.
 
 ### Planning mode selection
 
@@ -127,14 +127,14 @@ The supplied plan may bypass both planning states only when verified bug scope, 
   |                        |
   | approved               | rejected
   v                        v
-+----------------+    +-----------+
-| IMPLEMENTATION |    | CANCELLED |
-+----------------+    +-----+-----+
-                            |
-                            v
-                        +---+---+
-                        |  END  |
-                        +-------+
++-----------------------+    +-----------+
+| PRE_IMPLEMENT_TESTING |    | CANCELLED |
++-----------------------+    +-----+-----+
+                                   |
+                                   v
+                               +---+---+
+                               |  END  |
+                               +-------+
 ```
 
 ```text
@@ -153,6 +153,23 @@ The supplied plan may bypass both planning states only when verified bug scope, 
 | QUICK_FIX_PLANNING |  |  FIX_PLANNING  |
 +--------------------+  +----------------+
 ```
+
+### Pre-implementation testing
+
+```text
+PLAN_REVIEW --approved--> PRE_IMPLEMENT_TESTING <-- plan_revision_ready -- QUICK_FIX_PLANNING | FIX_PLANNING
+                              |   ^
+                              |   +-- test_artifact_failure (stays in PRE)
+                              |
+                              +-- baseline_ready (source=IMPLEMENTATION) --> IMPLEMENTATION
+                              +-- baseline_ready (source=REMEDIATION) -----> REMEDIATION
+                              +-- spec_or_scope_change_required (IMPL, planning.mode=quick_fix) --> QUICK_FIX_PLANNING
+                              +-- spec_or_scope_change_required (IMPL, planning.mode=full) --------> FIX_PLANNING
+                              +-- spec_or_scope_change_required (REMED) ---> REMEDIATION_APPROVAL
+                              +-- pre_testing_blocked ---------------------> BLOCKED
+```
+
+Approval never bypasses `PRE_IMPLEMENT_TESTING`, including zero-obligation scope: PRE then runs with an empty manifest and a recorded `zero_obligation_rationale`. `baseline_ready` confirms manifest/artifact readiness only; it is not behavior-correctness or final evidence. The two-phase contract, observation classification, and legacy-record policy live in [`ORCHESTRATOR.md`](../ORCHESTRATOR.md#two-phase-testing-contract).
 
 ### Implementation and testing
 
@@ -205,13 +222,15 @@ CODE_REVIEW
   |
   +-- review_accepted ------------------------------------> COMPLETED
   |
-  +-- production/mixed finding within approved scope ----> REMEDIATION
+  +-- production/mixed finding within approved scope, detecting check present --> REMEDIATION
+  |
+  +-- production/mixed finding within approved scope, detecting check missing --> PRE_IMPLEMENT_TESTING
   |
   +-- test-only finding within approved verification ----> TESTING
   |
   +-- finding expands production or verification scope --> REMEDIATION_APPROVAL
                                                             |
-                                                            +-- approved production/mixed --> REMEDIATION
+                                                            +-- approved production/mixed --> PRE_IMPLEMENT_TESTING
                                                             |
                                                             +-- approved test-only --------> TESTING
                                                             |
@@ -308,6 +327,8 @@ Testing-specific recovery adds:
 +---------+
 ```
 
+PRE-specific recovery: `pre_testing_blocked` records `execution.blocker.resume_target: PRE_IMPLEMENT_TESTING`; only `resume_pre_testing` resumes it, never `resume_testing` or `resume_remediation`.
+
 ### Blocked-state cancellation
 
 ```text
@@ -387,7 +408,7 @@ A simple planning path does **not** remove user approval, implementer compile/bu
 
 ## Key Gates
 
-Plans map approved verification obligations to existing checks and coverage gaps; the orchestrator sends the selected mapping and actual delta inline to the single tester phase.
+Plans map approved verification obligations to existing checks and coverage gaps; the orchestrator sends the selected mapping and actual delta inline to the tester for the `PRE_IMPLEMENT_TESTING` baseline and again for the final `TESTING` gate.
 
 Selected verification cases require either current execution or valid same-workflow reuse evidence. Legacy freshness defaults to `fresh_required`; missing or invalid evidence executes or blocks before review.
 
@@ -400,6 +421,7 @@ Selected verification cases require either current execution or valid same-workf
 - Production code-related writes must be performed by `implementer`; approved test-only writes and planned behavioral verification are owned by `tester`, never by the main agent.
 - Changed production logic must have a risk-based documentation/comment assessment before review acceptance; required durable context must be present, while trivial/self-evident units may be marked `not_required` with rationale.
 - The fix/remediation must pass compile/build validation before tester handoff, and mandatory `TESTING` must pass before review/re-review/completion.
+- `PRE_IMPLEMENT_TESTING` runs after every production-scope approval and before every production mutation reached from approval or review, except a contained review finding with `approved_detecting_check_present`; tester `production_failure` and `BLOCKED` resume transitions return to implementer states directly. Final `TESTING` fresh-runs every direct base obligation; PRE results and `implementation_feedback` never satisfy `tests_passed`.
 - Blocking review findings must be remediated, retested, and re-reviewed.
 
 The Markdown state model (`state-model.md`) is authoritative for state definitions, metadata expectations, execution profiles, transition events, and guards.
