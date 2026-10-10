@@ -33,6 +33,8 @@ QUICK_ANALYSIS (req_analyzer)
 
 `CONTEXT_ASSESSMENT` does not design the solution. It only decides whether the normalized request already provides enough verified planner context or whether a focused explorer pass is required.
 
+At `CONTEXT_ASSESSMENT`, apply existing clarification, eligibility, risk, and blocker guards first. If planner readiness remains genuinely ambiguous, prefer available lightweight semantic decision support under the shared orchestration guidance. Ask whether verified requirement and repository context are sufficient for a safe `quick_execution_brief` without more inspection. The advice may inform routing, but `context_sufficient` still requires verified planner context and `exploration_required` requires a concrete repository gap. Otherwise use normal assessment; escalation remains under existing rules.
+
 ## Planning contract
 
 `req_analyzer` produces a concise `quick_update_brief`. When needed, `explorer` resolves only the repository questions required for safe planning. `planner` then produces two first-class artifacts:
