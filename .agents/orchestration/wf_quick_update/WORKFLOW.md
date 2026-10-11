@@ -11,7 +11,7 @@ The workflow is **low-ceremony, not low-context**:
 
 - `req_analyzer` still normalizes the request and identifies missing or ambiguous requirements.
 - `explorer` is dispatched when repository evidence is needed, but exploration is targeted to concrete context gaps instead of broad architecture discovery.
-- `planner` still owns the solution and verification plan, but produces a compact `quick_execution_brief` instead of a full architecture-oriented plan.
+- `planner` still owns the solution and verification plan, but persists a compact four-artifact planning set instead of a full architecture-oriented plan.
 - `implementer`, `tester`, and `code_reviewer` keep the standard production-mutation, verification, review, remediation, retest, and re-review boundaries. `tester` also owns the minimal spec-first baseline in `PRE_IMPLEMENT_TESTING`.
 
 Do not use this workflow for a new user/system capability or when material public-contract, compatibility, schema/data, security, concurrency, distributed-state, dependency, infrastructure, or deployment risk is already known.
@@ -41,7 +41,7 @@ At `CONTEXT_ASSESSMENT`, apply existing clarification, eligibility, risk, and bl
 
 ## Planning contract
 
-`req_analyzer` produces a concise `quick_update_brief`. When needed, `explorer` resolves only the repository questions required for safe planning. `planner` then produces two first-class artifacts:
+`req_analyzer` produces a concise `quick_update_brief`. When needed, `explorer` resolves only the repository questions required for safe planning. `planner` then persists four compact Markdown artifacts: a spec (requirements, goals, settled decisions), an implementation plan, ordered tasks, and a separate verification plan. The implementation plan contains the `quick_execution_brief` below and excludes verification-plan content:
 
 ```yaml
 quick_execution_brief:
@@ -65,7 +65,7 @@ verification_plan:
   cases: []
 ```
 
-Keep `verification_plan` separate from `quick_execution_brief`. The brief guides `implementer` by target, intent, preservation constraints, and material notes; it must not pre-write routine code. Code/pseudocode is included only for a non-obvious correctness constraint. Runtime persistence remains JSON; YAML is only a compact model-facing representation when dispatching these artifacts.
+Keep `verification_plan` separate from `quick_execution_brief`. The brief guides `implementer` by target, intent, preservation constraints, and material notes; it must not pre-write routine code. Code/pseudocode is included only for a non-obvious correctness constraint. Runtime persistence remains JSON; YAML is only a compact model-facing representation when dispatching these artifacts. An explicit user no-write request is the only handoff-only exception.
 
 ## Eligibility and escalation
 

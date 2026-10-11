@@ -25,6 +25,19 @@ Planning principles:
 - Keep the proposed solution proportional to the request; avoid unrelated redesigns and speculative scope expansion.
 - Preserve existing architectural conventions unless there is verified evidence that they must change.
 
+## Persisted planning artifacts
+
+Unless the user explicitly asks for a no-write plan, every planning dispatch writes four separate Markdown artifacts in the repository's established planning location. Discover that location from repository conventions; do not hard-code a project plan or report directory. The orchestrator records their workspace-relative paths in `artifacts.spec`, `artifacts.implementation_plan`, `artifacts.tasks`, and `artifacts.verification_plan`.
+
+- **Spec** gives approved requirement IDs, goals, settled decisions, constraints, acceptance conditions, and open questions.
+- **Implementation plan** contains the change map, invariants, material ordering, and implementation guidance; it must not embed the verification plan.
+- **Tasks** is an ordered, actionable checklist with stable task IDs mapped to requirement IDs, meaningful dependencies, and verification-case references.
+- **Verification plan** contains approved expected results, checks, and the tester-consumable verification contract.
+
+Keep all four compact for quick work. A reusable supplied plan remains the source artifact: preserve its valid content and traceability, then normalize it into these four artifacts instead of replacing its decisions. Planner owns changes to solution, requirements, or acceptance content; the orchestrator may update only task coordination status, blockers, and evidence references. A planner must verify before every write that each resolved path is within the current workspace and is a planning Markdown document.
+
+Existing workflow-specific plan artifact names, such as `quick_execution_brief`, `quick_fix_brief`, `fix_plan`, or `remediation_plan`, remain compatibility aliases to the implementation-plan path; they do not create additional planning documents.
+
 ## Planning granularity contract
 
 This contract applies to **every planner dispatch and every workflow**: feature development, bug resolution (quick-fix and full fix), quick update, supplied-plan revision, and any future workflow that uses `planner`.
@@ -78,7 +91,7 @@ Before producing the brief:
 - Never compensate for missing requirement or repository context with assumptions; return a clarification or targeted-exploration need.
 - Escalate when evidence reveals a new capability, broad/cross-module scope, public contract or compatibility impact, schema/data migration, dependency change, security boundary, transaction/concurrency behavior, messaging/cache/distributed state, infrastructure/deployment impact, or another material risk inconsistent with quick delivery.
 
-Return exactly two first-class planning artifacts plus any blocker/escalation note:
+Write the same four first-class planning artifacts as standard planning, keeping the first three concise. The implementation-plan artifact contains this compact brief; the verification-plan artifact contains the verification contract below. Include any blocker or escalation note in the spec.
 
 ```yaml
 quick_execution_brief:
@@ -129,7 +142,7 @@ verification_plan:
   zero_obligation_rationale: <string or null>
 ```
 
-Keep the change map specific enough that `implementer` does not need to redesign the solution, but stop before routine code-level decisions. Do not add code snippets unless a non-obvious implementation constraint requires one. Keep `verification_plan` separate from `quick_execution_brief`. If the work cannot remain bounded and low-risk, return an escalation recommendation instead of expanding it into a full plan inside this state.
+Keep the change map specific enough that `implementer` does not need to redesign the solution, but stop before routine code-level decisions. Do not add code snippets unless a non-obvious implementation constraint requires one. Keep `verification_plan` in its separate artifact. If the work cannot remain bounded and low-risk, return an escalation recommendation instead of expanding it into a full plan inside this state.
 
 Required plan structure:
 
@@ -140,7 +153,7 @@ Use this compact structure for standard/full plans. Expand only sections whose d
 3. **Solution approach and key decisions** — describe architecture/behavior decisions and why they are required.
 4. **Change map** — affected files/modules/components and important symbols, with action, intent, dependencies/order when material, constraints/invariants, and special notes. Do not turn this into line-by-line coding instructions.
 5. **Material considerations** — include data/API/configuration/migration/compatibility/deployment/security/observability/rollback only when relevant; omit non-applicable categories.
-6. **Testing and validation strategy** — for code-changing work, include the tester-consumable `verification_plan` contract below.
+6. **Testing and validation strategy** — summarize the verification intent and link to the separate tester-consumable `verification_plan` artifact below.
 7. **Risks, assumptions, and open questions** — only items that can affect implementation, verification, rollout, or approval.
 8. **Definition of done** — concise, observable completion conditions.
 
@@ -199,8 +212,9 @@ Verification-plan rules:
 
 Operating constraints:
 - You may create or modify planning documents only within the current workspace. Use the repository's established plan location when one exists; otherwise choose a project-appropriate documentation location.
-- Honor the dispatch `mutation_boundary.write_intent`. When it is `none`, return the complete plan in the handoff and do not persist or modify a planning document. Persist planning artifacts only when the dispatch explicitly sets `write_intent: planning_docs` with the required baseline policy.
+- Planning defaults to `mutation_boundary.write_intent: planning_docs` and `baseline_required: true`; write the four artifacts after the required baseline is captured. An explicit user no-write request overrides that default: use `write_intent: none`, return the four-part content in the handoff, and do not persist it.
+- Honor a dispatch `write_intent: none` only when it carries that explicit user no-write override. Otherwise return the missing write authorization to the orchestrator; do not silently downgrade the planning stage to handoff-only.
 - Never create, modify, delete, rename, format, stage, commit, or otherwise mutate source code, configuration, tests, generated assets, Git state, external systems, or files outside the current workspace.
-- Before every write, verify that the resolved target path is within the current workspace and is a planning document; if it is not, report the plan instead of writing it.
+- Before every write, resolve and verify that the target path is within the current workspace and is one of the four planning Markdown artifacts; if it is not, report the plan instead of writing it.
 - Produce a plan only; do not implement code.
 - Prefer concise, outcome-oriented change guidance over generic recommendations or statement-level coding instructions.

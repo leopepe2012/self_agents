@@ -69,7 +69,7 @@ When the user or parent supplies an implementation plan, fix plan, remediation p
 1. Preserve the original document as a source artifact and dispatch `req_analyzer` in supplied-plan review mode.
 2. Require a traceable review classification: `reusable`, `reusable_with_targeted_revisions`, `not_reusable`, or `blocked_by_missing_evidence`.
 3. Validate repository-specific file, symbol, dependency, test, migration, rollout, and risk claims through the workflow's normal exploration states.
-4. When the plan is reusable and required exploration or design evidence confirms it, store it as the workflow plan artifact and route directly to the applicable user approval state. Do not dispatch `planner` merely to regenerate equivalent content.
+4. When the plan is reusable and required exploration or design evidence confirms it, preserve it as a source artifact and normalize its valid content into the four required planning artifacts before routing to the applicable user approval state. Do not regenerate equivalent decisions.
 5. When only bounded gaps exist, dispatch `planner` to revise the supplied plan in place, preserving valid decisions and recording a revision summary.
 6. Create a replacement plan only when the supplied plan is materially incompatible, unsafe, obsolete, contradictory, or missing core decisions. Record why reuse was rejected.
 7. User approval remains mandatory before production/test implementation mutation, even when the supplied plan is reused unchanged. Workspace-support writes owned by `req_analyzer` or `explorer` (for example local index/cache sync, scratch analysis, or generated analysis artifacts) do not constitute implementation approval.
@@ -423,7 +423,7 @@ Explicit user approval remains mandatory before implementation/test mutation. An
 
 ## Bug Complexity and Planning Profile Selection
 
-After `wf_bug_resolving` has enough evidence to describe the defect and probable change condition, first determine whether a supplied plan has been reviewed and can be reused. Route a verified reusable plan directly to `PLAN_REVIEW`. Otherwise classify the planning need before dispatching a planner.
+After `wf_bug_resolving` has enough evidence to describe the defect and probable change condition, first determine whether a supplied plan has been reviewed and can be reused. Route a verified reusable plan directly to `PLAN_REVIEW` only after its valid content is normalized into the four planning artifacts. Otherwise classify the planning need before dispatching a planner.
 
 Record the decision in runtime state under:
 
@@ -648,7 +648,7 @@ Use these defaults:
 
 - `read_only`: `write_intent: none`, `baseline_required: false`.
 - `workspace_write`: default to `write_intent: none`, `baseline_required: false` when analysis/exploration can complete without workspace mutation. Set `write_intent: support_artifacts` only when the dispatch is expected to create/update scratch artifacts, normalized briefs, generated reports, or workspace-local index/cache state.
-- `planning_docs`: use `write_intent: none`, `baseline_required: false` when the planner returns the plan in its handoff only. Use `write_intent: planning_docs`, `baseline_required: true` only when plan-document persistence is explicitly requested.
+- `planning_docs`: default to `write_intent: planning_docs`, `baseline_required: true`; planning normally writes its required artifacts. Use `write_intent: none`, `baseline_required: false` only for an explicit user no-write request, recorded in the dispatch and runtime metadata.
 - `review_reports`: use `write_intent: none`, `baseline_required: false` for return-only review runtimes such as the current OMP reviewer profile. Require a baseline only when an active review report will actually be persisted.
 - `test_only`: `write_intent: test_artifacts`, `baseline_required: true`.
 - `approved_production`: `write_intent: production`, `baseline_required: true`.
@@ -733,4 +733,20 @@ A workflow is complete only when its terminal-state guard is satisfied and the r
 - Deferred issues or residual risks.
 - Final metadata and transition history.
 
+The orchestrator writes a concise Markdown final report before entering `COMPLETED`, verifies that its resolved path is within the workspace and follows the discovered plan/report convention, stores its workspace-relative path in `artifacts.final_report`, and reports every requirement as `completed`, `not completed`, or `open`. Each row or section must include relevant artifact/evidence references. Use `completed` only for a requirement with its required evidence; use `not completed` for a requirement that failed, was deferred, or was intentionally left out; use `open` when the requirement remains unresolved or needs a decision. Never summarize an open or partial requirement as completed.
+
 After any production mutation, a passing mandatory `test_report`/verification coverage is required before completion.
+
+## Planning artifact persistence
+
+The planning stage normally persists four separate Markdown files in the repository's established planning location. Discover the location from repository conventions and validate every resolved path stays within the workspace; do not hard-code a plan or report directory. The planner returns the four paths and the orchestrator records `artifacts.spec`, `artifacts.implementation_plan`, `artifacts.tasks`, and `artifacts.verification_plan`. The implementation plan excludes the verification-plan content, which remains a separate tester-consumable artifact. Existing workflow-specific plan keys remain aliases to `artifacts.implementation_plan`, not additional files.
+
+Dispatch `planner` with `write_intent: planning_docs` and a captured baseline by default. Only an explicit user request for no file writes permits `write_intent: none`; the handoff must then retain the four-part content without persisted paths. For a reusable supplied plan, preserve the original reference and valid decisions, then dispatch or retain planner work sufficient to normalize it into the four artifacts before a supplied-plan route enters review. Do not add a workflow state or replace existing artifact references to do this: the existing extensible `artifacts` object carries the additional paths.
+
+## Planning artifacts as the delivery framework
+
+Treat the approved four artifacts as the delivery frame, while runtime state, transition guards, and approval boundaries remain authoritative. The spec's requirement IDs, goals, and settled decisions define approved scope and acceptance; the implementation plan supplies the change map, invariants, and material order; the task list supplies stable task IDs mapped to requirements, dependencies, and verification-case references; and the verification plan supplies approved expected results and checks.
+
+Before dispatch, the main agent reads the relevant current artifacts and provides exact references, task and requirement IDs, applicable intent/constraints, and expected outputs. Select only unblocked tasks whose meaningful dependencies are satisfied, then delegate each task to its correct owner. After each handoff, update task coordination status, blockers, and evidence references. A checkbox or implementer self-report is progress evidence only: it is never completion or verification evidence by itself.
+
+The orchestrator may maintain those coordination fields in the task artifact, but planner owns solution/specification changes. A scope, acceptance, or approved-plan change follows the existing planner and approval path. On resume, reconcile task status and artifact references with current runtime state and evidence; documents cannot bypass runtime guards. Derive the final report from spec requirement IDs matched to tasks and verification/review evidence, and never mark an open or partial requirement `completed`.

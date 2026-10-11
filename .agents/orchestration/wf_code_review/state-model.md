@@ -90,11 +90,11 @@ Decide which findings are accepted, rejected, deferred, or require further plann
 
 ### `REMEDIATION_PLANNING`
 
-Create a remediation plan, or revise a reviewed supplied plan, for complex, cross-cutting, or scope-sensitive accepted findings.
+Create a four-artifact remediation planning set, or revise a reviewed supplied plan, for complex, cross-cutting, or scope-sensitive accepted findings. Preserve supplied-plan decisions while normalizing separate spec, implementation-plan, tasks, and verification-plan Markdown artifacts. `remediation_plan` remains an alias to the implementation-plan artifact.
 
 - **Agent:** `planner`
 - **Approval required:** no
-- **Expected outputs:** `remediation_plan`, `verification_plan`, `requested_remediation_scope`, `plan_questions`
+- **Expected outputs:** `spec`, `implementation_plan`, `tasks`, `verification_plan`, `remediation_plan`, `requested_remediation_scope`, `plan_questions`
 - **Allowed events:** `plan_ready`, `plan_revision_ready`, `clarification_needed`, `blocked`
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `repository_rules`, `project_skills`, `constraints`, `notes`
@@ -169,10 +169,11 @@ Resolve missing scope, evidence, tooling, approval, or write-boundary blockers.
 
 ### `COMPLETED`
 
-Record the final review outcome, resolved findings, verification, and remaining risks. When remediation changed production or test artifacts, completion requires the applicable compile/build evidence and a passing impact-selected tester report.
+Write and record a concise final report with requirement-by-requirement `completed`, `not completed`, or `open` status and evidence references, alongside the final review outcome, resolved findings, verification, and remaining risks. When remediation changed production or test artifacts, completion requires the applicable compile/build evidence and a passing impact-selected tester report.
 
 - **Agent:** `main`
 - **Approval required:** no
+- **Expected outputs:** `final_report`
 - **Terminal:** yes
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `constraints`, `notes`
@@ -285,6 +286,10 @@ The orchestrator instantiates and maintains this structure per workflow run (per
   "artifacts": {
     "review_brief": null,
     "supplied_remediation_plan": null,
+    "spec": null,
+    "implementation_plan": null,
+    "tasks": null,
+    "final_report": null,
     "plan_review_report": null,
     "review_report": null,
     "evidence_report": null,

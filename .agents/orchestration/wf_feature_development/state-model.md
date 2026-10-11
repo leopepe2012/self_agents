@@ -91,18 +91,18 @@ Present the design for explicit user review and approval.
 
 ### `PLANNING`
 
-Create a codebase-grounded implementation guide, or revise a reviewed supplied plan only where evidence requires changes. Use an outcome-oriented change map that removes solution ambiguity without pre-writing routine implementation code.
+Create a codebase-grounded planning set, or revise a reviewed supplied plan only where evidence requires changes. Persist separate spec, implementation-plan, tasks, and verification-plan Markdown artifacts; preserve the supplied-plan reference and valid decisions while normalizing them. Use an outcome-oriented change map that removes solution ambiguity without pre-writing routine implementation code.
 
 - **Agent:** `planner`
 - **Approval required:** no
-- **Expected outputs:** `implementation_plan`, `verification_plan`, `plan_questions`, `requested_implementation_scope`
+- **Expected outputs:** `spec`, `implementation_plan`, `tasks`, `verification_plan`, `plan_questions`, `requested_implementation_scope`
 - **Allowed events:** `plan_ready`, `plan_revision_ready`, `clarification_needed`, `blocked`
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `repository_rules`, `project_skills`, `constraints`, `notes`
 
 ### `PLAN_REVIEW`
 
-Present the reused, revised, or newly created implementation plan and scope for explicit user approval.
+Present the four planning artifacts and scope for explicit user approval.
 
 - **Agent:** `main`
 - **Approval required:** yes
@@ -191,10 +191,11 @@ Preserve context and resolve missing information, permission, tooling, or scope 
 
 ### `COMPLETED`
 
-Record the final implementation, verification, review, residual risks, and artifact references. When production code changed, completion requires successful compile/build evidence and a passing impact-selected tester report.
+Write and record a concise final report with requirement-by-requirement `completed`, `not completed`, or `open` status and evidence references, alongside the final implementation, verification, review, and residual risks. When production code changed, completion requires successful compile/build evidence and a passing impact-selected tester report.
 
 - **Agent:** `main`
 - **Approval required:** no
+- **Expected outputs:** `final_report`
 - **Terminal:** yes
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `constraints`, `notes`
@@ -296,6 +297,9 @@ The orchestrator instantiates and maintains this structure per workflow run (per
   "artifacts": {
     "requirement_brief": null,
     "supplied_implementation_plan": null,
+    "spec": null,
+    "tasks": null,
+    "final_report": null,
     "plan_review_report": null,
     "exploration_report": null,
     "design_spec": null,

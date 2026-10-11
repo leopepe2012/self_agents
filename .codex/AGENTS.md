@@ -81,6 +81,8 @@ Typical responsibilities:
 - Adapt the solution to the technology stack and conventions detected in the repository.
 - Identify missing information and blocking questions instead of making unsupported assumptions.
 - Include a tester-consumable `verification_plan` with deterministic expected results and verification mapping for code-changing work.
+- Persist four separate Markdown artifacts by default: spec, implementation plan, tasks, and verification plan. The implementation plan excludes verification-plan content; explicit user no-write requests are the only handoff-only exception.
+- The orchestrator uses the approved artifacts to dispatch dependency-ready tasks and reconcile progress with runtime evidence; planner retains solution/specification ownership.
 - Present the plan for user review and approval.
 
 Codex runtime profile: `planner` remains `workspace-write` because persisting planning documents is an intentional canonical capability. The orchestrator validates that planner-introduced workspace deltas remain planning-document-only.

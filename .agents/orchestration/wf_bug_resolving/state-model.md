@@ -92,29 +92,29 @@ Classify the verified bug by change complexity and operational risk, then select
 
 ### `QUICK_FIX_PLANNING`
 
-Create or revise a concise quick-fix execution brief for a deterministic, localized, low-risk bug. Identify targets, intended outcomes, preservation constraints, and verification without pre-writing routine implementation code.
+Create or revise a concise four-artifact planning set for a deterministic, localized, low-risk bug. Persist separate spec, implementation-plan, tasks, and verification-plan Markdown artifacts; keep the implementation plan compact and exclude verification-plan content. `quick_fix_brief` and `fix_plan` remain aliases to the implementation-plan artifact.
 
 - **Agent:** `planner`
 - **Approval required:** no
-- **Expected outputs:** `quick_fix_brief`, `verification_plan`, `requested_fix_scope`, `expected_code_change`, `validation_strategy`, `risk_check`
+- **Expected outputs:** `spec`, `implementation_plan`, `tasks`, `verification_plan`, `quick_fix_brief`, `requested_fix_scope`, `expected_code_change`, `validation_strategy`, `risk_check`
 - **Allowed events:** `quick_plan_ready`, `plan_revision_ready`, `escalate_to_full_planning`, `clarification_needed`, `blocked`
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `repository_rules`, `project_skills`, `constraints`, `notes`
 
 ### `FIX_PLANNING`
 
-Create or revise the smallest safe fix plan grounded in the confirmed bug contract, impact map, and root-cause evidence. Capture solution decisions, affected targets, dependencies, constraints, and risks as a change map; leave statement-level coding choices to `implementer`.
+Create or revise the smallest safe four-artifact fix plan grounded in the confirmed bug contract, impact map, and root-cause evidence. Preserve supplied-plan decisions while normalizing separate spec, implementation-plan, tasks, and verification-plan Markdown artifacts. Capture solution decisions, affected targets, dependencies, constraints, and risks as a change map; leave statement-level coding choices to `implementer`.
 
 - **Agent:** `planner`
 - **Approval required:** no
-- **Expected outputs:** `fix_plan`, `verification_plan`, `requested_fix_scope`, `validation_strategy`, `plan_questions`
+- **Expected outputs:** `spec`, `implementation_plan`, `tasks`, `verification_plan`, `fix_plan`, `requested_fix_scope`, `validation_strategy`, `plan_questions`
 - **Allowed events:** `plan_ready`, `plan_revision_ready`, `clarification_needed`, `blocked`
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `repository_rules`, `project_skills`, `constraints`, `notes`
 
 ### `PLAN_REVIEW`
 
-Present the reused, revised, or newly created fix plan, expected behavior, risks, validation, and scope for explicit user approval.
+Present the four planning artifacts, expected behavior, risks, validation, and scope for explicit user approval.
 
 - **Agent:** `main`
 - **Approval required:** yes
@@ -203,10 +203,11 @@ Resolve missing evidence, access, tooling, approval, or scope blockers while pre
 
 ### `COMPLETED`
 
-Record the resolved behavior, changed scope, verification, review outcome, and residual risks. When production code changed, completion requires successful compile/build evidence and a passing impact-selected tester report.
+Write and record a concise final report with requirement-by-requirement `completed`, `not completed`, or `open` status and evidence references, alongside the resolved behavior, changed scope, verification, review outcome, and residual risks. When production code changed, completion requires successful compile/build evidence and a passing impact-selected tester report.
 
 - **Agent:** `main`
 - **Approval required:** no
+- **Expected outputs:** `final_report`
 - **Terminal:** yes
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `constraints`, `notes`
@@ -333,6 +334,10 @@ The orchestrator instantiates and maintains this structure per workflow run (per
   "artifacts": {
     "bug_brief": null,
     "supplied_fix_plan": null,
+    "spec": null,
+    "implementation_plan": null,
+    "tasks": null,
+    "final_report": null,
     "plan_review_report": null,
     "exploration_report": null,
     "root_cause_report": null,

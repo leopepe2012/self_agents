@@ -80,18 +80,18 @@ Resolve only repository-context gaps required for safe quick planning, including
 
 ### `QUICK_PLANNING`
 
-Produce a concise quick execution brief plus a deterministic tester-consumable verification plan. The brief must identify the change map and material constraints without pre-writing routine implementation code.
+Produce a concise four-artifact planning set: spec, implementation plan, tasks, and a deterministic tester-consumable verification plan. The implementation plan identifies the change map and material constraints without pre-writing routine implementation code or embedding verification-plan content. `quick_execution_brief` remains an alias to the implementation-plan artifact.
 
 - **Agent:** `planner`
 - **Approval required:** no
-- **Expected outputs:** `quick_execution_brief`, `verification_plan`, `requested_scope`, `requested_verification_scope`, `risk_check`, `escalation_triggers`
+- **Expected outputs:** `spec`, `implementation_plan`, `tasks`, `verification_plan`, `quick_execution_brief`, `requested_scope`, `requested_verification_scope`, `risk_check`, `escalation_triggers`
 - **Allowed events:** `quick_plan_ready`, `plan_revision_ready`, `clarification_needed`, `exploration_required`, `escalate_to_standard`, `blocked`
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `constraints`, `notes`
 
 ### `PLAN_REVIEW`
 
-Present the compact execution brief, verification plan, risks, and bounded scopes for explicit user approval.
+Present the compact four planning artifacts, risks, and bounded scopes for explicit user approval.
 
 - **Agent:** `main`
 - **Approval required:** yes
@@ -180,10 +180,11 @@ Resolve evidence, access, tooling, environment, approval, or unexpected-scope bl
 
 ### `COMPLETED`
 
-Record the completed change, compile/build validation, tester evidence, review outcome, and residual risks.
+Write and record a concise final report with requirement-by-requirement `completed`, `not completed`, or `open` status and evidence references, alongside the completed change, compile/build validation, tester evidence, review outcome, and residual risks.
 
 - **Agent:** `main`
 - **Approval required:** no
+- **Expected outputs:** `final_report`
 - **Terminal:** yes
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `constraints`, `notes`
@@ -312,7 +313,11 @@ The orchestrator instantiates and maintains this structure per workflow run. Thi
     "quick_update_brief": null,
     "exploration_report": null,
     "quick_execution_brief": null,
+    "spec": null,
+    "implementation_plan": null,
+    "tasks": null,
     "verification_plan": null,
+    "final_report": null,
     "test_execution_plan": null,
     "pre_test_execution_plan": null,
     "base_spec_test_manifest": null,
