@@ -351,7 +351,7 @@ def validate_definition_policy(state: dict[str, Any], terminal: bool, source_pat
             source_path,
             f"$.workflow_definition_version: nonterminal record has {version!r}, current definition is "
             f"{WORKFLOW_DEFINITION_VERSION}; resume is blocked until the record is explicitly migrated "
-            "(ORCHESTRATOR.md, Definition-version resume and migration)",
+            "(contracts/RUNTIME_CONTRACT.md, Definition-version resume and migration)",
         )
 
     testing = state.get("testing")

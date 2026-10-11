@@ -271,8 +271,19 @@ class ContractValidatorTests(unittest.TestCase):
             "Workflow contract validation passed",
         )
 
+    def test_workflow_validator_rejects_missing_canonical_testing_contract(self) -> None:
+        root = self.make_fixture()
+        path = root / ".agents/orchestration/contracts/TESTING_CONTRACT.md"
+        path.unlink()
+
+        self.assert_validator_fails(
+            "validate_workflow_contracts.py",
+            root,
+            ".agents/orchestration/contracts/TESTING_CONTRACT.md: missing required file",
+        )
+
     def test_workflow_validator_rejects_missing_reuse_contract_declarations(self) -> None:
-        path = ".agents/orchestration/ORCHESTRATOR.md"
+        path = ".agents/orchestration/contracts/TESTING_CONTRACT.md"
         cases = (
             ("freshness_policy", "orchestrator missing reuse/freshness declaration"),
             ("original executed evidence", "orchestrator missing reuse origin declaration"),
@@ -298,7 +309,7 @@ class ContractValidatorTests(unittest.TestCase):
                 "missing verification mapping declaration",
             ),
             (
-                ".agents/orchestration/ORCHESTRATOR.md",
+                ".agents/orchestration/contracts/TESTING_CONTRACT.md",
                 "verification_handoff:",
                 1,
                 "orchestrator missing verification handoff declaration",
@@ -735,7 +746,7 @@ class ContractValidatorTests(unittest.TestCase):
             (".agents/agent_instructions/tester.md",
              "arbitrary import error, missing tool/service/credential, and harness failure are not red",
              "VP-006"),
-            (".agents/orchestration/ORCHESTRATOR.md",
+            (".agents/orchestration/contracts/TESTING_CONTRACT.md",
              "creates no evidence reusable for `tests_passed`. `planned_missing_contract` is a readiness classification, not a compile pass",
              "VP-006"),
         ]
@@ -782,15 +793,15 @@ class ContractValidatorTests(unittest.TestCase):
             (".agents/agent_instructions/tester.md",
              "Never report `passed` while a mandatory `gap_report` entry is unresolved or a mandatory core obligation lacks a concrete assertion",
              "VP-008"),
-            (".agents/orchestration/ORCHESTRATOR.md",
+            (".agents/orchestration/contracts/TESTING_CONTRACT.md",
              "`TESTING` performs one consolidated assessment/amendment batch by default", "VP-008"),
-            (".agents/orchestration/ORCHESTRATOR.md",
+            (".agents/orchestration/contracts/TESTING_CONTRACT.md",
              "Redispatch carries the cumulative design budget, actual usage, and expansion history; never reset it implicitly",
              "VP-008"),
-            (".agents/orchestration/ORCHESTRATOR.md",
+            (".agents/orchestration/contracts/TESTING_CONTRACT.md",
              "runner time (`runner_seconds`) is tracked separately, and required checks are never cut to fit a design estimate",
              "VP-008"),
-            (".agents/orchestration/ORCHESTRATOR.md",
+            (".agents/orchestration/contracts/TESTING_CONTRACT.md",
              "a mandatory gap blocks completion and routes to `BLOCKED`/planning handling", "VP-008"),
         ]
         for relative, marker, vp_case in cases:

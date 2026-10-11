@@ -1,0 +1,121 @@
+# Workflow Dispatch Contract
+
+This is a mandatory workflow contract. The orchestrator must read and apply it when the condition in `ORCHESTRATOR.md` requires it. It is canonical active guidance; the backup archive is never a validator input.
+
+## Agent Dispatch Contract
+
+For each state, provide the assigned agent with a self-contained task containing:
+
+- Workflow ID and workflow name.
+- Current state.
+- State objective.
+- Relevant artifact and metadata references.
+- Repository/workspace root.
+- Applicable project rules and skill context already discovered by the parent, as supplemental context only.
+- An explicit requirement that the child independently resolves and reads its authoritative project gate before taking task actions; parent discovery does not satisfy the child's gate.
+- A requirement that the child returns the `context_preflight` receipt defined by `.agents/agent_instructions/CONTEXT_GATE.md`.
+- A mutation-boundary descriptor containing the role ownership class, approved scope reference when applicable, and workspace baseline reference when workspace state can change.
+- Approved scope and authoritative approval evidence when the ownership class requires approved implementation/test scope. `workspace_write` analysis/exploration support does not require production approval evidence.
+- Supplied-plan source, review classification, reusable scope, revision requirements, and original-plan traceability when applicable.
+- Documentation and comment coverage requirements for every code-related implementation or remediation task.
+- Expected output contract.
+- Allowed transition events.
+
+For `TESTING`, also provide the complete current `test_execution_plan` (or an exact accessible reference plus the selected expectations/decisions inline), the approved `verification_plan` reference, `testing_source_state`, changed files, implementation/remediation report reference, and any approved test-only findings to remediate. When semantic-selector trace exists, include it only as provenance; `selected_cases`, `excluded_cases`, and `decisions` remain the tester's execution authority.
+
+For `PRE_IMPLEMENT_TESTING`, provide the `pre_test_execution_plan` (or an exact accessible reference plus its obligations inline), the approved `verification_plan` reference, the PRE source (`implementation` | `remediation`), and any existing checks. Do not provide implementation deltas, selector decisions, or Jev output.
+
+Use canonical agent types from `CLAUDE.md` and `.claude/agents/*.md`.
+
+Dispatch `code_reviewer` once per review state and require it to perform the review directly in its existing thread. It may spawn a different agent type (such as `explorer`) for supporting evidence, or return uncertain evidence to the orchestrator for an explicit `explorer` dispatch when the workflow provides that state; it must not spawn another `code_reviewer` (blocked by the recursion hook) or delegate the review judgment. In every review dispatch, instruct it to prioritize changed source code and runtime-affecting artifacts. Treat plans, handoffs, memory-bank files, and agent notes as secondary context to consult selectively unless the user explicitly requests full document review.
+
+Do not send the full conversation when a compact state snapshot is sufficient. Preserve agent outputs in `metadata.raw_context.agent_outputs` or as referenced artifacts before compacting them into normalized workflow fields.
+
+### Child Context Gate Invariant
+
+Every dispatched agent is responsible for independently loading its authoritative repository instructions before task actions.
+
+Parent discovery helps scope the task but does not satisfy the child's context gate. Each dispatch must therefore carry the repository/workspace root and explicitly require the child to perform its own gate preflight. Parent-provided project rules remain supplemental context.
+
+Conceptually, every dispatch carries:
+
+```yaml
+context_gate:
+  repository_root: <path>
+  required: true
+  inherit_parent_gate: false
+  receipt_required: true
+```
+
+The child handoff must include the `context_preflight` receipt defined by `.agents/agent_instructions/CONTEXT_GATE.md`. A missing, incomplete, or contradictory receipt means the preflight is not verified. Do not advance workflow state until the agent completes the gate or the runtime provides equivalent verifiable gate evidence.
+
+### Mutation Boundary Invariant
+
+Every dispatch must declare one ownership class and whether that specific dispatch intends to mutate the workspace:
+
+```yaml
+mutation_boundary:
+  ownership: read_only | workspace_write | planning_docs | review_reports | test_only | approved_production
+  write_intent: none | support_artifacts | planning_docs | review_reports | test_artifacts | production
+  baseline_required: true | false
+  approved_scope_ref: <artifact-or-null>
+  workspace_baseline_ref: <snapshot-or-null>
+```
+
+Use these ownership mappings:
+
+- `req_analyzer`, `explorer` -> `workspace_write`.
+- `thinker`, `uiux_designer` -> `read_only`.
+- `planner` -> `planning_docs`.
+- `code_reviewer` -> `review_reports`.
+- `tester` -> `test_only`.
+- `implementer` -> `approved_production`.
+
+
+### Baseline capture policy
+
+Do **not** capture a Git workspace baseline for every dispatch. Baseline capture is tied to actual write intent so read-only and return-only work does not repeatedly spawn `git status` / `git diff` processes.
+
+Use these defaults:
+
+- `read_only`: `write_intent: none`, `baseline_required: false`.
+- `workspace_write`: default to `write_intent: none`, `baseline_required: false` when analysis/exploration can complete without workspace mutation. Set `write_intent: support_artifacts` only when the dispatch is expected to create/update scratch artifacts, normalized briefs, generated reports, or workspace-local index/cache state.
+- `planning_docs`: default to `write_intent: planning_docs`, `baseline_required: true`; planning normally writes its required artifacts. Use `write_intent: none`, `baseline_required: false` only for an explicit user no-write request, recorded in the dispatch and runtime metadata.
+- `review_reports`: use `write_intent: none`, `baseline_required: false` for return-only review runtimes such as the current OMP reviewer profile. Require a baseline only when an active review report will actually be persisted.
+- `test_only`: `write_intent: test_artifacts`, `baseline_required: true`.
+- `approved_production`: `write_intent: production`, `baseline_required: true`.
+
+For `workspace_write` support operations that are guaranteed by the runtime/tool to stay inside isolated tool-managed cache/index state and cannot touch tracked product/test/configuration files, a Git baseline may remain `baseline_required: false`; record the isolated path/tool scope as boundary evidence instead. If that isolation cannot be established, capture the normal baseline before allowing the write.
+
+When `baseline_required: true`, capture a baseline before dispatch that is sufficient to distinguish pre-existing user changes from agent-introduced changes. Prefer a Git status/diff snapshot plus path/content hashes for relevant modified or untracked files when practical. Do not attribute pre-existing changes to the child.
+
+When `baseline_required: false`, **do not run Git status/diff solely for mutation-boundary capture**. Set `workspace_baseline_ref: null`. The child must honor `write_intent: none`; for an isolated support-state write, record the tool/path isolation evidence instead of a repository-wide Git snapshot.
+
+After the child returns:
+
+- If `baseline_required: true`, compare the post-run workspace state with the baseline and validate only the child-introduced delta.
+- If `baseline_required: false`, do not perform a repository-wide post-run Git comparison solely for boundary validation. Validate the dispatch from runtime/tool evidence and the child handoff instead. Any observed write/edit, mutating shell/MCP action, changed-path report, or other mutation evidence that conflicts with `write_intent: none` is a boundary violation and must not be silently accepted.
+- If a no-write dispatch discovers that mutation is required, the child must return that requirement before the first write; redispatch/resume with the appropriate `write_intent` and baseline policy rather than mutating opportunistically.
+
+Allowed deltas when a baseline is required:
+
+- `workspace_write`: workspace-local analysis/exploration support deltas are allowed, including tool-managed indexes/caches, scratch artifacts, normalized briefs, and generated reports. This class does not authorize production/runtime/test implementation changes, Git staging/commits, or external-system mutations unless separately assigned by a higher-priority instruction.
+- `planning_docs`: only planning-document artifacts allowed by the planner contract are allowed.
+- `review_reports`: only active review-report artifacts allowed by the reviewer contract are allowed.
+- `test_only`: only approved tester-owned test artifacts and evidence are allowed.
+- `approved_production`: only artifacts contained in the authoritative approved production scope are allowed.
+
+If the boundary is violated, do not advance the workflow, do not silently accept the handoff, and do not automatically revert unrelated or pre-existing user work. Record the violating paths/actions and available evidence, preserve the workspace for inspection, and route to `BLOCKED` or manual resolution when the active workflow supports it.
+
+If a dispatch with `baseline_required: true` cannot obtain a trustworthy baseline or equivalent runtime isolation evidence, mark boundary validation as `not_verified`; do not report it as passed. Treat this as a blocker when the workflow depends on verified mutation scope. A dispatch with `baseline_required: false` is not considered unverified merely because `workspace_baseline_ref` is null; its no-write/isolation contract is the applicable boundary.
+
+Runtime hooks, sandboxes, or permission controls are defense-in-depth and do not replace the applicable boundary validation.
+
+## Code Generation and Mutation Boundary
+
+- `implementer` is the exclusive agent for generating and modifying production code, runtime configuration, schemas, migrations, build/dependency files, infrastructure-as-code, and production code-adjacent documentation or comments.
+- `tester` is the exclusive agent for approved test-only source, test scripts, fixtures, mocks/stubs/fakes, snapshots/golden files, test-only harness configuration, and test reports/evidence.
+- The main agent may clarify requirements, select workflows, manage state, present approvals, and summarize results, but must not generate implementation or test code or perform code-related writes itself.
+- This boundary applies to direct requests, quick fixes, feature implementation, bug fixes, remediation, validation fixes, and code examples intended as deliverable output.
+- For non-mutating production code generation, dispatch `implementer` with the requested output scope. For workspace writes, also provide the approved plan and exact approved scope.
+- Never bypass the appropriate write-owning agent because a change is small, local, mechanical, or time-sensitive.

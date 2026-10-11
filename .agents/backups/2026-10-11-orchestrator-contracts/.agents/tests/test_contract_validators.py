@@ -1,0 +1,808 @@
+#!/usr/bin/env python3
+"""Regression tests for the repository contract validators."""
+
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SCRIPTS_DIR = REPO_ROOT / ".agents" / "scripts"
+
+FIXTURE_PATHS = (
+    ".agents/agent_instructions",
+    ".agents/orchestration",
+    ".claude/agents",
+    ".claude/hooks/enforce-agent-boundaries.js",
+    ".claude/settings.json",
+    ".claude/CLAUDE.md",
+    ".codex/agents",
+    ".codex/AGENTS.md",
+    ".omp/agents",
+    ".omp/extensions/enforce-agent-boundaries.mjs",
+    ".omp/AGENTS.md",
+    ".omp/config.yml",
+)
+
+
+class ContractValidatorTests(unittest.TestCase):
+    def make_fixture(self) -> Path:
+        temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(temp_dir.cleanup)
+        root = Path(temp_dir.name)
+
+        for relative in FIXTURE_PATHS:
+            source = REPO_ROOT / relative
+            target = root / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if source.is_dir():
+                shutil.copytree(source, target)
+            else:
+                shutil.copy2(source, target)
+
+        return root
+
+    def run_validator(self, script_name: str, root: Path) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPTS_DIR / script_name),
+                "--root",
+                str(root),
+            ],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def assert_validator_passes(self, script_name: str, root: Path, expected: str) -> None:
+        result = self.run_validator(script_name, root)
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, output)
+        self.assertIn(expected, output)
+
+    def assert_validator_fails(self, script_name: str, root: Path, expected: str) -> None:
+        result = self.run_validator(script_name, root)
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, output)
+        self.assertIn(expected, output)
+
+    def replace_once(self, path: Path, old: str, new: str) -> None:
+        text = path.read_text(encoding="utf-8")
+        self.assertIn(old, text, f"fixture mutation anchor missing in {path}")
+        path.write_text(text.replace(old, new, 1), encoding="utf-8")
+
+    def remove_state_section(self, path: Path, state: str) -> None:
+        text = path.read_text(encoding="utf-8")
+        pattern = re.compile(
+            rf"^### `{re.escape(state)}`\n[\s\S]*?(?=^### `|^## Transitions)",
+            re.MULTILINE,
+        )
+        updated, count = pattern.subn("", text, count=1)
+        self.assertEqual(count, 1, f"state section {state} not found in {path}")
+        path.write_text(updated, encoding="utf-8")
+
+    # Agent contract validator.
+
+    def test_agent_contract_validator_accepts_current_contract_tree(self) -> None:
+        root = self.make_fixture()
+        self.assert_validator_passes(
+            "validate_agent_contracts.py",
+            root,
+            "Agent contract validation passed",
+        )
+
+    def test_agent_contract_validator_rejects_missing_adapter(self) -> None:
+        root = self.make_fixture()
+        (root / ".codex/agents/thinker.toml").unlink()
+
+        self.assert_validator_fails(
+            "validate_agent_contracts.py",
+            root,
+            ".codex/agents/thinker.toml: missing required file",
+        )
+
+    def test_agent_contract_validator_rejects_orphan_adapter(self) -> None:
+        root = self.make_fixture()
+        orphan = root / ".omp/agents/orphan.md"
+        orphan.write_text("---\nname: orphan\n---\n", encoding="utf-8")
+
+        self.assert_validator_fails(
+            "validate_agent_contracts.py",
+            root,
+            "orphan adapters without canonical roles: ['orphan']",
+        )
+
+    def test_agent_contract_validator_rejects_missing_playbook(self) -> None:
+        root = self.make_fixture()
+        playbook = root / ".agents/agent_instructions/review_playbooks/api.md"
+        playbook.unlink()
+
+        self.assert_validator_fails(
+            "validate_agent_contracts.py",
+            root,
+            "references missing playbook .agents/agent_instructions/review_playbooks/api.md",
+        )
+
+    def test_agent_contract_validator_rejects_orphan_playbook(self) -> None:
+        root = self.make_fixture()
+        orphan = root / ".agents/agent_instructions/review_playbooks/orphan.md"
+        orphan.write_text("# orphan playbook\n", encoding="utf-8")
+
+        self.assert_validator_fails(
+            "validate_agent_contracts.py",
+            root,
+            "playbook is not referenced by any canonical role instruction",
+        )
+
+    def test_agent_contract_validator_rejects_read_only_sandbox_drift(self) -> None:
+        root = self.make_fixture()
+        path = root / ".codex/agents/thinker.toml"
+        self.replace_once(
+            path,
+            'sandbox_mode = "read-only"',
+            'sandbox_mode = "workspace-write"',
+        )
+
+        self.assert_validator_fails(
+            "validate_agent_contracts.py",
+            root,
+            "sandbox_mode must be 'read-only'",
+        )
+
+    def test_agent_contract_validator_rejects_codex_reviewer_write_sandbox(self) -> None:
+        root = self.make_fixture()
+        path = root / ".codex/agents/code_reviewer.toml"
+        self.replace_once(
+            path,
+            'sandbox_mode = "read-only"',
+            'sandbox_mode = "workspace-write"',
+        )
+
+        self.assert_validator_fails(
+            "validate_agent_contracts.py",
+            root,
+            "sandbox_mode must be 'read-only'",
+        )
+
+    def test_agent_contract_validator_preserves_codex_planner_write_scope(self) -> None:
+        root = self.make_fixture()
+        path = root / ".codex/agents/planner.toml"
+        self.replace_once(
+            path,
+            'sandbox_mode = "workspace-write"',
+            'sandbox_mode = "read-only"',
+        )
+
+        self.assert_validator_fails(
+            "validate_agent_contracts.py",
+            root,
+            "sandbox_mode must be 'workspace-write'",
+        )
+
+    def test_agent_contract_validator_rejects_omp_return_only_write_tool(self) -> None:
+        root = self.make_fixture()
+        path = root / ".omp/agents/code_reviewer.md"
+        self.replace_once(
+            path,
+            "  - bash\n  - lsp",
+            "  - bash\n  - write\n  - lsp",
+        )
+
+        self.assert_validator_fails(
+            "validate_agent_contracts.py",
+            root,
+            "return-only OMP role exposes workspace write tools: ['write']",
+        )
+
+    def test_agent_contract_validator_rejects_omp_extension_without_default_factory(self) -> None:
+        root = self.make_fixture()
+        path = root / ".omp/extensions/enforce-agent-boundaries.mjs"
+        self.replace_once(
+            path,
+            "export default function enforceAgentBoundaries(pi) {",
+            "function enforceAgentBoundaries(pi) {",
+        )
+
+        self.assert_validator_fails(
+            "validate_agent_contracts.py",
+            root,
+            "OMP boundary extension must default-export a factory function",
+        )
+
+    def test_agent_contract_validator_rejects_unwired_omp_boundary_extension(self) -> None:
+        root = self.make_fixture()
+        path = root / ".omp/config.yml"
+        self.replace_once(
+            path,
+            "./.omp/extensions/enforce-agent-boundaries.mjs",
+            "./.omp/extensions/disabled-agent-boundaries.js",
+        )
+
+        self.assert_validator_fails(
+            "validate_agent_contracts.py",
+            root,
+            "OMP boundary extension is not wired through project config",
+        )
+
+    def test_agent_contract_validator_rejects_read_only_tool_metadata_drift(self) -> None:
+        root = self.make_fixture()
+        path = root / ".claude/agents/thinker.md"
+        self.replace_once(
+            path,
+            "disallowedTools: Edit, Write, NotebookEdit",
+            "disallowedTools: Edit, NotebookEdit",
+        )
+
+        self.assert_validator_fails(
+            "validate_agent_contracts.py",
+            root,
+            "read-only role must deny ['Write']",
+        )
+
+    def test_agent_contract_validator_rejects_missing_boundary_hook_wiring(self) -> None:
+        root = self.make_fixture()
+        path = root / ".claude/settings.json"
+        self.replace_once(
+            path,
+            "enforce-agent-boundaries.js",
+            "enforce-agent-boundaries-disabled.js",
+        )
+
+        self.assert_validator_fails(
+            "validate_agent_contracts.py",
+            root,
+            "read-only boundary hook is not wired under hooks.PreToolUse",
+        )
+
+    # Workflow contract validator.
+
+    def test_workflow_contract_validator_accepts_current_contract_tree(self) -> None:
+        root = self.make_fixture()
+        self.assert_validator_passes(
+            "validate_workflow_contracts.py",
+            root,
+            "Workflow contract validation passed",
+        )
+
+    def test_workflow_validator_rejects_missing_reuse_contract_declarations(self) -> None:
+        path = ".agents/orchestration/ORCHESTRATOR.md"
+        cases = (
+            ("freshness_policy", "orchestrator missing reuse/freshness declaration"),
+            ("original executed evidence", "orchestrator missing reuse origin declaration"),
+            ("Reuse is invalid", "orchestrator missing reuse invalidation declaration"),
+        )
+
+        for marker, diagnostic in cases:
+            with self.subTest(marker=marker):
+                root = self.make_fixture()
+                self.replace_once(root / path, marker, "")
+                self.assert_validator_fails(
+                    "validate_workflow_contracts.py",
+                    root,
+                    diagnostic,
+                )
+
+    def test_workflow_validator_rejects_missing_mapping_and_handoff_declarations(self) -> None:
+        cases = (
+            (
+                ".agents/agent_instructions/planner.md",
+                "verification_mapping:",
+                2,
+                "missing verification mapping declaration",
+            ),
+            (
+                ".agents/orchestration/ORCHESTRATOR.md",
+                "verification_handoff:",
+                1,
+                "orchestrator missing verification handoff declaration",
+            ),
+        )
+
+        for relative, marker, expected_count, diagnostic in cases:
+            with self.subTest(marker=marker):
+                root = self.make_fixture()
+                path = root / relative
+                text = path.read_text(encoding="utf-8")
+                self.assertEqual(text.count(marker), expected_count)
+                path.write_text(text.replace(marker, "", expected_count), encoding="utf-8")
+                self.assert_validator_fails(
+                    "validate_workflow_contracts.py",
+                    root,
+                    diagnostic,
+                )
+
+    def test_workflow_validator_rejects_missing_state_section(self) -> None:
+        root = self.make_fixture()
+        path = root / ".agents/orchestration/wf_code_review/state-model.md"
+        self.remove_state_section(path, "EVIDENCE_VERIFICATION")
+
+        self.assert_validator_fails(
+            "validate_workflow_contracts.py",
+            root,
+            "states missing detailed sections: ['EVIDENCE_VERIFICATION']",
+        )
+
+    def test_workflow_validator_rejects_allowed_event_transition_drift(self) -> None:
+        root = self.make_fixture()
+        path = root / ".agents/orchestration/wf_feature_development/state-model.md"
+        self.replace_once(
+            path,
+            "- **Allowed events:** `requirements_ready`, `clarification_needed`, `blocked`, `cancelled`",
+            "- **Allowed events:** `requirements_ready`, `clarification_needed`, `blocked`, `cancelled`, `ghost_event`",
+        )
+
+        self.assert_validator_fails(
+            "validate_workflow_contracts.py",
+            root,
+            "REQUIREMENT_ANALYSIS: allowed events without transitions: ['ghost_event']",
+        )
+
+    def test_workflow_validator_rejects_invalid_transition_target(self) -> None:
+        root = self.make_fixture()
+        path = root / ".agents/orchestration/wf_code_review/state-model.md"
+        self.replace_once(
+            path,
+            "| `REVIEW_INTAKE` | `review_scope_ready` | `review_target_and_scope_defined` | `DIFF_REVIEW` |",
+            "| `REVIEW_INTAKE` | `review_scope_ready` | `review_target_and_scope_defined` | `MISSING_STATE` |",
+        )
+
+        self.assert_validator_fails(
+            "validate_workflow_contracts.py",
+            root,
+            "transition target 'MISSING_STATE' is not a declared state",
+        )
+
+    def test_workflow_validator_rejects_unreachable_state(self) -> None:
+        root = self.make_fixture()
+        path = root / ".agents/orchestration/wf_code_review/state-model.md"
+        self.replace_once(
+            path,
+            "| `DIFF_REVIEW` | `uncertain_findings` | `material_findings_require_additional_codebase_evidence` | `EVIDENCE_VERIFICATION` |",
+            "| `DIFF_REVIEW` | `uncertain_findings` | `material_findings_require_additional_codebase_evidence` | `DIFF_REVIEW` |",
+        )
+
+        self.assert_validator_fails(
+            "validate_workflow_contracts.py",
+            root,
+            "state 'EVIDENCE_VERIFICATION' is unreachable from 'REVIEW_INTAKE'",
+        )
+
+    def test_workflow_validator_requires_explicit_user_approval_guard(self) -> None:
+        root = self.make_fixture()
+        path = root / ".agents/orchestration/wf_feature_development/state-model.md"
+        self.replace_once(
+            path,
+            "`explicit_user_plan_approval_and_production_and_verification_scope_recorded`",
+            "`plan_approval_and_production_and_verification_scope_recorded`",
+        )
+
+        self.assert_validator_fails(
+            "validate_workflow_contracts.py",
+            root,
+            "PLAN_REVIEW/approved must require explicit user approval in the guard",
+        )
+
+    def test_workflow_validator_rejects_implementer_bypassing_testing(self) -> None:
+        root = self.make_fixture()
+        path = root / ".agents/orchestration/wf_feature_development/state-model.md"
+        self.replace_once(
+            path,
+            "| `IMPLEMENTATION` | `implementation_ready` | `approved_changes_applied_with_required_documentation_complete_and_comment_coverage_assessed_and_compile_evidence_valid` | `TESTING` |",
+            "| `IMPLEMENTATION` | `implementation_ready` | `approved_changes_applied_with_required_documentation_complete_and_comment_coverage_assessed_and_compile_evidence_valid` | `CODE_REVIEW` |",
+        )
+
+        self.assert_validator_fails(
+            "validate_workflow_contracts.py",
+            root,
+            "implementer-owned IMPLEMENTATION may not transition directly to CODE_REVIEW",
+        )
+
+    def test_workflow_validator_rejects_tests_bypassing_reviewer(self) -> None:
+        root = self.make_fixture()
+        path = root / ".agents/orchestration/wf_feature_development/state-model.md"
+        self.replace_once(
+            path,
+            "| `TESTING` | `tests_passed` | `selected_verification_satisfied_with_valid_evidence_and_test_report_passed` | `CODE_REVIEW` |",
+            "| `TESTING` | `tests_passed` | `selected_verification_satisfied_with_valid_evidence_and_test_report_passed` | `COMPLETED` |",
+        )
+
+        self.assert_validator_fails(
+            "validate_workflow_contracts.py",
+            root,
+            "TESTING/tests_passed must route to a code_reviewer-owned state",
+        )
+
+    def test_workflow_validator_requires_test_execution_plan_artifact(self) -> None:
+        root = self.make_fixture()
+        path = root / ".agents/orchestration/wf_feature_development/state-model.md"
+        self.replace_once(
+            path,
+            '    "test_execution_plan": null,\n',
+            "",
+        )
+
+        self.assert_validator_fails(
+            "validate_workflow_contracts.py",
+            root,
+            "workflow with tester states must expose artifacts.test_execution_plan",
+        )
+
+    def test_workflow_validator_rejects_malformed_runtime_template(self) -> None:
+        root = self.make_fixture()
+        path = root / ".agents/orchestration/wf_feature_development/state-model.md"
+        self.replace_once(
+            path,
+            '"status": "running",',
+            '"status": "running",,',
+        )
+
+        self.assert_validator_fails(
+            "validate_workflow_contracts.py",
+            root,
+            "invalid runtime state template JSON",
+        )
+
+    def test_workflow_validator_rejects_inconsistent_runtime_template(self) -> None:
+        root = self.make_fixture()
+        path = root / ".agents/orchestration/wf_feature_development/state-model.md"
+        self.replace_once(
+            path,
+            '"active_agent": "req_analyzer",',
+            '"active_agent": "planner",',
+        )
+
+        self.assert_validator_fails(
+            "validate_workflow_contracts.py",
+            root,
+            "runtime active_agent 'planner' != initial-state agent 'req_analyzer'",
+        )
+
+    def test_workflow_validator_rejects_schema_version_other_than_definition_version(self) -> None:
+        """State-model schema_version must equal the workflow definition version (3), not merely be >= 3."""
+        for workflow in ("wf_feature_development", "wf_bug_resolving", "wf_quick_update"):
+            with self.subTest(workflow=workflow):
+                root = self.make_fixture()
+                self.mutate_state_model(root, workflow, r"`schema_version: 3`", "`schema_version: 4`")
+                self.assert_validator_fails(
+                    "validate_workflow_contracts.py",
+                    root,
+                    "schema_version must equal workflow definition version 3, got 4",
+                )
+
+    # VP-002..VP-004 (CR-001): each negative fixture mutates one state-model row and is pinned to
+    # the validator's row-specific message (validate_workflow_contracts.py), not a broad substring.
+
+    def mutate_state_model(self, root: Path, workflow: str, pattern: str, replacement: str) -> None:
+        path = root / ".agents" / "orchestration" / workflow / "state-model.md"
+        text = path.read_text(encoding="utf-8")
+        new_text, count = re.subn(pattern, replacement, text, count=1)
+        self.assertEqual(count, 1, f"fixture mutation anchor missing in {path}")
+        path.write_text(new_text, encoding="utf-8")
+
+    PLAN_REVIEW_APPROVED_ROW = (
+        r"(\| `PLAN_REVIEW` \| `approved` \| `[^`]*?)(`) \| `PRE_IMPLEMENT_TESTING` \|"
+    )
+    PLAN_REVIEW_BYPASS_MESSAGE = (
+        "PLAN_REVIEW/approved -> IMPLEMENTATION: routes directly to an implementer-owned state"
+    )
+
+    # VP-002: approval cannot bypass PRE_IMPLEMENT_TESTING.
+
+    def test_workflow_validator_rejects_plan_review_approval_bypassing_pre(self) -> None:
+        """VP-002: PLAN_REVIEW/approved -> IMPLEMENTATION is rejected in feature, bug and quick."""
+        for workflow in ("wf_feature_development", "wf_bug_resolving", "wf_quick_update"):
+            with self.subTest(workflow=workflow):
+                root = self.make_fixture()
+                self.mutate_state_model(root, workflow, self.PLAN_REVIEW_APPROVED_ROW, r"\1\2 | `IMPLEMENTATION` |")
+                self.assert_validator_fails("validate_workflow_contracts.py", root, self.PLAN_REVIEW_BYPASS_MESSAGE)
+
+    def test_workflow_validator_rejects_zero_obligation_approval_bypassing_pre(self) -> None:
+        """VP-002: a PLAN_REVIEW/approved row whose guard contains zero_obligation may not route to IMPLEMENTATION."""
+        root = self.make_fixture()
+        self.mutate_state_model(
+            root,
+            "wf_feature_development",
+            self.PLAN_REVIEW_APPROVED_ROW,
+            r"\1_and_zero_obligation_scope_recorded\2 | `IMPLEMENTATION` |",
+        )
+        self.assert_validator_fails("validate_workflow_contracts.py", root, self.PLAN_REVIEW_BYPASS_MESSAGE)
+
+    def test_workflow_validator_rejects_remediation_approval_bypassing_pre(self) -> None:
+        """VP-002: REMEDIATION_APPROVAL/approved (production/mixed) -> REMEDIATION is rejected."""
+        root = self.make_fixture()
+        self.mutate_state_model(
+            root,
+            "wf_code_review",
+            r"(\| `REMEDIATION_APPROVAL` \| `approved` \| `[^`]*production_or_mixed[^`]*` \|) `PRE_IMPLEMENT_TESTING` \|",
+            r"\1 `REMEDIATION` |",
+        )
+        self.assert_validator_fails(
+            "validate_workflow_contracts.py",
+            root,
+            "REMEDIATION_APPROVAL/approved -> REMEDIATION: routes directly to an implementer-owned state",
+        )
+
+    # VP-003: baseline_ready, tests_passed routing and PRE agent ownership.
+
+    def test_workflow_validator_rejects_baseline_ready_from_testing(self) -> None:
+        """VP-003: baseline_ready emitted from final TESTING is rejected."""
+        root = self.make_fixture()
+        self.mutate_state_model(
+            root,
+            "wf_feature_development",
+            r"(\| `TESTING` \| `tests_passed` \|[^\n]*\n)",
+            r"\1| `TESTING` | `baseline_ready` | `pre_test_report_ready_and_manifest_recorded` | `IMPLEMENTATION` |\n",
+        )
+        self.assert_validator_fails(
+            "validate_workflow_contracts.py",
+            root,
+            "TESTING/baseline_ready: baseline_ready may only be emitted from PRE_IMPLEMENT_TESTING",
+        )
+
+    def test_workflow_validator_rejects_baseline_ready_to_code_review(self) -> None:
+        """VP-003: baseline_ready routed to CODE_REVIEW is rejected."""
+        root = self.make_fixture()
+        self.mutate_state_model(
+            root,
+            "wf_feature_development",
+            r"(\| `PRE_IMPLEMENT_TESTING` \| `baseline_ready` \| `[^`]*pre_source_is_implementation` \|) `IMPLEMENTATION` \|",
+            r"\1 `CODE_REVIEW` |",
+        )
+        self.assert_validator_fails(
+            "validate_workflow_contracts.py",
+            root,
+            "PRE_IMPLEMENT_TESTING/baseline_ready: baseline_ready must route to an implementer-owned state, got CODE_REVIEW",
+        )
+
+    def test_workflow_validator_rejects_tests_passed_from_pre_implement_testing(self) -> None:
+        """VP-003: tests_passed must not be emitted from PRE_IMPLEMENT_TESTING."""
+        root = self.make_fixture()
+        path = root / ".agents" / "orchestration" / "wf_feature_development" / "state-model.md"
+        self.mutate_state_model(
+            root,
+            "wf_feature_development",
+            r"(\| `PRE_IMPLEMENT_TESTING` \| `baseline_ready` \|[^\n]*\n)",
+            r"\1| `PRE_IMPLEMENT_TESTING` | `tests_passed` | `some_guard` | `CODE_REVIEW` |\n",
+        )
+        # Also add tests_passed to allowed events so the allowed-events parity check passes.
+        text = path.read_text(encoding="utf-8")
+        new_text = re.sub(
+            r"(### `PRE_IMPLEMENT_TESTING`[\s\S]*?- \*\*Allowed events:\*\*[^\n]*)",
+            lambda m: m.group(0) + ", `tests_passed`",
+            text,
+            count=1,
+        )
+        path.write_text(new_text, encoding="utf-8")
+        self.assert_validator_fails(
+            "validate_workflow_contracts.py",
+            root,
+            "PRE_IMPLEMENT_TESTING/tests_passed: tests_passed may only be emitted from final TESTING, never from PRE_IMPLEMENT_TESTING",
+        )
+
+    def test_workflow_validator_rejects_pre_implement_testing_with_non_tester_agent(self) -> None:
+        """VP-003: PRE_IMPLEMENT_TESTING must be owned by tester; any other agent is rejected."""
+        root = self.make_fixture()
+        self.mutate_state_model(
+            root,
+            "wf_feature_development",
+            r"(\| `PRE_IMPLEMENT_TESTING` \|) `tester`",
+            r"\1 `implementer`",
+        )
+        self.assert_validator_fails(
+            "validate_workflow_contracts.py",
+            root,
+            "PRE_IMPLEMENT_TESTING must be owned by tester, got 'implementer'",
+        )
+
+    # VP-004: required transition rows from PRE_IMPLEMENT_TESTING.
+
+    def test_workflow_validator_rejects_code_review_blocked_missing_resume_pre_testing(self) -> None:
+        """VP-004: code_review BLOCKED without the resume_pre_testing row is rejected."""
+        root = self.make_fixture()
+        self.mutate_state_model(
+            root,
+            "wf_code_review",
+            r"\| `BLOCKED` \| `resume_pre_testing` \|[^\n]*\n",
+            "",
+        )
+        self.assert_validator_fails(
+            "validate_workflow_contracts.py",
+            root,
+            "missing required transition BLOCKED/resume_pre_testing -> PRE_IMPLEMENT_TESTING",
+        )
+
+    def test_workflow_validator_rejects_bug_spec_change_missing_planning_mode_guard(self) -> None:
+        """VP-004: bug spec_or_scope_change_required guard must include planning_mode."""
+        root = self.make_fixture()
+        self.mutate_state_model(
+            root,
+            "wf_bug_resolving",
+            r"spec_change_recorded_and_pre_source_is_implementation_and_planning_mode_is_quick_fix",
+            "spec_change_recorded_and_pre_source_is_implementation",
+        )
+        self.assert_validator_fails(
+            "validate_workflow_contracts.py",
+            root,
+            "PRE_IMPLEMENT_TESTING/spec_or_scope_change_required -> QUICK_FIX_PLANNING: "
+            "guard must contain 'planning_mode_is_quick_fix'",
+        )
+
+    def test_workflow_validator_rejects_bug_provided_plan_missing_planning_mode_recorded(self) -> None:
+        """VP-004: bug provided_plan_ready guard must end with _and_planning_mode_recorded."""
+        root = self.make_fixture()
+        self.mutate_state_model(
+            root,
+            "wf_bug_resolving",
+            r"_and_planning_mode_recorded(` \| `PLAN_REVIEW` \|)",
+            r"\1",
+        )
+        self.assert_validator_fails(
+            "validate_workflow_contracts.py",
+            root,
+            "COMPLEXITY_ASSESSMENT/provided_plan_ready -> PLAN_REVIEW: guard must contain 'planning_mode_recorded'",
+        )
+
+    def test_workflow_validator_rejects_quick_plan_revision_missing_eligibility_guard(self) -> None:
+        """VP-004: quick_update plan_revision_ready guard must include quick_eligibility_holds.
+
+        Targets the plan_revision_ready row (QUICK_PLANNING) specifically, not the first
+        occurrence of _and_quick_eligibility_holds which belongs to context_sufficient.
+        """
+        root = self.make_fixture()
+        self.mutate_state_model(
+            root,
+            "wf_quick_update",
+            r"(\| `QUICK_PLANNING` \| `plan_revision_ready` \| `[^`]*?)_and_quick_eligibility_holds(`)",
+            r"\1\2",
+        )
+        self.assert_validator_fails(
+            "validate_workflow_contracts.py",
+            root,
+            "QUICK_PLANNING/plan_revision_ready -> PRE_IMPLEMENT_TESTING: guard must contain 'quick_eligibility_holds'",
+        )
+
+    def test_workflow_validator_rejects_pre_blocker_resumed_via_resume_testing(self) -> None:
+        """VP-004: a PRE blocker resumed through resume_testing is rejected."""
+        root = self.make_fixture()
+        self.mutate_state_model(
+            root,
+            "wf_feature_development",
+            r"(\| `BLOCKED` \| `resume_testing` \| `[^`]*` \|) `TESTING` \|",
+            r"\1 `PRE_IMPLEMENT_TESTING` |",
+        )
+        self.assert_validator_fails(
+            "validate_workflow_contracts.py",
+            root,
+            "BLOCKED/resume_testing: a PRE blocker may only resume through resume_pre_testing",
+        )
+
+
+    # VP-005: Role contract markers for supplied-plan revision and execute-only feedback.
+
+    def test_agent_contract_validator_rejects_missing_vp005_markers(self) -> None:
+        """VP-005: removing any two-phase marker for planner revision or execute-only feedback fails."""
+        cases = [
+            (".agents/agent_instructions/planner.md",
+             "lacks a core requirement, behavior, observable interface, or deterministic expected result must not bypass planner revision",
+             "VP-005"),
+            (".agents/agent_instructions/planner.md",
+             "When compile/build validation alone is sufficient, record `zero_obligation_rationale` instead",
+             "VP-005"),
+            (".agents/agent_instructions/implementer.md",
+             "Approved baseline feedback is execute-only local feedback: re-run exactly the commands listed in the approved `base_spec_test_manifest`",
+             "VP-005"),
+            (".agents/agent_instructions/implementer.md",
+             "Record it under `implementation_feedback` as `[] {artifact_id, command, exit_code, result: passed | failed}`",
+             "VP-005"),
+            (".agents/agent_instructions/implementer.md",
+             "`implementation_feedback` is not final evidence, is not reusable by `TESTING`, and is never copied into `test_report.case_results`",
+             "VP-005"),
+            (".agents/agent_instructions/tester.md",
+             "PRE observations are not final evidence: they raise no final coverage counter and cannot satisfy `tests_passed`",
+             "VP-005"),
+        ]
+        for relative, marker, vp_case in cases:
+            with self.subTest(marker=marker):
+                root = self.make_fixture()
+                self.replace_once(root / relative, marker, "")
+                self.assert_validator_fails(
+                    "validate_agent_contracts.py",
+                    root,
+                    f"missing two-phase testing contract marker ({vp_case}): {marker!r}",
+                )
+
+    # VP-006: PRE classification contract markers.
+
+    def test_agent_contract_validator_rejects_missing_vp006_markers(self) -> None:
+        """VP-006: removing any two-phase marker for PRE observation classification fails."""
+        cases = [
+            (".agents/agent_instructions/tester.md",
+             "`expected_red` with reason `behavioral_mismatch`", "VP-006"),
+            (".agents/agent_instructions/tester.md",
+             "`expected_red` with reason `planned_missing_contract`", "VP-006"),
+            (".agents/agent_instructions/tester.md",
+             "observation: expected_red | passed | not_executed | blocked", "VP-006"),
+            (".agents/agent_instructions/tester.md",
+             "a narrow readiness exception with a stated reason; `not_executed` creates no pass evidence",
+             "VP-006"),
+            (".agents/agent_instructions/tester.md",
+             "arbitrary import error, missing tool/service/credential, and harness failure are not red",
+             "VP-006"),
+            (".agents/orchestration/ORCHESTRATOR.md",
+             "creates no evidence reusable for `tests_passed`. `planned_missing_contract` is a readiness classification, not a compile pass",
+             "VP-006"),
+        ]
+        for relative, marker, vp_case in cases:
+            with self.subTest(marker=marker):
+                root = self.make_fixture()
+                self.replace_once(root / relative, marker, "")
+                self.assert_validator_fails(
+                    "validate_agent_contracts.py",
+                    root,
+                    f"missing two-phase testing contract marker ({vp_case}): {marker!r}",
+                )
+
+    # VP-008: Bounded post-design, amendment/retirement and report field markers.
+
+    def test_agent_contract_validator_rejects_missing_vp008_markers(self) -> None:
+        """VP-008: removing any two-phase marker for design budget, stop conditions, or report fields fails."""
+        cases = [
+            (".agents/agent_instructions/tester.md",
+             "`new_harness_or_dependency` (a new harness, framework, dependency, or integration environment is needed)",
+             "VP-008"),
+            (".agents/agent_instructions/tester.md",
+             "`unverified_behavior_or_consumer` (a new behavior/contract expectation or broader unverified consumer surface appears)",
+             "VP-008"),
+            (".agents/agent_instructions/tester.md",
+             "`second_batch_required` (a second expanding amendment batch is needed)", "VP-008"),
+            (".agents/agent_instructions/tester.md",
+             "`budget_exhausted` (the cycle's finite design budget is used)", "VP-008"),
+            (".agents/agent_instructions/tester.md",
+             "1. Setup/fixture/adapter change with unchanged behavior and assertions: allowed within approved verification scope",
+             "VP-008"),
+            (".agents/agent_instructions/tester.md",
+             "Retire a baseline artifact only when its requirement has an approved retirement or another artifact fully replaces its coverage",
+             "VP-008"),
+            (".agents/agent_instructions/tester.md",
+             "design budget against actual usage with expansion reasons, runner time separately, and residual risks",
+             "VP-008"),
+            (".agents/agent_instructions/tester.md", "runner_seconds: 0", "VP-008"),
+            (".agents/agent_instructions/tester.md",
+             "action: kept | updated | added | retired", "VP-008"),
+            (".agents/agent_instructions/tester.md",
+             "Stop and return `gap_report[] {gap_id, requirement_or_case_ids, mandatory, evidence_refs, impacted_obligations, smallest_remaining_scope, estimate_minutes, stop_reason}`",
+             "VP-008"),
+            (".agents/agent_instructions/tester.md",
+             "Never report `passed` while a mandatory `gap_report` entry is unresolved or a mandatory core obligation lacks a concrete assertion",
+             "VP-008"),
+            (".agents/orchestration/ORCHESTRATOR.md",
+             "`TESTING` performs one consolidated assessment/amendment batch by default", "VP-008"),
+            (".agents/orchestration/ORCHESTRATOR.md",
+             "Redispatch carries the cumulative design budget, actual usage, and expansion history; never reset it implicitly",
+             "VP-008"),
+            (".agents/orchestration/ORCHESTRATOR.md",
+             "runner time (`runner_seconds`) is tracked separately, and required checks are never cut to fit a design estimate",
+             "VP-008"),
+            (".agents/orchestration/ORCHESTRATOR.md",
+             "a mandatory gap blocks completion and routes to `BLOCKED`/planning handling", "VP-008"),
+        ]
+        for relative, marker, vp_case in cases:
+            with self.subTest(marker=marker):
+                root = self.make_fixture()
+                self.replace_once(root / relative, marker, "")
+                self.assert_validator_fails(
+                    "validate_agent_contracts.py",
+                    root,
+                    f"missing two-phase testing contract marker ({vp_case}): {marker!r}",
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

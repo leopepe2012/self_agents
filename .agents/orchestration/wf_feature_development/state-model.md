@@ -11,7 +11,7 @@ Deliver a clarified new feature or enhancement through exploration, optional des
 
 ## States
 
-`PRE_IMPLEMENT_TESTING` is the tester-owned spec-first baseline phase between approval and production mutation; `TESTING` remains the final post-implementation gate and consumes the orchestrator's inline verification mapping/handoff. Both phases are defined in [`ORCHESTRATOR.md`](../ORCHESTRATOR.md#two-phase-testing-contract).
+`PRE_IMPLEMENT_TESTING` is the tester-owned spec-first baseline phase between approval and production mutation; `TESTING` remains the final post-implementation gate and consumes the orchestrator's inline verification mapping/handoff. Both phases are defined in [`ORCHESTRATOR.md`](../contracts/TESTING_CONTRACT.md#two-phase-testing-contract).
 
 `compile_validation` and `test_report` may record `executed` or valid `reused` evidence; selected obligations do not pass without current execution or valid same-workflow origin evidence.
 

@@ -37,7 +37,7 @@ QUICK_ANALYSIS (req_analyzer)
 
 At `CONTEXT_ASSESSMENT`, apply existing clarification, eligibility, risk, and blocker guards first. If planner readiness remains genuinely ambiguous, prefer available lightweight semantic decision support under the shared orchestration guidance. Ask whether verified requirement and repository context are sufficient for a safe `quick_execution_brief` without more inspection. The advice may inform routing, but `context_sufficient` still requires verified planner context and `exploration_required` requires a concrete repository gap. Otherwise use normal assessment; escalation remains under existing rules.
 
-`PRE_IMPLEMENT_TESTING` follows `PLAN_REVIEW --approved--` and every production/mixed remediation approval; it never skips, even for zero-obligation scope. `spec_or_scope_change_required` returns to `QUICK_PLANNING` (implementation source) or `REMEDIATION_APPROVAL` (remediation source). `plan_revision_ready` re-enters PRE without approval only while quick eligibility still holds and the delta stays inside approved scope and expected results; otherwise use `quick_plan_ready` to `PLAN_REVIEW` or `escalate_to_standard`. The two-phase contract and legacy-record policy live in [`ORCHESTRATOR.md`](../ORCHESTRATOR.md#two-phase-testing-contract).
+`PRE_IMPLEMENT_TESTING` follows `PLAN_REVIEW --approved--` and every production/mixed remediation approval; it never skips, even for zero-obligation scope. `spec_or_scope_change_required` returns to `QUICK_PLANNING` (implementation source) or `REMEDIATION_APPROVAL` (remediation source). `plan_revision_ready` re-enters PRE without approval only while quick eligibility still holds and the delta stays inside approved scope and expected results; otherwise use `quick_plan_ready` to `PLAN_REVIEW` or `escalate_to_standard`. The two-phase contract and legacy-record policy live in [`ORCHESTRATOR.md`](../contracts/TESTING_CONTRACT.md#two-phase-testing-contract).
 
 ## Planning contract
 
@@ -87,7 +87,7 @@ Plans map approved verification obligations to existing checks and coverage gaps
 
 Selected verification cases require either current execution or valid same-workflow reuse evidence. Legacy freshness defaults to `fresh_required`; missing or invalid evidence executes or blocks before review.
 
-Per-cycle scope construction follows the shared [`TEST_SCOPE_SELECTOR.md`](../TEST_SCOPE_SELECTOR.md). Quick-update eligibility does not weaken impact discovery. The initial semantic-resolver mode is `shadow`: optional Jev assessment may add semantic/policy provenance for bounded ambiguous `impact_based` candidates, but it must not change the baseline execution scope. Resolver failure follows the selector's conservative fallback and does not block `TESTING`.
+Per-cycle scope construction follows the shared [`TEST_SCOPE_SELECTOR.md`](../contracts/TEST_SCOPE_SELECTOR.md). Quick-update eligibility does not weaken impact discovery. The initial semantic-resolver mode is `shadow`: optional Jev assessment may add semantic/policy provenance for bounded ambiguous `impact_based` candidates, but it must not change the baseline execution scope. Resolver failure follows the selector's conservative fallback and does not block `TESTING`.
 
 - Explicit user approval is mandatory before workspace mutation.
 - `implementer` owns production/runtime mutation and compile/build validation.

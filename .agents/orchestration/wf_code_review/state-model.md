@@ -11,7 +11,7 @@ Review an existing Git change set, triage findings, optionally remediate approve
 
 ## States
 
-`PRE_IMPLEMENT_TESTING` is the tester-owned spec-first baseline phase between remediation approval and production remediation; `TESTING` remains the final post-remediation gate and consumes the orchestrator's inline verification mapping/handoff. Review-only paths never enter PRE, and test-only remediation goes straight to `TESTING`. Both phases are defined in [`ORCHESTRATOR.md`](../ORCHESTRATOR.md#two-phase-testing-contract).
+`PRE_IMPLEMENT_TESTING` is the tester-owned spec-first baseline phase between remediation approval and production remediation; `TESTING` remains the final post-remediation gate and consumes the orchestrator's inline verification mapping/handoff. Review-only paths never enter PRE, and test-only remediation goes straight to `TESTING`. Both phases are defined in [`ORCHESTRATOR.md`](../contracts/TESTING_CONTRACT.md#two-phase-testing-contract).
 
 `compile_validation` and `test_report` may record `executed` or valid `reused` evidence; selected obligations do not pass without current execution or valid same-workflow origin evidence.
 

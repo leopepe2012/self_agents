@@ -64,7 +64,7 @@ TWO_PHASE_MARKERS: dict[str, tuple[tuple[str, str], ...]] = {
         ("Stop and return `gap_report[] {gap_id, requirement_or_case_ids, mandatory, evidence_refs, impacted_obligations, smallest_remaining_scope, estimate_minutes, stop_reason}`", "VP-008"),
         ("Never report `passed` while a mandatory `gap_report` entry is unresolved or a mandatory core obligation lacks a concrete assertion", "VP-008"),
     ),
-    ".agents/orchestration/ORCHESTRATOR.md": (
+    ".agents/orchestration/contracts/TESTING_CONTRACT.md": (
         ("Approval never bypasses PRE_IMPLEMENT_TESTING: `PLAN_REVIEW --approved-->` and production/mixed `REMEDIATION_APPROVAL --approved-->` always enter PRE", "VP-002"),
         ("creates no evidence reusable for `tests_passed`. `planned_missing_contract` is a readiness classification, not a compile pass", "VP-006"),
         ("`TESTING` performs one consolidated assessment/amendment batch by default", "VP-008"),

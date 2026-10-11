@@ -19,6 +19,7 @@ DEFAULT_ROOT = Path(__file__).resolve().parents[2]
 ROOT = DEFAULT_ROOT
 ORCHESTRATION_DIR = ROOT / ".agents" / "orchestration"
 ORCHESTRATOR_PATH = ORCHESTRATION_DIR / "ORCHESTRATOR.md"
+TESTING_CONTRACT_PATH = ORCHESTRATION_DIR / "contracts" / "TESTING_CONTRACT.md"
 
 errors: list[str] = []
 
@@ -642,7 +643,7 @@ def validate_runtime_template(model: StateModel) -> None:
 
 def validate_reuse_contract(workflow_dir: Path, model: StateModel) -> None:
     """Check declared evidence gates; dynamic evidence validity remains tester work."""
-    shared_contract_text = read_text(ORCHESTRATOR_PATH)
+    shared_contract_text = read_text(TESTING_CONTRACT_PATH)
     planner_text = read_text(ROOT / ".agents" / "agent_instructions" / "planner.md")
     state_text = read_text(model.path)
     required_shared_markers = {
@@ -653,7 +654,7 @@ def validate_reuse_contract(workflow_dir: Path, model: StateModel) -> None:
     }
     for marker, message in required_shared_markers.items():
         if marker not in shared_contract_text:
-            fail(ORCHESTRATOR_PATH, message)
+            fail(TESTING_CONTRACT_PATH, message)
     if "verification_mapping:" not in planner_text:
         fail(ROOT / ".agents" / "agent_instructions" / "planner.md", "missing verification mapping declaration")
     if "valid `reused` evidence" not in state_text:
@@ -695,10 +696,11 @@ def discover_workflows() -> list[Path]:
 
 
 def configure_root(root: Path) -> None:
-    global ROOT, ORCHESTRATION_DIR, ORCHESTRATOR_PATH
+    global ROOT, ORCHESTRATION_DIR, ORCHESTRATOR_PATH, TESTING_CONTRACT_PATH
     ROOT = root.resolve()
     ORCHESTRATION_DIR = ROOT / ".agents" / "orchestration"
     ORCHESTRATOR_PATH = ORCHESTRATION_DIR / "ORCHESTRATOR.md"
+    TESTING_CONTRACT_PATH = ORCHESTRATION_DIR / "contracts" / "TESTING_CONTRACT.md"
     errors.clear()
 
 
@@ -715,6 +717,19 @@ def parse_args() -> argparse.Namespace:
 
 def main(root: Path = DEFAULT_ROOT) -> int:
     configure_root(root)
+    core = read_text(ORCHESTRATOR_PATH)
+    for name in (
+        "PLANNING_CONTRACT.md",
+        "RUNTIME_CONTRACT.md",
+        "DISPATCH_CONTRACT.md",
+        "TESTING_CONTRACT.md",
+        "TEST_SCOPE_SELECTOR.md",
+    ):
+        path = ORCHESTRATION_DIR / "contracts" / name
+        if not path.is_file():
+            fail(path, "missing required canonical contract")
+        elif f"./contracts/{name}" not in core:
+            fail(ORCHESTRATOR_PATH, f"missing required contract load link: {name}")
     workflow_dirs = discover_workflows()
     discovered_names = {path.name for path in workflow_dirs}
     catalog_names = parse_orchestrator_workflows()

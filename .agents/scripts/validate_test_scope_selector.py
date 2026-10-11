@@ -11,8 +11,9 @@ DEFAULT_ROOT = Path(__file__).resolve().parents[2]
 ROOT = DEFAULT_ROOT
 errors: list[str] = []
 
-SELECTOR_PATH = Path(".agents/orchestration/TEST_SCOPE_SELECTOR.md")
-ORCHESTRATOR_PATH = Path(".agents/orchestration/ORCHESTRATOR.md")
+SELECTOR_PATH = Path(".agents/orchestration/contracts/TEST_SCOPE_SELECTOR.md")
+TESTING_CONTRACT_PATH = Path(".agents/orchestration/contracts/TESTING_CONTRACT.md")
+DISPATCH_CONTRACT_PATH = Path(".agents/orchestration/contracts/DISPATCH_CONTRACT.md")
 PLANNER_PATH = Path(".agents/agent_instructions/planner.md")
 IMPLEMENTER_PATH = Path(".agents/agent_instructions/implementer.md")
 TESTER_PATH = Path(".agents/agent_instructions/tester.md")
@@ -98,8 +99,8 @@ def validate_selector_spec() -> None:
         require(SELECTOR_PATH, content, marker, message)
 
 
-def validate_orchestrator() -> None:
-    content = read_text(ORCHESTRATOR_PATH)
+def validate_testing_contract() -> None:
+    content = read_text(TESTING_CONTRACT_PATH)
     if not content:
         return
 
@@ -114,22 +115,28 @@ def validate_orchestrator() -> None:
             "orchestrator must record resolver fallback reason",
         "Resolver failure alone must not block `TESTING`":
             "resolver failure must fail open to conservative testing",
-        "complete current `test_execution_plan`":
-            "TESTING dispatch must carry the complete current test execution plan",
         "selection_source:":
             "test execution decisions must expose selection provenance",
         "assessment_ref:":
             "test execution decisions must link semantic assessment provenance",
     }
     for marker, message in markers.items():
-        require(ORCHESTRATOR_PATH, content, marker, message)
+        require(TESTING_CONTRACT_PATH, content, marker, message)
 
     normalized = " ".join(content.split())
     if "must explicitly forbid inference of undocumented dependencies" not in normalized:
         fail(
-            ROOT / ORCHESTRATOR_PATH,
+            ROOT / TESTING_CONTRACT_PATH,
             "orchestrator must constrain resolver dependency inference",
         )
+
+    dispatch = read_text(DISPATCH_CONTRACT_PATH)
+    require(
+        DISPATCH_CONTRACT_PATH,
+        dispatch,
+        "complete current `test_execution_plan`",
+        "dispatch contract must carry the complete current test execution plan",
+    )
 
 
 def validate_workflow_references() -> None:
@@ -140,7 +147,7 @@ def validate_workflow_references() -> None:
         require(
             relative,
             content,
-            "[`TEST_SCOPE_SELECTOR.md`](../TEST_SCOPE_SELECTOR.md)",
+            "[`TEST_SCOPE_SELECTOR.md`](../contracts/TEST_SCOPE_SELECTOR.md)",
             "workflow must reference the shared test-scope selector contract",
         )
         require(
@@ -271,7 +278,7 @@ def parse_args() -> argparse.Namespace:
 def main(root: Path = DEFAULT_ROOT) -> int:
     configure_root(root)
     validate_selector_spec()
-    validate_orchestrator()
+    validate_testing_contract()
     validate_workflow_references()
     validate_agent_handoffs()
     validate_jev_extension()

@@ -1,0 +1,217 @@
+# Workflow Planning Contract
+
+This is a mandatory workflow contract. The orchestrator must read and apply it when the condition in `ORCHESTRATOR.md` requires it. It is canonical active guidance; the backup archive is never a validator input.
+
+## Clarify Before Selecting a Workflow
+
+Do not select a workflow from the user's first wording alone. First establish a normalized request brief, normally by using `req_analyzer` when the request contains external documents, issue links, incomplete requirements, or mixed intent.
+
+The clarified brief should identify:
+
+- The primary request type and any secondary request types.
+- The intended outcome.
+- Whether existing behavior is incorrect or a new behavior is requested.
+- Whether a Git change set already exists.
+- Available requirement, bug, design, or review evidence.
+- Blocking questions that must be answered by the user.
+- Known scope boundaries, constraints, and acceptance conditions.
+
+Remain in clarification when a missing fact could materially change the workflow choice, implementation scope, or approval boundary.
+
+## Optional Semantic Decision Support
+
+For bounded workflow ambiguity remaining after existing guards, prefer an already-available, suitable lightweight decision tool (such as Jev or another System One tool) when it can simplify assessment. Do not require a specific provider or add setup/discovery work. Ask one narrow question using concise verified facts and explicit gaps. Tool output is advice, not new evidence or permission to bypass transition guards; the orchestrator owns the final event. If no suitable tool is available or its output is inconclusive, use normal assessment without retry.
+
+## Optional Independent Thinker
+
+`thinker` is an optional read-only advisory subagent for independent technical reasoning. It is not a required workflow state and does not own any transition.
+
+Dispatch `thinker` when one or more of these conditions apply:
+
+- an architecture or technical decision benefits from an independent second opinion;
+- a proposed solution has meaningful trade-offs, hidden assumptions, compatibility concerns, or non-obvious failure modes;
+- planner output needs solution-level challenge before approval;
+- the user explicitly requests independent analysis, alternative solutions, or a solution review;
+- the orchestrator has multiple plausible directions and wants a reasoned comparison before selecting the next workflow action.
+
+Provide a self-contained context containing the problem or proposed solution, verified evidence or artifact references, constraints, and the exact decision or review question.
+
+The `thinker` may inspect repository evidence and return recommendations, alternatives, risks, missing evidence, and targeted verification requests. Its result is advisory:
+
+- it must not mutate the workspace or external systems;
+- it must not create or advance workflow state;
+- it must not approve scope or implementation;
+- `planner` remains owner of implementation-ready plans;
+- `code_reviewer` remains owner of final changed-code review judgment;
+- the orchestrator decides how thinker findings affect the workflow.
+
+When a thinker result materially challenges an existing plan or proposed solution, preserve the result in workflow metadata or an artifact reference and route the issue back to the appropriate owner rather than allowing `thinker` to rewrite or execute the solution.
+
+## Supplied Implementation Plan Reuse
+
+When the user or parent supplies an implementation plan, fix plan, remediation plan, rollout plan, or equivalent execution document:
+
+1. Preserve the original document as a source artifact and dispatch `req_analyzer` in supplied-plan review mode.
+2. Require a traceable review classification: `reusable`, `reusable_with_targeted_revisions`, `not_reusable`, or `blocked_by_missing_evidence`.
+3. Validate repository-specific file, symbol, dependency, test, migration, rollout, and risk claims through the workflow's normal exploration states.
+4. When the plan is reusable and required exploration or design evidence confirms it, preserve it as a source artifact and normalize its valid content into the four required planning artifacts before routing to the applicable user approval state. Do not regenerate equivalent decisions.
+5. When only bounded gaps exist, dispatch `planner` to revise the supplied plan in place, preserving valid decisions and recording a revision summary.
+6. Create a replacement plan only when the supplied plan is materially incompatible, unsafe, obsolete, contradictory, or missing core decisions. Record why reuse was rejected.
+7. User approval remains mandatory before production/test implementation mutation, even when the supplied plan is reused unchanged. Workspace-support writes owned by `req_analyzer` or `explorer` (for example local index/cache sync, scratch analysis, or generated analysis artifacts) do not constitute implementation approval.
+
+For code-changing work, a reusable plan must also provide a tester-consumable verification plan with deterministic expected results and a `verification_mapping` covering every core requirement, behavior, observable interface, and expected result. A supplied plan with an incomplete mapping must not bypass planner revision; when production decisions remain valid but only verification detail is missing, prefer a targeted planner revision instead of replacing the whole plan.
+
+## Workflow Selection
+
+### Select `wf_quick_update`
+
+Use this workflow as a low-ceremony delivery profile for a small, bounded update that is not a new feature and is likely to remain low risk after concise analysis.
+
+Typical candidates include a narrow bug/regression fix, bounded configuration or mapping update, small maintenance change, behavior-preserving refactor, or similarly scoped correction.
+
+Do not require the exact implementation target to be known before selection. `QUICK_ANALYSIS` normalizes the request, and `CONTEXT_ASSESSMENT` may dispatch `TARGETED_EXPLORATION` when planner context is incomplete. The workflow is **low-ceremony, not low-context**.
+
+Do not use it when a new user/system capability or material public-contract, compatibility, schema/data, security, transaction/concurrency, messaging/cache/distributed-state, dependency, infrastructure/deployment, or broad cross-module risk is already known.
+
+If eligibility stops holding during analysis, exploration, planning, or blocker resolution, finish the quick instance as `DEFERRED`, record the target standard workflow, and reuse gathered artifacts rather than restarting discovery.
+
+This workflow does not replace `QUICK_FIX_PLANNING` inside `wf_bug_resolving`. Use the bug workflow when a defect requires normal investigation first and is only later proven localized and low risk.
+
+### Select `wf_feature_development`
+
+Use this workflow when the clarified request primarily requires creating or changing system behavior, including:
+
+- A new feature or user capability.
+- A feature enhancement.
+- A technical change that introduces new runtime behavior, integration, schema, configuration, or operational capability.
+- A UI/UX feature that requires design, planning, implementation, and review.
+- A refactor that is coupled to an approved behavior or architecture change.
+
+Do not select it merely because implementation may eventually be required. If the main purpose is correcting behavior that already has an expected contract, use `wf_bug_resolving`.
+
+### Select `wf_bug_resolving`
+
+Use this workflow when the clarified request states or establishes that existing behavior is wrong, including:
+
+- A bug fix or regression.
+- Actual behavior differs from expected behavior.
+- An incident or defect requires code changes after evidence gathering.
+- A Jira, Trello, GitHub, or similar issue describes reproduction steps and an expected result.
+
+A suspected bug without sufficient evidence still uses this workflow, but remains in analysis or exploration until the defect and expected behavior are clear enough to plan a fix.
+
+### Select `wf_code_review`
+
+Use this workflow when a Git change set already exists and the primary objective is to inspect, assess, and optionally remediate it, including:
+
+- Review staged, unstaged, committed, or untracked changes.
+- Perform a pre-merge or post-implementation review.
+- Re-review changes after remediation.
+- Convert code-review findings into targeted fixes.
+
+Do not select this workflow as the primary workflow for ordinary feature or bug implementation. Those workflows already contain a code-review state. Select `wf_code_review` when review itself is the entry point or main deliverable.
+
+
+## Planner Output Granularity
+
+Every workflow that dispatches `planner` must apply the canonical planning granularity contract in `.agents/agent_instructions/planner.md`.
+
+The planner should remove **solution/design ambiguity**, not implementation-level coding discretion. Planner outputs should normally tell `implementer`:
+
+- what behavior/outcome must change;
+- where to inspect or modify (module/file/component and important symbols when verified);
+- which solution/architecture decisions are already made;
+- what must be preserved;
+- what dependencies, sequencing, invariants, or special risks matter;
+- how the result will be verified.
+
+Do not require routine line-by-line coding instructions, full method bodies, detailed object construction, boilerplate, or pseudo-implementation merely to make a plan appear complete. Small code/pseudocode examples are appropriate only for non-obvious correctness constraints that prose cannot communicate as precisely.
+
+Use an outcome-oriented **change map** for new/revised plans across `wf_feature_development`, both planning modes of `wf_bug_resolving`, and `wf_quick_update`. Existing artifact names remain authoritative; this is an output-granularity rule, not a runtime-schema migration.
+
+Keep `verification_plan` precise and deterministic even when implementation guidance is compact. Implementation detail may be delegated to `implementer`; expected behavior must not be delegated to `tester`. Per-cycle execution scope is selected later by the orchestrator from the actual delta.
+
+## Quick Update Context and Planning Profile
+
+`wf_quick_update` shortens the path to execution by reducing planning ceremony, not by removing context acquisition or quality gates.
+
+Ownership remains unchanged: `req_analyzer` owns normalized requirement context; `explorer` owns repository evidence when targeted exploration is required; `planner` owns `quick_execution_brief` and `verification_plan`; the orchestrator owns context-sufficiency routing, approvals, transitions, and workflow handoff.
+
+`CONTEXT_ASSESSMENT` may skip `TARGETED_EXPLORATION` only when planner already has enough verified requirement and repository context. It must not author implementation decisions itself.
+
+Keep `verification_plan` separate from `quick_execution_brief`. Runtime-state JSON is canonical persistence; YAML is only a compact model-facing serialization for dispatch.
+
+Explicit user approval remains mandatory before implementation/test mutation. Analysis/exploration workspace-support writes may occur before that approval under their `workspace_write` boundary. Quick implementation follows the same compile/build -> tester verification -> code review sequence and the same remediation -> retest -> re-review loop as standard workflows.
+
+## Bug Complexity and Planning Profile Selection
+
+After `wf_bug_resolving` has enough evidence to describe the defect and probable change condition, first determine whether a supplied plan has been reviewed and can be reused. Route a verified reusable plan directly to `PLAN_REVIEW` only after its valid content is normalized into the four planning artifacts. Otherwise classify the planning need before dispatching a planner.
+
+Record the decision in runtime state under:
+
+```yaml
+planning:
+  complexity: simple | standard | complex
+  risk_level: low | medium | high
+  mode: quick_fix | full
+  rationale: []
+  escalation_triggers: []
+  execution_profile:
+    preferred_model: null
+    preferred_reasoning_effort: null
+    selected_agent_type: null
+    fallback_agent_type: planner
+```
+
+### Choose the lightweight quick-fix path
+
+Use `QUICK_FIX_PLANNING` for a deterministic, localized, low-risk correction such as a syntax fix, wrong assignment, incorrect mapping, simple field update, or bounded configuration change. All quick-fix eligibility guards in the workflow must pass.
+
+Prefer:
+
+```yaml
+preferred_model: sonnet
+preferred_reasoning_effort: medium
+```
+
+The output must be a concise quick-fix brief rather than an architecture-oriented implementation plan. A lightweight path still requires explicit scope approval, implementer compile/build validation, tester verification, and code review.
+
+### Choose the full planning path
+
+Use `FIX_PLANNING` when the issue has uncertain root cause, cross-module scope, public contract impact, compatibility risk, schema/data implications, security concerns, concurrency or transaction behavior, messaging/cache effects, infrastructure changes, or a broad blast radius.
+
+Use the canonical full planner profile for this route.
+
+### Runtime profile handling
+
+Treat `execution_profile` as an orchestration preference:
+
+1. Use a matching configured agent profile or a supported per-dispatch model/effort selection when available.
+2. If the runtime cannot apply the preferred lightweight profile, use the canonical `planner` and constrain it to the quick-fix output contract.
+3. Do not edit agent Markdown files during an active workflow instance merely to change a model.
+4. Escalate to full planning immediately when new evidence violates a quick-fix eligibility guard.
+5. Save the selected profile and rationale in runtime state and `metadata.additional_context.notes`.
+
+## Ambiguous and Mixed Requests
+
+Apply these rules in order:
+
+1. Prefer the workflow that matches the user's requested outcome, not the proposed technical solution.
+2. If the request contains both a feature and a bug, separate them into independent workflow instances unless one is strictly required to complete the other.
+3. If existing code changes are supplied only as evidence for a bug, select `wf_bug_resolving`; if the user asks whether those changes are safe or correct, select `wf_code_review`.
+4. If a review discovers a product requirement gap rather than a code defect, pause remediation and create a separate feature or bug workflow.
+5. Record the selected workflow and the evidence used to choose it in runtime `metadata.additional_context.workflow_selection`.
+
+## Planning artifact persistence
+
+The planning stage normally persists four separate Markdown files in the repository's established planning location. Discover the location from repository conventions and validate every resolved path stays within the workspace; do not hard-code a plan or report directory. The planner returns the four paths and the orchestrator records `artifacts.spec`, `artifacts.implementation_plan`, `artifacts.tasks`, and `artifacts.verification_plan`. The implementation plan excludes the verification-plan content, which remains a separate tester-consumable artifact. Existing workflow-specific plan keys remain aliases to `artifacts.implementation_plan`, not additional files.
+
+Dispatch `planner` with `write_intent: planning_docs` and a captured baseline by default. Only an explicit user request for no file writes permits `write_intent: none`; the handoff must then retain the four-part content without persisted paths. For a reusable supplied plan, preserve the original reference and valid decisions, then dispatch or retain planner work sufficient to normalize it into the four artifacts before a supplied-plan route enters review. Do not add a workflow state or replace existing artifact references to do this: the existing extensible `artifacts` object carries the additional paths.
+
+## Planning artifacts as the delivery framework
+
+Treat the approved four artifacts as the delivery frame, while runtime state, transition guards, and approval boundaries remain authoritative. The spec's requirement IDs, goals, and settled decisions define approved scope and acceptance; the implementation plan supplies the change map, invariants, and material order; the task list supplies stable task IDs mapped to requirements, dependencies, and verification-case references; and the verification plan supplies approved expected results and checks.
+
+Before dispatch, the main agent reads the relevant current artifacts and provides exact references, task and requirement IDs, applicable intent/constraints, and expected outputs. Select only unblocked tasks whose meaningful dependencies are satisfied, then delegate each task to its correct owner. After each handoff, update task coordination status, blockers, and evidence references. A checkbox or implementer self-report is progress evidence only: it is never completion or verification evidence by itself.
+
+The orchestrator may maintain those coordination fields in the task artifact, but planner owns solution/specification changes. A scope, acceptance, or approved-plan change follows the existing planner and approval path. On resume, reconcile task status and artifact references with current runtime state and evidence; documents cannot bypass runtime guards. Derive the final report from spec requirement IDs matched to tasks and verification/review evidence, and never mark an open or partial requirement `completed`.

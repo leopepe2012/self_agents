@@ -17,8 +17,9 @@ FIXTURE_PATHS = (
     ".agents/agent_instructions/planner.md",
     ".agents/agent_instructions/implementer.md",
     ".agents/agent_instructions/tester.md",
-    ".agents/orchestration/ORCHESTRATOR.md",
-    ".agents/orchestration/TEST_SCOPE_SELECTOR.md",
+    ".agents/orchestration/contracts/TESTING_CONTRACT.md",
+    ".agents/orchestration/contracts/DISPATCH_CONTRACT.md",
+    ".agents/orchestration/contracts/TEST_SCOPE_SELECTOR.md",
     ".agents/orchestration/wf_feature_development/WORKFLOW.md",
     ".agents/orchestration/wf_bug_resolving/WORKFLOW.md",
     ".agents/orchestration/wf_quick_update/WORKFLOW.md",
@@ -77,12 +78,17 @@ class TestScopeSelectorContractTests(unittest.TestCase):
     def test_accepts_current_selector_contract_tree(self) -> None:
         self.assert_passes(self.make_fixture())
 
+    def test_rejects_missing_canonical_dispatch_contract(self) -> None:
+        root = self.make_fixture()
+        (root / ".agents/orchestration/contracts/DISPATCH_CONTRACT.md").unlink()
+        self.assert_fails(root, "dispatch contract must carry the complete current test execution plan")
+
     def test_rejects_workflow_without_shared_selector_reference(self) -> None:
         root = self.make_fixture()
         self.replace_once(
             root,
             ".agents/orchestration/wf_quick_update/WORKFLOW.md",
-            "[`TEST_SCOPE_SELECTOR.md`](../TEST_SCOPE_SELECTOR.md)",
+            "[`TEST_SCOPE_SELECTOR.md`](../contracts/TEST_SCOPE_SELECTOR.md)",
             "`TEST_SCOPE_SELECTOR.md`",
         )
         self.assert_fails(root, "workflow must reference the shared test-scope selector contract")
@@ -91,7 +97,7 @@ class TestScopeSelectorContractTests(unittest.TestCase):
         root = self.make_fixture()
         self.replace_once(
             root,
-            ".agents/orchestration/ORCHESTRATOR.md",
+            ".agents/orchestration/contracts/TESTING_CONTRACT.md",
             "The initial operational mode is `shadow`",
             "The initial operational mode is `assist`",
         )
@@ -101,7 +107,7 @@ class TestScopeSelectorContractTests(unittest.TestCase):
         root = self.make_fixture()
         self.replace_once(
             root,
-            ".agents/orchestration/ORCHESTRATOR.md",
+            ".agents/orchestration/contracts/TESTING_CONTRACT.md",
             "selection_source:",
             "selection_origin:",
         )
@@ -165,7 +171,7 @@ class TestScopeSelectorContractTests(unittest.TestCase):
         root = self.make_fixture()
         self.replace_once(
             root,
-            ".agents/orchestration/TEST_SCOPE_SELECTOR.md",
+            ".agents/orchestration/contracts/TEST_SCOPE_SELECTOR.md",
             "Shadow Calibration Telemetry",
             "Calibration Notes",
         )
@@ -210,7 +216,7 @@ class TestScopeSelectorContractTests(unittest.TestCase):
                 root = self.make_fixture()
                 self.replace_once(
                     root,
-                    ".agents/orchestration/TEST_SCOPE_SELECTOR.md",
+                    ".agents/orchestration/contracts/TEST_SCOPE_SELECTOR.md",
                     marker,
                     "",
                 )
