@@ -61,6 +61,21 @@ test_execution_plan:
 
   expansion_triggers: []
 
+  # Present when a selected obligation uses the supported scoped unittest runner.
+  # `case_ids` remain verification obligations; `expected_test_ids` are executable methods.
+  scoped_execution:
+    version: 1
+    runner: unittest
+    groups:
+      - id: EXEC-001
+        case_ids: [VP-001]
+        cwd: <workspace-relative directory>
+        granularity: method
+        test_source: {module: <module>, file: <workspace-relative file>}
+        expected_test_ids: [<module.Class.test_method>]
+        input_snapshot: {ref: <snapshot reference>, files: [{path: <path>, sha256: <sha256>}]}
+        expansion_reason: <null or approved reason>
+
   verification_handoff:
     approved_expectations: []
     actual_delta_and_consumers: []
@@ -77,6 +92,27 @@ test_execution_plan:
         verification_status: verified | gap | unknown
         artifact_action: reuse | extend | create
 ```
+
+### Scoped unittest execution and evidence
+
+For the supported Python `unittest` runner, the orchestrator selects verification obligations and `tester` maps every obligation marked `execute` to exact executable method IDs. A full test-file path, discovery result, wildcard, or command string never substitutes for `expected_test_ids`. Tester deduplicates the method list while preserving every obligation-to-method mapping; one method may support multiple case IDs and runs once per input snapshot, runner profile, and expectation.
+
+Each scoped group must carry nonempty unique `case_ids`, a workspace-relative `cwd`, `granularity: method`, `test_source {module, file}`, nonempty unique `expected_test_ids`, and `input_snapshot {ref, files[{path, sha256}]}`. An intended wider class, file, or suite scope still requires the explicit collected method-ID list and a recorded `expansion_reason`; it is not a fallback to full-file execution.
+
+Tester invokes the frozen runner interface with the plan and group ID:
+
+```text
+python .agents/scripts/run_scoped_tests.py --plan <execution-plan.json> --group <group-id> --output <evidence.json>
+python .agents/scripts/validate_test_scope_selector.py --root <workspace> --execution-plan <execution-plan.json> --evidence <evidence.json>
+```
+
+The runner evidence records interface version, workflow and phase identity, group and case IDs, workspace/test-source identity, expected/resolved/executed method IDs, per-method outcomes, matching input snapshot, integer exit code, and duration. The validator requires exact planned/resolved/executed identity sets, not matching counts. For `TESTING`, every executed method must pass and exit code must be zero. For PRE, all-passed exit-zero evidence requires `pre_classification: passed`; expected-red evidence requires `pre_classification: expected_red`, `expected_red_reason: behavioral_mismatch`, at least one failed assertion outcome, and a nonzero exit code. An `error` outcome is a harness, runtime, or environment exception and never qualifies as expected-red; skipped or unclassified failing evidence is also invalid. `planned_missing_contract` remains a PRE-report readiness exception, not scoped executed evidence. Missing, extra, unresolved, skipped, mismatched-source, stale-snapshot, or incomplete scoped evidence is a gate gap, never permission to run the whole file.
+
+For an adopted `TESTING` scoped group, evidence must also record `post_input_snapshot`, `snapshot_match: true`, and no `snapshot_error`; the post-run snapshot must establish that the executed inputs still match the planned `input_snapshot`. A no-argument `validate_test_scope_selector.py` pass validates static contract wiring only. It does not prove runner execution, scoped evidence, or satisfaction of an adopted execution gate. An adopted current-cycle plan with `interface_version: 1` and scoped groups requires the paired plan and evidence validation invocation above; absent artifact flags, plan, evidence, required snapshot fields, or a snapshot match is a gate gap.
+
+Terminal legacy records remain preserved and read-only. An active workflow adopts scoped execution only through explicit existing metadata/history; after adoption it must not silently downgrade to legacy/static-only validation when plan or evidence is missing.
+
+The scoped runner is tester-owned. Standalone checks that do not support this identity contract continue as separately documented commands; do not claim they have scoped unittest evidence.
 
 Selection rules:
 
@@ -111,7 +147,7 @@ Preserve this ordering before every tester dispatch:
 9. validate reuse/freshness requirements;
 10. persist the final `test_execution_plan` and dispatch `tester`.
 
-The initial operational mode is `shadow`. When the frontier is non-empty,
+The initial operational mode is `disabled`. When the frontier is non-empty,
 bounded, structurally evidenced, and eligible for semantic assessment, use the
 registered `jev_judge_batch` tool when available rather than issuing independent
 single-case calls. Build one shared state from the current delta, approved
@@ -154,7 +190,7 @@ For semantic candidates, keep three decision layers distinct:
   `test_execution_plan.decisions` entry, linked to semantic provenance through
   `assessment_ref` when applicable.
 
-During the initial `shadow` rollout, semantic resolution may record hypothetical
+Shadow is available only for a recorded calibration objective with an eligible bounded frontier; it does not run by default. During shadow calibration, semantic resolution may record hypothetical
 `narrowing_eligible` outcomes, but it must not remove a case that the current
 baseline selector would execute. Medium/low structural confidence, incomplete
 candidate evidence, resolver failure, an unexpectedly broad frontier, or a

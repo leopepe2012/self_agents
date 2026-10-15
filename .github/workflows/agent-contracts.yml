@@ -37,6 +37,8 @@ jobs:
         run: python -m unittest discover -s .agents/tests -p "test_workflow_lifecycle_smoke.py" -v
       - name: Test test-scope selector contract
         run: python -m unittest discover -s .agents/tests -p "test_test_scope_selector_contract.py" -v
+      - name: Test scoped test execution
+        run: python -m unittest discover -s .agents/tests -p "test_scoped*.py" -v
       - name: Test runtime compatibility audit
         run: python -m unittest discover -s .agents/tests -p "test_runtime_compatibility_audit.py" -v
       - name: Validate agent contracts

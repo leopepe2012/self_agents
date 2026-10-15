@@ -16,7 +16,7 @@ This entrypoint selects and operates the supported software-delivery workflow. I
 - The orchestrator owns workflow selection, runtime state, transitions, approvals, artifact references, retries, and completion. A child performs only its assigned state and never advances the workflow.
 - `implementer` exclusively changes production code and code-adjacent artifacts. `tester` exclusively changes tester-owned artifacts and owns behavioral verification. The main agent does not perform either category of write.
 - Explicit user approval is required before production or test mutation. Approval does not bypass PRE, final testing, review, evidence, or completion guards.
-- Preserve approved expected behavior and verification scope. Record unknowns, failures, blocked work, scope expansion, and evidence freshness decisions; never turn a gap into a pass claim.
+- Preserve approved expected behavior and verification scope. For supported scoped unittest execution, select obligations before tester maps and verifies their exact method IDs; a full-file command does not satisfy an adopted scoped group. Record unknowns, failures, blocked work, scope expansion, and evidence freshness decisions; never turn a gap into a pass claim.
 
 ## Required contract loading
 

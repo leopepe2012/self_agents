@@ -98,10 +98,20 @@ class TestScopeSelectorContractTests(unittest.TestCase):
         self.replace_once(
             root,
             ".agents/orchestration/contracts/TESTING_CONTRACT.md",
-            "The initial operational mode is `shadow`",
-            "The initial operational mode is `assist`",
+            "The initial operational mode is `disabled`.",
+            "The initial operational mode is `shadow`.",
         )
-        self.assert_fails(root, "must declare shadow as the initial semantic-selector mode")
+        self.assert_fails(root, "must declare disabled as the initial semantic-selector mode")
+
+    def test_rejects_shadow_without_calibration_guard(self) -> None:
+        root = self.make_fixture()
+        self.replace_once(
+            root,
+            ".agents/orchestration/wf_feature_development/WORKFLOW.md",
+            "shadow only for a recorded calibration objective",
+            "shadow only for a calibration objective",
+        )
+        self.assert_fails(root, "workflow must limit shadow to recorded calibration")
 
     def test_rejects_missing_decision_provenance(self) -> None:
         root = self.make_fixture()

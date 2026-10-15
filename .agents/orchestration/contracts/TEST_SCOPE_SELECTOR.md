@@ -414,14 +414,15 @@ The semantic trace is additive. It does not require a new workflow state or runt
 
 ### `disabled`
 
-Use the existing deterministic selector only.
+Use the existing deterministic selector only. This is the pilot default.
 
-### `shadow` — initial default
+### `shadow` — calibration only
 
 - Existing deterministic selector remains authoritative.
 - Jev records hypothetical semantic/policy outcomes.
 - `narrowing_eligible` candidates still execute when the baseline would execute them.
 - Collect calibration evidence.
+- Use shadow only for a recorded calibration objective and an eligible bounded frontier. It does not run as an implicit fallback from `disabled`.
 
 ### `assist`
 
@@ -690,4 +691,5 @@ The first selector rollout must not:
 - hard-code a candidate-count frontier threshold;
 - block workflow completion solely because Jev is unavailable;
 - bump runtime schema solely for additive selector trace;
-- make active narrowing the initial default.
+- make active narrowing the initial default;
+- make shadow the default instead of deterministic `disabled` selection.

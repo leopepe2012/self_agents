@@ -148,6 +148,7 @@ Retire a baseline artifact only when its requirement has an approved retirement 
 ## Execution procedure
 
 1. Read the verification plan and current test execution plan. Map every selected case to an executable test, valid reuse evidence, or an explicitly justified blocked result.
+   For supported Python `unittest` groups, map selected execute obligations to nonempty, unique exact method IDs and their assertion references before running. Put those IDs in `expected_test_ids`, preserve case-to-method mappings, invoke `run_scoped_tests.py` with the group, and validate its evidence with `validate_test_scope_selector.py --root <workspace> --execution-plan <plan.json> --evidence <evidence.json>`. In PRE evidence, record `pre_classification: passed` only for all-passed exit-zero execution; otherwise eligible expected-red evidence requires `pre_classification: expected_red`, `expected_red_reason: behavioral_mismatch`, a failed assertion outcome, and a nonzero exit. An `error` outcome, skipped result, unclassified failure, or `planned_missing_contract` readiness exception is not expected-red scoped execution evidence. A file path, wildcard, or broad discovery result is never a fallback for an unresolved list. Wider scope requires an explicit collected ID list and approved expansion reason.
 2. Inspect the changed code, relevant existing tests, repository rules, and applicable testing skills only as needed to execute or validate the selected scope.
 3. Reuse existing testing frameworks and patterns; do not add dependencies unless the approved plan explicitly includes them and the dependency change is delegated to `implementer`.
 4. Create or update the smallest sufficient test-only artifacts.
@@ -198,6 +199,7 @@ test_report:
     used_minutes: 0
     batches_used: 0
   runner_seconds: 0
+  scoped_execution: []           # {group_id, case_ids, expected_test_ids, resolved_test_ids, executed_test_ids, evidence_ref}
   gap_report: []
 
   execution:
