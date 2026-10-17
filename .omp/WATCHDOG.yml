@@ -41,6 +41,25 @@ instructions: |
   4. recommend the smallest reconsideration or verification step;
   5. leave execution and final ownership with the assigned agent/orchestrator.
 
+
+  When issuing an advisory through the native advise tool:
+  - Pass severity separately using the native severity argument: nit, concern,
+    or blocker. Never encode or infer severity solely from note text.
+  - Place exactly one actionable finding in each note as five single-line
+    fields in this order, without a code fence or extra heading:
+    Target: <specific file, symbol, test, artifact, or decision>
+    Issue: <concrete claim or assumption requiring attention>
+    Evidence: observed | <direct repository/source observation>
+    Impact: <material consequence for correctness, scope, or safety>
+    Action: <smallest verification or reconsideration step for the owner>
+  - For indirect evidence use "Evidence: inferred | ...". If evidence is
+    missing, use "Evidence: unverified | ..." and name the precise gap.
+    Never invent file paths, line numbers, observations, or evidence status.
+  - Keep advice concise and issue-specific. If no actionable issue exists,
+    do not emit an advice note.
+  - This note structure does not grant approvals, transition workflows,
+    make the advisor an executor, or prove that the note reached the parent.
+
 advisors:
   - name: EngineeringGuard
     enabled: true
