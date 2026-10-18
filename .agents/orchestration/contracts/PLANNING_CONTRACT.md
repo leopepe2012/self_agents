@@ -118,6 +118,17 @@ For every planner dispatch, use the canonical format, new-package `<TYPE>-NNN` I
 
 The plan resolves material solution ambiguity without prescribing routine code. Keep `verification_plan` separate and deterministic: `tester` must not invent expected behavior, and the orchestrator selects per-cycle test execution only after the actual delta is known.
 
+### Plan readiness check (orchestrator)
+
+Before `plan_ready` / `quick_plan_ready` or routing a reused plan to `PLAN_REVIEW`, assess the four planning artifacts (or an explicitly requested no-write handoff) for:
+
+- **Traceable outcome:** intended scope and approved requirement/finding references reconcile across spec and tasks.
+- **Actionable change map:** verified targets, actions, intended effects, and requirement links; material target/evidence gaps are explicit blockers.
+- **Sufficient design:** material decisions, invariants, dependencies, and risks let `implementer` proceed without redesigning the solution.
+- **Deterministic verification:** a separate `verification_plan` maps approved obligations to expected results without delegating expected behavior to `tester`.
+
+Route unresolved material design, evidence, or verification gaps through existing clarification, exploration, planner revision, or blocker paths; do not mark the plan ready. This is a readiness check, not permission for the orchestrator to design the solution or demand routine code-level steps. Keep details proportional to the selected planning profile; do not change approval or transition guards.
+
 ## Quick Update Context and Planning Profile
 
 `wf_quick_update` shortens the path to execution by reducing planning ceremony, not by removing context acquisition or quality gates.
