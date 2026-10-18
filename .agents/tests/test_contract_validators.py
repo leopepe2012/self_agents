@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import subprocess
@@ -18,11 +19,13 @@ FIXTURE_PATHS = (
     ".agents/agent_instructions",
     ".agents/orchestration",
     ".claude/agents",
+    ".claude/hooks/block-recursive-agent.js",
     ".claude/hooks/enforce-agent-boundaries.js",
     ".claude/settings.json",
     ".claude/CLAUDE.md",
     ".codex/agents",
     ".codex/AGENTS.md",
+    ".codex/hooks.json",
     ".omp/agents",
     ".omp/extensions/enforce-agent-boundaries.mjs",
     ".omp/AGENTS.md",
@@ -259,6 +262,29 @@ class ContractValidatorTests(unittest.TestCase):
             "validate_agent_contracts.py",
             root,
             "read-only boundary hook is not wired under hooks.PreToolUse",
+        )
+
+    def test_agent_contract_validator_rejects_missing_repository_hook_target(self) -> None:
+        """VP-005: configured repository hook commands must resolve to files."""
+        root = self.make_fixture()
+        path = root / ".codex/hooks.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data.setdefault("hooks", {})["SessionStart"] = [
+            {
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": "python .agents/scripts/missing-hook-target.py",
+                    }
+                ]
+            }
+        ]
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+        self.assert_validator_fails(
+            "validate_agent_contracts.py",
+            root,
+            "configured hook command target does not exist",
         )
 
     # Workflow contract validator.

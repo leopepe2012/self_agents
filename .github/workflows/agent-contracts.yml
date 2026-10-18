@@ -29,6 +29,8 @@ jobs:
         run: node .claude/hooks/enforce-agent-boundaries.test.js
       - name: Test OMP runtime boundary guard
         run: node .omp/extensions/enforce-agent-boundaries.test.mjs
+      - name: Test project-gate bootstrap adapters
+        run: node --test .agents/tests/project-gate-bootstrap.test.mjs .omp/extensions/project-gate-bootstrap.test.mjs
       - name: Test OMP Advisor Finding v1 content contract
         run: node --test .omp/advisor-contract/tests/*.test.mjs
       - name: Test contract validators

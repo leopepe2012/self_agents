@@ -1,0 +1,83 @@
+{
+  "interface_version": 1,
+  "workflow_id": "implementer-bootstrap-20261018",
+  "workflow_name": "wf_feature_development",
+  "phase": "PRE_IMPLEMENT_TESTING",
+  "group_id": "vp006-verified-evidence-source-existence",
+  "case_ids": [
+    "VP-006"
+  ],
+  "workspace_root": "F:/CodeSource/self_agents",
+  "test_source": {
+    "module": "test_runtime_compatibility_audit",
+    "file": ".agents/tests/test_runtime_compatibility_audit.py"
+  },
+  "expected_test_ids": [
+    "test_runtime_compatibility_audit.RuntimeCompatibilityAuditTests.test_verified_bootstrap_with_missing_local_evidence_source_is_rejected"
+  ],
+  "resolved_test_ids": [
+    "test_runtime_compatibility_audit.RuntimeCompatibilityAuditTests.test_verified_bootstrap_with_missing_local_evidence_source_is_rejected"
+  ],
+  "executed_test_ids": [
+    "test_runtime_compatibility_audit.RuntimeCompatibilityAuditTests.test_verified_bootstrap_with_missing_local_evidence_source_is_rejected"
+  ],
+  "outcomes": {
+    "test_runtime_compatibility_audit.RuntimeCompatibilityAuditTests.test_verified_bootstrap_with_missing_local_evidence_source_is_rejected": "failed"
+  },
+  "input_snapshot": {
+    "ref": "evidence/vp006-missing-source-pre-snapshot.json",
+    "files": [
+      {
+        "path": ".agents/tests/test_runtime_compatibility_audit.py",
+        "sha256": "57472795a084b79058136e774d62b8ee1bdde68fa666c2b66c2047100869671c"
+      },
+      {
+        "path": ".agents/scripts/audit_runtime_compatibility.py",
+        "sha256": "b833c469674225674a0932c3bcea16d8fad1b468b1ed44d84610639a26b98e43"
+      },
+      {
+        "path": ".agents/runtime-compatibility.json",
+        "sha256": "5679365734eaa67f6a3c90a25375030322272a83de64fb3d2d6a51b33385ac3e"
+      },
+      {
+        "path": ".agents/orchestration/runtime/implementer-bootstrap-20261018-omp-production-probe-final.json",
+        "sha256": "f7d15055a33d9e5af2f05872f2c7c79e65889cd2aa71ec89a654f8825aef03bb"
+      },
+      {
+        "path": ".agents/plans/2026-10-18-implementer-bootstrap/evidence/omp-production-probe.json",
+        "sha256": "c9ed9e68879751018a890de3a1678988f658ced405608e04581b50cb9134998e"
+      }
+    ]
+  },
+  "post_input_snapshot": {
+    "ref": "evidence/vp006-missing-source-pre-snapshot.json",
+    "files": [
+      {
+        "path": ".agents/tests/test_runtime_compatibility_audit.py",
+        "sha256": "57472795a084b79058136e774d62b8ee1bdde68fa666c2b66c2047100869671c"
+      },
+      {
+        "path": ".agents/scripts/audit_runtime_compatibility.py",
+        "sha256": "b833c469674225674a0932c3bcea16d8fad1b468b1ed44d84610639a26b98e43"
+      },
+      {
+        "path": ".agents/runtime-compatibility.json",
+        "sha256": "5679365734eaa67f6a3c90a25375030322272a83de64fb3d2d6a51b33385ac3e"
+      },
+      {
+        "path": ".agents/orchestration/runtime/implementer-bootstrap-20261018-omp-production-probe-final.json",
+        "sha256": "f7d15055a33d9e5af2f05872f2c7c79e65889cd2aa71ec89a654f8825aef03bb"
+      },
+      {
+        "path": ".agents/plans/2026-10-18-implementer-bootstrap/evidence/omp-production-probe.json",
+        "sha256": "c9ed9e68879751018a890de3a1678988f658ced405608e04581b50cb9134998e"
+      }
+    ]
+  },
+  "snapshot_match": true,
+  "exit_code": 1,
+  "duration_seconds": 13.212929,
+  "output": "======================================================================\nFAIL: test_verified_bootstrap_with_missing_local_evidence_source_is_rejected (test_runtime_compatibility_audit.RuntimeCompatibilityAuditTests.test_verified_bootstrap_with_missing_local_evidence_source_is_rejected)\nVP-006: verified delivery must retain a local evidence source.\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"F:\\CodeSource\\self_agents\\.agents\\tests\\test_runtime_compatibility_audit.py\", line 165, in test_verified_bootstrap_with_missing_local_evidence_source_is_rejected\n    self.assert_fails(\n    ~~~~~~~~~~~~~~~~~^\n        root,\n        ^^^^^\n        \"verified project_gate_bootstrap evidence source\",\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    )\n    ^\n  File \"F:\\CodeSource\\self_agents\\.agents\\tests\\test_runtime_compatibility_audit.py\", line 98, in assert_fails\n    self.assertNotEqual(result.returncode, 0, output)\n    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: 0 == 0 : [PASS] shared/manifest: compatibility manifest schema_version=1\n[PASS] shared/manifest: runtime catalog covers Claude, Codex, and OMP\n[PASS] shared/freshness: runtime capability sources reviewed 19 days ago\n[PASS] claude/hook_wiring: PreToolUse wires boundary and recursion guards\n[PASS] claude/bootstrap_wiring: bootstrap delivery=not_verified; registration=False\n[PASS] claude/hook_contract: agent_type identity\n[PASS] claude/hook_contract: PreToolUse deny output\n[PASS] claude/hook_contract: decision deny\n[PASS] claude/hook_contract: testable evaluate export\n[PASS] claude/child_preflight: spawned-agent gate preflight remains explicit\n[PASS] codex/sandbox_profiles: code_reviewer: read-only\n[PASS] codex/sandbox_profiles: explorer: workspace-write\n[PASS] codex/sandbox_profiles: implementer: workspace-write\n[PASS] codex/sandbox_profiles: planner: workspace-write\n[PASS] codex/sandbox_profiles: req_analyzer: workspace-write\n[PASS] codex/sandbox_profiles: tester: workspace-write\n[PASS] codex/sandbox_profiles: thinker: read-only\n[PASS] codex/sandbox_profiles: uiux_designer: read-only\n[PASS] codex/child_preflight: spawned-agent gate preflight remains explicit\n[PASS] codex/bootstrap_wiring: bootstrap delivery=not_verified; registration=False\n[PASS] omp/bootstrap_wiring: bootstrap delivery=verified; registration=True\n[PASS] omp/project_config: project extension and recursion/agent controls are wired\n[PASS] omp/extension_contract: default-exported extension factory\n[PASS] omp/extension_contract: pre-exec tool_call interception\n[PASS] omp/extension_contract: resolved agent identity\n[PASS] omp/extension_contract: blocking return\n[PASS] omp/child_preflight: child gate preflight remains explicit\nRuntime compatibility audit: PASSED (0 failures, 0 warnings).\n\n\n----------------------------------------------------------------------\nRan 1 test in 13.213s\n\nFAILED (failures=1)\n",
+  "pre_classification": "expected_red",
+  "expected_red_reason": "behavioral_mismatch"
+}

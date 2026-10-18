@@ -4,6 +4,12 @@ This document describes how the repository verifies assumptions about the Claude
 
 The machine-readable inventory is [`runtime-compatibility.json`](./runtime-compatibility.json).
 
+## Implementer project-gate bootstrap
+
+Each runtime records `project_gate_bootstrap.delivery_status` as `verified`, `unsupported`, or `not_verified`. Production hook/extension registration is permitted only for `verified`; static checks and source review do not promote delivery status. A `not_verified` or `unsupported` adapter remains unregistered while its shared module may still be unit-tested. A registered entry records runtime version, a workspace-contained versioned evidence file, and a delivery trace. Re-probe after a relevant runtime upgrade or hook/extension contract change.
+
+OMP is registered after the production provider probe recorded `before_agent_start` delivery to a confirmed `implementer` child on `omp/18.11.3`. The durable, sanitized evidence is [omp-production-probe.json](./plans/2026-10-18-implementer-bootstrap/evidence/omp-production-probe.json); it records the production config registration and confirms that the child read the original gate before its first action. Codex and Claude remain `not_verified` and deferred.
+
 ## Audit layers
 
 ### Static repository audit
@@ -54,6 +60,8 @@ The manifest lists runtime behaviors that require a real spawned child/session a
 - Claude: protected custom subagents should surface the expected `agent_type` to `PreToolUse`; each child should independently perform context-gate preflight.
 - Codex: effective spawned-agent sandbox behavior should match the role TOML, especially read-only `code_reviewer` and write-capable `planner`; each child should perform its own context-gate preflight.
 - OMP: child sessions should load the project extension, report the expected `ctx.agent.name`, block prohibited reviewer mutations, and perform model-sensitive gate resolution.
+
+For bootstrap delivery, capture hook invocation, protocol output, the child-observed compact context, and the child's original-gate read before the first action. The compact payload points to the original gate by path and SHA-256; it does not claim to contain all project instructions.
 
 These probes should be rerun after a material runtime upgrade, after changing agent dispatch/config formats, or when observed behavior disagrees with the static contract.
 

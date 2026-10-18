@@ -138,8 +138,45 @@ def load_manifest(audit: Audit) -> dict[str, Any] | None:
             audit.fail(runtime, "manifest", "at least one capability source is required")
         if not isinstance(spec.get("manual_runtime_probes"), list):
             audit.fail(runtime, "manifest", "manual_runtime_probes must be an array")
+        bootstrap = spec.get("project_gate_bootstrap")
+        if not isinstance(bootstrap, dict):
+            audit.fail(runtime, "manifest", "project_gate_bootstrap must be an object")
+        elif bootstrap.get("delivery_status") not in {"verified", "unsupported", "not_verified"}:
+            audit.fail(runtime, "manifest", "project_gate_bootstrap.delivery_status must be verified, unsupported, or not_verified")
+        elif bootstrap.get("registration") not in {"registered", "deferred"}:
+            audit.fail(runtime, "manifest", "project_gate_bootstrap.registration must be registered or deferred")
+        elif bootstrap.get("delivery_status") == "verified":
+            evidence = bootstrap.get("evidence")
+            if not isinstance(evidence, dict) or not all(isinstance(evidence.get(key), str) and evidence[key] for key in ("runtime_version", "source", "trace")):
+                audit.fail(runtime, "manifest", "verified project_gate_bootstrap requires evidence.runtime_version, source, and trace")
+            else:
+                evidence_source = Path(evidence["source"])
+                if evidence_source.is_absolute() or ".." in evidence_source.parts:
+                    audit.fail(runtime, "manifest", "verified project_gate_bootstrap evidence source must be a workspace-contained relative file")
+                else:
+                    evidence_path = (audit.root / evidence_source).resolve()
+                    try:
+                        evidence_path.relative_to(audit.root)
+                    except ValueError:
+                        audit.fail(runtime, "manifest", "verified project_gate_bootstrap evidence source escapes the workspace")
+                    else:
+                        if not evidence_path.is_file():
+                            audit.fail(runtime, "manifest", "verified project_gate_bootstrap evidence source does not exist")
 
     return manifest
+
+
+def audit_bootstrap_wiring(audit: Audit, runtime: str, registered: bool) -> None:
+    spec = getattr(audit, "bootstrap_manifest", {}).get("runtimes", {}).get(runtime, {})
+    bootstrap = spec.get("project_gate_bootstrap", {}) if isinstance(spec, dict) else {}
+    status = bootstrap.get("delivery_status") if isinstance(bootstrap, dict) else None
+    declared_registration = bootstrap.get("registration") if isinstance(bootstrap, dict) else None
+    if status == "verified" and (not registered or declared_registration != "registered"):
+        audit.fail(runtime, "bootstrap_wiring", "verified bootstrap delivery is not registered")
+    elif status in {"unsupported", "not_verified"} and (registered or declared_registration != "deferred"):
+        audit.fail(runtime, "bootstrap_wiring", f"registered bootstrap requires verified delivery status, got {status}")
+    elif status in {"verified", "unsupported", "not_verified"}:
+        audit.pass_(runtime, "bootstrap_wiring", f"bootstrap delivery={status}; registration={registered}")
 
 
 def audit_claude(audit: Audit) -> None:
@@ -153,6 +190,8 @@ def audit_claude(audit: Audit) -> None:
             audit.fail("claude", "hook_wiring", f"PreToolUse missing hooks: {missing}")
         else:
             audit.pass_("claude", "hook_wiring", "PreToolUse wires boundary and recursion guards")
+        subagent_start = settings.get("hooks", {}).get("SubagentStart", [])
+        audit_bootstrap_wiring(audit, "claude", "project-gate-bootstrap.mjs" in json.dumps(subagent_start))
 
     source = audit.read_text(
         ".claude/hooks/enforce-agent-boundaries.js",
@@ -238,13 +277,10 @@ def audit_codex(audit: Audit) -> None:
     else:
         audit.pass_("codex", "child_preflight", "spawned-agent gate preflight remains explicit")
 
-    hooks = audit.load_json(".codex/hooks.json", "codex", "session_hook")
+    hooks = audit.load_json(".codex/hooks.json", "codex", "bootstrap_wiring")
     if hooks is not None:
-        session_start = hooks.get("hooks", {}).get("SessionStart")
-        if not isinstance(session_start, list) or not session_start:
-            audit.fail("codex", "session_hook", "SessionStart hook is missing")
-        else:
-            audit.pass_("codex", "session_hook", "SessionStart skill-map hook is configured")
+        subagent_start = hooks.get("hooks", {}).get("SubagentStart", [])
+        audit_bootstrap_wiring(audit, "codex", "project-gate-bootstrap.mjs" in json.dumps(subagent_start))
 
 
 def parse_omp_tools(text: str) -> set[str]:
@@ -256,6 +292,7 @@ def parse_omp_tools(text: str) -> set[str]:
 
 def audit_omp(audit: Audit) -> None:
     config = audit.read_text(".omp/config.yml", "omp", "project_config")
+    audit_bootstrap_wiring(audit, "omp", "./.omp/extensions/project-gate-bootstrap.mjs" in config)
     required_config = [
         "./.omp/extensions/enforce-agent-boundaries.mjs",
         "maxRecursionDepth: 1",
@@ -417,6 +454,7 @@ def run_audit(
 ) -> Audit:
     audit = Audit(root)
     manifest = load_manifest(audit)
+    audit.bootstrap_manifest = manifest or {}
     audit_claude(audit)
     audit_codex(audit)
     audit_omp(audit)

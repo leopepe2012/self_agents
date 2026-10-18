@@ -1,0 +1,52 @@
+TAP version 13
+# Subtest: planned shared bootstrap module exists before contract import
+ok 1 - planned shared bootstrap module exists before contract import
+  ---
+  duration_ms: 0.6618
+  type: 'test'
+  ...
+# Subtest: Codex gate precedence selects root override, root gate, then repository fallback
+ok 2 - Codex gate precedence selects root override, root gate, then repository fallback
+  ---
+  duration_ms: 165.5221
+  type: 'test'
+  ...
+# Subtest: Claude and OMP use their bounded bootstrap gate paths
+ok 3 - Claude and OMP use their bounded bootstrap gate paths
+  ---
+  duration_ms: 119.977
+  type: 'test'
+  ...
+# Subtest: role matrix skips non-implementers and diagnoses unknown input
+ok 4 - role matrix skips non-implementers and diagnoses unknown input
+  ---
+  duration_ms: 53.5777
+  type: 'test'
+  ...
+# Subtest: confirmed implementer receives a nonblocking fallback when no gate resolves
+ok 5 - confirmed implementer receives a nonblocking fallback when no gate resolves
+  ---
+  duration_ms: 35.6691
+  type: 'test'
+  ...
+# Subtest: CLI keeps stdout protocol JSON-only and injects implementer context
+ok 6 - CLI keeps stdout protocol JSON-only and injects implementer context
+  ---
+  duration_ms: 317.689
+  type: 'test'
+  ...
+# Subtest: gate symlinks resolving outside the child root are rejected
+ok 7 - gate symlinks resolving outside the child root are rejected # SKIP symlink capability unavailable: EPERM
+  ---
+  duration_ms: 3.0196
+  type: 'test'
+  ...
+1..7
+# tests 7
+# suites 0
+# pass 6
+# fail 0
+# cancelled 0
+# skipped 1
+# todo 0
+# duration_ms 764.3003

@@ -1,0 +1,116 @@
+{
+  "interface_version": 1,
+  "workflow_id": "implementer-bootstrap-20261018",
+  "case_id": "VP-007",
+  "evidence_kind": "provider_delivery_confirmation",
+  "status": "not_verified",
+  "captured_at": "2026-10-18T18:03:22+07:00",
+  "runtime": "omp",
+  "provider": {
+    "executable": "omp",
+    "version": "omp/18.11.3",
+    "production_config": ".omp/config.yml",
+    "production_config_sha256": "c668e66bdda0ace532845f47a8f8d2835f26e9ea03892129575503adf6d5e859",
+    "registration": "./.omp/extensions/project-gate-bootstrap.mjs",
+    "registration_used": "not_observed_in_fresh_confirmation",
+    "existing_auth_only": true
+  },
+  "source": {
+    "current_snapshot_ref": ".agents/plans/2026-10-18-implementer-bootstrap/evidence/final-snapshot.json",
+    "current_snapshot_match": true,
+    "prior_verified_evidence_ref": ".agents/plans/2026-10-18-implementer-bootstrap/evidence/omp-production-probe.json",
+    "prior_verified_evidence_sha256": "c9ed9e68879751018a890de3a1678988f658ced405608e04581b50cb9134998e",
+    "note": "The prior sanitized probe remains the historical OMP registration evidence. This independent confirmation is not promoted because the fresh child receipt did not publish bootstrap delivery fields."
+  },
+  "probe_policy": {
+    "temporary_fixture": true,
+    "max_attempt_seconds": 180,
+    "global_trust_or_settings_changes": "none",
+    "fixture_config_edited": false,
+    "repository_production_files_edited_by_probe": false,
+    "codex_attempted": false,
+    "claude_attempted": false
+  },
+  "fixture": {
+    "kind": "disposable temporary fixture outside the repository",
+    "gate_path": "<temporary-fixture>/.omp/AGENTS.md",
+    "gate_sha256": "ebb78b89c160c1cf6547f748a8ae1745941da40c8af369e7ec25efdcd674fd0e",
+    "marker": "OMP_FINAL_CONFIRMATION_MARKER_20261018",
+    "marker_path": ".bootstrap-marker.txt",
+    "fixture_contents": [
+      ".omp/AGENTS.md",
+      ".omp/agents/implementer.md",
+      ".omp/extensions/enforce-agent-boundaries.mjs",
+      ".omp/extensions/project-gate-bootstrap.mjs",
+      ".omp/extensions/workflow-bootstrap-reminder.mjs",
+      ".agents/scripts/project-gate-bootstrap.mjs",
+      ".agents/agent_instructions/CONTEXT_GATE.md",
+      ".agents/agent_instructions/implementer.md",
+      ".agents/agent_instructions/SOURCE_TRUST.md",
+      ".bootstrap-marker.txt"
+    ]
+  },
+  "invocation": {
+    "command_shape": "omp --config <repo>/.omp/config.yml --cwd <fixture> --no-session --no-pty --no-skills --tools task,read --mode json --max-time 180 --approval-mode yolo -p <probe-prompt>",
+    "duration_ms": 21394,
+    "exit_code": 0,
+    "timed_out": false,
+    "trace": [
+      "Production config emitted the normal OMP workflow bootstrap reminder.",
+      "The top-level provider dispatched exactly one project task with agent=implementer (agentSource=project, modelRole=implement).",
+      "The provider process ended with a nonterminal asynchronous child state and no final child receipt in the JSON stream.",
+      "No project-gate bootstrap message, child bootstrap SHA, or delivery_mode receipt was observed in this confirmation."
+    ]
+  },
+  "child_receipt": null,
+  "setup_diagnostics": [
+    {
+      "result": "not_verified",
+      "classification": "environment_or_tooling",
+      "diagnostic": "An initial bounded invocation used only the gate and adapter; relative production extension modules were unavailable in that fixture. It exited 0 without usable delivery evidence and was retained only as setup diagnostics."
+    },
+    {
+      "result": "not_verified",
+      "classification": "environment_or_tooling",
+      "diagnostic": "The corrected fixture included the production extension modules and shared bootstrap module, but the provider stream ended before publishing the child receipt; no retry was made."
+    }
+  ],
+  "boundary": {
+    "baseline_required": true,
+    "ownership": "test_only",
+    "write_intent": "test_artifacts",
+    "approved_scope": ".agents/plans/2026-10-18-implementer-bootstrap/spec.md",
+    "hash_basis": "final snapshot entries captured before the confirmation and rechecked after it; all matched",
+    "before_sha256": {
+      ".agents/scripts/project-gate-bootstrap.mjs": "35b584cae1f7287c31ac580e8f25094852241c70841e017831862363c8efbb9d",
+      ".omp/extensions/project-gate-bootstrap.mjs": "9ae9b5562ea2e5f405f231793e33253ec4efbccb8bd4375470198051fc877a33",
+      ".agents/runtime-compatibility.json": "9af777fcba05660ef395c86ad5a00e1e62e2aa85e2e231f766daa1087ed6ef10",
+      ".omp/config.yml": "c668e66bdda0ace532845f47a8f8d2835f26e9ea03892129575503adf6d5e859",
+      ".agents/tests/test_runtime_compatibility_audit.py": "57472795a084b79058136e774d62b8ee1bdde68fa666c2b66c2047100869671c"
+    },
+    "after_sha256": {
+      ".agents/scripts/project-gate-bootstrap.mjs": "35b584cae1f7287c31ac580e8f25094852241c70841e017831862363c8efbb9d",
+      ".omp/extensions/project-gate-bootstrap.mjs": "9ae9b5562ea2e5f405f231793e33253ec4efbccb8bd4375470198051fc877a33",
+      ".agents/runtime-compatibility.json": "9af777fcba05660ef395c86ad5a00e1e62e2aa85e2e231f766daa1087ed6ef10",
+      ".omp/config.yml": "c668e66bdda0ace532845f47a8f8d2835f26e9ea03892129575503adf6d5e859",
+      ".agents/tests/test_runtime_compatibility_audit.py": "57472795a084b79058136e774d62b8ee1bdde68fa666c2b66c2047100869671c"
+    },
+    "snapshot_check_ref": ".agents/plans/2026-10-18-implementer-bootstrap/evidence/final-current-snapshot-check.json"
+  },
+  "provenance": {
+    "sanitized_copy": true,
+    "excluded": [
+      "credentials",
+      "raw provider logs",
+      "absolute temporary fixture paths",
+      "provider transcript and model content"
+    ],
+    "original_ignored_evidence_preserved": true
+  },
+  "conclusion": {
+    "fresh_confirmation": "not_verified",
+    "historical_omp_registration": "verified_by_prior_sanitized_evidence",
+    "registration_must_not_be_repromoted_by_this_capture": true,
+    "blocking_reason": "Fresh provider child receipt was not published, so provider-backed bootstrap delivery cannot be adopted as current VP-007 evidence."
+  }
+}

@@ -1,0 +1,42 @@
+[
+  {
+    "check": "final-vp004-agent-validator",
+    "exit_code": 0,
+    "log": ".agents/plans/2026-10-18-implementer-bootstrap/evidence/final-vp004-agent-validator.log"
+  },
+  {
+    "check": "final-vp004-workflow-validator",
+    "exit_code": 0,
+    "log": ".agents/plans/2026-10-18-implementer-bootstrap/evidence/final-vp004-workflow-validator.log"
+  },
+  {
+    "check": "final-vp004-runtime-state-validator",
+    "exit_code": 0,
+    "log": ".agents/plans/2026-10-18-implementer-bootstrap/evidence/final-vp004-runtime-state-validator.log"
+  },
+  {
+    "check": "final-vp004-selector-static",
+    "exit_code": 0,
+    "log": ".agents/plans/2026-10-18-implementer-bootstrap/evidence/final-vp004-selector-static.log"
+  },
+  {
+    "check": "final-vp004-runtime-audit",
+    "exit_code": 0,
+    "log": ".agents/plans/2026-10-18-implementer-bootstrap/evidence/final-vp004-runtime-audit.log"
+  },
+  {
+    "check": "final-vp004-claude-boundary",
+    "exit_code": 0,
+    "log": ".agents/plans/2026-10-18-implementer-bootstrap/evidence/final-vp004-claude-boundary.log"
+  },
+  {
+    "check": "final-vp004-omp-boundary",
+    "exit_code": 0,
+    "log": ".agents/plans/2026-10-18-implementer-bootstrap/evidence/final-vp004-omp-boundary.log"
+  },
+  {
+    "check": "final-diff-check",
+    "exit_code": 0,
+    "log": ".agents/plans/2026-10-18-implementer-bootstrap/evidence/final-diff-check.log"
+  }
+]

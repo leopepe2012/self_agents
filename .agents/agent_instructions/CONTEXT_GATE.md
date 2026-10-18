@@ -38,12 +38,16 @@ context_preflight:
   runtime: <claude|codex|omp|other>
   resolved_model: <model-or-null>
   authoritative_gate: <path|not_found>
+  bootstrap_gate_path: <path|not_injected>
+  bootstrap_gate_sha256: <sha256|not_injected>
   role_instruction: <path>
   nested_instruction_paths: []
   skills_loaded: []
 ```
 
 `authoritative_gate: not_found` is valid only when gate resolution was attempted and no applicable gate exists. Do not report `status: complete` unless every applicable preflight step was actually performed.
+
+An injected bootstrap is only a compact pointer. Read its original path before task action, then resolve the authoritative and deeper-scoped instructions independently; bootstrap metadata alone never completes this receipt.
 
 For direct interactive runs, the receipt may remain internal unless the caller or runtime requires it. For orchestrated runs it is part of the handoff contract.
 

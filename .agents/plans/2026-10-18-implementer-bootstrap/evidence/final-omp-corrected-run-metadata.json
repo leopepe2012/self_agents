@@ -1,0 +1,12 @@
+{
+  "fixture_root": "C:\\Users\\leope\\AppData\\Local\\Temp\\implementer-bootstrap-omp-production-81496617271e4edfbf038de712021092",
+  "gate_sha256": "85a1318359a493f283d90cfb19ff528faef1fbd2efe9a4529f04e13d1f85051a",
+  "marker": "OMP_PRODUCTION_BOOTSTRAP_MARKER_20261018",
+  "marker_path": ".bootstrap-marker.txt",
+  "stdout_path": "C:\\Users\\leope\\AppData\\Local\\Temp\\implementer-bootstrap-omp-final-corrected-8f2a03b0e70d4a8eb7ff697f5b0069f3\\provider.stdout.log",
+  "stderr_path": "C:\\Users\\leope\\AppData\\Local\\Temp\\implementer-bootstrap-omp-final-corrected-8f2a03b0e70d4a8eb7ff697f5b0069f3\\provider.stderr.log",
+  "command_shape": "omp --config <repo>/.omp/config.yml --cwd <fixture> --no-session --no-pty --no-skills --tools task,read --mode json --max-time 180 --approval-mode yolo -p <probe-prompt>",
+  "duration_ms": 34388.0,
+  "exit_code": 0,
+  "timed_out": false
+}

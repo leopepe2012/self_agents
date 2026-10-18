@@ -38,6 +38,26 @@ class RuntimeCompatibilityAuditTests(unittest.TestCase):
             else:
                 shutil.copy2(source, target)
 
+        # Keep the fixture valid when verified evidence moves from ignored runtime
+        # output to the versioned plan evidence directory.
+        manifest = json.loads(
+            (root / ".agents/runtime-compatibility.json").read_text(encoding="utf-8")
+        )
+        for spec in manifest.get("runtimes", {}).values():
+            evidence = (spec.get("project_gate_bootstrap") or {}).get("evidence") or {}
+            source_value = evidence.get("source")
+            if not isinstance(source_value, str) or not source_value:
+                continue
+            source_path = (REPO_ROOT / source_value).resolve()
+            try:
+                source_path.relative_to(REPO_ROOT.resolve())
+            except ValueError:
+                continue
+            if source_path.is_file():
+                target = root / source_value
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source_path, target)
+
         return root
 
     def run_audit(
@@ -110,6 +130,42 @@ class RuntimeCompatibilityAuditTests(unittest.TestCase):
         )
 
         self.assert_fails(root, "PreToolUse missing hooks")
+
+    def test_registered_bootstrap_without_verified_delivery_is_rejected(self) -> None:
+        """VP-006: static registration cannot imply verified child delivery."""
+        root = self.make_fixture()
+        path = root / ".codex/hooks.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data.setdefault("hooks", {})["SubagentStart"] = [
+            {
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": "node .agents/scripts/project-gate-bootstrap.mjs --runtime codex",
+                    }
+                ]
+            }
+        ]
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+        self.assert_fails(
+            root,
+            "registered bootstrap requires verified delivery status",
+        )
+
+    def test_verified_bootstrap_with_missing_local_evidence_source_is_rejected(self) -> None:
+        """VP-006: verified delivery must retain a local evidence source."""
+        root = self.make_fixture()
+        path = root / ".agents/runtime-compatibility.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        evidence = data["runtimes"]["omp"]["project_gate_bootstrap"]["evidence"]
+        evidence["source"] = ".agents/plans/2026-10-18-implementer-bootstrap/evidence/missing-probe.json"
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+        self.assert_fails(
+            root,
+            "verified project_gate_bootstrap evidence source",
+        )
 
     def test_claude_child_preflight_drift_is_rejected(self) -> None:
         root = self.make_fixture()

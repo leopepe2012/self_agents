@@ -14,6 +14,9 @@
 extensions:
   - ./.omp/extensions/enforce-agent-boundaries.mjs
   - ./.omp/extensions/workflow-bootstrap-reminder.mjs
+  # Provider-backed temporary probing verified this adapter delivers the
+  # project-gate pointer to a spawned implementer before its first action.
+  - ./.omp/extensions/project-gate-bootstrap.mjs
 
 modelRoles:
   default: anthropic/claude-sonnet-5-5:high

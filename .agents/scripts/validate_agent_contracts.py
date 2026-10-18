@@ -257,6 +257,32 @@ def validate_claude_hook_wiring() -> None:
         fail(path, "same-type recursion hook is not wired under hooks.PreToolUse")
 
 
+def validate_repository_hook_targets() -> None:
+    """Check explicit repository script references without parsing shell commands."""
+    pattern = re.compile(r"((?:\.agents|\.claude|\.codex|\.omp)(?:[\\/][A-Za-z0-9_.-]+)+\.(?:py|mjs|js))")
+
+    def command_values(value: object) -> list[str]:
+        if isinstance(value, list):
+            return [item for entry in value for item in command_values(entry)]
+        if not isinstance(value, dict):
+            return []
+        values = [str(value[key]) for key in ("command", "commandWindows") if isinstance(value.get(key), str)]
+        return values + [item for entry in value.values() for item in command_values(entry)]
+
+    for relative in (".codex/hooks.json", ".claude/settings.json"):
+        path = ROOT / relative
+        text = read_text(path)
+        try:
+            config = json.loads(text)
+        except json.JSONDecodeError:
+            continue
+        for command in command_values(config.get("hooks", {})):
+            for target in pattern.findall(command):
+                normalized = target.replace("\\", "/")
+                if not (ROOT / normalized).is_file():
+                    fail(path, f"configured hook command target does not exist: {normalized}")
+
+
 def validate_catalogs(roles: list[str]) -> None:
     claude_path = ROOT / ".claude" / "CLAUDE.md"
     codex_path = ROOT / ".codex" / "AGENTS.md"
@@ -441,6 +467,7 @@ def main(root: Path = DEFAULT_ROOT) -> int:
     validate_catalogs(roles)
     validate_read_only_hook()
     validate_claude_hook_wiring()
+    validate_repository_hook_targets()
     validate_omp_boundary_extension()
     validate_omp_model_roles(roles)
     validate_two_phase_markers()

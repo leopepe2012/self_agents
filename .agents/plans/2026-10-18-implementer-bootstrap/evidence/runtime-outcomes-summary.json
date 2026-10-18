@@ -1,0 +1,25 @@
+{
+  "interface_version": 1,
+  "workflow_id": "implementer-bootstrap-20261018",
+  "temporary_summary": true,
+  "source": "evidence/omp-production-probe.json",
+  "outcomes": {
+    "omp": {
+      "delivery_status": "verified",
+      "registration": "registered",
+      "runtime_version": "omp/18.11.3",
+      "reason": "Production wiring delivered read_original bootstrap context to a confirmed implementer child before its first read action."
+    },
+    "codex": {
+      "delivery_status": "not_verified",
+      "registration": "deferred",
+      "reason": "SubagentStart protocol was reviewed, but provider-backed child delivery was not verified."
+    },
+    "claude": {
+      "delivery_status": "not_verified",
+      "registration": "deferred",
+      "reason": "SubagentStart protocol was reviewed, but provider-backed child delivery was not verified."
+    }
+  },
+  "policy": "Only verified runtimes may be registered; static checks and documentation review do not promote delivery status."
+}

@@ -37,7 +37,12 @@
       "manual_runtime_probes": [
         "Spawn each protected custom subagent and confirm PreToolUse receives the expected agent_type.",
         "Confirm child independently performs the project context-gate preflight."
-      ]
+      ],
+      "project_gate_bootstrap": {
+        "delivery_status": "not_verified",
+        "registration": "deferred",
+        "source": "SubagentStart protocol reviewed; provider child delivery pending temporary probe"
+      }
     },
     "codex": {
       "executable": "codex",
@@ -63,7 +68,12 @@
         "Spawn code_reviewer and confirm effective runtime sandbox is read-only.",
         "Spawn planner and confirm effective runtime sandbox permits approved planning-document writes.",
         "Confirm child independently performs the project context-gate preflight."
-      ]
+      ],
+      "project_gate_bootstrap": {
+        "delivery_status": "not_verified",
+        "registration": "deferred",
+        "source": "SubagentStart protocol reviewed; provider child delivery pending temporary probe"
+      }
     },
     "omp": {
       "executable": "omp",
@@ -94,7 +104,17 @@
         "Spawn code_reviewer and confirm the boundary extension sees ctx.agent.name=code_reviewer.",
         "Attempt a blocked reviewer write/non-inspection bash call and confirm tool execution is refused.",
         "Confirm child independently performs the model-sensitive project context-gate preflight."
-      ]
+      ],
+      "project_gate_bootstrap": {
+        "delivery_status": "verified",
+        "registration": "registered",
+        "source": "Production OMP provider probe delivered the compact bootstrap pointer to a confirmed implementer child before its first action.",
+        "evidence": {
+          "runtime_version": "omp/18.11.3",
+          "source": ".agents/plans/2026-10-18-implementer-bootstrap/evidence/omp-production-probe.json",
+          "trace": "invocation.trace: production config registered project-gate-bootstrap; child_receipt confirms read_original gate read before first action"
+        }
+      }
     }
   }
 }

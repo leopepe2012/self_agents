@@ -1,0 +1,121 @@
+{
+  "interface_version": 1,
+  "workflow_id": "implementer-bootstrap-20261018",
+  "case_id": "VP-007",
+  "evidence_kind": "provider_delivery",
+  "status": "verified",
+  "captured_at": "2026-10-18T11:56:12+07:00",
+  "runtime": "omp",
+  "provider": {
+    "executable": "omp",
+    "version": "omp/18.11.3",
+    "production_config": ".omp/config.yml",
+    "production_config_sha256": "c668e66bdda0ace532845f47a8f8d2835f26e9ea03892129575503adf6d5e859",
+    "registration": "./.omp/extensions/project-gate-bootstrap.mjs",
+    "registration_used": true,
+    "existing_auth_only": true
+  },
+  "source": {
+    "probe_ref": ".agents/orchestration/runtime/implementer-bootstrap-20261018-omp-production-probe-final.json",
+    "probe_sha256": "f7d15055a33d9e5af2f05872f2c7c79e65889cd2aa71ec89a654f8825aef03bb",
+    "snapshot_ref": ".agents/orchestration/runtime/implementer-bootstrap-20261018-omp-production-snapshot.json",
+    "snapshot_sha256": "eb90ee8e7f00d8103053ea0a66bb8e834cc02d145190f2ec104de3df92156f90",
+    "module_sha256": {
+      ".agents/scripts/project-gate-bootstrap.mjs": "35b584cae1f7287c31ac580e8f25094852241c70841e017831862363c8efbb9d",
+      ".omp/extensions/project-gate-bootstrap.mjs": "9ae9b5562ea2e5f405f231793e33253ec4efbccb8bd4375470198051fc877a33"
+    },
+    "manifest_sha256": "5679365734eaa67f6a3c90a25375030322272a83de64fb3d2d6a51b33385ac3e"
+  },
+  "probe_policy": {
+    "temporary_fixture": true,
+    "max_attempt_seconds": 180,
+    "global_trust_or_settings_changes": "none",
+    "fixture_config_edited": false,
+    "repository_production_files_edited_by_probe": false
+  },
+  "fixture": {
+    "kind": "disposable temporary fixture outside the repository",
+    "gate_path": "<temporary-fixture>/.omp/AGENTS.md",
+    "gate_sha256": "85a1318359a493f283d90cfb19ff528faef1fbd2efe9a4529f04e13d1f85051a",
+    "marker": "OMP_PRODUCTION_BOOTSTRAP_MARKER_20261018",
+    "marker_path": ".bootstrap-marker.txt",
+    "explanation": "The fixture supplied the native OMP gate and marker; the absolute temporary directory is redacted here while the ignored source retains the original path."
+  },
+  "invocation": {
+    "command_shape": "omp --config <repo>/.omp/config.yml --cwd <fixture> --no-session --no-pty --no-skills --tools task,read --mode json --max-time 180 --approval-mode yolo -p <probe-prompt>",
+    "duration_ms": 19867,
+    "exit_code": 0,
+    "trace": [
+      "production .omp/config.yml loaded; omp-workflow-bootstrap-reminder custom event observed",
+      "task tool execution started with agent=implementer",
+      "project agent resolved with agentSource=project and modelRole=implement",
+      "project-gate-bootstrap before_agent_start delivery was observed by the child as the bootstrap pointer",
+      "child completed after two read actions and returned its receipt to the parent"
+    ]
+  },
+  "child_receipt": {
+    "agent": "implementer",
+    "agent_source": "project",
+    "model_role": "implement",
+    "resolved_model": "anthropic/claude-sonnet-5-5:medium",
+    "resolved_model_fallback": true,
+    "tool_count": 2,
+    "bootstrap_gate_path": "<temporary-fixture>/.omp/AGENTS.md",
+    "bootstrap_gate_sha256": "85a1318359a493f283d90cfb19ff528faef1fbd2efe9a4529f04e13d1f85051a",
+    "delivery_mode": "read_original",
+    "gate_read_before_action": true,
+    "marker_read_before_action": true,
+    "first_action": "Read the original gate .omp/AGENTS.md, then read .bootstrap-marker.txt",
+    "gate_sha256_matches_fixture": true,
+    "response_gate_path_matches_fixture": true,
+    "response_marker_matches_fixture": true
+  },
+  "setup_diagnostics": [
+    {
+      "command_shape": "omp --cwd <fixture> ... -p <probe-prompt>",
+      "result": "not_verified",
+      "classification": "environment_or_tooling",
+      "diagnostic": "fixture did not contain the project implementer adapter; OMP reported Unknown agent implementer"
+    },
+    {
+      "command_shape": "omp --cwd <fixture> ... -p <probe-prompt>",
+      "result": "not_verified",
+      "classification": "environment_or_tooling",
+      "diagnostic": "adapter was present but production project config was not loaded; child reported No model selected"
+    }
+  ],
+  "runtime_outcomes_ref": "evidence/runtime-outcomes-summary.json",
+  "boundary": {
+    "baseline_required": true,
+    "ownership": "test_only",
+    "write_intent": "test_artifacts",
+    "approved_scope": ".agents/plans/2026-10-18-implementer-bootstrap/spec.md",
+    "hash_basis": "before/after values are historical workflow snapshots around the approved OMP registration remediation; the provider probe did not mutate production files",
+    "before_sha256": {
+      ".omp/config.yml": "980ee0da0068f6b0b7896bd870b634e443763e1c75bbc590400621cc21b973c8",
+      ".agents/runtime-compatibility.json": "7ea5dec94439860d0e17a1a2f9a2b9e6ae7b67a5f1a20bb37e9098bc1c23d3a1",
+      ".agents/scripts/project-gate-bootstrap.mjs": "35b584cae1f7287c31ac580e8f25094852241c70841e017831862363c8efbb9d",
+      ".omp/extensions/project-gate-bootstrap.mjs": "9ae9b5562ea2e5f405f231793e33253ec4efbccb8bd4375470198051fc877a33",
+      ".agents/tests/test_runtime_compatibility_audit.py": "2abbe152c3a46686fe2eaa58d29e98e984659f8aaf1a459ff6780e6f3f2df24c"
+    },
+    "after_sha256": {
+      ".omp/config.yml": "c668e66bdda0ace532845f47a8f8d2835f26e9ea03892129575503adf6d5e859",
+      ".agents/runtime-compatibility.json": "5679365734eaa67f6a3c90a25375030322272a83de64fb3d2d6a51b33385ac3e",
+      ".agents/scripts/project-gate-bootstrap.mjs": "35b584cae1f7287c31ac580e8f25094852241c70841e017831862363c8efbb9d",
+      ".omp/extensions/project-gate-bootstrap.mjs": "9ae9b5562ea2e5f405f231793e33253ec4efbccb8bd4375470198051fc877a33",
+      ".agents/tests/test_runtime_compatibility_audit.py": "57472795a084b79058136e774d62b8ee1bdde68fa666c2b66c2047100869671c"
+    },
+    "current_dispatch_sha256": {
+      ".omp/config.yml": "c668e66bdda0ace532845f47a8f8d2835f26e9ea03892129575503adf6d5e859",
+      ".agents/runtime-compatibility.json": "5679365734eaa67f6a3c90a25375030322272a83de64fb3d2d6a51b33385ac3e",
+      ".agents/scripts/project-gate-bootstrap.mjs": "35b584cae1f7287c31ac580e8f25094852241c70841e017831862363c8efbb9d",
+      ".omp/extensions/project-gate-bootstrap.mjs": "9ae9b5562ea2e5f405f231793e33253ec4efbccb8bd4375470198051fc877a33",
+      ".agents/tests/test_runtime_compatibility_audit.py": "57472795a084b79058136e774d62b8ee1bdde68fa666c2b66c2047100869671c"
+    }
+  },
+  "provenance": {
+    "sanitized_copy": true,
+    "excluded": ["credentials", "raw provider logs", "absolute temporary fixture path"],
+    "original_ignored_evidence_preserved": true
+  }
+}

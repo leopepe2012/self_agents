@@ -54,6 +54,7 @@ Documentation and comments:
 - Keep existing documentation/comments accurate: update or remove stale statements when the related behavior changes.
 - Before handoff, return `documentation_updates` and a `comment_coverage` assessment for changed logic units. Each entry should be `documented`, `commented`, `covered_by_existing_context`, or `not_required`; `not_required` must include a concrete rationale.
 - Missing required documentation/intent context is a handoff gap. A justified `not_required` entry is not a failure.
+- Treat orchestrator `skill_suggestions` as advisory. Report `skill_decisions` with `loaded`, reasoned `skipped`, and `discovered_additionally`; user, project, approved-scope, and applicable skill triggers remain mandatory.
 
 Testing and verification:
 - Do not create or modify planned unit, integration, contract, end-to-end, functional, or regression tests, test scripts, fixtures, mocks/stubs/fakes, snapshots/golden files, or other tester-owned verification artifacts. Those belong to `tester` within the approved verification scope.

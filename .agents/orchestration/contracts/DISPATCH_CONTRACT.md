@@ -49,6 +49,16 @@ context_gate:
   receipt_required: true
 ```
 
+When a task has relevant skill context, the orchestrator may also send advisory suggestions:
+
+```yaml
+skill_suggestions:
+  source: orchestrator
+  items: [] # {path, rationale, relevance}
+```
+
+An empty list is valid. Suggestions do not replace user, project, approved-scope, or skill-trigger requirements; the implementer records the actual skill decision in its handoff.
+
 The child handoff must include the `context_preflight` receipt defined by `.agents/agent_instructions/CONTEXT_GATE.md`. A missing, incomplete, or contradictory receipt means the preflight is not verified. Do not advance workflow state until the agent completes the gate or the runtime provides equivalent verifiable gate evidence.
 
 ### Mutation Boundary Invariant

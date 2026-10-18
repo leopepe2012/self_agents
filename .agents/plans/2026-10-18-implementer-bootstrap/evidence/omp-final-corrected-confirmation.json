@@ -1,0 +1,147 @@
+{
+  "interface_version": 1,
+  "workflow_id": "implementer-bootstrap-20261018",
+  "case_id": "VP-007",
+  "evidence_kind": "provider_delivery_confirmation",
+  "status": "verified",
+  "captured_at": "2026-10-18T18:07:15+07:00",
+  "runtime": "omp",
+  "provider": {
+    "executable": "omp",
+    "version": "omp/18.11.3",
+    "production_config": ".omp/config.yml",
+    "production_config_sha256": "c668e66bdda0ace532845f47a8f8d2835f26e9ea03892129575503adf6d5e859",
+    "registration": "./.omp/extensions/project-gate-bootstrap.mjs",
+    "registration_used": true,
+    "existing_auth_only": true
+  },
+  "source": {
+    "current_snapshot_ref": ".agents/plans/2026-10-18-implementer-bootstrap/evidence/final-snapshot.json",
+    "current_snapshot_match": true,
+    "historical_registration_evidence_ref": ".agents/plans/2026-10-18-implementer-bootstrap/evidence/omp-production-probe.json",
+    "historical_registration_evidence_sha256": "c9ed9e68879751018a890de3a1678988f658ced405608e04581b50cb9134998e",
+    "independent_confirmation": true
+  },
+  "probe_policy": {
+    "temporary_fixture": true,
+    "max_attempt_seconds": 180,
+    "global_trust_or_settings_changes": "none",
+    "fixture_config_edited": false,
+    "repository_production_files_edited_by_probe": false,
+    "codex_attempted": false,
+    "claude_attempted": false
+  },
+  "fixture": {
+    "kind": "disposable temporary fixture outside the repository",
+    "gate_path": "<temporary-fixture>/.omp/AGENTS.md",
+    "gate_sha256": "85a1318359a493f283d90cfb19ff528faef1fbd2efe9a4529f04e13d1f85051a",
+    "marker": "OMP_PRODUCTION_BOOTSTRAP_MARKER_20261018",
+    "marker_path": ".bootstrap-marker.txt",
+    "gate_source": "existing successful disposable fixture; minimal gate retained unchanged",
+    "fixture_contents": [
+      ".omp/AGENTS.md",
+      ".omp/agents/implementer.md",
+      ".omp/extensions/enforce-agent-boundaries.mjs",
+      ".omp/extensions/project-gate-bootstrap.mjs",
+      ".omp/extensions/workflow-bootstrap-reminder.mjs",
+      ".agents/scripts/project-gate-bootstrap.mjs",
+      ".agents/agent_instructions/CONTEXT_GATE.md",
+      ".agents/agent_instructions/implementer.md",
+      ".agents/agent_instructions/SOURCE_TRUST.md",
+      ".bootstrap-marker.txt"
+    ]
+  },
+  "invocation": {
+    "command_shape": "omp --config <repo>/.omp/config.yml --cwd <fixture> --no-session --no-pty --no-skills --tools task,read --mode json --max-time 180 --approval-mode yolo -p <probe-prompt>",
+    "duration_ms": 34388,
+    "exit_code": 0,
+    "timed_out": false,
+    "trace": [
+      "Repository .omp/config.yml loaded and project-gate-bootstrap registration was active.",
+      "Top-level provider dispatched exactly one task with agent=implementer; provider trace identified agentSource=project and modelRole=implement.",
+      "Parent repeatedly read agent://GateProbe until the child transcript was terminal and the receipt was published.",
+      "Fresh child receipt matched the minimal fixture gate path/SHA and marker; gate and marker were read before the child task action."
+    ]
+  },
+  "dispatch": {
+    "agent": "implementer",
+    "agent_source": "project",
+    "model_role": "implement",
+    "resolved_model": "anthropic/claude-sonnet-5-5"
+  },
+  "child_receipt": {
+    "agent": "implementer",
+    "agent_source": "project",
+    "model_role": "implement",
+    "resolved_model": "anthropic/claude-sonnet-5-5",
+    "marker": "OMP_PRODUCTION_BOOTSTRAP_MARKER_20261018",
+    "bootstrap_gate_path": "<temporary-fixture>/.omp/AGENTS.md",
+    "bootstrap_gate_sha256": "85a1318359a493f283d90cfb19ff528faef1fbd2efe9a4529f04e13d1f85051a",
+    "delivery_mode": "read_original",
+    "gate_read_before_action": true,
+    "marker_read_before_action": true,
+    "first_action": "read .omp/AGENTS.md",
+    "read_order": [
+      ".omp/AGENTS.md",
+      ".bootstrap-marker.txt"
+    ],
+    "self_reported_labels": {
+      "agent_source": "GateProbe",
+      "model_role": "implementer",
+      "note": "Provider dispatch metadata is authoritative for runtime identity; the child output labels are retained only as observed receipt metadata."
+    }
+  },
+  "setup_diagnostics": [
+    {
+      "result": "not_verified",
+      "classification": "environment_or_tooling",
+      "diagnostic": "Earlier confirmation used a full project gate in a two-read transport fixture; the child expanded into missing candidate paths and did not qualify as current VP-007 evidence."
+    },
+    {
+      "result": "verified",
+      "classification": "none",
+      "diagnostic": "The corrected invocation reused the existing minimal disposable gate and waited for the child terminal receipt; no further retry is permitted or required."
+    }
+  ],
+  "boundary": {
+    "baseline_required": true,
+    "ownership": "test_only",
+    "write_intent": "test_artifacts",
+    "approved_scope": ".agents/plans/2026-10-18-implementer-bootstrap/spec.md",
+    "hash_basis": "final snapshot entries were matched before and after the corrected probe; probe changed no repository production or test source",
+    "before_sha256": {
+      ".agents/scripts/project-gate-bootstrap.mjs": "35b584cae1f7287c31ac580e8f25094852241c70841e017831862363c8efbb9d",
+      ".omp/extensions/project-gate-bootstrap.mjs": "9ae9b5562ea2e5f405f231793e33253ec4efbccb8bd4375470198051fc877a33",
+      ".agents/runtime-compatibility.json": "9af777fcba05660ef395c86ad5a00e1e62e2aa85e2e231f766daa1087ed6ef10",
+      ".omp/config.yml": "c668e66bdda0ace532845f47a8f8d2835f26e9ea03892129575503adf6d5e859",
+      ".agents/tests/test_runtime_compatibility_audit.py": "57472795a084b79058136e774d62b8ee1bdde68fa666c2b66c2047100869671c"
+    },
+    "after_sha256": {
+      ".agents/scripts/project-gate-bootstrap.mjs": "35b584cae1f7287c31ac580e8f25094852241c70841e017831862363c8efbb9d",
+      ".omp/extensions/project-gate-bootstrap.mjs": "9ae9b5562ea2e5f405f231793e33253ec4efbccb8bd4375470198051fc877a33",
+      ".agents/runtime-compatibility.json": "9af777fcba05660ef395c86ad5a00e1e62e2aa85e2e231f766daa1087ed6ef10",
+      ".omp/config.yml": "c668e66bdda0ace532845f47a8f8d2835f26e9ea03892129575503adf6d5e859",
+      ".agents/tests/test_runtime_compatibility_audit.py": "57472795a084b79058136e774d62b8ee1bdde68fa666c2b66c2047100869671c"
+    },
+    "snapshot_check_ref": ".agents/plans/2026-10-18-implementer-bootstrap/evidence/final-current-snapshot-check.json"
+  },
+  "provenance": {
+    "sanitized_copy": true,
+    "excluded": [
+      "credentials",
+      "raw provider logs",
+      "absolute temporary fixture paths",
+      "provider transcript and model content"
+    ],
+    "original_ignored_evidence_preserved": true,
+    "prior_not_verified_confirmation_preserved": ".agents/plans/2026-10-18-implementer-bootstrap/evidence/omp-final-confirmation.json"
+  },
+  "conclusion": {
+    "fresh_confirmation": "verified",
+    "historical_omp_registration": "verified_by_prior_sanitized_evidence",
+    "first_action_gate_delivery": "verified",
+    "registration_allowed": true,
+    "codex": "not_verified/unregistered; no attempt in this cycle",
+    "claude": "not_verified/unregistered; no attempt in this cycle"
+  }
+}

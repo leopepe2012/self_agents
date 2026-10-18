@@ -1,0 +1,15 @@
+VP-003_STATIC_SKILL_CONTRACT_FINAL
+command: PowerShell marker inspection of canonical dispatch/implementer contracts and both bootstrap adapters
+source: .agents/orchestration/contracts/DISPATCH_CONTRACT.md
+source: .agents/agent_instructions/implementer.md
+source: .agents/scripts/project-gate-bootstrap.mjs
+source: .omp/extensions/project-gate-bootstrap.mjs
+PASS: dispatch declares orchestrator skill_suggestions
+PASS: dispatch allows rationale/relevance item shape
+PASS: dispatch keeps suggestions advisory and empty valid
+PASS: implementer records skill_decisions loaded/skipped/discovered_additionally
+PASS: implementer retains mandatory higher-authority triggers
+PASS: Codex bootstrap hook does not select skills
+PASS: OMP bootstrap hook does not select skills
+expected: suggestions originate from orchestrator with rationale; empty list is valid; hooks select none; implementer reports actual decisions; mandatory triggers remain authoritative
+RESULT=PASS

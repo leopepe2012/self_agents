@@ -98,7 +98,7 @@ Each state definition lists the metadata keys it expects to read or update. Pres
 After a state completes:
 
 1. Verify that the agent returned the required outputs.
-2. Verify the `context_preflight` receipt or equivalent runtime gate evidence.
+2. Verify the `context_preflight` receipt or equivalent runtime gate evidence. A project-gate bootstrap is supporting context only: it identifies a bounded entrypoint and never replaces the child's independent authoritative/deeper gate resolution.
 3. Validate the agent's mutation boundary using the declared baseline policy: compare against the pre-dispatch baseline when `baseline_required: true`; otherwise validate the no-write/isolation contract from runtime/tool evidence and the child handoff without running repository-wide Git status/diff solely for this check.
 4. Save raw output, boundary evidence, and normalized artifacts.
 5. Evaluate the proposed event against the transition list.
