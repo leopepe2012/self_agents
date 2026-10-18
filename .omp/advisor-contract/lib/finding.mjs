@@ -111,6 +111,11 @@ export function parseFindingNote(note, severity = "nit") {
       return { ok: false, code: "INVALID_HEADER" };
     }
     const numberText = header[1];
+    // Reject numeric-looking headings that exceed the supported 1..99 range.
+    // Otherwise "### 100. ..." could be parsed as an unnumbered summary.
+    if (/^### \d+\. /u.test(lines[0]) && numberText === undefined) {
+      return { ok: false, code: "INVALID_HEADER" };
+    }
     if (numberText !== undefined && !/^[1-9]\d?$/u.test(numberText)) {
       return { ok: false, code: "INVALID_HEADER" };
     }
