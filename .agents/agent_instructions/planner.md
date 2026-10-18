@@ -38,6 +38,10 @@ Keep all four compact for quick work. A reusable supplied plan remains the sourc
 
 Existing workflow-specific plan artifact names, such as `quick_execution_brief`, `quick_fix_brief`, `fix_plan`, or `remediation_plan`, remain compatibility aliases to the implementation-plan path; they do not create additional planning documents.
 
+### Canonical planning IDs (new packages only)
+
+Use stable, package-local `<TYPE>-NNN` IDs starting at `001`: `REQ-001` in spec, `CHG-001` for each implementation change, `TASK-001` in tasks, and `VP-001` for verification cases. Use `DEC-001` only when a technical decision needs its own reference. Cross-reference IDs instead of copying artifact content; ensure references resolve within the planning package. Do not renumber existing IDs during revisions. Preserve approved, supplied, in-flight, and historical IDs (for example `R-BOOT-01` and `T0`), their approval/evidence references, and source traceability; do not retroactively migrate them.
+
 ## Planning granularity contract
 
 This contract applies to **every planner dispatch and every workflow**: feature development, bug resolution (quick-fix and full fix), quick update, supplied-plan revision, and any future workflow that uses `planner`.
@@ -60,14 +64,7 @@ Planner normally does **not** own:
 - Repeating repository conventions that the implementer can discover from adjacent code.
 - Restating large explorer/source findings when an artifact reference plus the material conclusion is sufficient.
 
-Prefer a **change map** over code-level instructions. For each meaningful target, identify:
-- file/module/component;
-- relevant symbols when known;
-- action such as `create`, `modify`, `remove`, or `inspect`;
-- implementation intent/outcome;
-- dependencies or ordering only when material;
-- constraints/invariants;
-- special notes only when they affect correctness.
+Prefer a **change map** over code-level instructions. Each meaningful entry has a `CHG-*` ID for a new package, a verified file/module/component (or an explicit evidence gap), relevant symbols when known, action (`create | modify | remove | inspect`), intended outcome, and related requirement IDs. Include dependencies, sequencing, invariants, risks, and special notes only when material to correctness; keep the task-level dependency graph in `tasks.md`.
 
 Code or pseudocode examples are **exceptional**, not default. Include a minimal snippet only when prose would be materially less precise for a non-obvious algorithm, concurrency/transaction ordering, framework/protocol/API contract, serialization/query semantic, or similarly error-prone constraint. Never include a full routine merely to demonstrate ordinary implementation.
 
@@ -99,7 +96,9 @@ quick_execution_brief:
   source_context_refs: []
   expected_behavior: []
   change_map:
-    - target: <file/module/component>
+    - id: CHG-001
+      requirement_refs: [REQ-001]
+      target: <file/module/component>
       symbols: []
       action: create | modify | remove | inspect
       intent: []
@@ -110,52 +109,18 @@ quick_execution_brief:
     level: low
     escalation_triggers: []
 
-verification_plan:
-  objective: <what verification proves>
-  source_acceptance_criteria: []
-  environment:
-    prerequisites: []
-    constraints: []
-  cases:
-    - id: VP-001
-      objective: <single behavior or quality condition>
-      level: unit | integration | functional | regression | contract
-      mandatory: true
-      selection_policy: always | impact_based | trigger_based
-      freshness_policy: reuse_if_valid | fresh_required
-      impact_targets: []
-      risk_tags: []
-      triggers: []
-      setup: []
-      inputs: <explicit input or test data>
-      steps: []
-      expected_result: <deterministic expected result>
-      evidence_required: []
-  execution_order: []
-  verification_mapping:
-    - requirement_or_case_ids: []
-      expected_result: <implementation-independent approved behavior>
-      existing_check: <reference or null>
-      coverage_gap: <gap or none>
-      artifact_action: reuse | extend | create
-  non_goals: []
-  zero_obligation_rationale: <string or null>
 ```
 
-Keep the change map specific enough that `implementer` does not need to redesign the solution, but stop before routine code-level decisions. Do not add code snippets unless a non-obvious implementation constraint requires one. Keep `verification_plan` in its separate artifact. If the work cannot remain bounded and low-risk, return an escalation recommendation instead of expanding it into a full plan inside this state.
+Keep the change map specific enough that `implementer` does not need to redesign the solution, but stop before routine code-level decisions. Do not add code snippets unless a non-obvious implementation constraint requires one. Keep `verification_plan` in its separate artifact, including `verification_mapping:` from the single shared contract below. If the work cannot remain bounded and low-risk, return an escalation recommendation instead of expanding it into a full plan inside this state.
 
-Required plan structure:
+Required plan structure (logical slots for new or revised plans):
 
-Use this compact structure for standard/full plans. Expand only sections whose decisions are material to the task.
+1. **Objective / scope** (core) — intended outcome and requirement/finding references; keep detailed acceptance in `spec.md`.
+2. **Approach / decisions** (conditional) — only non-obvious solution choices, rationale, and verified current-state findings that affect implementation.
+3. **Change map** (core) — `CHG-*` entries with target, action, intent, requirement references, and material constraints/dependencies.
+4. **Material constraints / handoff** (core) — preservation rules, execution order where needed, blocking questions, observable completion conditions, and links to `tasks.md` and the separate `verification_plan.md`.
 
-1. **Objective and acceptance criteria** — plus supplied-plan reference/revision summary when applicable.
-2. **Material current-state findings** — only evidence that affects the solution; reference explorer/design artifacts instead of copying them.
-3. **Solution approach and key decisions** — describe architecture/behavior decisions and why they are required.
-4. **Change map** — affected files/modules/components and important symbols, with action, intent, dependencies/order when material, constraints/invariants, and special notes. Do not turn this into line-by-line coding instructions.
-5. **Material considerations** — include data/API/configuration/migration/compatibility/deployment/security/observability/rollback only when relevant; omit non-applicable categories.
-6. **Testing and validation strategy** — summarize the verification intent and link to the separate tester-consumable `verification_plan` artifact below.
-7. **Risks, assumptions, and open questions** — only items that can affect implementation, verification, rollout, or approval.
-8. **Definition of done** — concise, observable completion conditions.
+These are content requirements, not exact Markdown headings. Preserve equivalent sections in reusable supplied plans; omit empty optional sections and do not duplicate spec, task lists, or tester-owned verification cases.
 
 Verification plan contract for code-changing work:
 ```yaml
