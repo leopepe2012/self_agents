@@ -367,15 +367,7 @@ Typical candidates include:
 - Adding a non-breaking internal or optional field when its source, destination, and serialization behavior are already established.
 - Applying a small configuration or metadata update with a known consumer and no infrastructure side effect.
 
-The quick-fix brief should contain only:
-
-1. Confirmed defect and expected behavior.
-2. A concise change map: likely files/symbols, action, and intended outcome.
-3. Sequencing, preservation constraints, or special implementation notes only when they materially affect correctness.
-4. Validation commands or checks, with a compact tester-consumable verification plan for behavioral validation.
-5. A short risk and side-effect check.
-
-Do not expand a quick-fix brief into statement-level instructions or routine pseudocode. Code examples are exceptional and should appear only for a non-obvious correctness constraint.
+Use the compact canonical [planner format](../../agent_instructions/planner.md): record the verified defect and expected behavior, a focused change map (new-package `CHG-*` IDs linked to `REQ-*`), and only material preservation, sequencing, or side-effect risks. Keep detailed expected checks in the separate tester-consumable `verification_plan`; do not turn the brief into statement-level code instructions. Preserve IDs from supplied or already-approved plans.
 
 Preferred execution profile:
 
@@ -398,7 +390,7 @@ Select `FIX_PLANNING` when any of these conditions apply:
 - It changes Kafka or other messaging contracts, Redis/cache invalidation, distributed locks, scheduled jobs, infrastructure, deployment, or dependencies.
 - The blast radius is broad, rollback is difficult, or validation requires multiple environments or coordinated consumers.
 
-Use the canonical full planner profile for this path. Full planning increases depth around architecture, cross-module impact, contracts, migrations, risks, and sequencing; it does not require line-by-line code guidance. Express implementation scope as a change map and leave routine coding choices to `implementer`.
+Use the canonical full planner profile and change-map format in [`planner.md`](../../agent_instructions/planner.md). Add architecture, contract, migration, risk, or sequencing details only when material; leave routine coding choices to `implementer`.
 
 ### Mandatory escalation
 

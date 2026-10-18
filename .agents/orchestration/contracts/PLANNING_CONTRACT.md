@@ -114,22 +114,9 @@ Do not select this workflow as the primary workflow for ordinary feature or bug 
 
 ## Planner Output Granularity
 
-Every workflow that dispatches `planner` must apply the canonical planning granularity contract in `.agents/agent_instructions/planner.md`.
+For every planner dispatch, use the canonical format, new-package `<TYPE>-NNN` IDs, and outcome-oriented change map in `.agents/agent_instructions/planner.md`. Preserve supplied/in-flight/historical IDs and workflow-specific artifact aliases; do not duplicate that format in workflow guides or migrate runtime schemas.
 
-The planner should remove **solution/design ambiguity**, not implementation-level coding discretion. Planner outputs should normally tell `implementer`:
-
-- what behavior/outcome must change;
-- where to inspect or modify (module/file/component and important symbols when verified);
-- which solution/architecture decisions are already made;
-- what must be preserved;
-- what dependencies, sequencing, invariants, or special risks matter;
-- how the result will be verified.
-
-Do not require routine line-by-line coding instructions, full method bodies, detailed object construction, boilerplate, or pseudo-implementation merely to make a plan appear complete. Small code/pseudocode examples are appropriate only for non-obvious correctness constraints that prose cannot communicate as precisely.
-
-Use an outcome-oriented **change map** for new/revised plans across `wf_feature_development`, both planning modes of `wf_bug_resolving`, and `wf_quick_update`. Existing artifact names remain authoritative; this is an output-granularity rule, not a runtime-schema migration.
-
-Keep `verification_plan` precise and deterministic even when implementation guidance is compact. Implementation detail may be delegated to `implementer`; expected behavior must not be delegated to `tester`. Per-cycle execution scope is selected later by the orchestrator from the actual delta.
+The plan resolves material solution ambiguity without prescribing routine code. Keep `verification_plan` separate and deterministic: `tester` must not invent expected behavior, and the orchestrator selects per-cycle test execution only after the actual delta is known.
 
 ## Quick Update Context and Planning Profile
 

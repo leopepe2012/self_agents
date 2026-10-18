@@ -41,31 +41,9 @@ At `CONTEXT_ASSESSMENT`, apply existing clarification, eligibility, risk, and bl
 
 ## Planning contract
 
-`req_analyzer` produces a concise `quick_update_brief`. When needed, `explorer` resolves only the repository questions required for safe planning. `planner` then persists four compact Markdown artifacts: a spec (requirements, goals, settled decisions), an implementation plan, ordered tasks, and a separate verification plan. The implementation plan contains the `quick_execution_brief` below and excludes verification-plan content:
+`req_analyzer` produces `quick_update_brief`; `explorer` resolves specific repository gaps when needed. `planner` persists the usual four compact artifacts, following the canonical quick-update template in [`planner.md`](../../agent_instructions/planner.md). The `quick_execution_brief` remains an alias to `artifacts.implementation_plan`, not an extra file; for new packages its change-map entries use `CHG-001` and `requirement_refs: [REQ-001]`.
 
-```yaml
-quick_execution_brief:
-  objective: <one bounded change objective>
-  source_context_refs: []
-  expected_behavior: []
-  change_map:
-    - target: <file/module/component>
-      symbols: []
-      action: create | modify | remove | inspect
-      intent: []
-      notes: []
-  preserve: []
-  constraints: []
-  risk_check:
-    level: low
-    escalation_triggers: []
-
-verification_plan:
-  objective: <what verification proves>
-  cases: []
-```
-
-Keep `verification_plan` separate from `quick_execution_brief`. The brief guides `implementer` by target, intent, preservation constraints, and material notes; it must not pre-write routine code. Code/pseudocode is included only for a non-obvious correctness constraint. Runtime persistence remains JSON; YAML is only a compact model-facing representation when dispatching these artifacts. An explicit user no-write request is the only handoff-only exception.
+Keep the tester-consumable `verification_plan` in its own artifact; do not embed verification cases or routine code instructions in the brief. Runtime persistence remains JSON (YAML is model-facing only). Only an explicit user no-write request permits handoff-only planning.
 
 ## Eligibility and escalation
 
