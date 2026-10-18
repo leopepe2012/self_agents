@@ -116,9 +116,9 @@ Keep the change map specific enough that `implementer` does not need to redesign
 Required plan structure (logical slots for new or revised plans):
 
 1. **Objective / scope** (core) — intended outcome and requirement/finding references; keep detailed acceptance in `spec.md`.
-2. **Approach / decisions** (conditional) — only non-obvious solution choices, rationale, and verified current-state findings that affect implementation.
+2. **Approach / decisions** (conditional) — include verified current-state evidence, non-obvious solution choices and rationale, and clearly labeled material assumptions when they affect implementation.
 3. **Change map** (core) — `CHG-*` entries with target, action, intent, requirement references, and material constraints/dependencies.
-4. **Material constraints / handoff** (core) — preservation rules, execution order where needed, blocking questions, observable completion conditions, and links to `tasks.md` and the separate `verification_plan.md`.
+4. **Material constraints / handoff** (core) — preservation rules, material risks, dependencies/order where needed, and unresolved blocking questions. For applicable changes, address API/data contracts, schema/migration, compatibility, security, concurrency, deployment, observability, and rollback. Include observable completion conditions and links to `tasks.md` and the separate `verification_plan.md`.
 
 These are content requirements, not exact Markdown headings. Preserve equivalent sections in reusable supplied plans; omit empty optional sections and do not duplicate spec, task lists, or tester-owned verification cases.
 
