@@ -4,6 +4,9 @@
  * Native OMP advise keeps separate { severity, note } arguments.
  */
 const FIELDS = ["Target", "Issue", "Evidence", "Impact", "Action"];
+const DECORATED_PREFIXES = ["🎯 **Target:** ", "⚠️ **Issue:** ", "🔎 **Evidence:** ", "💥 **Impact:** ", "🛠️ **Action:** "];
+const MAX_SUMMARY_LENGTH = 80;
+const MAX_NOTE_NUMBER = 99;
 const BOUNDS = { target: 240, issue: 360, evidenceDetail: 480, impact: 360, action: 360 };
 const SEVERITIES = new Set(["nit", "concern", "blocker"]);
 const BASES = new Set(["observed", "inferred", "unverified"]);
@@ -45,17 +48,44 @@ export function validateFinding(finding) {
   return { ok: errors.length === 0, errors };
 }
 
-/** Render note only; pass finding.severity independently to native advise. */
-export function formatFindingNote(finding) {
+/**
+ * Render a note; pass finding.severity independently to native advise.
+ * With { summary, number? }, emit decorated Markdown note format.
+ * With no presentation, preserve the five-line legacy v1 output.
+ * Numbering is explicitly supplied by the caller, never guessed.
+ */
+export function formatFindingNote(finding, presentation = {}) {
   const result = validateFinding(finding);
   if (!result.ok) throw new TypeError("Invalid advisor finding: " + result.errors.join(", "));
-  const note = [
-    "Target: " + finding.target,
-    "Issue: " + finding.issue,
-    "Evidence: " + finding.evidence.basis + " | " + finding.evidence.detail,
-    "Impact: " + finding.impact,
-    "Action: " + finding.action,
-  ].join("\n");
+  if (!presentation || typeof presentation !== "object" || Array.isArray(presentation)) {
+    throw new TypeError("Presentation must be an object");
+  }
+  const keys = Object.keys(presentation);
+  if (keys.some((key) => !["summary", "number"].includes(key))) {
+    throw new TypeError("Unsupported presentation field");
+  }
+  const { summary, number } = presentation;
+  const decorated = summary !== undefined;
+  if (!decorated && number !== undefined) throw new TypeError("Number requires a summary");
+  if (decorated && !singleLine(summary, MAX_SUMMARY_LENGTH)) {
+    throw new TypeError("Summary must be a nonempty, single-line string of at most 80 code points");
+  }
+  if (number !== undefined && (!Number.isSafeInteger(number) || number < 1 || number > MAX_NOTE_NUMBER)) {
+    throw new TypeError("Number must be an integer between 1 and 99");
+  }
+
+  const contents = [
+    finding.target,
+    finding.issue,
+    finding.evidence.basis + " | " + finding.evidence.detail,
+    finding.impact,
+    finding.action,
+  ];
+  const lines = decorated
+    ? [ "### " + (number === undefined ? "" : number + ". ") + summary,
+        ...contents.map((value, i) => DECORATED_PREFIXES[i] + value) ]
+    : contents.map((value, i) => FIELDS[i] + ": " + value);
+  const note = lines.join("\n");
   if (codePoints(note) > MAX_NOTE_LENGTH) throw new RangeError("Advisor note exceeds size bound");
   return note;
 }
@@ -69,12 +99,33 @@ export function parseFindingNote(note, severity = "nit") {
     return { ok: false, code: "INVALID_NOTE" };
   }
   const lines = note.replace(/\r\n/g, "\n").split("\n");
-  if (lines.length !== FIELDS.length) return { ok: false, code: "UNSTRUCTURED_NOTE" };
+  const decorated = lines.length === FIELDS.length + 1;
+  if (!decorated && lines.length !== FIELDS.length) {
+    return { ok: false, code: "UNSTRUCTURED_NOTE" };
+  }
+
+  let presentation;
+  if (decorated) {
+    const header = /^### (?:(\d{1,2})\. )?(.+)$/u.exec(lines[0]);
+    if (!header || !singleLine(header[2], MAX_SUMMARY_LENGTH)) {
+      return { ok: false, code: "INVALID_HEADER" };
+    }
+    const numberText = header[1];
+    if (numberText !== undefined && !/^[1-9]\d?$/u.test(numberText)) {
+      return { ok: false, code: "INVALID_HEADER" };
+    }
+    presentation = {
+      summary: header[2],
+      number: numberText === undefined ? null : Number(numberText),
+    };
+  }
+
   const values = {};
   for (let i = 0; i < FIELDS.length; i++) {
-    const prefix = FIELDS[i] + ": ";
-    if (!lines[i].startsWith(prefix)) return { ok: false, code: "UNSTRUCTURED_NOTE" };
-    values[FIELDS[i]] = lines[i].slice(prefix.length);
+    const prefix = decorated ? DECORATED_PREFIXES[i] : FIELDS[i] + ": ";
+    const line = lines[i + (decorated ? 1 : 0)];
+    if (!line.startsWith(prefix)) return { ok: false, code: "UNSTRUCTURED_NOTE" };
+    values[FIELDS[i]] = line.slice(prefix.length);
   }
   const match = /^(observed|inferred|unverified) \| (.+)$/u.exec(values.Evidence);
   if (!match) return { ok: false, code: "INVALID_EVIDENCE_FORMAT" };
@@ -89,5 +140,5 @@ export function parseFindingNote(note, severity = "nit") {
   };
   const validation = validateFinding(finding);
   if (!validation.ok) return { ok: false, code: "INVALID_FINDING", errors: validation.errors };
-  return { ok: true, finding };
+  return decorated ? { ok: true, finding, presentation } : { ok: true, finding };
 }

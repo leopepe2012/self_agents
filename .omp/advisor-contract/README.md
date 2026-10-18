@@ -18,15 +18,44 @@ node --test .omp/advisor-contract/tests/*.test.mjs
 ## Native OMP usage
 
 Native `advise` accepts `{ severity, note }`, **not** a structured `finding` argument.
-Pass `finding.severity` as the native severity and `formatFindingNote(finding)` as the note.
+Pass `finding.severity` as native severity; the rendered note carries only
+presentation and content, never an inferred severity or delivery confirmation.
 
-```text
-Target: <file, symbol, test, artifact, or decision>
-Issue: <specific problem or assumption>
-Evidence: observed | <direct evidence>
-Impact: <material consequence>
-Action: <smallest useful owner action>
+### Preferred readable Markdown note
+
+Each note gets one short summary heading. If a reliable position within the
+**current advisor update** exists, number findings consecutively `1.`, `2.`, `3.`.
+If the sequence cannot be reliably established, **omit the number** rather than
+inventing a global counter. Notes remain independent native `advise` calls.
+
+```md
+### 1. Duplicate callback may charge twice
+🎯 **Target:** src/payment/PaymentService.java#confirmPayment
+⚠️ **Issue:** Duplicate callback guard runs after side effects.
+🔎 **Evidence:** observed | PaymentService.java:112 charges before duplicate check.
+💥 **Impact:** Repeated callbacks may trigger duplicate charges.
+🛠️ **Action:** Verify ordering and add a targeted idempotency test.
 ```
+
+For programmatic rendering, supply presentation separately from the unchanged
+Advisor Finding v1 data contract:
+
+```js
+const note = formatFindingNote(finding, {
+  summary: "Duplicate callback may charge twice", // max 80 Unicode code points
+  number: 1, // optional; only when a reliable local number is known (1..99)
+});
+const request = { severity: finding.severity, note };
+```
+
+The decorated parser returns `{ ok: true, finding, presentation: { summary, number } }`;
+for unnumbered headings, `number` is `null`.
+Presentation does **not** become an extra JSON Schema field or an event identity.
+
+**Compatibility:** `formatFindingNote(finding)` without a presentation still
+produces the original five-line note. `parseFindingNote` accepts both that legacy
+form and the exact new five-field decorated form. Arbitrary freeform notes remain
+unstructured, not silently converted.
 
 Evidence basis is `observed`, `inferred`, or `unverified`. Severity is separately `nit`,
 `concern`, or `blocker` and must not be derived from note body. Emit at most one finding
@@ -42,9 +71,10 @@ This parser is not a delivery gate.
 
 ## Constraints and rollout
 
-Fields are single trimmed lines bounded by Unicode code-point length. The parser also
-limits the total rendered note to 2,200 code points (defense in depth); a valid
-formatted note built from the field limits is shorter.
+Content fields and headings are single trimmed lines bounded by Unicode code-point length.
+The parser limits the complete note to 2,200 code points (defense in depth).
+The five icons and bold labels are fixed prefixes for machine-readable output;
+Markdown rendering itself depends on the native OMP UI.
 
 WATCHDOG instructions are **prompt-level guidance**, not runtime enforcement.
 This contract does not intercept `advise`, guarantee receipt/ACK, alter model routing,

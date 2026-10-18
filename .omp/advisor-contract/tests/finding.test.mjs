@@ -128,3 +128,91 @@ test("invalid metadata severity is not inferred from note body", () => {
   assert.equal(parseFindingNote(note, "unknown").ok, false);
   assert.equal(parseFindingNote(note).finding.severity, "nit"); // only native omitted severity
 });
+
+test("decorated numbered note uses short header, icons and bold labels", () => {
+  const presentation = { summary: "Duplicate callback may charge twice", number: 1 };
+  const note = formatFindingNote(concern, presentation);
+  assert.match(note, /^### 1\. Duplicate callback may charge twice\n🎯 \*\*Target:\*\* /u);
+  for (const label of ["🎯 **Target:** ", "⚠️ **Issue:** ", "🔎 **Evidence:** observed | ", "💥 **Impact:** ", "🛠️ **Action:** "]) {
+    assert.ok(note.includes(label), label);
+  }
+  assert.deepEqual(parseFindingNote(note, "concern"), { ok: true, finding: concern, presentation });
+});
+
+test("multiple independently-numbered notes retain their own local indexes", () => {
+  for (const number of [1, 2, 3]) {
+    const presentation = { summary: "Finding summary", number };
+    const note = formatFindingNote(concern, presentation);
+    assert.equal(parseFindingNote(note, "concern").presentation.number, number);
+    assert.ok(note.startsWith("### " + number + ". Finding summary\n"));
+  }
+});
+
+test("unnumbered heading is supported when no reliable index exists", () => {
+  const note = formatFindingNote(concern, { summary: "Check consumer behavior" });
+  assert.ok(note.startsWith("### Check consumer behavior\n"));
+  assert.deepEqual(parseFindingNote(note, "concern").presentation, {
+    summary: "Check consumer behavior", number: null,
+  });
+});
+
+test("decorated note works with CRLF and retains evidence basis and severity", () => {
+  const item = { ...concern, evidence: { basis: "inferred", detail: "Caller may reuse changed signature." } };
+  const note = formatFindingNote(item, { summary: "Check potential caller impact", number: 2 }).replace(/\n/g, "\r\n");
+  assert.deepEqual(parseFindingNote(note, "blocker"), {
+    ok: true,
+    finding: { ...item, severity: "blocker" },
+    presentation: { summary: "Check potential caller impact", number: 2 },
+  });
+});
+
+test("decorated formatter rejects missing or malformed presentation values", () => {
+  const invalid = [
+    { number: 1 }, { summary: "" }, { summary: " hi" }, { summary: "hi " },
+    { summary: "bad\nline" }, { summary: "X".repeat(81) },
+    { summary: "bad", number: 0 }, { summary: "bad", number: 100 },
+    { summary: "bad", number: 1.5 }, { summary: "bad", number: "2" },
+    { summary: "bad", event_id: "synthetic" },
+  ];
+  for (const presentation of invalid) {
+    assert.throws(() => formatFindingNote(concern, presentation), { name: "TypeError" });
+  }
+  assert.throws(() => formatFindingNote(concern, null), { name: "TypeError" });
+  assert.throws(() => formatFindingNote(concern, []), { name: "TypeError" });
+});
+
+test("decorated parser rejects tampered prefixes, numbers, headings and excessive summaries", () => {
+  const note = formatFindingNote(concern, { summary: "Example summary", number: 1 });
+  const bad = [
+    note.replace("### 1. ", "## 1. "),
+    note.replace("### 1. ", "### 0. "),
+    note.replace("### 1. ", "### 01. "),
+    note.replace("### 1. ", "### 100. "),
+    note.replace("### 1. Example summary", "### 1. " + "X".repeat(81)),
+    note.replace("🎯 **Target:** ", "🎯 Target: "),
+    note.replace("⚠️ **Issue:** ", "🚫 **Issue:** "),
+    note.replace("🔎 **Evidence:** ", "🔎 **Source:** "),
+    note.replace("💥 **Impact:** ", "**Impact:** "),
+    note.replace("🛠️ **Action:** ", "🛠️ **Action**: "),
+    note + "\nFooter",
+    note.replace("\n", "\n\n"),
+  ];
+  for (const candidate of bad) {
+    assert.equal(parseFindingNote(candidate, "concern").ok, false, candidate.slice(0, 100));
+  }
+});
+
+test("legacy five-field notes retain byte-compatible format and parse shape", () => {
+  const legacy = formatFindingNote(concern);
+  assert.equal(legacy.split("\n").length, 5);
+  assert.equal(legacy.split("\n")[0], "Target: " + concern.target);
+  assert.deepEqual(parseFindingNote(legacy, "concern"), { ok: true, finding: concern });
+});
+
+test("WATCHDOG guidance specifies the same fixed decorated prefixes as formatter", () => {
+  const watchdog = readFileSync(new URL("../../WATCHDOG.yml", import.meta.url), "utf8");
+  assert.ok(watchdog.includes("### 1. <short summary of the finding>"));
+  for (const prefix of ["🎯 **Target:**", "⚠️ **Issue:**", "🔎 **Evidence:**", "💥 **Impact:**", "🛠️ **Action:**"]) {
+    assert.ok(watchdog.includes(prefix));
+  }
+});
