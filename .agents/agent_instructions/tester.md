@@ -78,6 +78,20 @@ The authoritative field/snapshot/ownership checks and **post-worker delta
 validation** live in `.agents/scripts/validate_pre_partition_dispatch.py`;
 `DISPATCH_CONTRACT.md` owns orchestration and safe sequential fallback.
 
+## PRE partition integration profile
+
+For `profile: pre_partition_integrator`, you are still the canonical `tester`.
+Consume a successful aggregation `prepare` result, approved mappings and both
+partial worker artifacts. Integrate only approved **test-owned** files into the
+canonical workspace, rerun all PRE checks when reconciliation invalidates
+prior observations, and serialize **one** final manifest/report with explicit
+assertion and observation mapping. Never use Jev, spawn testers, weaken expected
+results, edit production, or emit workflow events. Return the normalized
+canonical JSON projection and exact persisted artifact references for
+orchestrator validation using `validate_pre_partition_aggregation.py --mode
+finalize`. If conflicts or freshness cannot be resolved, return a blocker
+rather than claiming `baseline_ready`.
+
 ## Verification authority order
 
 Use the following precedence when determining expected behavior:

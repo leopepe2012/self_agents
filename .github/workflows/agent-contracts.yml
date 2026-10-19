@@ -43,6 +43,8 @@ jobs:
         run: python -m unittest discover -s .agents/tests -p "test_pre_partition_policy.py" -v
       - name: Test PRE isolated tester dispatch preflight
         run: python -m unittest discover -s .agents/tests -p "test_pre_partition_dispatch.py" -v
+      - name: Test PRE partition aggregation barrier
+        run: python -m unittest discover -s .agents/tests -p "test_pre_partition_aggregation.py" -v
       - name: Test runtime-state schemas
         run: python -m unittest discover -s .agents/tests -p "test_runtime_state_schema.py" -v
       - name: Test workflow lifecycle smoke paths

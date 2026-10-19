@@ -56,8 +56,7 @@ evidence and fallback reason. The machine-readable checks are owned by
 Keep the existing `PRE_IMPLEMENT_TESTING` state, `active_agent: tester`,
 canonical PRE slots and approval/transition guards. Worker partial results and
 passing guard output are **not** `baseline_ready` or `tests_passed`.
-Unverified preflight/runtime capability => normal single-tester PRE. Stage 4
-must validate canonical aggregation before any future parallel PRE activation.
+Unverified preflight/runtime capability => normal single-tester PRE. Canonical integration must pass `validate_pre_partition_aggregation.py` prepare/finalize and the standard PRE transition guards before `baseline_ready`; a successful validator output is not itself an event.
 
 ## Runtime State Ownership
 

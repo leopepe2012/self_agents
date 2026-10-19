@@ -1,6 +1,6 @@
 # PRE Hybrid Partition — staged rollout (2026-10-19)
 
-Status: **Stage 1 merged (PR #7); Stage 2 merged (PR #8); Stage 3 implementation under review; Stages 4–5 not started.** Approved design: **Planner-Proposed → Orchestrator Bounded Adjustment → Jev Advisory Judge → Two isolated testers → Deterministic aggregation**.
+Status: **Stages 1–3 merged (PR #7–#9); Stage 4 implementation for review; Stage 5 pending.** Approved design: **Planner-Proposed → Orchestrator Bounded Adjustment → Jev Advisory Judge → Two isolated testers → Deterministic aggregation**.
 
 ## Requirements / invariants
 - Planner owns optional PRE partition proposal based on approved core verification mappings; orchestrator owns effective assignment, isolation proof and final decision; judge never authorizes dispatch.
@@ -26,9 +26,9 @@ Design: two sibling canonical testers, each with exclusive test-only paths, effe
 Acceptance: no shared write attribution; dirty/untracked source snapshot faithfully materialized; no nested tester agents; correct per-partition context gate.
 
 ## Stage 4 — Integration barrier, evidence and recovery
-Scope: PRE subsection of `TESTING_CONTRACT.md`, tester integration profile, aggregation validator and focused tests, four workflow references.
-Design: tester-owned integration, orchestrator-owned policy validation, canonical manifest/report; per-worker retry with snapshot invalidation; exactly one `baseline_ready`.
-Acceptance: full coverage, no stale or conflicting artifacts, correct PRE observation semantics and blocker routing; existing lifecycle unchanged.
+Scope: PRE subsection of `TESTING_CONTRACT.md`, thin tester integration profile, deterministic `validate_pre_partition_aggregation.py` (prepare/finalize), focused tests, CI, and concise shared references in four workflow descriptions.
+Design: prepare barrier validates complete per-obligation partial coverage, observations, postflight and freshness; tester-owned integration applies test-only deltas and resolves collisions; finalize validates canonical manifest/report plus actual integrated workspace changes, re-execution evidence for altered integrated artifacts and transition readiness. Failed or stale workers return a targeted recovery recommendation; no implicit rerun or scope expansion.
+Acceptance: exact-once obligation coverage, unique artifact observation mapping, preserved approved expected results, all worker preflight receipts, no stale source/partial identities, no unexpected mutable conflicts, source delta confined to approved tests, integration reruns when needed, blocker precedence, no partial `baseline_ready`, same PRE state machine and legacy single tester.
 
 ## Stage 5 — Real runtime calibration + rollout review
 Scope: feature/quick/bug/remediation pilot fixtures; CI and runtime parity; operational guidance and trace docs.
@@ -67,3 +67,11 @@ Acceptance: actual same-role two-worker OMP smoke, isolation and overhead measur
 - Extend the guard with a **post-worker delta audit** using frozen hashes captured during successful preflight. The audit checks the original workspace has not changed and each tester introduced changes only under its exclusive allowed test paths. Return structured errors and no transition permission.
 - CI tests must prove both positive and negative preflight/postflight behavior; tests and guard are not a substitute for authenticated runtime capability or the Stage 4 integration barrier.
 - Keep PR #9 open, commit review changes onto the existing feature branch, rerun CI and request explicit user permission before merge.
+
+## Stage 4 revision (2026-10-19)
+- Base: Stage 3 PR #9 merged into `main` at `29c9031a41e65ee47b785694cd39e5e158f1e769`.
+- Implement **two-phase executable gate**. Prepare: validate Stage 3 successful pre/post worker guard output against actual worker files, exact worker/obligation assignment, complete partial manifests and observation/readiness classifications. Finalize: validate tester-owned canonical artifacts, actual source/test deltas, preservation of approved expected results and integration rerun evidence.
+- Canonical checks consume **normalized JSON projections**; tester still owns the existing JSON manifest and Markdown-with-YAML PRE report. The orchestrator must verify serializations match validated projections; do not mistake JSON projection validation for parsing arbitrary Markdown.
+- Recovery stays orchestration-owned: failed worker must return targeted worker retry/reassessment only when untouched sibling evidence and snapshot are still valid; stale, changed scope, ambiguous ownership or conflict causes sequential PRE fallback or existing blocked/spec revision routing. No partial worker may emit `baseline_ready`.
+- Script-first contracts: single new aggregation validator holds machine-readable rules; minimal references in tester, testing, dispatch, runtime and four workflow docs; no references to rollout Stage numbers in canonical orchestrator operating rules.
+- Preserve schema/workflow definition versions and POST selector. User approval remains required to merge PR; deliver exactly one squashed stage commit.

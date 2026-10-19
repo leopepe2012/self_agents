@@ -19,6 +19,9 @@ The workflow supports an optional design phase. The orchestrator skips design on
 - `tester`: owns both testing phases. In `PRE_IMPLEMENT_TESTING` it creates or normalizes the minimal spec-first baseline from the approved `verification_plan`; in `TESTING` it re-assesses that baseline against the actual delta, executes the approved verification plan, and returns result/cause/evidence.
 - `code_reviewer`: reviews the resulting Git change set and returns actionable findings.
 
+
+Optional partitioned PRE verification uses the shared tester-owned canonical aggregation barrier in [`TESTING_CONTRACT.md`](../contracts/TESTING_CONTRACT.md#partitioned-pre-integration-and-recovery); no partial worker outcome authorizes a workflow transition. The standard single-tester PRE path remains valid.
+
 ## Flow
 
 ### Requirement and design

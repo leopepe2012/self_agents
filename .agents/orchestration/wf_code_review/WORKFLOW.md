@@ -26,6 +26,9 @@ This workflow is also suitable for pre-merge checks, independent post-implementa
 - If only secondary artifacts changed, report that no code or runtime-affecting artifacts were available and perform a bounded consistency and safety check rather than a full code review.
 - Review output must distinguish primary artifacts reviewed, secondary context consulted, and files intentionally excluded from deep review.
 
+
+Optional partitioned PRE verification uses the shared tester-owned canonical aggregation barrier in [`TESTING_CONTRACT.md`](../contracts/TESTING_CONTRACT.md#partitioned-pre-integration-and-recovery); no partial worker outcome authorizes a workflow transition. The standard single-tester PRE path remains valid.
+
 ## Flow
 
 ### Review intake
