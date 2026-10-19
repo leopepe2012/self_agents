@@ -505,7 +505,7 @@ Additional rules:
 
 ### 13.1 Pre-implementation phase and initial post cycle
 
-Pre-implementation phase is outside this selector. `PRE_IMPLEMENT_TESTING` is driven by the approved `verification_plan` and `pre_test_execution_plan`; it has no implementation delta, so it builds no frontier and makes no `impact_based` or `trigger_based` selection. Jev is not invoked in `PRE_IMPLEMENT_TESTING`.
+Pre-implementation phase is outside this selector. `PRE_IMPLEMENT_TESTING` is driven by the approved `verification_plan` and `pre_test_execution_plan`; it has no implementation delta, so it builds no frontier and makes no `impact_based` or `trigger_based` selection. Jev is not invoked in `PRE_IMPLEMENT_TESTING` **by this POST impact selector**. Separately, orchestrator-only Jev partition advice may challenge an approved PRE partition proposal under [`PRE_TEST_PARTITIONER.md`](./PRE_TEST_PARTITIONER.md); that assessment is not impact selection, does not alter PRE scope, and cannot authorize parallel tester dispatch.
 
 Evidence from that phase never enters the selector's reuse path:
 
@@ -669,7 +669,7 @@ unexpectedly broad frontier falls back conservatively
 Jev failure falls back to baseline
 remediation uses remediation delta
 tester lifecycle/ownership remains unchanged
-pre-implementation phase excluded; no Jev in PRE_IMPLEMENT_TESTING
+pre-implementation phase excluded from impact selection; independent PRE partition advisory is a different policy domain
 PRE evidence and implementation_feedback never reused
 first post-implementation cycle fresh-runs direct base obligations
 ```

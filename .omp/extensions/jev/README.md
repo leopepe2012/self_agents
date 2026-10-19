@@ -174,6 +174,14 @@ Do not use Jev to discover repository dependencies or to filter an entire verifi
 
 If Jev is unavailable, authentication fails, the service times out, or a response cannot be used, the workflow should continue through the standard conservative test-scope selector. Jev unavailability alone must not block normal testing.
 
+## PRE partition advisory (separate from impact selection)
+
+In `PRE_IMPLEMENT_TESTING` the **orchestrator only** may optionally use the existing `jev_judge_batch` to challenge planner-proposed PRE partition assignments. This is not POST impact selection; it cannot narrow approved PRE obligations or authorize two testers. See `.agents/orchestration/contracts/PRE_TEST_PARTITIONER.md`.
+
+Provide a bounded shared `state` as a JSON-encoded **string** with approved mapping, structural evidence, both partitions, source snapshot and unknowns. Add one named `choice` question per distinct `VP-ID@PRE-PNN@rN` assignment (or `PRE-O-ID@PRE-PNN@rN` when there is no VP), with JSON-encoded **string** `criteria` labels `no_concern`, `potential_dependency`, `requires_isolation`, `insufficient_context`. Preserve raw `judgments` keyed by question ID, normalize only recognized typed results and keep model/usage provenance.
+
+Deterministic evidence outranks Jev; unavailability, timeout or malformed/missing/stale responses degrade to deterministic assessment or single-tester PRE. `tester` does not call Jev. Stage 2's policy evaluator always returns `dispatch_authorized: false`; real parallelism requires later runtime isolation verification.
+
 ## Verify the integration
 
 Single-judgment example agent request:

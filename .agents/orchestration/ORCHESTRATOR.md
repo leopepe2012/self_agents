@@ -28,6 +28,7 @@ These are execution requirements. Read the stated contract in full before taking
 | Initializing, resuming, validating, persisting, transitioning, approving, blocking, or completing runtime state | [`RUNTIME_CONTRACT.md`](./contracts/RUNTIME_CONTRACT.md) |
 | Dispatching any child agent or applying child-context and mutation-boundary rules | [`DISPATCH_CONTRACT.md`](./contracts/DISPATCH_CONTRACT.md) |
 | Entering PRE, giving implementer baseline feedback, assessing final `TESTING`, selecting evidence reuse, applying the design budget, or routing testing remediation | [`TESTING_CONTRACT.md`](./contracts/TESTING_CONTRACT.md) |
+| Evaluating an optional planner PRE partition, requesting Jev advisory judgment, reducing policy outcomes or bounded adjustment | [`PRE_TEST_PARTITIONER.md`](./contracts/PRE_TEST_PARTITIONER.md) |
 | Selecting final post-implementation/remediation test scope only | [`TEST_SCOPE_SELECTOR.md`](./contracts/TEST_SCOPE_SELECTOR.md) |
 
 The selector does not apply and is not required for PRE. Before each final tester dispatch, load both testing and selector contracts: testing governs evidence, PRE boundaries, freshness, cumulative budget, and remediation; the selector governs final-scope classification and provenance.
@@ -37,7 +38,7 @@ The selector does not apply and is not required for PRE. Before each final teste
 1. Normalize the request and keep clarification open when a missing fact could change workflow choice, scope, or approval.
 2. Load the planning contract and select the workflow from the requested outcome. Load the runtime and dispatch contracts before creating or resuming state and before every child dispatch; follow the selected workflow state model as topology authority.
 3. Obtain the required planning artifacts and approval before production or test mutation.
-4. For production or mixed mutation, load the testing contract and enter `PRE_IMPLEMENT_TESTING` after approval. `baseline_ready` permits the normal approved implementer dispatch; the testing contract defines the contained `approved_detecting_check_present`, tester `production_failure`, and already-baselined `BLOCKED` resume exceptions.
+4. For production or mixed mutation, load the testing contract and enter `PRE_IMPLEMENT_TESTING` after approval. When evaluating a planner partition proposal, load PRE partition policy; Stage 2 outputs are candidate-only and cannot enable parallel dispatch. `baseline_ready` permits the normal approved implementer dispatch; the testing contract defines the contained `approved_detecting_check_present`, tester `production_failure`, and already-baselined `BLOCKED` resume exceptions.
 5. After mutation, load testing and selector contracts, assess the actual delta, persist the final `test_execution_plan`, dispatch tester, then route valid evidence through review/re-review.
 6. Load the runtime contract before every transition, blocked resume, migration, and terminal completion decision.
 
