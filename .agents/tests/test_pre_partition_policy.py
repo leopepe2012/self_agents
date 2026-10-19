@@ -156,6 +156,16 @@ class PrePartitionPolicyTests(unittest.TestCase):
         self.assertEqual(reduce_policy({"verification_mapping": []}, {})["status"],
                          "sequential_fallback")
 
+    def test_malformed_input_types_fall_back(self):
+        self.assertEqual(reduce_policy([], {})["status"], "sequential_fallback")
+        self.assertEqual(reduce_policy(plan(), [])["status"], "sequential_fallback")
+
+    def test_invalid_revision_type_falls_back(self):
+        p = plan()
+        a = assessment(p)
+        a["partition_revision"] = True
+        self.assertEqual(reduce_policy(p, a)["status"], "sequential_fallback")
+
     def test_approved_obligations_are_never_removed(self):
         p = plan()
         r = reduce_policy(p, assessment(p))
