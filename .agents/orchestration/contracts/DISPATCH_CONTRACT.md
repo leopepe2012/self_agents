@@ -27,6 +27,35 @@ When the current cycle explicitly adopts `interface_version: 1` scoped execution
 
 For `PRE_IMPLEMENT_TESTING`, provide the `pre_test_execution_plan` (or an exact accessible reference plus its obligations inline), the approved `verification_plan` reference, the PRE source (`implementation` | `remediation`), and any existing checks. For a supported scoped unittest group, include the exact obligation-to-method mapping and snapshot fields used by the frozen runner interface; an absent or unresolved list is a readiness gap, never a full-file fallback. Do not provide implementation deltas, selector decisions, or Jev output.
 
+### PRE partition worker dispatch (Stage 3)
+
+**Executable guard:** `.agents/scripts/validate_pre_partition_dispatch.py` is the
+Stage 3 authority for the frozen dispatch-envelope schema, approved PRE
+obligation/partition ownership, identical effective source snapshots (including
+modified/untracked files), isolated tester workspaces, exclusive test-only
+paths, partial outputs, resource claims and runtime-capability record shape.
+Do **not** restate or reinterpret its field-by-field checks in agent prompts.
+
+```bash
+python .agents/scripts/validate_pre_partition_dispatch.py \\
+  --plan <verification-plan.json> --policy <stage2-candidate.json> \\
+  --dispatch <dispatch-envelope.json> > preflight.json
+# After both sibling tester returns (or an attempted run):
+python .agents/scripts/validate_pre_partition_dispatch.py \\
+  --plan <verification-plan.json> --policy <stage2-candidate.json> \\
+  --dispatch <dispatch-envelope.json> \\
+  --post-preflight preflight.json > postflight.json
+```
+
+Orchestrator owns the call, the real provider/cwd isolation probe, user-approval
+and pre-existing Git-state provenance, two **sibling** canonical `tester`
+sessions and separate mutation baselines. **Any failed guard or unverified
+runtime probe => one tester in normal PRE**. Both guard modes always return
+`dispatch_authorized: false`; passing is audit evidence, **not permission**
+to activate production parallelism. Stage 4 canonical aggregation and Stage 5
+live runtime proof are required first. Worker deltas are test-only partial
+artifacts; neither worker nor the pre/post guard may emit `baseline_ready`.
+
 Use canonical agent types from `CLAUDE.md` and `.claude/agents/*.md`.
 
 Dispatch `code_reviewer` once per review state and require it to perform the review directly in its existing thread. It may spawn a different agent type (such as `explorer`) for supporting evidence, or return uncertain evidence to the orchestrator for an explicit `explorer` dispatch when the workflow provides that state; it must not spawn another `code_reviewer` (blocked by the recursion hook) or delegate the review judgment. In every review dispatch, instruct it to prioritize changed source code and runtime-affecting artifacts. Treat plans, handoffs, memory-bank files, and agent notes as secondary context to consult selectively unless the user explicitly requests full document review.

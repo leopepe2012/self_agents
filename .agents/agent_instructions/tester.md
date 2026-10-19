@@ -61,6 +61,23 @@ For `feasibility`, require an objective, candidate expected behavior plus unknow
 
 For `PRE_IMPLEMENT_TESTING`, require `workflow_id`, `workflow_name`, `pre_test_execution_plan_ref` with its obligations, the approved `verification_plan` content, the PRE source (`implementation` | `remediation`), approved production and verification scope, and the existing checks. No implementation report, `changed_files`, `source_change_ref`, or selector decision exists at this phase.
 
+## PRE partition worker profile (Stage 3)
+
+For `profile: pre_partition_worker`, act as one **sibling** canonical tester
+in `PRE_IMPLEMENT_TESTING`. Receive a validated partition dispatch envelope,
+independently load your own workspace context gate, and implement **only**
+your approved `obligation_ids` inside your assigned `allowed_test_paths`.
+Never spawn children, use Jev, change a partition, touch production or another
+worker's files, or broaden scope. Report any missing/failed preflight,
+shared mutable resource, or out-of-scope need to the orchestrator **before**
+writing. Return only your uniquely named **partial** manifest/report and
+context-preflight receipt; do not claim a canonical PRE report, `baseline_ready`
+or `tests_passed`.
+
+The authoritative field/snapshot/ownership checks and **post-worker delta
+validation** live in `.agents/scripts/validate_pre_partition_dispatch.py`;
+`DISPATCH_CONTRACT.md` owns orchestration and safe sequential fallback.
+
 ## Verification authority order
 
 Use the following precedence when determining expected behavior:

@@ -45,6 +45,20 @@ After selection:
 8. Before resuming a persisted workflow, validate the stored instance with `validate_runtime_state.py --state <path>` or an equivalent implementation. A schema/version/semantic mismatch, including a missing or stale `workflow_definition_version` on a nonterminal record, blocks resume until explicitly migrated or repaired. Before any definition-version resume or migration, also read and apply [Definition-version resume and migration](./TESTING_CONTRACT.md#definition-version-resume-and-migration).
 9. Do not modify the workflow definition while a workflow instance is running. Record instance-specific data only in runtime state and artifacts.
 
+## Optional PRE partition runtime trace (Stage 3)
+
+Orchestrator may persist `testing.pre_implementation.partition_dispatch` or an
+exact artifact reference to the frozen Stage 2 candidate, Stage 3 preflight,
+post-worker delta audit, worker receipts/partial outputs, live provider-probe
+evidence and fallback reason. The machine-readable checks are owned by
+`validate_pre_partition_dispatch.py` (see `DISPATCH_CONTRACT.md`).
+
+Keep the existing `PRE_IMPLEMENT_TESTING` state, `active_agent: tester`,
+canonical PRE slots and approval/transition guards. Worker partial results and
+passing guard output are **not** `baseline_ready` or `tests_passed`.
+Unverified preflight/runtime capability => normal single-tester PRE. Stage 4
+must validate canonical aggregation before any future parallel PRE activation.
+
 ## Runtime State Ownership
 
 The orchestrator must update runtime state after every agent result, user decision, approval, failure, and transition.

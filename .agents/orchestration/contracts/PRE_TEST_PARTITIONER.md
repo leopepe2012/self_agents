@@ -2,7 +2,7 @@
 
 **Scope:** approved spec-first `PRE_IMPLEMENT_TESTING` obligations only. This policy
 is separate from `TEST_SCOPE_SELECTOR.md` (POST implementation impact selection).
-Stage 2 provides **candidate assessment, not parallel execution**.
+Stage 2 provides **candidate assessment, not parallel execution**. Stage 3 adds a separate filesystem-backed **dispatch preflight** in `validate_pre_partition_dispatch.py` and mandatory independently verified provider capability/isolation evidence; neither Jev nor policy candidate approval alone authorizes parallel testers.
 
 ## Ownership and invariants
 
