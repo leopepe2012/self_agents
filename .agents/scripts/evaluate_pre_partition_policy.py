@@ -37,14 +37,14 @@ def reduce_policy(plan: dict[str, Any], evaluation: dict[str, Any]) -> dict[str,
     `evaluation` is prepared by the orchestrator. This function does not inspect a repo,
     validate isolation, call Jev, change test sources or change approved verification intent.
     """
+    if not isinstance(plan, dict) or not isinstance(evaluation, dict):
+        return _fallback("invalid_input")
     normalized, problems = validate_proposal(plan)
     mapping = normalized.get("obligations", [])
     fingerprint = normalized.get("mapping_fingerprint")
     revision = evaluation.get("partition_revision", 0)
     if not isinstance(revision, int) or isinstance(revision, bool) or not 0 <= revision <= MAX_REVISIONS:
         return _fallback("invalid_revision")
-    if not isinstance(plan, dict) or not isinstance(evaluation, dict):
-        return _fallback("invalid_input")
     actual_plan = plan.get("verification_plan", plan)
     proposal = actual_plan.get("pre_test_partition_proposal")
     if proposal is None:
@@ -208,7 +208,7 @@ def main() -> int:
     result = reduce_policy(json.loads(args.plan.read_text(encoding="utf-8")),
                            json.loads(args.assessment.read_text(encoding="utf-8")))
     print(json.dumps(result, indent=2, sort_keys=True))
-    return 0 if result["status"] != "sequential_fallback" else 0
+    return 0  # Sequential fallback is a safe policy outcome, not a CLI failure.
 
 if __name__ == "__main__":
     raise SystemExit(main())
