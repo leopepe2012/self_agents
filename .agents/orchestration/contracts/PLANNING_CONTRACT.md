@@ -118,6 +118,14 @@ For every planner dispatch, use the canonical format, new-package `<TYPE>-NNN` I
 
 The plan resolves material solution ambiguity without prescribing routine code. Keep `verification_plan` separate and deterministic: `tester` must not invent expected behavior, and the orchestrator selects per-cycle test execution only after the actual delta is known.
 
+### Optional PRE partition proposal (planner-owned)
+
+For new plans, the planner may assign a stable `pre_obligation_id: PRE-O-NNN` to each approved core `verification_mapping` entry and include `verification_plan.pre_test_partition_proposal`. The unit of assignment is the **mapping entry / normalized PRE obligation**, not an individual VP case or test method. One mapping may cover multiple requirement/case IDs; a VP may require several mapping entries. Propose at most two partitions `PRE-PNN` with obligation IDs, short dependency rationale, effort hints, known shared resources/conflicts, and explicit unknowns. Do not split an atomic mapping or assume worktree, fixture, or resource isolation. Planner does not own final worker dispatch or proof of independence.
+
+The proposal is optional and backward compatible. A legacy approved plan without `pre_obligation_id` or partition metadata remains valid. The orchestrator may generate temporary positional `PRE-LEGACY-NNN` identities only under a pinned, immutable mapping fingerprint. Any reorder/revision invalidates those local identities; it must be re-normalized before reuse. Missing or single-partition proposals default to sequential PRE, not a verification gap. The PRE partition decision is orchestrator-owned and cannot remove an approved obligation, change expected results or select POST-only regression cases.
+
+Use `.agents/scripts/validate_pre_partition_proposal.py --plan <normalized-verification-plan.json>` to check proposal identity and assignment completeness when a JSON projection is available. Its result is **candidate validation only**; it does not prove runtime independence, authorize parallel execution, parse arbitrary Markdown/YAML plan files, or alter the existing four-artifact planning approval flow.
+
 ### Plan readiness check (orchestrator)
 
 Before `plan_ready` / `quick_plan_ready` or routing a reused plan to `PLAN_REVIEW`, assess the four planning artifacts (or an explicitly requested no-write handoff) for:

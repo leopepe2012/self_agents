@@ -147,18 +147,38 @@ verification_plan:
       evidence_required: []
   execution_order: []
   verification_mapping:
-    - requirement_or_case_ids: []
+    - pre_obligation_id: PRE-O-001  # optional stable mapping-entry ID for new plans
+      requirement_or_case_ids: []
       expected_result: <implementation-independent approved behavior>
       existing_check: <reference or null>
       coverage_gap: <gap or none>
       artifact_action: reuse | extend | create
   non_goals: []
   zero_obligation_rationale: <string or null>
+  # Optional scheduling hint for spec-first PRE; not executable permission.
+  pre_test_partition_proposal:
+    strategy: dependency_aware
+    max_partitions: 2
+    partitions:
+      - id: PRE-P01
+        obligation_ids: [PRE-O-001]
+        rationale: <brief grouping/dependency reason>
+        effort_hint: low | medium | high
+        assumptions: []
+        evidence_refs: []
+    cross_partition:
+      known_shared_resources: []
+      known_conflicts: []
+      unresolved_dependencies: []
+    fallback: sequential
 ```
 
 Verification-plan rules:
 - Map each mandatory acceptance criterion or bug-fix expectation to at least one verification case. When compile/build validation alone is sufficient, record `zero_obligation_rationale` instead; otherwise leave it `null`. `PRE_IMPLEMENT_TESTING` still runs with an empty manifest in that case, so never omit a mapping silently.
 - Include `verification_mapping` for approved obligations. Its `artifact_action: reuse` means reuse an existing test artifact; it is distinct from per-cycle evidence `mode: reuse`, which remains subject to freshness and invalidation.
+- For **new** plans, give each `verification_mapping` entry a unique stable `pre_obligation_id: PRE-O-NNN`. This identifies the **mapping entry**, not a VP, requirement, executable test, or new approved behavior. A mapping can reference several VP/requirement IDs; a VP can have several mappings. Do not split one mapping entry across PRE partitions. Legacy approved plans may omit this ID; the orchestrator normalizes a temporary `PRE-LEGACY-NNN` identity pinned to a mapping fingerprint without rewriting approved artifacts.
+- Optionally propose **one or two** PRE partitions using **obligation IDs**, never an even split of VP IDs. Group obligations sharing the same VP, mutable test artifact, fixture, setup, or verified dependency by default; record assumptions and unknowns rather than inventing isolation evidence. A `pre_test_partition_proposal` is a scheduling hint, not approval or authority to dispatch parallel testers. No proposal, one partition, or a zero-obligation plan remains valid and defaults to ordinary single-tester PRE. The orchestrator checks completeness, constraints and available runtime isolation before accepting/adjusting any proposal; its bounded changes must preserve approved scope/expected results.
+- PRE partition proposals include only approved **core** baseline obligations derived from `verification_mapping`; do not automatically schedule the POST-only `impact_based`/`trigger_based` regression catalog in PRE. This planner hint does not modify final `TEST_SCOPE_SELECTOR` decisions.
 - `verification_mapping` is the spec source for the spec-first `PRE_IMPLEMENT_TESTING` baseline. Each core obligation needs a stable ID in `requirement_or_case_ids` (requirement ID or approved finding ID), an implementation-independent behavior/contract and observable interface or surface, a deterministic `expected_result`, the verified `existing_check`, the `coverage_gap`, an `artifact_action`, and the source decision/spec reference. Fix expected behavior before implementation; `tester` must not derive it from current code.
 - Map existing checks to a sufficiently specific executable surface and assertion reference for tester to resolve the final method IDs after the orchestrator selects obligations. Do not invent test method IDs or turn a full-file command into a claim of method-level coverage.
 - Record in the plan the mandatory gaps already known, deferred post-implementation work, existing checks/prerequisites, intended outcome, and an estimated design effort so the orchestrator can set the cycle's design budget. Do not move exhaustive test design into the baseline.
