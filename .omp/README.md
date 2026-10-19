@@ -53,6 +53,16 @@ and confirm the exact selector plus supported reasoning-effort levels exposed by
 When upgrading within the same model tier, preserve the existing role and reasoning-effort policy unless a separate routing change is explicitly approved. Extension-backed provider inventories such as Command Code must be verified independently before replacing their selectors.
 
 
+## PRE parallel tester runtime certification
+
+The PRE partition dispatch/aggregation scripts validate **recorded evidence**, not
+OMP provider/session capabilities. Production PRE remains single-tester until a
+real two-sibling tester pilot has passed an independent runtime trace review
+and the orchestrator can enforce the gates. Follow the [live PRE pilot
+runbook](../.agents/plans/2026-10-19-pre-partition-live-pilot-runbook.md)
+and run `.agents/scripts/validate_pre_partition_pilot.py --evidence <path>`
+only on locally collected live traces. CI fixtures do not certify concurrency.
+
 ## Roles and fallback
 
 The adapters use one role alias each, such as `@implement`. OMP resolves the alias through `modelRoles` and applies the role-specific `retry.fallbackChains` entry when retry fallback is needed.

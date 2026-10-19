@@ -1,6 +1,6 @@
 # PRE Hybrid Partition — staged rollout (2026-10-19)
 
-Status: **Stages 1–3 merged (PR #7–#9); Stage 4 implementation for review; Stage 5 pending.** Approved design: **Planner-Proposed → Orchestrator Bounded Adjustment → Jev Advisory Judge → Two isolated testers → Deterministic aggregation**.
+Status: **Stages 1–4 merged (PR #7–#10); Stage 5 implementation in review; live OMP certification pending.** Approved design: **Planner-Proposed → Orchestrator Bounded Adjustment → Jev Advisory Judge → Two isolated testers → Deterministic aggregation**.
 
 ## Requirements / invariants
 - Planner owns optional PRE partition proposal based on approved core verification mappings; orchestrator owns effective assignment, isolation proof and final decision; judge never authorizes dispatch.
@@ -31,8 +31,8 @@ Design: prepare barrier validates complete per-obligation partial coverage, obse
 Acceptance: exact-once obligation coverage, unique artifact observation mapping, preserved approved expected results, all worker preflight receipts, no stale source/partial identities, no unexpected mutable conflicts, source delta confined to approved tests, integration reruns when needed, blocker precedence, no partial `baseline_ready`, same PRE state machine and legacy single tester.
 
 ## Stage 5 — Real runtime calibration + rollout review
-Scope: feature/quick/bug/remediation pilot fixtures; CI and runtime parity; operational guidance and trace docs.
-Acceptance: actual same-role two-worker OMP smoke, isolation and overhead measurement, conservative no-judge/no-isolation fallback; POST selector unchanged. Only enable safe parallel mode with provider evidence.
+Scope: `validate_pre_partition_pilot.py`, 4-workflow + remediation pilot evidence protocol, negative scenarios, real operator runbook and reproducible performance metrics; CI test fixtures and minimal shared contract entrypoints. No automatic runtime enablement.
+Acceptance: script and CI accept correctly correlated multi-workflow evidence only; real same-role two-tester OMP probe, isolation and wall-time/cost comparison must be supplied and externally verified before activation. Missing genuine live trace => **not certified / single-tester PRE**; preserve POST selector and approval/transition rules.
 
 ## Stage 1 revision record
 - Change: translate agreed `verification_mapping` multi-ID issue into atomic normalized obligations; give planner **proposal only**, never runtime dispatch authority.
@@ -75,3 +75,11 @@ Acceptance: actual same-role two-worker OMP smoke, isolation and overhead measur
 - Recovery stays orchestration-owned: failed worker must return targeted worker retry/reassessment only when untouched sibling evidence and snapshot are still valid; stale, changed scope, ambiguous ownership or conflict causes sequential PRE fallback or existing blocked/spec revision routing. No partial worker may emit `baseline_ready`.
 - Script-first contracts: single new aggregation validator holds machine-readable rules; minimal references in tester, testing, dispatch, runtime and four workflow docs; no references to rollout Stage numbers in canonical orchestrator operating rules.
 - Preserve schema/workflow definition versions and POST selector. User approval remains required to merge PR; deliver exactly one squashed stage commit.
+
+## Stage 5 revision — runtime certification boundary (2026-10-19)
+- Base: Stage 4 PR #10 merged to main at `9708c539aa1c168dea041dba7edcef192f110902`.
+- Add executable, read-only pilot evidence evaluator. A fixture/CI pass validates schema and safety reduction, **not** that OMP actually launched concurrent tester sessions.
+- Live evidence protocol: for each supported workflow with PRE (feature, bug, quick, code-review remediation), collect matched single vs two-tester runs from the same approved plan/source snapshot with different session IDs; check observed timing overlap, distinct workspaces, child context receipts, Stage 3 pre/postflight and Stage 4 finalize outputs, canonical PRE/event evidence, plus model/cost/latency provenance.
+- Include failure probes for unavailable Jev, unverified isolation and provider concurrency; result must stay sequential/blocked with no partial baseline event. All existing approval and POST final-evidence boundaries remain authoritative.
+- The evaluator emits `pilot_evidence_structurally_complete` (or `not_ready`) but **never auto-enables** parallel PRE. A human operator must independently inspect provider traces/actual artifacts, approve rollout, and verify tool/runtime enforcement; otherwise default remains single tester.
+- Do not guess OMP CLI invocation syntax or claim CI fixtures are provider certification. Real runtime trial is an external acceptance dependency. No workflow/schema/model routing change and **no automatic merge**. Deliver one squashed commit and PR.

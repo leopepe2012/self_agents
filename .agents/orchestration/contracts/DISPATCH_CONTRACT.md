@@ -52,8 +52,9 @@ and pre-existing Git-state provenance, two **sibling** canonical `tester`
 sessions and separate mutation baselines. **Any failed guard or unverified
 runtime probe => one tester in normal PRE**. Both guard modes always return
 `dispatch_authorized: false`; passing is audit evidence, **not permission**
-to activate production parallelism. Stage 4 canonical aggregation and Stage 5
-live runtime proof are required first. Worker deltas are test-only partial
+to activate production parallelism. Canonical aggregation and independently reviewed real OMP runtime evidence
+are required before production parallel PRE activation; consult the live pilot
+runbook under `.agents/plans/`. Worker deltas are test-only partial
 artifacts; neither worker nor the pre/post guard may emit `baseline_ready`. The separate prepare/finalize integration gate lives in `TESTING_CONTRACT.md` and `validate_pre_partition_aggregation.py`; only a canonical tester integrator can write combined PRE test artifacts.
 
 Use canonical agent types from `CLAUDE.md` and `.claude/agents/*.md`.
