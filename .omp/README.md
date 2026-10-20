@@ -36,13 +36,17 @@ Latest same-tier direct-provider references:
 
 - Claude Opus tier: `anthropic/claude-opus-5-5`
 - Claude Sonnet tier: `anthropic/claude-sonnet-5-5`
+- Claude Haiku tier candidate: `anthropic/claude-haiku-5-5` (direct-provider availability not yet verified)
+- OpenAI Astra tier candidate: `openai-codex/gpt-6-astra` (Codex backend observed; runtime-check before use)
 - OpenAI Sol tier: `openai-codex/gpt-6-sol`
 - OpenAI Luna tier: `openai-codex/gpt-6-luna`
 - OpenAI Terra tier: `openai-codex/gpt-5.6-terra`
 
 Claude Sonnet 5.5 was announced by Anthropic on 2026-09-28 as the successor to Sonnet 5. Treat it as the preferred same-tier candidate for future Sonnet routing updates. The active runtime may still reference `anthropic/claude-sonnet-5`; `.omp/config.yml` remains authoritative until a separate routing change is approved.
 
-Before adopting Sonnet 5.5 in active routing, run:
+The catalog also records OpenCode-specific GPT-6.1 Sol, but this is **not** evidence of an `openai-codex/gpt-6.1-sol` selector. Direct Anthropic Haiku 5.5 also remains a candidate pending provider-specific discovery. No active route changes are implied.
+
+Before adopting a newer direct-provider model in active routing, run:
 
 ```bash
 omp models
