@@ -28,7 +28,7 @@ For dynamic providers such as Command Code, verify the live selector and support
 omp models
 ```
 
-The catalog is a repository reference snapshot; the runtime provider registry wins when availability or effort support changes upstream.
+The catalog is a repository reference snapshot; the runtime provider registry wins when availability or effort support changes upstream. The catalog's October 20, 2026 refresh includes separately labeled OpenCode Console and OpenCode Go discovery candidates; these do not change approved routing or imply account availability.
 
 ### Current direct-provider generation baseline
 
