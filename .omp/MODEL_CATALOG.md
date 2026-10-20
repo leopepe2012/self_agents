@@ -10,7 +10,7 @@ Responsibilities are intentionally separated:
 
 Before changing `.omp/config.yml`, resolve the target model here and verify it is still exposed by the active provider with `omp models`.
 
-> Last provider/reference verification: 2026-09-29.
+> Last provider/reference review: 2026-10-20 (public OMP/OpenCode references; local authenticated provider inventory not verified).
 >
 > Provider catalogs can change independently of this repository. Runtime discovery wins over this snapshot when they disagree.
 
@@ -280,3 +280,36 @@ Add one provider section with a table containing at least:
 | Status | approved, candidate, fallback-only, deprecated, or runtime-discovered |
 
 For dynamic catalogs, also record the upstream discovery command or endpoint and the last verification date.
+
+
+---
+
+## October 20, 2026 catalog refresh — discovery candidates
+
+This section records newly surfaced upstream model IDs without changing the repository's approved routing matrix. **Presence in an upstream list does not prove that the current authenticated OMP provider exposes the model.** Check `omp models refresh` and `omp models` before adopting any selector; do not assume reasoning effort support.
+
+| Source/provider | Model | Candidate selector base | Verification status |
+| --- | --- | --- | --- |
+| OpenCode Console | GPT-6.1 Sol | `opencode/gpt-6.1-sol` | Published OpenCode model ID; OMP provider selector requires runtime confirmation |
+| OpenCode Console | GPT-6 Astra | `opencode/gpt-6-astra` | Published OpenCode model ID; OMP provider selector requires runtime confirmation |
+| OpenCode Console | GPT-6 Sol | `opencode/gpt-6-sol` | Published OpenCode model ID; distinct from direct Codex routing |
+| OpenCode Console | GPT-6 Luna | `opencode/gpt-6-luna` | Published OpenCode model ID; distinct from direct Codex routing |
+| OpenCode Go | Claude Haiku 5.5 | `opencode-go/claude-haiku-5-5` | Community-reported gateway roster; verify account availability |
+| OpenCode Go | Kimi K3 | `opencode-go/kimi-k3` | Community-reported gateway roster; verify account availability |
+| OpenCode Go | MiniMax M3 | `opencode-go/minimax-m3` | Community-reported gateway roster; verify account availability |
+| OpenCode Go | Qwen 3.8 Max | `opencode-go/qwen3.8-max` | Community-reported gateway roster; verify account availability |
+| OpenCode Go | GLM 5.3 Flash | `opencode-go/glm-5.3-flash` | Community-reported gateway roster; verify account availability |
+| OpenCode Go | DeepSeek V4.1 Flash | `opencode-go/deepseek-v4.1-flash` | Community-reported gateway roster; verify account availability |
+
+The OpenCode Console IDs above are published at https://dev.opencode.ai/v2/docs/console/models . OpenCode Go gateway IDs are described in https://github.com/can1357/oh-my-pi/issues/14833 ; these are community observations, not a guarantee of availability for this repository.
+
+### OMP catalog mechanics
+
+OMP's bundled catalog is an offline baseline. Dynamic discovery and shared models.dev metadata can add models without an OMP binary update, but provider/account availability and effort levels remain runtime-specific. See https://github.com/can1357/oh-my-pi/blob/main/docs/models.md . Do not edit generated upstream `models.json` or `rules.json` to maintain this repository reference document.
+
+### Compatibility and migration policy
+
+- Preserve all existing approved model entries, legacy generations, and fallback guidance until independently validated replacements are approved.
+- The candidate selectors above are **not** substitutions for `anthropic/*`, `openai-codex/*`, or `commandcode/*` selectors.
+- Do not automatically promote an OpenCode Go or OpenCode Console model to an active role.
+- No changes to `.omp/config.yml`, advisor routing, WATCHDOG, or retry chains are authorized by this refresh.
