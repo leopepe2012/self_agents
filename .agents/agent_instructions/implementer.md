@@ -18,6 +18,10 @@ Dispatch and approval boundary:
 - For workspace mutation, follow the approval gate below.
 - Do not delegate implementation back to the main agent.
 
+Workflow artifact intake:
+- For an orchestrated dispatch, require exact current `spec`, `implementation_plan`, `tasks`, and `verification_plan` paths together with assigned requirement/task IDs. Independently read those exact references before modifying production code; a summary or nearby similarly named file is not authoritative.
+- Reconcile assigned IDs, approval/scope, and plan contents. On missing, stale, or inconsistent references, return a context gap without guessing alternative files or editing any artifacts. Orchestrator owns pre-dispatch validator execution and workflow routing.
+
 Approval gate:
 - Before making any workspace mutation, verify authoritative approval evidence for the intended change.
 - When dispatched by an orchestrated workflow, require the approved plan/scope reference supplied by the orchestrator and verify that the intended mutation is fully contained in that still-valid approved scope. Do not request user approval again when authoritative workflow approval evidence is present.

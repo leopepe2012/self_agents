@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Focused regression checks for the dispatch artifact validator."""
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from validate_subagent_dispatch import validate
+
+class DispatchTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.refs = {"spec":"plan/spec.md", "implementation_plan":"plan/implementation.md",
+                     "tasks":"plan/tasks.md", "verification_plan":"plan/verification.md"}
+        for name,path in self.refs.items():
+            target = self.root / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text({"spec":"REQ-001", "implementation_plan":"REQ-001",
+                               "tasks":"TASK-001 REQ-001", "verification_plan":"VP-001 REQ-001"}[name])
+        self.runtime = {"workflow_id":"wf-1", "workflow_name":"wf_feature_development",
+                        "current_state":"IMPLEMENTATION", "active_agent":"implementer",
+                        "status":"active", "artifacts":dict(self.refs),
+                        "approval":{"status":"approved","approved_scope":["src/x.py"]}}
+        self.dispatch = {"workflow_id":"wf-1", "workflow_name":"wf_feature_development",
+                         "current_state":"IMPLEMENTATION", "agent":"implementer",
+                         "artifacts":dict(self.refs),
+                         "assignments":{"requirement_ids":["REQ-001"],"task_ids":["TASK-001"]}}
+
+    def check(self): return validate(self.root, self.runtime, self.dispatch)
+
+    def test_valid_implementer(self): self.assertEqual(self.check(), [])
+    def test_missing_spec(self):
+        self.dispatch["artifacts"]["spec"] = "plan/missing.md"
+        self.assertTrue(self.check())
+    def test_different_runtime_path(self):
+        self.runtime["artifacts"]["spec"] = "plan/other.md"
+        self.assertIn("artifacts.spec", str(self.check()))
+    def test_path_traversal(self):
+        self.dispatch["artifacts"]["tasks"] = "../tasks.md"
+        self.assertIn("unsafe", str(self.check()))
+    def test_unknown_task(self):
+        self.dispatch["assignments"]["task_ids"] = ["TASK-999"]
+        self.assertTrue(self.check())
+    def test_wrong_role_state(self):
+        self.dispatch["agent"] = "tester"
+        self.assertTrue(self.check())
+    def test_approval_missing(self):
+        self.runtime["approval"] = {"status":"pending"}
+        self.assertIn("approval", str(self.check()))
+    def test_valid_pre_tester(self):
+        self.runtime["current_state"] = self.dispatch["current_state"] = "PRE_IMPLEMENT_TESTING"
+        self.runtime["active_agent"] = self.dispatch["agent"] = "tester"
+        self.dispatch["assignments"] = {"requirement_ids":["REQ-001"], "case_ids":["VP-001"]}
+        self.refs["pre_test_execution_plan"] = "plan/pre.json"
+        (self.root / "plan/pre.json").write_text('{"case_ids":["VP-001"]}')
+        self.dispatch["artifacts"]["pre_test_execution_plan"] = "plan/pre.json"
+        self.assertEqual(self.check(), [])
+    def test_valid_post_tester(self):
+        self.runtime["current_state"] = self.dispatch["current_state"] = "TESTING"
+        self.runtime["active_agent"] = self.dispatch["agent"] = "tester"
+        self.dispatch["assignments"] = {"requirement_ids":["REQ-001"], "case_ids":["VP-001"]}
+        (self.root / "plan/post.json").write_text('{"case_ids":["VP-001"]}')
+        (self.root / "plan/report.md").write_text("Changed x.py")
+        self.dispatch["artifacts"].update({"test_execution_plan":"plan/post.json",
+            "implementation_or_remediation_report":"plan/report.md"})
+        self.dispatch["testing_source_state"] = "IMPLEMENTATION"
+        self.assertEqual(self.check(), [])
+
+if __name__ == "__main__":
+    unittest.main()

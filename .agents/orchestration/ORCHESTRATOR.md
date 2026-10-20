@@ -33,6 +33,8 @@ These are execution requirements. Read the stated contract in full before taking
 
 The selector does not apply and is not required for PRE. Before each final tester dispatch, load both testing and selector contracts: testing governs evidence, PRE boundaries, freshness, cumulative budget, and remediation; the selector governs final-scope classification and provenance.
 
+For each orchestrated implementer/tester dispatch, run the deterministic artifact-reference preflight in `DISPATCH_CONTRACT.md` against the current runtime state before spawning the child. A green preflight never overrides approval or mutation guards.
+
 ## Operating loop
 
 1. Normalize the request and keep clarification open when a missing fact could change workflow choice, scope, or approval.
@@ -51,6 +53,7 @@ python .agents/scripts/validate_workflow_contracts.py
 python .agents/scripts/validate_runtime_state.py
 python .agents/scripts/validate_agent_contracts.py
 python .agents/scripts/validate_test_scope_selector.py
+python -m unittest discover -s .agents/tests -p test_validate_subagent_dispatch.py
 ```
 
 These validators check declared contracts and do not execute workflows or replace semantic review.

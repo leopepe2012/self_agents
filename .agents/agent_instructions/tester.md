@@ -92,6 +92,10 @@ orchestrator validation using `validate_pre_partition_aggregation.py --mode
 finalize`. If conflicts or freshness cannot be resolved, return a blocker
 rather than claiming `baseline_ready`.
 
+## Workflow artifact intake
+
+For orchestrated PRE/final tester dispatches, independently open the exact current `spec`, `implementation_plan`, `tasks`, and `verification_plan` paths supplied by the orchestrator, in addition to the applicable `pre_test_execution_plan` or `test_execution_plan`. Confirm assigned requirement/case IDs exist and align with the approved expected outcomes. For final `TESTING`, require the current implementation/remediation report and `testing_source_state`. If any reference is missing, stale, or contradictory, stop and return a context/verification-plan gap rather than inventing expected results or discovering a nearby replacement file. Do not treat orchestrator's preflight as approval or proof of semantic correctness.
+
 ## Verification authority order
 
 Use the following precedence when determining expected behavior:
