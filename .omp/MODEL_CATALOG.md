@@ -39,6 +39,7 @@ The latest direct-provider generation baseline recognized by this repository is:
 
 - Claude Opus tier: `anthropic/claude-opus-5-5`
 - Claude Sonnet tier: `anthropic/claude-sonnet-5-5`
+- OpenAI high-reasoning Astra tier: `openai-codex/gpt-6-astra` (discovered Codex SKU; not yet repo-approved for routing)
 - OpenAI Sol tier: `openai-codex/gpt-6-sol`
 - OpenAI Luna tier: `openai-codex/gpt-6-luna`
 - OpenAI Terra tier remains `openai-codex/gpt-5.6-terra` until a same-tier replacement is explicitly adopted.
@@ -57,8 +58,15 @@ Direct Anthropic models currently approved by this repository.
 | --- | --- | --- | --- | --- |
 | Claude Opus 5.5 | `anthropic/claude-opus-5-5` | `medium`, `high` | orchestration, requirement analysis, planning, independent review | approved |
 | Claude Sonnet 5.5 | `anthropic/claude-sonnet-5-5` | runtime-verify | implementation, bounded engineering execution, UI/UX design, fast iterative coding | latest Sonnet; verify selector/effort with `omp models` |
+| Claude Haiku 5.5 | `anthropic/claude-haiku-5-5` | runtime-verify | fast low-cost subagents, classification, bounded execution | candidate only; direct Anthropic selector not confirmed from inspected OMP runtime evidence |
 | Claude Sonnet 5 | `anthropic/claude-sonnet-5` | `medium`, `high` | existing implementation/design/fallback routes | approved legacy generation |
 | Claude Sonnet 4.6 | `anthropic/claude-sonnet-4-6` | `high` | test fallback, verification-oriented execution | approved fallback |
+
+### Haiku 5.5 discovery note (2026-10-20)
+
+OMP has publicly documented `claude-haiku-5-5` for OpenCode Go and Zen gateways; this does **not** establish that an identical `anthropic/claude-haiku-5-5` selector is discoverable for a direct Anthropic account. It is recorded here only as a direct-provider candidate pending `omp models anthropic` verification. Do not copy OpenCode gateway transport settings or credentials into direct Anthropic configuration.
+
+Evidence: https://github.com/can1357/oh-my-pi/issues/15243 .
 
 ### Sonnet 5.5 adoption note
 
@@ -88,9 +96,20 @@ Direct OpenAI Codex models currently approved by this repository.
 
 | Model | OMP selector base | Repo-approved efforts | Preferred use | Current status |
 | --- | --- | --- | --- | --- |
+| GPT-6 Astra | `openai-codex/gpt-6-astra` | runtime-verify | demanding orchestration, deep reasoning, long-context architecture work | OMP Codex backend observed; candidate for repo approval |
 | GPT-6 Sol | `openai-codex/gpt-6-sol` | `medium`, `high` | advisor, technical reasoning, architecture challenge, code review | approved |
 | GPT-5.6 Terra | `openai-codex/gpt-5.6-terra` | `high` | exploration, testing, code execution, implementation fallback | approved |
 | GPT-6 Luna | `openai-codex/gpt-6-luna` | `max` | lower-cost fallback for bounded execution | approved fallback |
+
+### New-generation Codex discovery notes (2026-10-20)
+
+- `gpt-6-astra`, `gpt-6-sol`, and `gpt-6-luna` have been observed on the authenticated Codex backend in OMP reports. Availability still depends on the installed OMP version and subscription account.
+- OMP 18.2.10 fixed a Codex discovery client-version issue that previously hid Sol/Luna on some installations; refresh the model cache when a known SKU is absent.
+- `gpt-6.1-sol` is documented through an OpenCode-specific route, **not verified as an `openai-codex` selector**. Do not invent or adopt `openai-codex/gpt-6.1-sol` without an actual `omp models openai-codex` result.
+- The Codex subscription backend may report a different context ceiling from the direct OpenAI API even for similarly named models. Do not copy API context limits into this table.
+- Check `omp models refresh` then `omp models openai-codex`; validate effort with the installed OMP model picker before assigning roles.
+
+Evidence: https://github.com/can1357/oh-my-pi/issues/12884 , https://github.com/can1357/oh-my-pi/issues/13257 , https://github.com/can1357/oh-my-pi/issues/10920 .
 
 ### Current routing notes
 
