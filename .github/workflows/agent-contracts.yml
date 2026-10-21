@@ -39,6 +39,8 @@ jobs:
         run: python -m unittest discover -s .agents/tests -p "test_planning_artifacts.py" -v
       - name: Test PRE verification plan quality (advisory fixtures)
         run: python -m unittest discover -s .agents/tests -p "test_pre_verification_plan.py" -v
+      - name: Test PRE sequential efficiency pilot evaluator (synthetic fixtures only)
+        run: python -m unittest discover -s .agents/tests -p "test_pre_efficiency_pilot.py" -v
       - name: Test PRE partition proposal normalization
         run: python -m unittest discover -s .agents/tests -p "test_pre_partition_proposal.py" -v
       - name: Test PRE partition advisory policy
