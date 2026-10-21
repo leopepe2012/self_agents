@@ -122,6 +122,21 @@ Required plan structure (logical slots for new or revised plans):
 
 These are content requirements, not exact Markdown headings. Preserve equivalent sections in reusable supplied plans; omit empty optional sections and do not duplicate spec, task lists, or tester-owned verification cases.
 
+### PRE verification: behavior-first (all planner profiles)
+
+**Given–When–Then:** Derive main cases from approved requirements/defects, **not** method call graphs. State initial condition → observable action → expected outcome (not necessarily E2E).
+
+- **Core:** Map all mandatory outcomes to deterministic expectations and stable IDs.
+- **Reuse → extend → create:** New test artifacts require an uncovered approved outcome and documented `coverage_gap`.
+- **Consolidate:** Group compatible assertions for the same behavior; preserve distinct obligations and traceability.
+- **No helper tests:** Do not create tests for called services, repositories, mappers or utilities merely due to usage, branches or coverage.
+- **Exceptions:** Separate tests only for approved direct changes/contracts, evidenced defects or material risks; cite the approved obligation/gap.
+- **PRE/POST:** PRE covers approved core baseline; POST selects `impact_based`/`trigger_based` regression. Never drop mandatory behavior to reduce test count.
+
+**Example:** **Given** a confirmed payment → **When** a duplicate success callback arrives → **Then** payment remains confirmed and the ledger is updated only once. Reuse/extend the callback test; do not add mapper/utility tests unless their own approved behavior changes.
+
+Preserve approved decisions and IDs when revising supplied/legacy plans.
+
 Verification plan contract for code-changing work:
 ```yaml
 verification_plan:
@@ -147,12 +162,14 @@ verification_plan:
       evidence_required: []
   execution_order: []
   verification_mapping:
-    - pre_obligation_id: PRE-O-001  # optional stable mapping-entry ID for new plans
+    - pre_obligation_id: PRE-O-001  # stable mapping-entry ID for new plans; legacy may omit
       requirement_or_case_ids: []
+      observable_surface: <approved behavior boundary or contract>
       expected_result: <implementation-independent approved behavior>
       existing_check: <reference or null>
       coverage_gap: <gap or none>
       artifact_action: reuse | extend | create
+      source_ref: <approved spec/decision/finding reference>
   non_goals: []
   zero_obligation_rationale: <string or null>
   # Optional scheduling hint for spec-first PRE; not executable permission.
@@ -191,7 +208,7 @@ Verification-plan rules:
 - Planner defines approved verification intent and selection metadata, but must not predict the final per-cycle test scope, runtime structural relation, or semantic-selector decision. Those are derived by the orchestrator from the actual implementation/remediation delta.
 - Regression cases should normally be `impact_based`; broad module/feature regression should normally be `trigger_based`, not unconditional.
 - `mandatory: true` means the approved verification intent cannot silently discard the case; execution or valid reuse in a specific cycle is still governed by `selection_policy`. Every `always` case must be selected.
-- Include success, relevant edge, failure, and regression cases proportional to risk.
+- Include success, relevant edge, failure, and regression cases proportional to approved risk and distinct observable outcomes; avoid deriving test cases from supporting method branches or arbitrary coverage targets.
 - Prefer existing repository test frameworks and conventions; do not introduce a new testing dependency unless the plan explicitly requires it.
 - Compile/build validation belongs to `implementer`; planned behavioral/functional/regression verification belongs to `tester` (the PRE baseline and the final `TESTING`), while the orchestrator owns per-cycle test scope selection.
 - Quick-fix planning may keep the verification plan compact and should bias toward `always` direct checks plus narrowly targeted `impact_based` regression rather than broad default regression.
