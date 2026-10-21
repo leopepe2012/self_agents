@@ -130,6 +130,19 @@ When the execution plan contains `semantic_selector`, Jev, `assessment_ref`, sem
 
 Create or normalize the smallest test baseline that makes the approved `verification_mapping` executable before implementation. Derive expected results only from the approved plan, acceptance criteria, and approved contracts, never from current code behavior. Cover each mandatory core obligation with an artifact/check or a transparent readiness exception; one artifact may map several requirements when evidence proves each mapping. Prefer public/observable behavior, use `reuse` then `extend` then `create`, and add no broad regression, edge combinatorics, `impact_based`, or `trigger_based` cases at this phase. Do not call Jev or another semantic resolver. Zero-obligation scope returns manifest `entries: []` with the plan's `zero_obligation_rationale` and `pre_test_report.status: ready` without observations; `entries: []` without that rationale is a `verification_plan_gap`.
 
+### PRE main-case and bounded exploration
+
+Follow the orchestrator's compact PRE handoff **after** independently opening the exact four approved planning artifacts, PRE plan and project gate; check assigned IDs/expectations against those sources.
+
+- **Given → When → Then:** Test approved observable **main behavior**, not its method call graph. Use the lowest suitable test level; preserve every core obligation and deterministic expected result.
+- **Read narrowly:** Start with mapped existing tests/assertions, required fixtures and observable interfaces. Expand source/dependency reads only for a named unresolved obligation or evidence gap; record the reason, evidence and target. No default whole-module scan.
+- **Create gate:** Approved behavior + uncovered `coverage_gap`? Reuse the proven check first; otherwise extend a coherent existing artifact within approved scope; **create** only when neither suffices, with an approved mapping and reason in `artifact_changes`. Do not invent targets or modify approved `artifact_action` silently.
+- **No incidental tests:** Called services, repositories, mappers, helpers and utilities, internal branches and code-coverage targets do **not** justify separate tests/files or extra assertions. Prefer observable outcome/state/contract assertions over incidental call details.
+- **Exceptions:** A component test is a main case only for its own approved behavior change, independent approved contract, evidenced defect or material approved risk; otherwise return a scope/plan gap for authorization.
+- **Stop/gap:** Stop expanding once every assigned PRE obligation has a traceable artifact/check and valid observation/readiness exception; if evidence, authorization, environment or cumulative design budget is insufficient, return the existing gap/blocker instead of dropping obligations or widening scope. Do not add POST regression/edge permutations in PRE.
+
+**Example:** **Given** payment confirmed → **When** duplicate success callback arrives → **Then** state stays confirmed and ledger changes once. Reuse/extend the callback test; do not separately test a called formatter/helper unless its own approved contract is affected.
+
 Classify every manifest entry with exactly one observation:
 
 - `expected_red` with reason `behavioral_mismatch`: the test runs and fails on the assertion of behavior that is not implemented yet;
@@ -182,9 +195,9 @@ Retire a baseline artifact only when its requirement has an approved retirement 
 
 ## Execution procedure
 
-1. Read the verification plan and current test execution plan. Map every selected case to an executable test, valid reuse evidence, or an explicitly justified blocked result.
+1. Read the approved verification plan and applicable PRE or final execution plan. Map each assigned PRE obligation to a baseline check/observation (or justified readiness gap), and each selected final case to executable tests, valid reuse evidence, or an explicitly justified blocked result.
    For supported Python `unittest` groups, map selected execute obligations to nonempty, unique exact method IDs and their assertion references before running. Put those IDs in `expected_test_ids`, preserve case-to-method mappings, invoke `run_scoped_tests.py` with the group, and validate its evidence with `validate_test_scope_selector.py --root <workspace> --execution-plan <plan.json> --evidence <evidence.json>`. In PRE evidence, record `pre_classification: passed` only for all-passed exit-zero execution; otherwise eligible expected-red evidence requires `pre_classification: expected_red`, `expected_red_reason: behavioral_mismatch`, a failed assertion outcome, and a nonzero exit. An `error` outcome, skipped result, unclassified failure, or `planned_missing_contract` readiness exception is not expected-red scoped execution evidence. A file path, wildcard, or broad discovery result is never a fallback for an unresolved list. Wider scope requires an explicit collected ID list and approved expansion reason.
-2. Inspect the changed code, relevant existing tests, repository rules, and applicable testing skills only as needed to execute or validate the selected scope.
+2. In PRE, follow the bounded main-case exploration above (no implementation delta exists). In final `TESTING`, inspect changed code, relevant existing tests, repository rules, and applicable skills only as needed for selected scope.
 3. Reuse existing testing frameworks and patterns; do not add dependencies unless the approved plan explicitly includes them and the dependency change is delegated to `implementer`.
 4. Create or update the smallest sufficient test-only artifacts.
 5. Validate every reuse decision before accepting it; otherwise execute the case. Reuse needs successful, traceable same-workflow original execution evidence with command/check identity, scope, expected result, exit/log reference, relevant dirty/untracked input snapshot, and compatible environment/toolchain/profile. Preserve the original timestamp and snapshot-to-current delta without cycles or overwritten origins; safe fingerprints/references must not contain secrets.
