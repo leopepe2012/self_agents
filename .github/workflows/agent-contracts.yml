@@ -37,6 +37,8 @@ jobs:
         run: python -m unittest discover -s .agents/tests -p "test_contract_validators.py" -v
       - name: Test planning artifact ID/reference validation
         run: python -m unittest discover -s .agents/tests -p "test_planning_artifacts.py" -v
+      - name: Test PRE verification plan quality (advisory fixtures)
+        run: python -m unittest discover -s .agents/tests -p "test_pre_verification_plan.py" -v
       - name: Test PRE partition proposal normalization
         run: python -m unittest discover -s .agents/tests -p "test_pre_partition_proposal.py" -v
       - name: Test PRE partition advisory policy
