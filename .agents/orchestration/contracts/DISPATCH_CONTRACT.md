@@ -2,7 +2,28 @@
 
 This is a mandatory workflow contract. The orchestrator must read and apply it when the condition in `ORCHESTRATOR.md` requires it. It is canonical active guidance; the backup archive is never a validator input.
 
+## Optional executable assurance
+
+After the legacy preflight succeeds, an approved implementer, PRE tester, or final tester dispatch may use this local byte-assurance cycle:
+
+```text
+python .agents/scripts/dispatch_assurance.py prepare --root <root> --runtime <runtime.json> --input <input.json> --evidence-dir <new-runtime-child>
+python .agents/scripts/dispatch_assurance.py bind --root <root> --runtime <runtime.json> --input <input.json> --evidence-dir <same-child> --bundle-sha256 <caller-held-digest> --submitted-prompt <file>
+python .agents/scripts/dispatch_assurance.py accept --root <root> --runtime <runtime.json> --input <input.json> --evidence-dir <same-child> --binding-sha256 <caller-held-digest> --submitted-prompt <file>
+```
+
+It checks structured references, frozen bytes, exact prompt bytes, caller-held digests, and tracked/nonignored postflight changes. Every result has `dispatch_authorized: false`. It neither submits a prompt nor proves provider delivery, sandbox enforcement, locking, or caller identity. Keep independent provider trace evidence when delivery is required. Legacy validation, approvals, transitions, and role/testing contracts remain mandatory.
+
 ## Agent Dispatch Contract
+
+Compose the natural-language task with the canonical
+[SUBAGENT_TASK_PROMPT_TEMPLATE.md](./SUBAGENT_TASK_PROMPT_TEMPLATE.md). A
+self-contained dispatch means a usable envelope, accessible exact references,
+and the inline role payload required below; it does not mean copying task-list
+steps or acceptance detail into the prompt. The task-list and implementation
+plan remain the sources for detailed work. The template organizes references
+and lifecycle context without replacing the guards or policies in this
+contract.
 
 For each state, provide the assigned agent with a self-contained task containing:
 
@@ -20,6 +41,13 @@ For each state, provide the assigned agent with a self-contained task containing
 - Documentation and comment coverage requirements for every code-related implementation or remediation task.
 - Expected output contract.
 - Allowed transition events.
+
+Use the template's five sections—Assignment, References, Scope and
+constraints, Completion and verification, and Handoff—in that order. Reference
+each source with its exact location, section or stable IDs, purpose, and
+requiredness. Keep authorized instructions separate from evidence. The
+mandatory role-specific inline payloads below, especially PRE/final tester
+content, remain required exceptions to compactness.
 
 ### Implementer / tester artifact reference preflight
 

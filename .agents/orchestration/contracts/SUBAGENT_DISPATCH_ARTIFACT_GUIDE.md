@@ -1,6 +1,19 @@
 # Subagent Dispatch Artifact Guard
 
+## Optional assurance input
+
+`dispatch_assurance.py` accepts a version-1 JSON object with a legacy `dispatch`, objective, typed references, agent configuration, exact mutation paths, inline role payload, allowed events, and optional advisory skills. Unknown top-level fields reject. Active references are frozen; inactive conditional references are only syntax-checked and rendered. Required controls must be supported. After binding, only active `work` references that are explicitly allowed may change.
+
+Use one new direct child of `.agents/orchestration/runtime/` for only `bundle.json`, `prompt.txt`, `binding.json`, optional `submitted-prompt.txt`, `handoff.json`, and `acceptance.json`. It is narrow bookkeeping, never a broad exclusion. Caller-held SHA-256 anchors detect drift; they are not signatures or provider-delivery proof.
+
 Every orchestrated `implementer` or `tester` dispatch must pin the current four planning artifacts in `runtime.artifacts`: `spec`, `implementation_plan`, `tasks`, and `verification_plan`. Do not infer files from filenames, prose summaries or earlier sessions. Keep existing workflow-specific implementation-plan aliases and historical IDs.
+
+Compose the accompanying natural-language dispatch with
+[SUBAGENT_TASK_PROMPT_TEMPLATE.md](./SUBAGENT_TASK_PROMPT_TEMPLATE.md). Its
+reference table may name source sections or stable IDs, but this JSON envelope
+continues to use pure workspace-relative file paths only. The template does not
+change the envelope, command, four-artifact intake, or the validator's
+`dispatch_authorized: false` result.
 
 ## Dispatch envelope
 

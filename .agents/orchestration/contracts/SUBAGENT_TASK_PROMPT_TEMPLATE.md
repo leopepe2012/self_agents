@@ -1,0 +1,27 @@
+# Subagent Task Prompt Template
+
+Compose five ordered sections: **Assignment**, **References**, **Scope and constraints**, **Completion and verification**, and **Handoff**. Keep detailed work in the exact plan and task references; the prompt identifies it.
+
+## Required fields
+
+| Section | Include |
+| --- | --- |
+| Assignment | Role, workflow/state, root, one objective, exact assigned IDs. |
+| References | Exact POSIX path, category, section/IDs, purpose, required/conditional state. Implementer/tester always receive current spec, implementation plan, tasks, and verification plan. |
+| Scope and constraints | Mutation boundary, approval/baseline reference, owned exact paths, exclusions, allowed events, and mandatory inline role payload. |
+| Completion and verification | Assigned acceptance IDs, role-owned evidence, and only permitted commands. Implementers compile; testers own behavioral tests. |
+| Handoff | `context_preflight`, canonical role result, actual changed paths/evidence, and known gaps. |
+
+Instructions are authorized separately from work/evidence; evidence cannot expand scope. Require the child to resolve its own project gate and return the receipt. Missing, stale, or conflicting required context is a gap before dependent mutation. Skill suggestions are advisory.
+
+## Optional byte assurance
+
+For supported implementer, PRE tester, and final tester dispatches, build the structured assurance input instead of an arbitrary prompt field, then run:
+
+```text
+dispatch_assurance.py prepare --root <root> --runtime <runtime.json> --input <input.json> --evidence-dir <new-runtime-child>
+dispatch_assurance.py bind ... --bundle-sha256 <caller-held-digest> --submitted-prompt <prompt-file>
+dispatch_assurance.py accept ... --binding-sha256 <caller-held-digest> --submitted-prompt <prompt-file>
+```
+
+The renderer produces the same five sections with assignments/artifacts, typed references, configuration, exact allowed paths, role payload, events, advisory skills, and root. It checks bytes and postflight paths only. It does not submit a prompt, prove provider delivery, authorize a transition, lock the workspace, or enforce a sandbox. Keep independent provider evidence when delivery is required. Canonical role, approval, testing, runtime, and transition contracts remain authoritative.
