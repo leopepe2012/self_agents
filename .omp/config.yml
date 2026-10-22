@@ -20,19 +20,15 @@ extensions:
 
 modelRoles:
   default: anthropic/claude-sonnet-5-5:high
-  advisor: openai-codex/gpt-5.6-sol:medium
-  analyze: anthropic/claude-opus-5-5:medium
+  advisor: anthropic/claude-opus-5-5:medium
+  analyze: openai-codex/gpt-6.1-sol:medium
   explore: openai-codex/gpt-5.6-terra:medium
-  plan: anthropic/claude-opus-5-5:high
-  thinker: openai-codex/gpt-5.6-sol:medium
+  plan: openai-codex/gpt-6-astra:medium
+  thinker: openai-codex/gpt-6-astra:medium
+  implement: anthropic/claude-sonnet-5-5:medium
+  test: commandcode/z-ai/glm-5.3-flash:high
 
-  # Execution routing:
-  # - implementer primary: GLM-5.3 Flash:high
-  # - tester primary:      DeepSeek V4.1 Flash:max
-  implement: commandcode/z-ai/glm-5.3-flash:high
-  test: openai-codex/gpt-6-luna:max
-
-  review: openai-codex/gpt-5.6-sol:medium
+  review: anthropic/claude-opus-5-5:medium
   design: anthropic/claude-sonnet-5-5:high
 
 modelRoleStorage: project
@@ -56,36 +52,27 @@ retry:
       - openai-codex/gpt-5.6-sol:medium
 
     explore:
-      # Cross-provider fallback protects exploration when Codex quota/provider
-      # availability is exhausted.
       - anthropic/claude-sonnet-5-5:medium
       - openai-codex/gpt-6-luna:max
 
     plan:
-      - openai-codex/gpt-5.6-sol:high
+      - anthropic/claude-opus-5-5:high
 
-    # Independent reasoning role. Prefer a cross-provider fallback before
-    # falling back again to a direct Anthropic model.
     thinker:
       - anthropic/claude-opus-5-5:medium
 
-    # Primary is GLM-5.3 Flash:high.
-    # Keep fallbacks intentionally compact in V1; additional CommandCode
-    # candidates remain documented in MODEL_CATALOG.md until benchmarked.
     implement:
-      - anthropic/claude-sonnet-5-5:medium
-      - openai-codex/gpt-5.6-terra:high
+      - openai-codex/gpt-5.6-terra:medium
 
-    # Primary is DeepSeek V4.1 Flash.
     test:
-      - commandcode/deepseek/deepseek-v4.1-flash
+      - openai-codex/gpt-5.6-terra:medium
       - anthropic/claude-sonnet-5-5:medium
 
     review:
       - anthropic/claude-opus-5-5:medium
 
     design:
-      - openai-codex/gpt-5.6-sol:high
+      - openai-codex/gpt-6.1-sol:high
 
 task:
   maxConcurrency: 4
@@ -115,14 +102,7 @@ task:
   #   - thinker
   #   - uiux_designer
   agentAdvisor:
-    # Opus 5.5 planner + GPT-6 Sol advisor.
-    planner: "anthropic/claude-opus-5-5:high"
-
-    # GLM-5.3 Flash:high primary + GLM-5.2:high advisor.
-    implementer: "anthropic/claude-opus-5-5:medium"
-
-    # DeepSeek V4.1 Flash:max primary + DeepSeek V4 Pro:high advisor.
-    tester: "anthropic/claude-sonnet-5-5:medium"
-
-    # GPT-6 Sol reviewer + Opus 5.5 advisor.
-    code_reviewer: "anthropic/claude-opus-5-5:medium"
+#    planner: anthropic/claude-opus-5-5:high
+    implementer: anthropic/claude-opus-5-5:medium
+    tester: commandcode/z-ai/glm-5.3:medium
+#    code_reviewer: anthropic/claude-opus-5-5:medium
