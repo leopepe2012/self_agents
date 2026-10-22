@@ -11,7 +11,7 @@ Review an existing Git change set, triage findings, optionally remediate approve
 
 ## States
 
-`PRE_IMPLEMENT_TESTING` is the tester-owned spec-first baseline phase between remediation approval and production remediation; `TESTING` remains the final post-remediation gate and consumes the orchestrator's inline verification mapping/handoff. Review-only paths never enter PRE, and test-only remediation goes straight to `TESTING`. Both phases are defined in [`ORCHESTRATOR.md`](../contracts/TESTING_CONTRACT.md#two-phase-testing-contract).
+`PRE_IMPLEMENT_TESTING` remains defined for historical resume compatibility; new review remediation enters `REMEDIATION` directly after approval; `TESTING` remains the final post-remediation gate and consumes the orchestrator's inline verification mapping/handoff. Review-only paths never enter PRE, and test-only remediation goes straight to `TESTING`. Both phases are defined in [`ORCHESTRATOR.md`](../contracts/TESTING_CONTRACT.md#two-phase-testing-contract).
 
 `compile_validation` and `test_report` may record `executed` or valid `reused` evidence; selected obligations do not pass without current execution or valid same-workflow origin evidence.
 
@@ -112,13 +112,13 @@ Present accepted findings and the reused, revised, or new remediation scope for 
 
 ### `PRE_IMPLEMENT_TESTING`
 
-Create or normalize the minimal spec-first baseline for accepted production/mixed findings from the approved `verification_plan` and return `base_spec_test_manifest` plus `pre_test_report`; an existing approved detecting check is reused rather than duplicated. Observations (`expected_red`, `passed`, `not_executed`, `blocked`) are readiness data for `REMEDIATION`, never final evidence. Zero-obligation scope still runs this state with an empty manifest.
+Legacy-resume compatibility only: this state is not reachable by new review-remediation executions. Resume it solely when a previously persisted, version-compatible runtime was already blocked in PRE with `execution.blocker.resume_target: PRE_IMPLEMENT_TESTING` and approval and verification scope remain authoritative. The tester then completes the historical `base_spec_test_manifest` and `pre_test_report` obligations; baseline evidence does not count as final test evidence. After `baseline_ready`, proceed to `REMEDIATION` and then final `TESTING`. No new remediation approval or review findings may dispatch into PRE.
 
 - **Agent:** `tester`
 - **Approval required:** no
 - **Expected outputs:** `pre_test_report`, `base_spec_test_manifest`, `test_artifacts`
 - **Allowed events:** `baseline_ready`, `test_artifact_failure`, `pre_testing_blocked`, `spec_or_scope_change_required`
-- The PRE source is always `REMEDIATION`, recorded in `testing.pre_implementation.source_state` and kept across spec loops.
+- Historical PRE evidence may be retained when present. New code-review remediation cycles do not enter PRE.
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `repository_rules`, `project_skills`, `constraints`, `notes`
 
@@ -135,7 +135,7 @@ Fix only accepted production/runtime findings within the approved remediation sc
 
 ### `TESTING`
 
-Final post-remediation gate: apply approved test-only remediation when applicable, re-assess the PRE baseline against the approved spec and the current remediation delta, amend test-only artifacts within the bounded design budget, execute the orchestrator-selected `test_execution_plan`, and return evidence without modifying production code. PRE results and `implementation_feedback` are not reusable here.
+Final post-remediation gate: update approved test-only artifacts (including missing detecting checks), re-assess existing PRE evidence only where applicable against the approved spec and the current remediation delta, amend test-only artifacts within the bounded design budget, execute the orchestrator-selected `test_execution_plan`, and return evidence without modifying production code. PRE results and `implementation_feedback` are not reusable here.
 
 - **Agent:** `tester`
 - **Approval required:** no
@@ -215,9 +215,9 @@ Every legal move. A transition may fire only when its guard holds; approval-gate
 | `REVIEW_TRIAGE` | `direct_remediation` | `accepted_findings_are_scoped_and_actionable` | `REMEDIATION_APPROVAL` |
 | `REVIEW_TRIAGE` | `provided_remediation_plan_ready` | `accepted_findings_are_covered_by_reviewed_supplied_remediation_plan_and_verification_scope_complete` | `REMEDIATION_APPROVAL` |
 | `REMEDIATION_PLANNING` | `plan_ready` | `no_blocking_plan_questions_and_verification_plan_complete` | `REMEDIATION_APPROVAL` |
-| `REMEDIATION_PLANNING` | `plan_revision_ready` | `pre_revision_delta_within_approved_remediation_scope_and_approved_expected_results_and_public_contracts_unchanged` | `PRE_IMPLEMENT_TESTING` |
+| `REMEDIATION_PLANNING` | `plan_revision_ready` | `pre_revision_delta_within_approved_remediation_scope_and_approved_expected_results_and_public_contracts_unchanged` | `REMEDIATION` |
 | `REMEDIATION_APPROVAL` | `changes_requested` | `user_requested_plan_or_scope_changes` | `REMEDIATION_PLANNING` |
-| `REMEDIATION_APPROVAL` | `approved` | `explicit_user_approval_and_scope_recorded_and_production_or_mixed_findings_approved` | `PRE_IMPLEMENT_TESTING` |
+| `REMEDIATION_APPROVAL` | `approved` | `explicit_user_approval_and_scope_recorded_and_production_or_mixed_findings_approved` | `REMEDIATION` |
 | `REMEDIATION_APPROVAL` | `approved` | `explicit_user_approval_and_scope_recorded_and_test_only_findings_approved` | `TESTING` |
 | `REMEDIATION_APPROVAL` | `rejected_or_deferred` | `user_rejected_or_deferred_remediation` | `DEFERRED` |
 | `PRE_IMPLEMENT_TESTING` | `baseline_ready` | `pre_test_report_ready_and_manifest_recorded_and_pre_source_is_remediation` | `REMEDIATION` |
@@ -230,8 +230,7 @@ Every legal move. A transition may fire only when its guard holds; approval-gate
 | `TESTING` | `production_failure` | `production_behavior_failure_after_remediation` | `REMEDIATION` |
 | `TESTING` | `test_artifact_failure` | `approved_test_only_correction_scope_available` | `TESTING` |
 | `TESTING` | `testing_blocked` | `testing_blocker_recorded` | `BLOCKED` |
-| `RE_REVIEW` | `findings_remain` | `accepted_or_new_blocking_production_or_mixed_findings_present_and_scope_valid_and_approved_detecting_check_present` | `REMEDIATION` |
-| `RE_REVIEW` | `findings_remain` | `accepted_or_new_blocking_production_or_mixed_findings_present_and_scope_valid_and_approved_detecting_check_missing` | `PRE_IMPLEMENT_TESTING` |
+| `RE_REVIEW` | `findings_remain` | `accepted_or_new_blocking_production_or_mixed_findings_present_and_scope_valid` | `REMEDIATION` |
 | `RE_REVIEW` | `findings_remain` | `accepted_or_new_blocking_test_only_findings_present_and_scope_valid` | `TESTING` |
 | `RE_REVIEW` | `review_accepted` | `accepted_findings_resolved_and_no_blocking_regressions` | `COMPLETED` |
 | `REVIEW_INTAKE` | `blocked` | `blocker_recorded` | `BLOCKED` |

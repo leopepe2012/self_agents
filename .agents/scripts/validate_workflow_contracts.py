@@ -35,7 +35,6 @@ PRE_RESUME_EVENT = "resume_pre_testing"
 _BASELINE_READY_GUARD = ("pre_test_report_ready", "manifest_recorded")
 _PLAN_REVISION_GUARD = ("approved_expected_results_and_public_contracts_unchanged",)
 _PRE_ROWS_COMMON = (
-    (PRE_STATE, "baseline_ready", "REMEDIATION", _BASELINE_READY_GUARD + ("pre_source_is_remediation",)),
     (PRE_STATE, "test_artifact_failure", PRE_STATE, ("approved_test_only_correction_scope_available",)),
     (PRE_STATE, "pre_testing_blocked", "BLOCKED", ("pre_testing_blocker_recorded_with_resume_target",)),
     (
@@ -52,10 +51,8 @@ _PRE_ROWS_COMMON = (
 _PRE_ROWS_IMPLEMENTATION_SOURCE = (
     (PRE_STATE, "baseline_ready", "IMPLEMENTATION", _BASELINE_READY_GUARD + ("pre_source_is_implementation",)),
     ("PLAN_REVIEW", "approved", PRE_STATE, ("explicit_user",)),
-    (PRE_STATE, "spec_or_scope_change_required", "REMEDIATION_APPROVAL", ("spec_change_recorded", "pre_source_is_remediation")),
-    ("REMEDIATION_APPROVAL", "approved", PRE_STATE, ("production_or_mixed",)),
-    ("CODE_REVIEW", "findings_found", PRE_STATE, ("production_or_mixed", "approved_detecting_check_missing")),
-    ("CODE_REVIEW", "findings_found", "REMEDIATION", ("production_or_mixed", "approved_detecting_check_present")),
+    ("REMEDIATION_APPROVAL", "approved", "REMEDIATION", ("explicit_user_remediation_approval", "scope_delta_recorded", "production_or_mixed")),
+    ("CODE_REVIEW", "findings_found", "REMEDIATION", ("production_or_mixed", "approved_production_scope")),
 )
 _PRODUCTION_REVISION_GUARD = (
     "pre_revision_delta_within_approved_production_and_verification_scope",
@@ -98,16 +95,14 @@ PRE_ROWS_BY_WORKFLOW: dict[str, tuple] = {
     ),
     "wf_code_review": _PRE_ROWS_COMMON
     + (
-        (PRE_STATE, "spec_or_scope_change_required", "REMEDIATION_PLANNING", ("spec_change_recorded",)),
         (
             "REMEDIATION_PLANNING",
             "plan_revision_ready",
-            PRE_STATE,
+            "REMEDIATION",
             ("pre_revision_delta_within_approved_remediation_scope",) + _PLAN_REVISION_GUARD,
         ),
-        ("REMEDIATION_APPROVAL", "approved", PRE_STATE, ("production_or_mixed",)),
-        ("RE_REVIEW", "findings_remain", PRE_STATE, ("production_or_mixed", "approved_detecting_check_missing")),
-        ("RE_REVIEW", "findings_remain", "REMEDIATION", ("production_or_mixed", "approved_detecting_check_present")),
+        ("REMEDIATION_APPROVAL", "approved", "REMEDIATION", ("explicit_user_approval", "scope_recorded", "production_or_mixed")),
+        ("RE_REVIEW", "findings_remain", "REMEDIATION", ("production_or_mixed", "scope_valid")),
     ),
 }
 
@@ -510,20 +505,18 @@ def validate_pre_implement_testing(model: StateModel, workflow_name: str) -> Non
             if not target_row or target_row.agent != "implementer":
                 fail(path, f"{label}: baseline_ready must route to an implementer-owned state, got {transition.target}")
 
-        # Entering a production-mutation state: only PRE (baseline_ready), tester failure routing,
-        # BLOCKED resume, or an in-place retry may do so; review/approval/planning sources must
-        # prove an approved detecting check exists, otherwise approval would bypass PRE.
+        # Initial implementation must follow PRE. Review remediation may go directly
+        # to the implementer after approval; final TESTING owns detecting-check updates.
         if target_row and target_row.agent == "implementer" and transition.source != transition.target:
             direct_allowed = (
                 transition.source == "BLOCKED"
                 or (source_row is not None and source_row.agent == "tester")
             )
-            if not direct_allowed and "approved_detecting_check_present" not in transition.guard:
-                fail(
-                    path,
-                    f"{label} -> {transition.target}: routes directly to an implementer-owned state and "
-                    f"bypasses {PRE_STATE}; a direct route requires approved_detecting_check_present in the guard",
-                )
+            remediation_route = transition.target == "REMEDIATION" and transition.source in {
+                "CODE_REVIEW", "RE_REVIEW", "REMEDIATION_APPROVAL", "REMEDIATION_PLANNING"
+            }
+            if not direct_allowed and not remediation_route:
+                fail(path, f"{label} -> {transition.target}: initial production mutation must follow {PRE_STATE}")
 
         if transition.source == "BLOCKED" and transition.target == PRE_STATE and transition.event != PRE_RESUME_EVENT:
             fail(path, f"{label}: a PRE blocker may only resume through {PRE_RESUME_EVENT}")

@@ -165,14 +165,12 @@ PLAN_REVIEW --approved--> PRE_IMPLEMENT_TESTING <-- plan_revision_ready -- QUICK
                               |   +-- test_artifact_failure (stays in PRE)
                               |
                               +-- baseline_ready (source=IMPLEMENTATION) --> IMPLEMENTATION
-                              +-- baseline_ready (source=REMEDIATION) -----> REMEDIATION
                               +-- spec_or_scope_change_required (IMPL, planning.mode=quick_fix) --> QUICK_FIX_PLANNING
                               +-- spec_or_scope_change_required (IMPL, planning.mode=full) --------> FIX_PLANNING
-                              +-- spec_or_scope_change_required (REMED) ---> REMEDIATION_APPROVAL
                               +-- pre_testing_blocked ---------------------> BLOCKED
 ```
 
-Approval never bypasses `PRE_IMPLEMENT_TESTING`, including zero-obligation scope: PRE then runs with an empty manifest and a recorded `zero_obligation_rationale`. `baseline_ready` confirms manifest/artifact readiness only; it is not behavior-correctness or final evidence. The two-phase contract, observation classification, and legacy-record policy live in [`ORCHESTRATOR.md`](../contracts/TESTING_CONTRACT.md#two-phase-testing-contract).
+Initial plan approval enters `PRE_IMPLEMENT_TESTING`, including zero-obligation scopes. Review remediation enters `REMEDIATION` directly for production/mixed findings, then final `TESTING`; the tester owns any missing detecting-check updates.
 
 ### Implementation and testing
 
@@ -227,13 +225,13 @@ CODE_REVIEW
   |
   +-- production/mixed finding within approved scope, detecting check present --> REMEDIATION
   |
-  +-- production/mixed finding within approved scope, detecting check missing --> PRE_IMPLEMENT_TESTING
+  +-- production/mixed finding within approved scope, detecting check missing --> REMEDIATION
   |
   +-- test-only finding within approved verification ----> TESTING
   |
   +-- finding expands production or verification scope --> REMEDIATION_APPROVAL
                                                             |
-                                                            +-- approved production/mixed --> PRE_IMPLEMENT_TESTING
+                                                            +-- approved production/mixed --> REMEDIATION
                                                             |
                                                             +-- approved test-only --------> TESTING
                                                             |
@@ -416,7 +414,7 @@ Selected verification cases require either current execution or valid same-workf
 - Production code-related writes must be performed by `implementer`; approved test-only writes and planned behavioral verification are owned by `tester`, never by the main agent.
 - Changed production logic must have a risk-based documentation/comment assessment before review acceptance; required durable context must be present, while trivial/self-evident units may be marked `not_required` with rationale.
 - The fix/remediation must pass compile/build validation before tester handoff, and mandatory `TESTING` must pass before review/re-review/completion.
-- `PRE_IMPLEMENT_TESTING` runs after every production-scope approval and before every production mutation reached from approval or review, except a contained review finding with `approved_detecting_check_present`; tester `production_failure` and `BLOCKED` resume transitions return to implementer states directly. Final `TESTING` fresh-runs every direct base obligation; PRE results and `implementation_feedback` never satisfy `tests_passed`.
+- `PRE_IMPLEMENT_TESTING` runs before initial implementation only. Production/mixed CR after review goes through `REMEDIATION -> TESTING -> CODE_REVIEW`; the tester updates or creates approved detecting checks during final `TESTING`.
 - Blocking review findings must be remediated, retested, and re-reviewed.
 
 The Markdown state model (`state-model.md`) is authoritative for state definitions, metadata expectations, execution profiles, transition events, and guards.

@@ -151,13 +151,10 @@ class WorkflowLifecycleSmokeTests(unittest.TestCase):
 
         lifecycle.transition(
             "approved",
-            target="PRE_IMPLEMENT_TESTING",
+            target="REMEDIATION",
             user_approved=True,
         )
-        self.assert_lifecycle(lifecycle, "PRE_IMPLEMENT_TESTING", "tester", 4)
-
-        lifecycle.transition("baseline_ready")
-        self.assert_lifecycle(lifecycle, "REMEDIATION", "implementer", 5)
+        self.assert_lifecycle(lifecycle, "REMEDIATION", "implementer", 4)
 
         lifecycle.transition("remediation_ready")
         lifecycle.transition("tests_passed")
@@ -167,7 +164,7 @@ class WorkflowLifecycleSmokeTests(unittest.TestCase):
             lifecycle,
             "COMPLETED",
             "main",
-            8,
+            7,
             status="completed",
         )
 
@@ -423,6 +420,64 @@ class WorkflowLifecycleSmokeTests(unittest.TestCase):
 
         lifecycle.transition("resume_pre_testing")
         self.assert_lifecycle(lifecycle, "PRE_IMPLEMENT_TESTING", "tester", 6)
+
+    def test_review_remediation_missing_check_still_uses_final_testing(self) -> None:
+        """Detecting-check absence does not re-enter PRE after review."""
+        root = self.make_fixture()
+        lifecycle = WorkflowLifecycle(root, "wf_quick_update")
+        for event in ("analysis_ready", "context_sufficient", "quick_plan_ready"):
+            lifecycle.transition(event)
+        lifecycle.transition("approved", user_approved=True)
+        lifecycle.transition("baseline_ready")
+        lifecycle.transition("implementation_ready")
+        lifecycle.transition("tests_passed")
+        lifecycle.transition("findings_found", target="REMEDIATION")
+        self.assert_lifecycle(lifecycle, "REMEDIATION", "implementer", 8)
+        lifecycle.transition("remediation_ready")
+        self.assert_lifecycle(lifecycle, "TESTING", "tester", 9)
+        lifecycle.transition("tests_passed")
+        lifecycle.transition("review_accepted")
+        self.assert_lifecycle(lifecycle, "COMPLETED", "main", 11, status="completed")
+
+    def test_scope_expanding_review_cr_requires_approval_before_remediation(self) -> None:
+        """Scope-expanding findings cannot reach implementer without user approval."""
+        root = self.make_fixture()
+        lifecycle = WorkflowLifecycle(root, "wf_quick_update")
+        for event in ("analysis_ready", "context_sufficient", "quick_plan_ready"):
+            lifecycle.transition(event)
+        lifecycle.transition("approved", user_approved=True)
+        lifecycle.transition("baseline_ready")
+        lifecycle.transition("implementation_ready")
+        lifecycle.transition("tests_passed")
+        lifecycle.transition("findings_found", target="REMEDIATION_APPROVAL")
+        self.assert_lifecycle(lifecycle, "REMEDIATION_APPROVAL", "main", 8, approval_required=True)
+        with self.assertRaisesRegex(LifecycleError, "requires explicit user approval"):
+            lifecycle.transition("approved", target="REMEDIATION")
+        lifecycle.transition("approved", target="REMEDIATION", user_approved=True)
+        lifecycle.transition("remediation_ready")
+        self.assert_lifecycle(lifecycle, "TESTING", "tester", 10)
+        lifecycle.transition("tests_passed")
+        lifecycle.transition("review_accepted")
+        self.assert_lifecycle(lifecycle, "COMPLETED", "main", 12, status="completed")
+
+    def test_re_review_remediation_does_not_reenter_pre(self) -> None:
+        """Repeated findings return directly to remediation, then final testing."""
+        root = self.make_fixture()
+        lifecycle = WorkflowLifecycle(root, "wf_code_review")
+        for event in ("review_scope_ready", "findings_found", "direct_remediation"):
+            lifecycle.transition(event)
+        with self.assertRaisesRegex(LifecycleError, "requires explicit user approval"):
+            lifecycle.transition("approved", target="REMEDIATION")
+        lifecycle.transition("approved", target="REMEDIATION", user_approved=True)
+        lifecycle.transition("remediation_ready")
+        lifecycle.transition("tests_passed")
+        self.assert_lifecycle(lifecycle, "RE_REVIEW", "code_reviewer", 6)
+        lifecycle.transition("findings_remain", target="REMEDIATION")
+        self.assert_lifecycle(lifecycle, "REMEDIATION", "implementer", 7)
+        lifecycle.transition("remediation_ready")
+        lifecycle.transition("tests_passed")
+        lifecycle.transition("review_accepted")
+        self.assert_lifecycle(lifecycle, "COMPLETED", "main", 10, status="completed")
 
     def test_code_review_test_only_remediation_bypasses_pre(self) -> None:
         """VP-010: code_review test-only remediation goes to TESTING directly, not through PRE.

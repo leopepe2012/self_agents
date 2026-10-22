@@ -125,13 +125,13 @@ Present the four planning artifacts, expected behavior, risks, validation, and s
 
 ### `PRE_IMPLEMENT_TESTING`
 
-Create or normalize the minimal spec-first test baseline from the approved `verification_plan` and return `base_spec_test_manifest` plus `pre_test_report`; a bug reproducer is the preferred baseline artifact. Observations (`expected_red`, `passed`, `not_executed`, `blocked`) are readiness data for `IMPLEMENTATION`/`REMEDIATION`, never final evidence. Zero-obligation scope still runs this state with an empty manifest.
+Create or normalize the minimal spec-first test baseline from the approved `verification_plan` and return `base_spec_test_manifest` plus `pre_test_report`; a bug reproducer is the preferred baseline artifact. Observations (`expected_red`, `passed`, `not_executed`, `blocked`) are readiness data for initial `IMPLEMENTATION`, never final evidence. Zero-obligation scope still runs this state with an empty manifest.
 
 - **Agent:** `tester`
 - **Approval required:** no
 - **Expected outputs:** `pre_test_report`, `base_spec_test_manifest`, `test_artifacts`
 - **Allowed events:** `baseline_ready`, `test_artifact_failure`, `pre_testing_blocked`, `spec_or_scope_change_required`
-- The PRE source is `IMPLEMENTATION` or `REMEDIATION`, recorded in `testing.pre_implementation.source_state` and kept across spec loops.
+- The PRE source is `IMPLEMENTATION` for the initial implementation only. Review remediation proceeds directly to `REMEDIATION`, then final `TESTING`.
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `repository_rules`, `project_skills`, `constraints`, `notes`
 
@@ -148,7 +148,7 @@ Implement the approved fix without expanding scope. Re-running the approved `bas
 
 ### `TESTING`
 
-Final post-implementation gate: re-assess the PRE baseline against the approved spec and the actual delta, amend test-only artifacts within the bounded design budget, then execute the orchestrator-selected `test_execution_plan` derived from approved verification intent plus the actual implementation/remediation delta. Focus on direct and impacted behavior; broad regression is conditional on explicit expansion triggers. PRE results and `implementation_feedback` are not reusable here.
+Final post-implementation/remediation gate: update approved test-only artifacts (including any missing review-detecting checks), and re-assess the PRE baseline where applicable against the approved spec and the actual delta, amend test-only artifacts within the bounded design budget, then execute the orchestrator-selected `test_execution_plan` derived from approved verification intent plus the actual implementation/remediation delta. Focus on direct and impacted behavior; broad regression is conditional on explicit expansion triggers. PRE results and `implementation_feedback` are not reusable here.
 
 - **Agent:** `tester`
 - **Approval required:** no
@@ -252,12 +252,10 @@ Every legal move. A transition may fire only when its guard holds; approval-gate
 | `PLAN_REVIEW` | `approved` | `explicit_user_plan_approval_and_production_and_verification_scope_recorded` | `PRE_IMPLEMENT_TESTING` |
 | `PLAN_REVIEW` | `rejected` | `user_rejected_plan` | `CANCELLED` |
 | `PRE_IMPLEMENT_TESTING` | `baseline_ready` | `pre_test_report_ready_and_manifest_recorded_and_pre_source_is_implementation` | `IMPLEMENTATION` |
-| `PRE_IMPLEMENT_TESTING` | `baseline_ready` | `pre_test_report_ready_and_manifest_recorded_and_pre_source_is_remediation` | `REMEDIATION` |
 | `PRE_IMPLEMENT_TESTING` | `test_artifact_failure` | `approved_test_only_correction_scope_available` | `PRE_IMPLEMENT_TESTING` |
 | `PRE_IMPLEMENT_TESTING` | `pre_testing_blocked` | `pre_testing_blocker_recorded_with_resume_target` | `BLOCKED` |
 | `PRE_IMPLEMENT_TESTING` | `spec_or_scope_change_required` | `spec_change_recorded_and_pre_source_is_implementation_and_planning_mode_is_quick_fix` | `QUICK_FIX_PLANNING` |
 | `PRE_IMPLEMENT_TESTING` | `spec_or_scope_change_required` | `spec_change_recorded_and_pre_source_is_implementation_and_planning_mode_is_full` | `FIX_PLANNING` |
-| `PRE_IMPLEMENT_TESTING` | `spec_or_scope_change_required` | `spec_change_recorded_and_pre_source_is_remediation` | `REMEDIATION_APPROVAL` |
 | `IMPLEMENTATION` | `compile_failed` | `compile_failure_within_approved_scope` | `IMPLEMENTATION` |
 | `IMPLEMENTATION` | `fix_ready` | `approved_fix_applied_with_required_documentation_complete_and_comment_coverage_assessed_and_compile_evidence_valid` | `TESTING` |
 | `TESTING` | `tests_passed` | `selected_verification_satisfied_with_valid_evidence_and_test_report_passed` | `CODE_REVIEW` |
@@ -266,11 +264,10 @@ Every legal move. A transition may fire only when its guard holds; approval-gate
 | `TESTING` | `production_failure` | `testing_source_state_is_test_remediation` | `REMEDIATION` |
 | `TESTING` | `test_artifact_failure` | `approved_test_only_correction_scope_available` | `TESTING` |
 | `TESTING` | `testing_blocked` | `testing_blocker_recorded` | `BLOCKED` |
-| `CODE_REVIEW` | `findings_found` | `accepted_actionable_production_or_mixed_findings_present_and_fully_contained_in_approved_production_scope_and_approved_detecting_check_present` | `REMEDIATION` |
-| `CODE_REVIEW` | `findings_found` | `accepted_actionable_production_or_mixed_findings_present_and_fully_contained_in_approved_production_scope_and_approved_detecting_check_missing` | `PRE_IMPLEMENT_TESTING` |
+| `CODE_REVIEW` | `findings_found` | `accepted_actionable_production_or_mixed_findings_present_and_fully_contained_in_approved_production_scope` | `REMEDIATION` |
 | `CODE_REVIEW` | `findings_found` | `accepted_actionable_test_only_findings_present_and_fully_contained_in_approved_verification_scope` | `TESTING` |
 | `CODE_REVIEW` | `findings_found` | `accepted_actionable_findings_require_production_or_verification_scope_expansion` | `REMEDIATION_APPROVAL` |
-| `REMEDIATION_APPROVAL` | `approved` | `explicit_user_remediation_approval_and_production_or_mixed_scope_delta_recorded` | `PRE_IMPLEMENT_TESTING` |
+| `REMEDIATION_APPROVAL` | `approved` | `explicit_user_remediation_approval_and_production_or_mixed_scope_delta_recorded` | `REMEDIATION` |
 | `REMEDIATION_APPROVAL` | `approved` | `explicit_user_remediation_approval_and_test_only_verification_scope_delta_recorded` | `TESTING` |
 | `REMEDIATION_APPROVAL` | `rejected_or_deferred` | `unapproved_scope_expanding_findings_recorded_as_blocker_or_deferred_work` | `BLOCKED` |
 | `CODE_REVIEW` | `review_accepted` | `expected_behavior_restored_and_no_blocking_findings` | `COMPLETED` |

@@ -65,7 +65,7 @@ TWO_PHASE_MARKERS: dict[str, tuple[tuple[str, str], ...]] = {
         ("Never report `passed` while a mandatory `gap_report` entry is unresolved or a mandatory core obligation lacks a concrete assertion", "VP-008"),
     ),
     ".agents/orchestration/contracts/TESTING_CONTRACT.md": (
-        ("Approval never bypasses PRE_IMPLEMENT_TESTING: `PLAN_REVIEW --approved-->` and production/mixed `REMEDIATION_APPROVAL --approved-->` always enter PRE", "VP-002"),
+        ("Initial `PLAN_REVIEW --approved-->` enters PRE before the first implementation.", "VP-002"),
         ("creates no evidence reusable for `tests_passed`. `planned_missing_contract` is a readiness classification, not a compile pass", "VP-006"),
         ("`TESTING` performs one consolidated assessment/amendment batch by default", "VP-008"),
         ("Redispatch carries the cumulative design budget, actual usage, and expansion history; never reset it implicitly", "VP-008"),

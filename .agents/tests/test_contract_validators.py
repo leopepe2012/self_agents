@@ -527,7 +527,7 @@ class ContractValidatorTests(unittest.TestCase):
         r"(\| `PLAN_REVIEW` \| `approved` \| `[^`]*?)(`) \| `PRE_IMPLEMENT_TESTING` \|"
     )
     PLAN_REVIEW_BYPASS_MESSAGE = (
-        "PLAN_REVIEW/approved -> IMPLEMENTATION: routes directly to an implementer-owned state"
+        "PLAN_REVIEW/approved -> IMPLEMENTATION: initial production mutation must follow PRE_IMPLEMENT_TESTING"
     )
 
     # VP-002: approval cannot bypass PRE_IMPLEMENT_TESTING.
@@ -551,20 +551,55 @@ class ContractValidatorTests(unittest.TestCase):
         )
         self.assert_validator_fails("validate_workflow_contracts.py", root, self.PLAN_REVIEW_BYPASS_MESSAGE)
 
-    def test_workflow_validator_rejects_remediation_approval_bypassing_pre(self) -> None:
-        """VP-002: REMEDIATION_APPROVAL/approved (production/mixed) -> REMEDIATION is rejected."""
+    def test_workflow_validator_rejects_remediation_approval_to_initial_implementation(self) -> None:
+        """Review remediation must use REMEDIATION, not the initial IMPLEMENTATION phase."""
         root = self.make_fixture()
         self.mutate_state_model(
             root,
             "wf_code_review",
-            r"(\| `REMEDIATION_APPROVAL` \| `approved` \| `[^`]*production_or_mixed[^`]*` \|) `PRE_IMPLEMENT_TESTING` \|",
-            r"\1 `REMEDIATION` |",
+            r"(\| `REMEDIATION_APPROVAL` \| `approved` \| `[^`]*production_or_mixed[^`]*` \|) `REMEDIATION` \|",
+            r"\1 `IMPLEMENTATION` |",
         )
         self.assert_validator_fails(
             "validate_workflow_contracts.py",
             root,
-            "REMEDIATION_APPROVAL/approved -> REMEDIATION: routes directly to an implementer-owned state",
+            "transition target 'IMPLEMENTATION' is not a declared state",
         )
+
+    def test_remediation_approval_requires_authorization_guard(self) -> None:
+        """Removing approval authorization must invalidate each remediation route."""
+        for workflow, fragment in (
+            ("wf_feature_development", "explicit_user_remediation_approval"),
+            ("wf_bug_resolving", "explicit_user_remediation_approval"),
+            ("wf_quick_update", "explicit_user_remediation_approval"),
+            ("wf_code_review", "explicit_user_approval"),
+        ):
+            with self.subTest(workflow=workflow):
+                root = self.make_fixture()
+                self.mutate_state_model(
+                    root, workflow,
+                    rf"(\| `REMEDIATION_APPROVAL` \| `approved` \| `[^`]*?){fragment}",
+                    r"\1authorization_removed",
+                )
+                self.assert_validator_fails(
+                    "validate_workflow_contracts.py", root,
+                    "guard must contain",
+                )
+
+    def test_review_remediation_requires_scope_containment(self) -> None:
+        """Direct review CR cannot silently lose its approved-scope guard."""
+        for workflow in ("wf_feature_development", "wf_bug_resolving", "wf_quick_update"):
+            with self.subTest(workflow=workflow):
+                root = self.make_fixture()
+                self.mutate_state_model(
+                    root, workflow,
+                    r"(\| `CODE_REVIEW` \| `findings_found` \| `[^`]*?)approved_production_scope",
+                    r"\1unverified_production_scope",
+                )
+                self.assert_validator_fails(
+                    "validate_workflow_contracts.py", root,
+                    "guard must contain 'approved_production_scope'",
+                )
 
     # VP-003: baseline_ready, tests_passed routing and PRE agent ownership.
 
