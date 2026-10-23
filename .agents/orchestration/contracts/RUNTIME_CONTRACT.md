@@ -163,3 +163,12 @@ A workflow is complete only when its terminal-state guard is satisfied and the r
 The orchestrator writes a concise Markdown final report before entering `COMPLETED`, verifies that its resolved path is within the workspace and follows the discovered plan/report convention, stores its workspace-relative path in `artifacts.final_report`, and reports every requirement as `completed`, `not completed`, or `open`. Each row or section must include relevant artifact/evidence references. Use `completed` only for a requirement with its required evidence; use `not completed` for a requirement that failed, was deferred, or was intentionally left out; use `open` when the requirement remains unresolved or needs a decision. Never summarize an open or partial requirement as completed.
 
 After any production mutation, a passing mandatory `test_report`/verification coverage is required before completion.
+
+## Runtime Artifact Retention
+
+Runtime artifacts are working evidence, not permanent storage. Retention is manual and opt-in: the orchestrator may suggest pruning after a workflow reaches a terminal state, and nothing is deleted automatically.
+
+- Keep set (per terminal workflow): the runtime-state JSON; the planning, slot, and final-report artifacts it references (`pre_test_execution_plan`, `base_spec_test_manifest`, `pre_test_report`, `test_report`, final report); runner evidence, logs, and snapshots referenced by the final `test_report`, the final report, or a final review; and dispatch and boundary records of the final cycle that remain referenced.
+- Prune-eligible: superseded per-cycle intermediates (old selector logs, boundary audits, dispatch envelopes, report copies already represented in the final report) and environment residue (`.venv`, caches) inside the workflow evidence directory.
+- Never prune: artifacts of a nonterminal workflow, or any file still referenced by a live runtime state, final report, or a cross-workflow reuse chain (check all `runtime/*.json` references before applying).
+- The supported tool is `.agents/scripts/prune_runtime_artifacts.py` (dry-run by default, terminal-only, fail-closed); its summary is printed, not persisted as a new runtime file.

@@ -112,7 +112,7 @@ For an adopted `TESTING` scoped group, evidence must also record `post_input_sna
 
 Terminal legacy records remain preserved and read-only. An active workflow adopts scoped execution only through explicit existing metadata/history; after adoption it must not silently downgrade to legacy/static-only validation when plan or evidence is missing.
 
-The scoped runner is tester-owned. Standalone checks that do not support this identity contract continue as separately documented commands; do not claim they have scoped unittest evidence.
+The scoped runner is tester-owned. Standalone checks that do not support this identity contract continue as separately documented commands; do not claim they have scoped unittest evidence. The persisted `test_report` references scoped evidence by `evidence_ref`; the identity sets `expected/resolved/executed_test_ids` live only in the runner evidence JSON and are not duplicated inside the report.
 
 Selection rules:
 
@@ -256,7 +256,7 @@ Before dispatch, summarize **every approved core** `verification_mapping` entry 
 
 `baseline_ready` confirms only that the manifest, artifacts, and observation classification are usable by implementation. It does not assert behavior correctness, does not raise final coverage counters, and creates no evidence reusable for `tests_passed`. `planned_missing_contract` is a readiness classification, not a compile pass.
 
-Persisted additions (additive; `runtime_schema_version` stays `1`; slot paths follow `.agents/orchestration/runtime/<workflow_id>-<kind>.<ext>`):
+Persisted additions (additive; `runtime_schema_version` stays `1`). Tester-owned artifacts of one workflow live together under the evidence directory `.agents/orchestration/runtime/<workflow_id>-evidence/`; the runtime state itself stays at `.agents/orchestration/runtime/<workflow_id>.json`. Legacy flat artifacts remain readable history and are not migrated:
 
 ```yaml
 workflow_definition_version: 3
@@ -270,15 +270,24 @@ testing:
     batches_used: 0
     expansions: []                # {cycle, reason, revised_estimate_minutes, decided_by: orchestrator | user, ref}
 artifacts:
-  pre_test_execution_plan: null   # <workflow_id>-pre-test-execution.json
-  base_spec_test_manifest: null   # <workflow_id>-base-spec-manifest.json
-  pre_test_report: null           # <workflow_id>-pre-test-report.md
+  pre_test_execution_plan: null   # <workflow_id>-evidence/pre-test-execution.json
+  base_spec_test_manifest: null   # <workflow_id>-evidence/base-spec-manifest.json
+  pre_test_report: null           # <workflow_id>-evidence/pre-test-report.md
 ```
 
-- `pre_test_execution_plan` (JSON): `workflow_id`, `workflow_name`, `verification_plan_ref`, `source_state`, `source_snapshot_ref` (`<workflow_id>-pre-baseline.json`, array of `{path, sha256}`), `obligations[] {requirement_or_case_ids, expected_result, existing_check, artifact_action}`, `existing_checks[]` (shape of `verification_handoff.existing_checks`), `zero_obligation_rationale`, `constraints[]`.
+- `pre_test_execution_plan` (JSON): `workflow_id`, `workflow_name`, `verification_plan_ref`, `source_state`, `source_snapshot_ref` (`<workflow_id>-evidence/pre-baseline.json`, array of `{path, sha256}`), `obligations[] {requirement_or_case_ids, expected_result, existing_check, artifact_action}`, `existing_checks[]` (shape of `verification_handoff.existing_checks`), `zero_obligation_rationale`, `constraints[]`.
 - `base_spec_test_manifest` (JSON): `workflow_id`, `verification_plan_ref`, `source_snapshot_ref`, `zero_obligation_rationale`, `entries[] {artifact_id, requirement_or_case_ids, path, command, cwd, surface, expected_result, assertion_refs[], spec_ref}`.
 - `pre_test_report` (Markdown with fenced YAML `context_preflight:` then `pre_test_report:`): `status` (`ready` | `failed` | `blocked`), `pre_test_execution_plan_ref`, `manifest_ref`, `source_snapshot_ref`, `observations[] {artifact_id, requirement_or_case_ids, observation, reason, diagnostic, command, exit_code, evidence_refs}`, `artifact_changes[] {path, action, reason}`, `blockers[] {classification, detail, evidence_ref}` using the existing tester failure classes.
 - `verification_plan` adds optional `zero_obligation_rationale` (string or null).
+
+### Single canonical report artifact
+
+- Each testing slot persists exactly one canonical file, in exactly one format: `test_execution_plan` JSON, `base_spec_test_manifest` JSON, `pre_test_report` Markdown (fenced YAML), and `test_report` JSON. Never persist a second format twin of the same report (for example a Markdown copy beside the canonical JSON report).
+- The canonical slot file is overwritten in place by the newest cycle, and the runtime-state slot keeps pointing at the same path. A superseded failed cycle is represented inside the final `test_report.failures[]` plus its untouched runner evidence JSON and logs — never by copying the whole report to a per-cycle file. Filename variants such as `cycle<N>-test-report.*`, `test-report-initial*.json`, or a `final-test-report.*` duplicate of a canonical `test-report.*` are prohibited.
+- This rule governs every testing slot, in `PRE_IMPLEMENT_TESTING` and final `TESTING` alike; `test_execution_plan` persists at `<workflow_id>-evidence/test-execution.json`. The orchestrator creates the evidence directory at the first testing dispatch and persists its own slot artifacts (`pre_test_execution_plan`, `test_execution_plan`) there; the tester writes tester-owned artifacts beside them.
+- Evidence-directory content is limited to workflow artifacts, runner evidence, dispatch/boundary records, and fingerprints. Environment evidence is recorded as versions/fingerprints/paths inside evidence JSON — never by persisting the environment itself (no `.venv`, `node_modules`, or caches inside the evidence directory).
+- Dispatch-assurance bookkeeping directories keep their own narrow contract in `SUBAGENT_DISPATCH_ARTIFACT_GUIDE.md` and stay separate from the workflow evidence directory.
+- Partitioned PRE worker partials are intermediates governed by `PRE_TEST_PARTITIONER.md`, not canonical slot files; this rule neither renames nor forbids them.
 
 ### Partitioned PRE integration and recovery
 

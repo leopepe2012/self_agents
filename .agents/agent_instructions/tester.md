@@ -29,7 +29,7 @@ You may create or modify only artifacts used exclusively for verification and ex
 - test scripts and test runners local to the repository;
 - fixtures, mocks, stubs, fakes, snapshots, and golden files;
 - test-only harness configuration when the configuration is not used by production/build/runtime behavior;
-- test reports and test evidence artifacts.
+- test reports and test evidence artifacts, persisted only at the canonical slot path inside the workflow evidence directory — one file and one format per slot, no per-cycle copies, no format twins, no environment residue.
 
 You must not modify:
 
@@ -247,7 +247,7 @@ test_report:
     used_minutes: 0
     batches_used: 0
   runner_seconds: 0
-  scoped_execution: []           # {group_id, case_ids, expected_test_ids, resolved_test_ids, executed_test_ids, evidence_ref}
+  scoped_execution: []           # {group_id, case_ids, evidence_ref, counts {expected, resolved, executed}, id_set_sha256?}
   gap_report: []
 
   execution:
@@ -301,6 +301,10 @@ test_report:
     recommended_next_agent: code_reviewer | implementer | tester | explorer | planner | main
     recommended_next_action: <short evidence-based action>
 ```
+
+Persist the returned `test_report` once, as JSON, at the canonical slot path (`<workflow_id>-evidence/test-report.json`); the runtime-state slot keeps pointing at that same file across cycles, and each newer cycle overwrites it in place. Do not persist a Markdown twin and do not write per-cycle report copies (`cycle<N>-*`, `*-initial*`): a superseded failed cycle lives on in `failures[]` with its log excerpt and evidence references, while its runner evidence JSON and logs stay untouched. "Preserve the original failing evidence" means origin evidence files are never overwritten or timestamp-reset; it never requires duplicating a report file.
+
+Reference, do not restate: data already persisted in the `test_execution_plan` or in runner evidence JSON must be referenced, not copied into the report. `expected/resolved/executed_test_ids` live only in the evidence JSON; the report records `group_id`, `case_ids`, `evidence_ref`, counts, and only deviations from the planned identity. `commands` lists each command of this cycle once; `log_excerpt` stays a few relevant lines.
 
 Counter semantics: `execution.total` and `execution.executed` count runner test invocations actually run in this cycle; `total` remains the legacy summary and `executed` makes that meaning explicit. `passed`, `failed`, and `skipped` also describe only current-cycle executions. An inactive conditional case is recorded through `coverage.excluded_cases` and its rationale, not as a reused or passed result.
 

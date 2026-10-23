@@ -1,0 +1,186 @@
+"""Tests for the terminal-only runtime artifact prune script."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "prune_runtime_artifacts.py"
+RUNTIME_REL = Path(".agents") / "orchestration" / "runtime"
+
+
+def run_prune(root: Path, workflow_id: str, *extra: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), "--root", str(root), "--workflow-id", workflow_id, *extra],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+
+
+def build_workspace(root: Path, workflow_id: str = "wf-1", current_state: str = "COMPLETED") -> Path:
+    """Create a runtime tree with canonical artifacts, intermediates, and residue."""
+    runtime = root / RUNTIME_REL
+    evidence = runtime / f"{workflow_id}-evidence"
+    (evidence / ".venv" / "Scripts").mkdir(parents=True)
+    (evidence / "evidence.json").write_text(
+        json.dumps({"group_id": "G1", "expected_test_ids": ["mod.Tests.test_a"], "exit_code": 0}),
+        encoding="utf-8",
+    )
+    (evidence / "test-report.json").write_text(
+        json.dumps(
+            {
+                "status": "passed",
+                "scoped_execution": [
+                    {
+                        "group_id": "G1",
+                        "evidence_ref": f".agents/orchestration/runtime/{workflow_id}-evidence/evidence.json",
+                    }
+                ],
+                "failures": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (evidence / "cycle1-selector.log").write_text("stale selector output", encoding="utf-8")
+    (evidence / ".venv" / "Scripts" / "python.exe").write_bytes(b"binary residue")
+    (runtime / f"{workflow_id}-flat-stale.log").write_text("stale flat intermediate", encoding="utf-8")
+    (runtime / f"{workflow_id}-extra-evidence.json").write_text("{}", encoding="utf-8")
+    (runtime / f"{workflow_id}.json").write_text(
+        json.dumps(
+            {
+                "workflow_id": workflow_id,
+                "current_state": current_state,
+                "status": "completed",
+                "artifacts": {
+                    "test_report": f".agents/orchestration/runtime/{workflow_id}-evidence/test-report.json",
+                    "extra": f".agents/orchestration/runtime/{workflow_id}-extra-evidence.json",
+                },
+                "history": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    return runtime
+
+
+class PruneRuntimeArtifactsTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name).resolve()
+        self.addCleanup(self._tmp.cleanup)
+
+    def test_terminal_apply_prunes_intermediates_and_residue_keeps_referenced(self) -> None:
+        workflow_id = "wf-1"
+        runtime = build_workspace(self.root, workflow_id)
+        result = run_prune(self.root, workflow_id, "--apply")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        evidence = runtime / f"{workflow_id}-evidence"
+        # Pruned: unreferenced intermediates and environment residue.
+        self.assertFalse((evidence / "cycle1-selector.log").exists())
+        self.assertFalse((evidence / ".venv").exists())
+        self.assertFalse((runtime / f"{workflow_id}-flat-stale.log").exists())
+        # Kept: state file, slot artifacts, and their referenced evidence chain.
+        self.assertTrue((runtime / f"{workflow_id}.json").exists())
+        self.assertTrue((evidence / "test-report.json").exists())
+        self.assertTrue((evidence / "evidence.json").exists())
+        self.assertTrue((runtime / f"{workflow_id}-extra-evidence.json").exists())
+
+    def test_nonterminal_workflow_is_refused(self) -> None:
+        workflow_id = "wf-1"
+        runtime = build_workspace(self.root, workflow_id, current_state="TESTING")
+        result = run_prune(self.root, workflow_id, "--apply")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("not terminal", result.stderr)
+        self.assertTrue((runtime / f"{workflow_id}-evidence" / "cycle1-selector.log").exists())
+
+    def test_missing_state_file_is_refused(self) -> None:
+        build_workspace(self.root, "wf-1")
+        result = run_prune(self.root, "wf-unknown")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("not found", result.stderr)
+
+    def test_default_is_dry_run_and_deletes_nothing(self) -> None:
+        workflow_id = "wf-1"
+        runtime = build_workspace(self.root, workflow_id)
+        result = run_prune(self.root, workflow_id)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((runtime / f"{workflow_id}-evidence" / "cycle1-selector.log").exists())
+        self.assertTrue((runtime / f"{workflow_id}-evidence" / ".venv" / "Scripts" / "python.exe").exists())
+        self.assertIn("cycle1-selector.log", result.stdout)
+        self.assertIn("[residue prune]", result.stdout)
+
+    def test_references_outside_runtime_are_informational_never_deleted(self) -> None:
+        workflow_id = "wf-1"
+        build_workspace(self.root, workflow_id)
+        outside = self.root / "outside-secret.txt"
+        outside.write_text("must survive", encoding="utf-8")
+        runtime = self.root / RUNTIME_REL
+        state_path = runtime / f"{workflow_id}.json"
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        state["artifacts"]["escape"] = "outside-secret.txt"
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+        result = run_prune(self.root, workflow_id, "--apply")
+        # An existing workspace file outside runtime is scanned read-only and
+        # ignored; it is neither kept, deleted, nor an error.
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(outside.exists())
+        summary = json.loads(run_prune(self.root, workflow_id, "--json").stdout)
+        self.assertNotIn(
+            (self.root / "outside-secret.txt").as_posix(),
+            [str(path) for path in summary["deleted"]],
+        )
+        self.assertGreaterEqual(summary["ignored_outside_references"], 1)
+
+    def test_evidence_referenced_only_from_workspace_doc_is_kept(self) -> None:
+        workflow_id = "wf-1"
+        runtime = build_workspace(self.root, workflow_id)
+        evidence = runtime / f"{workflow_id}-evidence"
+        orphan = evidence / "summary-evidence.json"
+        orphan.write_text("{}", encoding="utf-8")
+        bridge = self.root / "final-summary.md"
+        bridge.write_text(
+            "see [evidence](.agents/orchestration/runtime/"
+            f"{workflow_id}-evidence/summary-evidence.json)\n",
+            encoding="utf-8",
+        )
+        state_path = runtime / f"{workflow_id}.json"
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        state["artifacts"]["final_report"] = "final-summary.md"
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+        result = run_prune(self.root, workflow_id, "--apply")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # The evidence file is referenced only by a document outside runtime;
+        # the read-only workspace scan must keep it.
+        self.assertTrue(orphan.exists())
+
+    def test_legacy_flat_layout_without_evidence_dir(self) -> None:
+        workflow_id = "wf-flat"
+        runtime = self.root / RUNTIME_REL
+        runtime.mkdir(parents=True)
+        (runtime / f"{workflow_id}-test-report.md").write_text("# report\n", encoding="utf-8")
+        (runtime / f"{workflow_id}-cycle1-selector.log").write_text("stale", encoding="utf-8")
+        (runtime / f"{workflow_id}.json").write_text(
+            json.dumps(
+                {
+                    "workflow_id": workflow_id,
+                    "current_state": "CANCELLED",
+                    "status": "cancelled",
+                    "artifacts": {"test_report": f".agents/orchestration/runtime/{workflow_id}-test-report.md"},
+                }
+            ),
+            encoding="utf-8",
+        )
+        result = run_prune(self.root, workflow_id, "--apply")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((runtime / f"{workflow_id}-test-report.md").exists())
+        self.assertTrue((runtime / f"{workflow_id}.json").exists())
+        self.assertFalse((runtime / f"{workflow_id}-cycle1-selector.log").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
