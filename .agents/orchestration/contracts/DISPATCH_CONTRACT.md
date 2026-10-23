@@ -38,7 +38,7 @@ For each state, provide the assigned agent with a self-contained task containing
 - A mutation-boundary descriptor containing the role ownership class, approved scope reference when applicable, and workspace baseline reference when workspace state can change.
 - Approved scope and authoritative approval evidence when the ownership class requires approved implementation/test scope. `workspace_write` analysis/exploration support does not require production approval evidence.
 - Supplied-plan source, review classification, reusable scope, revision requirements, and original-plan traceability when applicable.
-- Documentation and comment coverage requirements for every code-related implementation or remediation task.
+- Documentation and comment coverage requirements for every code-related implementation or remediation task, including the mandatory [concise documentation and comment policy](../../agent_instructions/policies/CONCISE_DOCUMENTATION.md).
 - Expected output contract.
 - Allowed transition events.
 

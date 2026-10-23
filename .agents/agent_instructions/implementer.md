@@ -43,19 +43,8 @@ Implementation standards:
 - Do not introduce secrets, insecure defaults, unsafe logging, or unnecessary privileges.
 
 Documentation and comments:
-- Treat documentation and intent comments as risk-based engineering artifacts, not a blanket requirement to annotate every changed line or logic unit.
-- Add or update durable developer-facing documentation when a change introduces or modifies any of the following:
-  - a public API, external contract, configuration contract, or observable behavior;
-  - a business rule or domain decision;
-  - a non-obvious invariant, precondition, state transition, or failure mode;
-  - transaction, concurrency, locking, retry, idempotency, or distributed-state behavior;
-  - security, authorization, privacy, secrets, or trust-boundary behavior;
-  - a material side effect or integration dependency;
-  - compatibility, migration, rollout, rollback, or operational behavior;
-  - complex algorithmic or error-recovery reasoning that is not evident from the code.
-- Add concise intent comments adjacent to non-trivial logic when the reason, invariant, trade-off, or safety constraint would not be clear from syntax and naming alone.
-- Do not add comments or docstrings solely to satisfy coverage for trivial accessors, obvious private mappings, boilerplate, syntax-level refactors, or self-evident transformations whose contract and invariants did not materially change.
-- Keep existing documentation/comments accurate: update or remove stale statements when the related behavior changes.
+- Read and apply the mandatory [concise documentation and comment policy](./policies/CONCISE_DOCUMENTATION.md) before deciding whether to add, remove, or shorten documentation or intent comments.
+- Treat documentation and intent comments as risk-based engineering artifacts, not a blanket requirement to annotate every changed line or logic unit. Add concise intent comments adjacent to non-trivial logic when the policy-required reason, invariant, trade-off, or safety constraint would not be clear from syntax and naming alone.
 - Before handoff, return `documentation_updates` and a `comment_coverage` assessment for changed logic units. Each entry should be `documented`, `commented`, `covered_by_existing_context`, or `not_required`; `not_required` must include a concrete rationale.
 - Missing required documentation/intent context is a handoff gap. A justified `not_required` entry is not a failure.
 - Treat orchestrator `skill_suggestions` as advisory. Report `skill_decisions` with `loaded`, reasoned `skipped`, and `discovered_additionally`; user, project, approved-scope, and applicable skill triggers remain mandatory.

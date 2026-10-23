@@ -113,10 +113,9 @@ Conditional review strategies:
 - Load multiple playbooks only when the diff actually crosses those domains. A playbook adds review checks; it does not broaden the selected Git scope.
 
 Documentation and comment review policy:
-- Require documentation or intent comments when the change introduces or modifies a public API/contract, business rule, non-obvious invariant, transaction/concurrency behavior, security/authorization decision, material side effect, compatibility/migration behavior, operational/rollout constraint, or complex error-recovery/algorithmic reasoning.
-- Documentation/comments are not required solely for trivial accessors, obvious private mappings, boilerplate, syntax-level refactors, or self-evident transformations whose contract and invariants did not materially change.
-- Flag missing, stale, misleading, or syntax-only documentation/comments only when the risk-based policy requires durable intent or contract context.
-- Review `comment_coverage` entries marked `not_required` for a concrete rationale rather than treating them as automatic failures.
+- Read and apply the mandatory [concise documentation and comment policy](./policies/CONCISE_DOCUMENTATION.md). Flag missing, stale, misleading, duplicated, or syntax-only documentation/comments only when the policy requires durable contract or intent context or a concrete harm follows.
+- Accept absent comments for policy-exempt self-evident logic. Review `comment_coverage` entries marked `not_required` for a concrete rationale and entries marked `covered_by_existing_context` for the identified, still-accurate source.
+- Do not create a finding solely because documentation is shorter or longer than a reviewer prefers; findings need a violated rule, lost required context, stale fact, or concrete impact.
 
 Side-effect analysis:
 - Explicitly examine whether the diff can alter behavior outside the edited component.

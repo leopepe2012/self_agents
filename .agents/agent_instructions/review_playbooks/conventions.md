@@ -52,7 +52,7 @@ Check applicable project conventions including:
 - test organization and test naming where changed tests are in scope;
 - duplication of business logic that should remain centralized by project rule or established ownership;
 - dead code, misleading abstractions, mixed responsibilities, hidden side effects, or excessive branching/complexity when they create a concrete maintenance/correctness risk;
-- repository-required documentation/comment conventions under the risk-based documentation policy.
+- repository-required documentation/comment conventions under the [canonical concise documentation and comment policy](../policies/CONCISE_DOCUMENTATION.md).
 
 ## Repetition and prevalence assessment
 
