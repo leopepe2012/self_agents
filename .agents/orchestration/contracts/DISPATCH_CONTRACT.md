@@ -67,35 +67,9 @@ For `PRE_IMPLEMENT_TESTING`, provide the `pre_test_execution_plan` (or an exact 
 
 For a supported scoped unittest group, include the exact obligation-to-method mapping and snapshot fields used by the frozen runner interface; an absent or unresolved list is a readiness gap, never a full-file fallback. Do not provide implementation deltas, selector decisions, or Jev output.
 
-### PRE partition worker dispatch (Stage 3)
+### PRE partition worker dispatch (dormant)
 
-**Executable guard:** `.agents/scripts/validate_pre_partition_dispatch.py` is the
-Stage 3 authority for the frozen dispatch-envelope schema, approved PRE
-obligation/partition ownership, identical effective source snapshots (including
-modified/untracked files), isolated tester workspaces, exclusive test-only
-paths, partial outputs, resource claims and runtime-capability record shape.
-Do **not** restate or reinterpret its field-by-field checks in agent prompts.
-
-```bash
-python .agents/scripts/validate_pre_partition_dispatch.py \\
-  --plan <verification-plan.json> --policy <stage2-candidate.json> \\
-  --dispatch <dispatch-envelope.json> > preflight.json
-# After both sibling tester returns (or an attempted run):
-python .agents/scripts/validate_pre_partition_dispatch.py \\
-  --plan <verification-plan.json> --policy <stage2-candidate.json> \\
-  --dispatch <dispatch-envelope.json> \\
-  --post-preflight preflight.json > postflight.json
-```
-
-Orchestrator owns the call, the real provider/cwd isolation probe, user-approval
-and pre-existing Git-state provenance, two **sibling** canonical `tester`
-sessions and separate mutation baselines. **Any failed guard or unverified
-runtime probe => one tester in normal PRE**. Both guard modes always return
-`dispatch_authorized: false`; passing is audit evidence, **not permission**
-to activate production parallelism. Canonical aggregation and independently reviewed real OMP runtime evidence
-are required before production parallel PRE activation; consult the live pilot
-runbook under `.agents/plans/`. Worker deltas are test-only partial
-artifacts; neither worker nor the pre/post guard may emit `baseline_ready`. The separate prepare/finalize integration gate lives in `TESTING_CONTRACT.md` and `validate_pre_partition_aggregation.py`; only a canonical tester integrator can write combined PRE test artifacts.
+Partitioned PRE dispatch is dormant tooling owned by [`PRE_TEST_PARTITIONER.md`](./PRE_TEST_PARTITIONER.md): the Stage 3 executable guard (`validate_pre_partition_dispatch.py`), its preflight/postflight invocations, the prepare/finalize aggregation barrier, and the live-pilot revival condition all live there. Single-tester PRE is the only active path — any missing, failed, or unverified partition guard falls back to one tester in normal PRE, and neither worker partials nor guard success authorize `baseline_ready`.
 
 Use canonical agent types from `CLAUDE.md` and `.claude/agents/*.md`.
 

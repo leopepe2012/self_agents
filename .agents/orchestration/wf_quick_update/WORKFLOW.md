@@ -17,7 +17,7 @@ The workflow is **low-ceremony, not low-context**:
 Do not use this workflow for a new user/system capability or when material public-contract, compatibility, schema/data, security, concurrency, distributed-state, dependency, infrastructure, or deployment risk is already known.
 
 
-Optional partitioned PRE verification uses the shared tester-owned canonical aggregation barrier in [`TESTING_CONTRACT.md`](../contracts/TESTING_CONTRACT.md#partitioned-pre-integration-and-recovery); no partial worker outcome authorizes a workflow transition. The standard single-tester PRE path remains valid.
+Optional partitioned PRE verification is dormant tooling governed by [`PRE_TEST_PARTITIONER.md`](../contracts/PRE_TEST_PARTITIONER.md); no partial worker outcome authorizes a workflow transition, and the standard single-tester PRE path remains the active default.
 
 ## Flow
 

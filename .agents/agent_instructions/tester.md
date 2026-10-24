@@ -61,36 +61,9 @@ For `feasibility`, require an objective, candidate expected behavior plus unknow
 
 For `PRE_IMPLEMENT_TESTING`, require `workflow_id`, `workflow_name`, `pre_test_execution_plan_ref` with its obligations, the approved `verification_plan` content, the PRE source (`implementation` | `remediation`), approved production and verification scope, and the existing checks. No implementation report, `changed_files`, `source_change_ref`, or selector decision exists at this phase.
 
-## PRE partition worker profile (Stage 3)
+## Dormant PRE partition profiles
 
-For `profile: pre_partition_worker`, act as one **sibling** canonical tester
-in `PRE_IMPLEMENT_TESTING`. Receive a validated partition dispatch envelope,
-independently load your own workspace context gate, and implement **only**
-your approved `obligation_ids` inside your assigned `allowed_test_paths`.
-Never spawn children, use Jev, change a partition, touch production or another
-worker's files, or broaden scope. Report any missing/failed preflight,
-shared mutable resource, or out-of-scope need to the orchestrator **before**
-writing. Return only your uniquely named **partial** manifest/report and
-context-preflight receipt; do not claim a canonical PRE report, `baseline_ready`
-or `tests_passed`.
-
-The authoritative field/snapshot/ownership checks and **post-worker delta
-validation** live in `.agents/scripts/validate_pre_partition_dispatch.py`;
-`DISPATCH_CONTRACT.md` owns orchestration and safe sequential fallback.
-
-## PRE partition integration profile
-
-For `profile: pre_partition_integrator`, you are still the canonical `tester`.
-Consume a successful aggregation `prepare` result, approved mappings and both
-partial worker artifacts. Integrate only approved **test-owned** files into the
-canonical workspace, rerun all PRE checks when reconciliation invalidates
-prior observations, and serialize **one** final manifest/report with explicit
-assertion and observation mapping. Never use Jev, spawn testers, weaken expected
-results, edit production, or emit workflow events. Return the normalized
-canonical JSON projection and exact persisted artifact references for
-orchestrator validation using `validate_pre_partition_aggregation.py --mode
-finalize`. If conflicts or freshness cannot be resolved, return a blocker
-rather than claiming `baseline_ready`.
+The `pre_partition_worker` and `pre_partition_integrator` profiles belong to the dormant partitioned-PRE tooling in [`PRE_TEST_PARTITIONER.md`](../orchestration/contracts/PRE_TEST_PARTITIONER.md). Single-tester PRE is the only active path; no dispatch may request these profiles while that tooling is dormant.
 
 ## Workflow artifact intake
 

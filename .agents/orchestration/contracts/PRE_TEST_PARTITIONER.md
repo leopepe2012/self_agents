@@ -1,8 +1,50 @@
 # PRE Test Partitioner — Judge-Assisted Advisory Contract
 
+**Status (2026-10-24): dormant tooling.** Single-tester PRE is the only active
+path. Revive partitioned PRE only through the live pilot runbook at
+`.agents/plans/2026-10-19-pre-partition-live-pilot-runbook.md` with
+independently verified concurrent-workspace isolation and canonical
+aggregation evidence; nothing in this file waives that requirement. The
+partition scripts and tests remain in place as dormant tooling.
+
 **Scope:** approved spec-first `PRE_IMPLEMENT_TESTING` obligations only. This policy
 is separate from `TEST_SCOPE_SELECTOR.md` (POST implementation impact selection).
 Stage 2 provides **candidate assessment, not parallel execution**. Stage 3 adds a separate filesystem-backed **dispatch preflight** in `validate_pre_partition_dispatch.py` and mandatory independently verified provider capability/isolation evidence; neither Jev nor policy candidate approval alone authorizes parallel testers.
+
+## Stage 3 dispatch guard (moved from DISPATCH_CONTRACT.md)
+
+**Executable guard:** `.agents/scripts/validate_pre_partition_dispatch.py` is the
+Stage 3 authority for the frozen dispatch-envelope schema, approved PRE
+obligation/partition ownership, identical effective source snapshots (including
+modified/untracked files), isolated tester workspaces, exclusive test-only
+paths, partial outputs, resource claims and runtime-capability record shape.
+Do **not** restate or reinterpret its field-by-field checks in agent prompts.
+
+```bash
+python .agents/scripts/validate_pre_partition_dispatch.py \
+  --plan <verification-plan.json> --policy <stage2-candidate.json> \
+  --dispatch <dispatch-envelope.json> > preflight.json
+# After both sibling tester returns (or an attempted run):
+python .agents/scripts/validate_pre_partition_dispatch.py \
+  --plan <verification-plan.json> --policy <stage2-candidate.json> \
+  --dispatch <dispatch-envelope.json> \
+  --post-preflight preflight.json > postflight.json
+```
+
+Orchestrator owns the call, the real provider/cwd isolation probe, user-approval
+and pre-existing Git-state provenance, two **sibling** canonical `tester`
+sessions and separate mutation baselines. **Any failed guard or unverified
+runtime probe => one tester in normal PRE**. Both guard modes always return
+`dispatch_authorized: false`; passing is audit evidence, **not permission**
+to activate production parallelism. Canonical aggregation and independently
+reviewed real OMP runtime evidence are required before production parallel
+PRE activation; consult the live pilot runbook under `.agents/plans/`.
+Worker deltas are test-only partial artifacts; neither worker nor the pre/post
+guard may emit `baseline_ready`. The separate prepare/finalize integration
+gate lives in `validate_pre_partition_aggregation.py` (prepare/finalize modes)
+and the dormant "Partitioned PRE integration and recovery" pointer in
+`TESTING_CONTRACT.md`; only a canonical tester integrator can write combined
+PRE test artifacts.
 
 ## Ownership and invariants
 

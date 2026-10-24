@@ -19,7 +19,7 @@ The workflow separates verified bug facts from technical clues and root-cause hy
 - `code_reviewer`: reviews the fix for regressions, side effects, and unresolved findings.
 
 
-Optional partitioned PRE verification uses the shared tester-owned canonical aggregation barrier in [`TESTING_CONTRACT.md`](../contracts/TESTING_CONTRACT.md#partitioned-pre-integration-and-recovery); no partial worker outcome authorizes a workflow transition. The standard single-tester PRE path remains valid.
+Optional partitioned PRE verification is dormant tooling governed by [`PRE_TEST_PARTITIONER.md`](../contracts/PRE_TEST_PARTITIONER.md); no partial worker outcome authorizes a workflow transition, and the standard single-tester PRE path remains the active default.
 
 ## Flow
 
