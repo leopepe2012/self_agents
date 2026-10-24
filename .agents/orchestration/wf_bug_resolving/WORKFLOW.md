@@ -195,7 +195,7 @@ Initial plan approval enters `PRE_IMPLEMENT_TESTING`, including zero-obligation 
 
 Compile/build failure remains in `IMPLEMENTATION`; it does not advance to `TESTING`. Behavioral regression/functional verification belongs to `tester`, not `implementer`.
 Before dispatching `tester`, the orchestrator derives a focused `test_execution_plan` from the approved verification intent and the actual implementation/remediation delta. Direct acceptance checks run first, impacted regression runs only for verified affected surfaces, and broad regression remains conditional on explicit blast-radius or risk triggers. Remediation cycles are re-scoped from the remediation delta instead of replaying the original full test scope.
-Per-cycle scope construction follows the shared [`TEST_SCOPE_SELECTOR.md`](../contracts/TEST_SCOPE_SELECTOR.md). The initial semantic-resolver mode is `disabled`; shadow only for a recorded calibration objective with an eligible bounded frontier. Optional shadow assessment may add semantic/policy provenance for bounded ambiguous `impact_based` candidates, but it must not change the baseline execution scope. Resolver failure follows the selector's conservative fallback and does not block `TESTING`.
+Per-cycle scope construction follows the shared [`TEST_SCOPE_SELECTOR.md`](../contracts/TEST_SCOPE_SELECTOR.md). The initial semantic-resolver mode is `disabled` and the resolver contract is archived; shadow only for a recorded calibration objective with an eligible bounded frontier, and resolver failure follows the selector's conservative fallback without blocking `TESTING`.
 
 
 Tester-owned and blocked failures route separately:

@@ -20,6 +20,7 @@ FIXTURE_PATHS = (
     ".agents/orchestration/contracts/TESTING_CONTRACT.md",
     ".agents/orchestration/contracts/DISPATCH_CONTRACT.md",
     ".agents/orchestration/contracts/TEST_SCOPE_SELECTOR.md",
+    ".agents/orchestration/contracts/archived/SEMANTIC_SELECTOR_RESOLVER.md",
     ".agents/orchestration/wf_feature_development/WORKFLOW.md",
     ".agents/orchestration/wf_bug_resolving/WORKFLOW.md",
     ".agents/orchestration/wf_quick_update/WORKFLOW.md",
@@ -75,6 +76,12 @@ class TestScopeSelectorContractTests(unittest.TestCase):
         self.assertIn(old, content, f"fixture mutation anchor missing in {relative}")
         path.write_text(content.replace(old, new, 1), encoding="utf-8")
 
+    def replace_all(self, root: Path, relative: str, old: str, new: str) -> None:
+        path = root / relative
+        content = path.read_text(encoding="utf-8")
+        self.assertIn(old, content, f"fixture mutation anchor missing in {relative}")
+        path.write_text(content.replace(old, new), encoding="utf-8")
+
     def test_accepts_current_selector_contract_tree(self) -> None:
         self.assert_passes(self.make_fixture())
 
@@ -95,13 +102,13 @@ class TestScopeSelectorContractTests(unittest.TestCase):
 
     def test_rejects_shadow_rollout_drift(self) -> None:
         root = self.make_fixture()
-        self.replace_once(
+        self.replace_all(
             root,
-            ".agents/orchestration/contracts/TESTING_CONTRACT.md",
+            ".agents/orchestration/contracts/archived/SEMANTIC_SELECTOR_RESOLVER.md",
             "The initial operational mode is `disabled`.",
             "The initial operational mode is `shadow`.",
         )
-        self.assert_fails(root, "must declare disabled as the initial semantic-selector mode")
+        self.assert_fails(root, "archived resolver must keep disabled as the initial semantic-selector mode")
 
     def test_rejects_shadow_without_calibration_guard(self) -> None:
         root = self.make_fixture()
@@ -179,13 +186,42 @@ class TestScopeSelectorContractTests(unittest.TestCase):
 
     def test_rejects_missing_shadow_telemetry_contract(self) -> None:
         root = self.make_fixture()
-        self.replace_once(
+        self.replace_all(
             root,
-            ".agents/orchestration/contracts/TEST_SCOPE_SELECTOR.md",
+            ".agents/orchestration/contracts/archived/SEMANTIC_SELECTOR_RESOLVER.md",
             "Shadow Calibration Telemetry",
             "Calibration Notes",
         )
         self.assert_fails(root, "missing shadow calibration telemetry contract")
+
+    def test_active_selector_is_free_of_resolver_pins(self) -> None:
+        """The active selector doc must not carry resolver vocabulary.
+
+        The resolver markers are pinned to the archived contract only; this proves
+        the split keeps the active deterministic selector independent of Jev.
+        """
+        root = self.make_fixture()
+        content = (
+            root / ".agents/orchestration/contracts/TEST_SCOPE_SELECTOR.md"
+        ).read_text(encoding="utf-8")
+        for marker in (
+            "strong_impact",
+            "narrowing_eligible",
+            "unexpectedly_broad",
+            "Shadow Calibration Telemetry",
+        ):
+            self.assertNotIn(marker, content)
+        self.assert_passes(root)
+
+    def test_rejects_resolver_marker_drift_in_archive(self) -> None:
+        root = self.make_fixture()
+        self.replace_all(
+            root,
+            ".agents/orchestration/contracts/archived/SEMANTIC_SELECTOR_RESOLVER.md",
+            "strong_impact",
+            "redacted",
+        )
+        self.assert_fails(root, "missing normalized semantic outcomes")
 
     # VP-007: pre-phase selector exclusion and freshness markers.
 

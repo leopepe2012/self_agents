@@ -4,7 +4,7 @@
 
 This document is the detailed source of truth for selecting the per-cycle behavioral test execution scope after a production or test-remediation delta.
 
-The selector is an **orchestrator-owned policy capability**. It preserves deterministic verification requirements and may optionally use a semantic resolver such as Jev only for bounded ambiguity inside an already verified structural candidate frontier.
+The selector is an **orchestrator-owned policy capability**. It preserves deterministic verification requirements. The optional Jev semantic resolver for bounded `impact_based` ambiguity is dormant and archived in [`archived/SEMANTIC_SELECTOR_RESOLVER.md`](./archived/SEMANTIC_SELECTOR_RESOLVER.md).
 
 Core boundary:
 
@@ -40,23 +40,7 @@ Evidence may come from:
 
 A semantic resolver must not invent repository dependencies or compensate for missing structural discovery.
 
-### 1.2 Semantic Resolution
-
-Owner: optional resolver selected by orchestrator policy; initial resolver: Jev.
-
-Semantic resolution receives only bounded candidates with verified structural relations and answers a narrower question:
-
-> Given the supplied production delta and supplied structural relationship evidence, does the delta materially affect the behavior verified by this approved verification case?
-
-The semantic resolver:
-
-- may assess behavioral relevance;
-- may express a strong-impact, uncertain, or low-impact signal;
-- must not discover undocumented dependencies;
-- must not add verification cases outside the approved catalog;
-- must not decide whether a test is finally executed, reused, or excluded.
-
-### 1.3 Execution Policy
+### 1.2 Execution Policy
 
 Owner: orchestrator.
 
@@ -146,351 +130,11 @@ Authoritative expansion signals include verified cross-cutting risks such as:
 
 A semantic resolver cannot override these conditions.
 
-## 5. Semantic Candidate Frontier
+## 5. Selection Provenance
 
-Only `impact_based` verification cases may enter the frontier, and only when all conditions hold:
+The canonical decision lives in `test_execution_plan.decisions` (shape defined in `TESTING_CONTRACT.md`): `case_id`, `mode: execute | reuse`, `selection_source`, `assessment_ref`, `reason`, `evidence_ref`, and `validity_assessment`. Active selection sources are `deterministic`, `risk_override`, and `fallback_conservative`; resolver-specific sources (`jev_promoted`, `jev_narrowed`, `shadow_baseline`) are defined in the archive. Link any resolver provenance through `selection_source` and `assessment_ref` only; never duplicate the complete final decision inside a semantic assessment, and never treat provenance as execution authority.
 
-```text
-approved verification case
-+
-verified structural relation exists
-+
-not already direct/mandatory/trigger/risk selected
-+
-semantic relevance remains ambiguous
-```
-
-Each candidate must preserve its structural provenance:
-
-```yaml
-candidate:
-  case_id: VP-002
-  structural_relation:
-    type: consumer | dependency | shared_state | contract_surface | other_verified_relation
-    source: <changed or affected surface>
-    target: <related verification surface/consumer>
-    evidence_refs: []
-  frontier_reason: semantic_relevance_unclear
-  structural_assessment:
-    confidence: high | medium | low
-    completeness: complete | partial | unknown
-    unknowns: []
-```
-
-### 5.1 Initial Relation Taxonomy
-
-Keep the first taxonomy deliberately small:
-
-- `consumer`
-- `dependency`
-- `shared_state`
-- `contract_surface`
-- `other_verified_relation`
-
-Do not expand the taxonomy merely for naming precision. Add a class only when it materially changes policy or calibration analysis.
-
-### 5.2 Frontier Quality Guard
-
-The frontier must remain bounded, structurally justified, and semantically ambiguous.
-
-An unexpectedly broad frontier is treated as an **impact-discovery confidence problem**, not an opportunity to ask Jev to filter a large test catalog.
-
-Conceptual trace:
-
-```yaml
-frontier:
-  status: bounded | unexpectedly_broad
-  catalog_case_count: <count>
-  candidate_count: <count>
-  evidenced_candidate_count: <count>
-```
-
-Do not hard-code a numeric candidate threshold in the initial rollout. Evaluate breadth relative to:
-
-- actual delta size/nature;
-- number and specificity of verified structural relationships;
-- verification catalog size;
-- cross-cutting risk evidence.
-
-When the frontier is unexpectedly broad:
-
-```text
-semantic narrowing disabled
-    -> record fallback reason
-    -> conservative / expanded selector path
-```
-
-## 6. Semantic Assessment Contract
-
-Initial resolver: Jev using `noul`.
-
-Conceptual question:
-
-```text
-Does the supplied production delta materially affect the behavior verified by
-this verification case, using only the supplied structural relationship evidence?
-Do not infer undocumented dependencies.
-```
-
-One shared state may be evaluated against several independent candidate questions.
-
-The raw result is preserved for audit. The orchestrator may normalize it into one of these semantic outcomes:
-
-```text
-strong_impact
-uncertain
-low_impact
-```
-
-Do **not** invent a separate numeric semantic confidence if the resolver does not provide one. Structural confidence and semantic outcome are independent concepts:
-
-- structural confidence answers whether the supplied impact graph is reliable/complete;
-- semantic outcome answers whether the verified relation is behaviorally relevant to the case.
-
-## 7. Three-Layer Decision Trace
-
-Every semantic candidate has three distinct decision layers.
-
-### 7.1 Semantic Outcome
-
-Resolver-owned signal only:
-
-```yaml
-semantic_assessment:
-  primitive: noul
-  raw_result: <resolver result>
-  outcome: strong_impact | uncertain | low_impact
-```
-
-This layer must not contain workflow execution decisions.
-
-### 7.2 Policy Outcome
-
-Orchestrator evaluates structural evidence, risk, relation class, semantic result, and selector guards.
-
-Initial policy outcomes:
-
-```text
-must_select
-conservative_select
-narrowing_eligible
-narrowing_forbidden
-more_evidence_required
-expanded_scope_required
-```
-
-Example:
-
-```yaml
-policy_assessment:
-  candidate_class: consumer
-  outcome: narrowing_eligible
-  reasons:
-    - structural_confidence_high
-    - no_risk_override
-    - semantic_low_impact
-```
-
-`narrowing_eligible` means policy allows a future rollout mode to narrow; it does not itself exclude the case.
-
-### 7.3 Final Decision
-
-The canonical execution decision remains in `test_execution_plan.decisions`:
-
-```yaml
-decisions:
-  - case_id: VP-002
-    mode: execute | reuse
-    selection_source: shadow_baseline
-    assessment_ref: JIA-001
-    reason: <execution-policy reason>
-    evidence_ref: null
-    validity_assessment: <freshness/reuse assessment>
-```
-
-Do not duplicate the complete final decision inside the semantic assessment. Link it through `assessment_ref`.
-
-Suggested selection sources:
-
-```text
-deterministic
-risk_override
-jev_promoted
-jev_narrowed
-shadow_baseline
-fallback_conservative
-```
-
-`jev_narrowed` must not be an active exclusion source during shadow mode.
-
-## 8. Policy Reducer
-
-Baseline reducer behavior:
-
-| Structural state | Semantic outcome | Risk | Policy result |
-| --- | --- | --- | --- |
-| direct | any | any | `must_select` |
-| high confidence | `strong_impact` | low/normal | `must_select` |
-| high confidence | `uncertain` | any | `conservative_select` |
-| high confidence | `low_impact` | low/normal | `narrowing_eligible` |
-| high confidence | `low_impact` | cross-cutting | `narrowing_forbidden` |
-| medium/low confidence | any | any | `narrowing_forbidden` or `more_evidence_required` |
-| unknown/incomplete | any | any | fallback / explorer / expanded |
-
-Deterministic direct evidence always wins over semantic conflict.
-
-## 9. Additive `test_execution_plan` Trace
-
-Keep the existing top-level artifact and canonical `decisions` array. Existing `impact_assessment.confidence` is retained for compatibility and is explicitly defined as **structural confidence**.
-
-Recommended additive shape:
-
-```yaml
-test_execution_plan:
-  ...
-
-  impact_assessment:
-    changed_targets: []
-    direct_surfaces: []
-    affected_consumers: []
-    risk_tags: []
-    confidence: high | medium | low   # structural confidence; existing key retained
-    structural_completeness: complete | partial | unknown
-    structural_unknowns: []
-
-    semantic_selector:
-      mode: disabled | shadow | assist | active_narrowing
-      resolver: jev
-
-      frontier:
-        status: bounded | unexpectedly_broad
-        catalog_case_count: 0
-        candidate_count: 0
-        evidenced_candidate_count: 0
-        candidates:
-          - case_id: VP-002
-            structural_relation:
-              type: consumer
-              source: PaymentService.confirmPayment
-              target: PaymentCallbackHandler
-              evidence_refs:
-                - impact-evidence-01
-            frontier_reason: semantic_relevance_unclear
-            structural_assessment:
-              confidence: high
-              completeness: complete
-              unknowns: []
-            assessment_ref: JIA-001
-
-      assessments:
-        - id: JIA-001
-          case_id: VP-002
-          primitive: noul
-          raw_result: <resolver result>
-          semantic_outcome: low_impact
-          policy_assessment:
-            candidate_class: consumer
-            outcome: narrowing_eligible
-            reasons:
-              - structural_confidence_high
-              - no_risk_override
-              - semantic_low_impact
-
-      fallback_reason: null
-
-  decisions:
-    - case_id: VP-002
-      mode: execute
-      selection_source: shadow_baseline
-      assessment_ref: JIA-001
-      reason: shadow mode does not permit semantic narrowing
-      evidence_ref: null
-      validity_assessment: current execution required
-```
-
-The semantic trace is additive. It does not require a new workflow state or runtime-schema version bump for the initial rollout.
-
-## 10. Rollout Modes
-
-### `disabled`
-
-Use the existing deterministic selector only. This is the pilot default.
-
-### `shadow` — calibration only
-
-- Existing deterministic selector remains authoritative.
-- Jev records hypothetical semantic/policy outcomes.
-- `narrowing_eligible` candidates still execute when the baseline would execute them.
-- Collect calibration evidence.
-- Use shadow only for a recorded calibration objective and an eligible bounded frontier. It does not run as an implicit fallback from `disabled`.
-
-### `assist`
-
-Jev may:
-
-- promote a semantically relevant candidate;
-- surface uncertainty;
-- recommend conservative selection;
-- request better structural evidence.
-
-It still cannot narrow a case the baseline selector would execute.
-
-### `active_narrowing`
-
-Not part of the first implementation. Enable only after shadow/assist calibration and explicit policy review.
-
-## 11. Calibration Model
-
-Do not activate narrowing from one global probability threshold.
-
-Shadow data must preserve enough dimensions to calibrate by:
-
-```text
-relation class
-×
-risk class/tags
-×
-structural confidence/completeness
-×
-semantic outcome
-```
-
-Example future policy direction:
-
-```text
-consumer + low risk + high structural confidence
-    -> potentially eligible after calibration
-
-shared_state
-    -> may remain assist/shadow longer
-
-transaction/concurrency/security/public-contract risk
-    -> narrowing forbidden initially
-```
-
-The initial rollout collects evidence; it does not hard-code class thresholds.
-
-## 12. Fallback Rules
-
-Disable semantic narrowing for the current cycle when any of these hold:
-
-```text
-resolver unavailable
-required credential unavailable
-resolver timeout/service error
-malformed resolver response
-candidate input incomplete
-structural confidence below policy requirement
-frontier unexpectedly broad
-cross-cutting risk override present
-semantic result conflicts with deterministic direct evidence
-```
-
-Fallback is the existing conservative orchestrator selector.
-
-Resolver unavailability alone must not transition the workflow to `BLOCKED`.
-
-## 13. Remediation Cycles
+## 6. Remediation Cycles
 
 Always rebuild impact assessment from the **current remediation delta**.
 
@@ -503,18 +147,18 @@ Additional rules:
 - broaden scope when review/test evidence establishes a wider blast radius;
 - keep scope outside the approved verification catalog behind the normal approval path.
 
-### 13.1 Pre-implementation phase and initial post cycle
+### 6.1 Pre-implementation phase and initial post cycle
 
-Pre-implementation phase is outside this selector. `PRE_IMPLEMENT_TESTING` is driven by the approved `verification_plan` and `pre_test_execution_plan`; it has no implementation delta, so it builds no frontier and makes no `impact_based` or `trigger_based` selection. Jev is not invoked in `PRE_IMPLEMENT_TESTING` **by this POST impact selector**. Separately, orchestrator-only Jev partition advice may challenge an approved PRE partition proposal under [`PRE_TEST_PARTITIONER.md`](./PRE_TEST_PARTITIONER.md); that assessment is not impact selection, does not alter PRE scope, and cannot authorize parallel tester dispatch.
+Pre-implementation phase is outside this selector. `PRE_IMPLEMENT_TESTING` is driven by the approved `verification_plan` and `pre_test_execution_plan`; it has no implementation delta, so it builds no frontier and makes no `impact_based` or `trigger_based` selection. Jev is not invoked in `PRE_IMPLEMENT_TESTING` **by this POST impact selector**.
 
 Evidence from that phase never enters the selector's reuse path:
 
 - pre-implementation evidence is not reusable by `TESTING`, even when the file set is unchanged;
 - `implementation_feedback` is not reusable and is never counted as `executed` or `satisfied`;
 - the first post-implementation cycle fresh-runs every direct base obligation, then applies this selector (including `impact_based` and `trigger_based` selection) to the actual delta;
-- later remediation cycles remain delta-based under section 13.
+- later remediation cycles remain delta-based under section 6.
 
-## 14. Tester Boundary
+## 7. Tester Boundary
 
 `tester` receives the final `test_execution_plan` and executes it.
 
@@ -524,135 +168,9 @@ Semantic provenance is informational for tester execution. Tester must not:
 - reinterpret semantic probabilities/outcomes;
 - independently narrow or broaden the orchestrator-selected regression scope.
 
-If execution reveals a previously unknown affected surface, tester reports that evidence to the orchestrator, which rebuilds the assessment/frontier as necessary.
+If execution reveals a previously unknown affected surface, tester reports that evidence to the orchestrator, which rebuilds the assessment as necessary.
 
-## 15. Shadow Calibration Telemetry
-
-Shadow rollout must produce calibration-ready evidence without introducing a new workflow state, runtime schema version, or tester-owned semantic report.
-
-### 15.1 Correlation Keys
-
-Join existing workflow artifacts using stable identifiers already available in the execution context:
-
-```text
-workflow_id
-+
-source_change_ref
-+
-case_id
-+
-assessment_ref (semantic candidates only)
-```
-
-`assessment_ref` links a semantic candidate to the canonical final decision. `source_change_ref` separates implementation/remediation cycles so a later remediation assessment is not accidentally compared with the original implementation frontier.
-
-### 15.2 Selection-Time Signals
-
-`test_execution_plan.impact_assessment.semantic_selector` provides the selector-side calibration inputs:
-
-- frontier status and candidate counts;
-- relation type and frontier reason;
-- structural confidence/completeness and explicit unknowns;
-- raw resolver result and normalized semantic outcome;
-- policy outcome and reasons;
-- fallback reason when semantic resolution is unavailable or disallowed;
-- canonical final decision provenance through `selection_source` and `assessment_ref`.
-
-Do not duplicate this trace into `test_report`.
-
-### 15.3 Outcome-Time Signals
-
-Use existing downstream artifacts instead:
-
-- `test_report.case_results` for executed/reused result and evidence;
-- `test_report.failures` for evidence-based failure classification;
-- review/re-review output for regressions or affected surfaces discovered after testing.
-
-A semantic low-impact result is **not** a false-negative signal merely because execution was blocked or a test artifact/environment failed. Treat it as a meaningful semantic false-negative proxy only when later evidence materially contradicts the low-impact judgment, for example:
-
-- the corresponding selected case fails with `classification: production_code` for the behavior being assessed; or
-- code review/re-review establishes a related regression/affected surface that the semantic assessment considered low-impact.
-
-When review evidence cannot be mapped reliably to a candidate relation/behavior, keep it as an unmapped cycle-level signal rather than fabricating a case-level association.
-
-### 15.4 Derived Calibration Record
-
-Calibration tooling or manual review may derive a record such as:
-
-```yaml
-shadow_evaluation:
-  workflow_id: <workflow instance>
-  source_change_ref: <implementation/remediation reference>
-  case_id: VP-002
-  assessment_ref: JIA-001
-
-  relation_type: consumer
-  structural_confidence: high
-  structural_completeness: complete
-
-  semantic_outcome: low_impact
-  policy_outcome: narrowing_eligible
-
-  baseline_decision:
-    mode: execute
-    selection_source: shadow_baseline
-
-  execution_result: passed | failed | blocked | not_executed
-  failure_classification: production_code | test_artifact | environment_or_tooling | verification_plan_gap | unknown | null
-
-  review_signal: none | related_finding | unmapped_finding | not_available
-  fallback_reason: null
-```
-
-This is a **derived calibration view**, not a required persisted runtime artifact and not a completion gate.
-
-### 15.5 Initial Metrics
-
-Shadow evaluation should be able to aggregate at least:
-
-```text
-frontier size and candidate/catalog ratio
-candidate distribution by relation type
-semantic outcome distribution
-policy outcome distribution
-resolver fallback rate
-baseline-vs-semantic disagreement rate
-production-failure contradiction rate for low-impact assessments
-mapped review-finding contradiction rate
-```
-
-Do not convert these observations into one global narrowing threshold. Calibration remains relation/risk/structural-confidence aware.
-
-### 15.6 Manual Shadow Scenarios
-
-Before considering `assist`, exercise at least:
-
-```text
-small localized bug fix
-quick bounded update
-verified consumer change
-shared/core utility change
-small review remediation
-transaction/concurrency-sensitive change
-resolver unavailable/failing
-unexpectedly broad frontier
-```
-
-For each scenario compare:
-
-```text
-baseline selector scope
-vs
-Jev semantic/policy recommendation
-vs
-actual test outcome
-vs
-review/re-review findings
-```
-
-Only after this evidence is reviewed should rollout policy move beyond `shadow`.
-
-## 16. Validation Requirements
+## 8. Validation Requirements
 
 Contract-level scenarios must cover at least:
 
@@ -661,35 +179,14 @@ always case remains selected
 active trigger remains selected
 direct case remains selected
 high-risk expansion cannot be narrowed
-no verified relation never enters Jev frontier
-medium/low structural confidence cannot be narrowed
-semantic low-impact + shadow mode still executes baseline case
-semantic low-impact + high risk is narrowing_forbidden
-unexpectedly broad frontier falls back conservatively
-Jev failure falls back to baseline
 remediation uses remediation delta
 tester lifecycle/ownership remains unchanged
-pre-implementation phase excluded from impact selection; independent PRE partition advisory is a different policy domain
 PRE evidence and implementation_feedback never reused
 first post-implementation cycle fresh-runs direct base obligations
 ```
 
-Existing workflow lifecycle validators/smoke tests must remain green. The selector itself adds no workflow state or transition; the separate `PRE_IMPLEMENT_TESTING` state is defined by the workflow state models.
+Resolver-specific validation scenarios are archived with the resolver contract. Existing workflow lifecycle validators/smoke tests must remain green. The selector itself adds no workflow state or transition; the separate `PRE_IMPLEMENT_TESTING` state is defined by the workflow state models.
 
-## 17. MVP Non-Goals
+## 9. Archived semantic resolver
 
-The first selector rollout must not:
-
-- make Jev a model role;
-- add a workflow state for semantic assessment;
-- transfer scope ownership to tester;
-- let Jev discover repository dependencies;
-- let Jev add verification cases outside approved scope;
-- let Jev override deterministic broad-regression risks;
-- invent resolver confidence not returned by the resolver;
-- hard-code a global skip threshold;
-- hard-code a candidate-count frontier threshold;
-- block workflow completion solely because Jev is unavailable;
-- bump runtime schema solely for additive selector trace;
-- make active narrowing the initial default;
-- make shadow the default instead of deterministic `disabled` selection.
+The optional Jev semantic resolver (`jev_judge_batch`) is dormant: the initial mode is `disabled`; shadow runs only for a recorded calibration objective with an eligible bounded frontier and never changes baseline selected/excluded scope; resolver failure falls back to this conservative selector without blocking `TESTING`. The complete resolver contract — candidate frontier, assessment wiring, three-layer decision trace, policy reducer, additive `semantic_selector` trace, rollout modes, calibration model, fallback rules, and shadow telemetry — is archived verbatim in [`archived/SEMANTIC_SELECTOR_RESOLVER.md`](./archived/SEMANTIC_SELECTOR_RESOLVER.md), together with the semantic-resolution ordering rules moved from `TESTING_CONTRACT.md`. Revive it only through that archive's calibration and rollout ladder.

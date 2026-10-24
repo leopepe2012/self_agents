@@ -126,81 +126,11 @@ Selection rules:
 8. Reuse only a passed, traceable execution from the same workflow instance. It must point directly to the original executed evidence (never reset its timestamp, overwrite it, or form a reference cycle) and retain check identity, scope, proven expectation, result/exit/log reference, relevant input snapshot (including dirty tracked and relevant untracked files plus adds/deletes/renames), and compatible environment/toolchain/profile. Record the original-snapshot-to-current delta with safe fingerprints/references, never secret values, and check the snapshot again before accepting the gate.
 9. Reuse is invalid after a relevant input/dependency/configuration change, missing/unreadable metadata or first-run origin, failed/blocked/unknown/flaky result, assertion-invalidating finding, changed expectation, `fresh_required`, or unverifiable mutable external environment. Unknown dependency/input scope requires conservative execution. A repaired failure reruns the check that detected it; an earlier pass cannot satisfy the repair. Mutable external environments default to `fresh_required` unless approved pinned state/version identity is verifiable. Invalid reuse falls back to execution within scope, or blocks when it cannot execute.
 
-### Semantic Impact Resolution
+### Semantic impact resolution (dormant)
 
-The orchestrator may use the shared impact-aware selector policy in
-[`TEST_SCOPE_SELECTOR.md`](./TEST_SCOPE_SELECTOR.md) to resolve bounded semantic
-ambiguity among `impact_based` verification cases. The selector is an
-orchestration capability; Jev is an optional semantic resolver inside it and
-never owns final test-scope decisions.
+The optional Jev semantic resolver for bounded `impact_based` ambiguity is dormant: the initial mode is `disabled`, and the complete resolver contract — pre-dispatch ordering rules, `jev_judge_batch` wiring, shared-state construction, shadow provenance rules, three-layer decision trace, and fallback handling — is archived verbatim in [`archived/SEMANTIC_SELECTOR_RESOLVER.md`](./archived/SEMANTIC_SELECTOR_RESOLVER.md). The rules that remain in force here: a `semantic_selector` trace in a `test_execution_plan` is provenance only; `selected_cases`/`decisions` stay authoritative; tester must not recompute semantic impact or call the resolver; and resolver failure falls back to the existing conservative selector without blocking `TESTING`. Shadow assessment runs only for a recorded calibration objective with an eligible bounded frontier and never removes a case the baseline would execute.
 
-Preserve this ordering before every tester dispatch:
-
-1. normalize the current implementation/remediation delta;
-2. establish verified structural relations and assess structural confidence/completeness;
-3. apply `always`, active-trigger, direct-behavior, and broad-regression risk rules;
-4. exclude cases with no verified structural relation from semantic resolution;
-5. build a bounded semantic candidate frontier only from remaining ambiguous `impact_based` cases;
-6. treat an unexpectedly broad frontier as an impact-discovery confidence problem and use the conservative/expanded path rather than asking the resolver to filter a large catalog;
-7. optionally run the semantic resolver;
-8. reduce semantic results through orchestrator policy;
-9. validate reuse/freshness requirements;
-10. persist the final `test_execution_plan` and dispatch `tester`.
-
-The initial operational mode is `disabled`. When the frontier is non-empty,
-bounded, structurally evidenced, and eligible for semantic assessment, use the
-registered `jev_judge_batch` tool when available rather than issuing independent
-single-case calls. Build one shared state from the current delta, approved
-behavior references, verified structural relations, material risk signals, and
-explicit unknowns. Add one `noul` question per candidate keyed by its stable case
-ID (or another stable assessment key linked back to the case). Each question asks
-only whether the supplied delta materially affects the behavior verified by that
-case using the supplied structural evidence; it must explicitly forbid inference
-of undocumented dependencies.
-
-Do not invoke Jev when the frontier is empty, structurally insufficient, or
-already forced down a deterministic/risk fallback path. Validate the complete
-batch before the SDK/network call. Preserve the returned judgment under the
-matching assessment/case identity, then derive the normalized semantic and
-policy outcomes defined by `TEST_SCOPE_SELECTOR.md`.
-
-If `jev_judge_batch` is unavailable, authentication/configuration is missing, the
-request times out, the response is malformed/incomplete, or another resolver
-failure occurs, record `semantic_selector.fallback_reason` and continue with the
-existing conservative selector. Resolver failure alone must not block `TESTING`.
-
-In `shadow` mode, first compute the normal baseline selected/excluded scope and
-keep that scope authoritative. Jev may populate semantic and hypothetical policy
-provenance, including `narrowing_eligible`, but no shadow assessment may remove a
-case the baseline would execute or bypass a deterministic selection.
-
-`impact_assessment.confidence` is structural confidence: it describes confidence
-in the verified blast-radius evidence, not confidence in a Jev judgment. Preserve
-structural completeness/unknowns separately. A semantic result is recorded as an
-advisory outcome (`strong_impact`, `uncertain`, or `low_impact`) and must not be
-interpreted directly as permission to execute or exclude a case.
-
-For semantic candidates, keep three decision layers distinct:
-
-- **semantic outcome** — resolver signal only;
-- **policy outcome** — orchestrator assessment such as `must_select`,
-  `conservative_select`, `narrowing_eligible`, `narrowing_forbidden`,
-  `more_evidence_required`, or `expanded_scope_required`;
-- **final decision** — the canonical `execute`/`reuse` decision in the existing
-  `test_execution_plan.decisions` entry, linked to semantic provenance through
-  `assessment_ref` when applicable.
-
-Shadow is available only for a recorded calibration objective with an eligible bounded frontier; it does not run by default. During shadow calibration, semantic resolution may record hypothetical
-`narrowing_eligible` outcomes, but it must not remove a case that the current
-baseline selector would execute. Medium/low structural confidence, incomplete
-candidate evidence, resolver failure, an unexpectedly broad frontier, or a
-cross-cutting risk override disables semantic narrowing for that cycle and falls
-back to the existing conservative selector.
-
-The semantic resolver must not infer repository dependencies, add verification
-cases outside approved scope, override deterministic gates, or be called by
-`tester`. If testing reveals an unexpected affected surface, return that evidence
-to the orchestrator for a fresh impact assessment.
+### Verification handoff and evidence routing
 
 The orchestrator assembles `verification_handoff` inline before tester dispatch from selected approved expectations, actual delta/consumers, verified checks, gaps, decisions, constraints, and source references. References do not replace essential content; legacy missing mapping/handoff is reconstructed only from approved known facts or returned as a context gap. Tester dispatches include this handoff plus the approved verification plan, `testing_source_state`, implementation/remediation report, applicable rules/skills, and approved test-only findings.
 

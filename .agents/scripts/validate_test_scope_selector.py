@@ -16,6 +16,9 @@ ROOT = DEFAULT_ROOT
 errors: list[str] = []
 
 SELECTOR_PATH = Path(".agents/orchestration/contracts/TEST_SCOPE_SELECTOR.md")
+ARCHIVED_SELECTOR_PATH = Path(
+    ".agents/orchestration/contracts/archived/SEMANTIC_SELECTOR_RESOLVER.md"
+)
 TESTING_CONTRACT_PATH = Path(".agents/orchestration/contracts/TESTING_CONTRACT.md")
 DISPATCH_CONTRACT_PATH = Path(".agents/orchestration/contracts/DISPATCH_CONTRACT.md")
 PLANNER_PATH = Path(".agents/agent_instructions/planner.md")
@@ -284,22 +287,10 @@ def validate_selector_spec() -> None:
             "missing verified-relation frontier invariant",
         "Medium/low structural confidence must not be narrowed by a semantic resolver":
             "missing structural-confidence narrowing guard",
-        "unexpectedly_broad":
-            "missing oversized-frontier guard",
-        "strong_impact":
-            "missing normalized semantic outcomes",
-        "narrowing_eligible":
-            "missing policy-outcome trace",
         "assessment_ref":
             "missing semantic-to-final decision linkage",
-        "Shadow Calibration Telemetry":
-            "missing shadow calibration telemetry contract",
         "source_change_ref":
             "missing telemetry cycle correlation key",
-        "classification: production_code":
-            "missing production-failure calibration signal classification",
-        "one global narrowing threshold":
-            "missing no-global-threshold calibration invariant",
         "Pre-implementation phase is outside this selector":
             "missing pre-phase selector exclusion",
         "Jev is not invoked in `PRE_IMPLEMENT_TESTING`":
@@ -319,22 +310,52 @@ def validate_selector_spec() -> None:
         require(SELECTOR_PATH, content, marker, message)
 
 
+def validate_archived_resolver() -> None:
+    content = read_text(ARCHIVED_SELECTOR_PATH)
+    if not content:
+        return
+
+    markers = {
+        "unexpectedly_broad":
+            "missing oversized-frontier guard",
+        "strong_impact":
+            "missing normalized semantic outcomes",
+        "narrowing_eligible":
+            "missing policy-outcome trace",
+        "Shadow Calibration Telemetry":
+            "missing shadow calibration telemetry contract",
+        "classification: production_code":
+            "missing production-failure calibration signal classification",
+        "one global narrowing threshold":
+            "missing no-global-threshold calibration invariant",
+        "The initial operational mode is `disabled`.":
+            "archived resolver must keep disabled as the initial semantic-selector mode",
+        "`jev_judge_batch`":
+            "archived resolver must wire the Jev batch resolver",
+        "Build one shared state":
+            "archived resolver must use one shared state for batch assessment",
+        "`semantic_selector.fallback_reason`":
+            "archived resolver must record resolver fallback reason",
+        "Resolver failure alone must not block `TESTING`":
+            "archived resolver failure must fail open to conservative testing",
+    }
+    for marker, message in markers.items():
+        require(ARCHIVED_SELECTOR_PATH, content, marker, message)
+
+    normalized = " ".join(content.split())
+    if "must explicitly forbid inference of undocumented dependencies" not in normalized:
+        fail(
+            ROOT / ARCHIVED_SELECTOR_PATH,
+            "archived resolver must constrain resolver dependency inference",
+        )
+
+
 def validate_testing_contract() -> None:
     content = read_text(TESTING_CONTRACT_PATH)
     if not content:
         return
 
     markers = {
-        "The initial operational mode is `disabled`.":
-            "orchestrator must declare disabled as the initial semantic-selector mode",
-        "`jev_judge_batch`":
-            "orchestrator must wire the Jev batch resolver",
-        "Build one shared state":
-            "orchestrator must use one shared state for batch assessment",
-        "`semantic_selector.fallback_reason`":
-            "orchestrator must record resolver fallback reason",
-        "Resolver failure alone must not block `TESTING`":
-            "resolver failure must fail open to conservative testing",
         "selection_source:":
             "test execution decisions must expose selection provenance",
         "assessment_ref:":
@@ -342,13 +363,6 @@ def validate_testing_contract() -> None:
     }
     for marker, message in markers.items():
         require(TESTING_CONTRACT_PATH, content, marker, message)
-
-    normalized = " ".join(content.split())
-    if "must explicitly forbid inference of undocumented dependencies" not in normalized:
-        fail(
-            ROOT / TESTING_CONTRACT_PATH,
-            "orchestrator must constrain resolver dependency inference",
-        )
 
     dispatch = read_text(DISPATCH_CONTRACT_PATH)
     require(
@@ -510,6 +524,7 @@ def main(
 ) -> int:
     configure_root(root)
     validate_selector_spec()
+    validate_archived_resolver()
     validate_testing_contract()
     validate_workflow_references()
     validate_agent_handoffs()

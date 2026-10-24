@@ -21,6 +21,8 @@ Reading: runner time is 0.003–0.5% of test-stage wall time. The cost is agent 
 
 ## Item A — Dormant machinery with no measured value (elevated 2026-10-24)
 
+**Status (2026-10-24): A2 and A1 implemented.** A2 shipped in commit `bd706c3` (partition procedural prose collapsed to dormant pointers; bash guard block moved verbatim into `PRE_TEST_PARTITIONER.md`; scripts/tests/CI untouched). A1 shipped the split below: active `TEST_SCOPE_SELECTOR.md` 695→192 lines, TESTING_CONTRACT 323→249, tester.md 321→294, DISPATCH_CONTRACT 203→177, RUNTIME_CONTRACT 205→196; the resolver contract lives verbatim in `contracts/archived/SEMANTIC_SELECTOR_RESOLVER.md` (599 lines) and `validate_test_scope_selector.py` pins the resolver markers to that archive. Mandatory reading surface across the 10 canonical files: **2992 → 2353 lines (−639, −21.4%)**. All validators and suites green after each step. A3 remains deferred until Item D. The bounded shadow window of A1 has not been opened: revival still requires a recorded calibration objective.
+
 Three components carry large fixed cost (mandatory reading surface, maintenance, CI) while producing zero measured savings to date.
 
 ### A1. Jev semantic selector
