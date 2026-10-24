@@ -149,6 +149,37 @@ Every implementation or remediation scope must account for the risk-based docume
 - If a review finding is uncertain, gather evidence before routing it to remediation.
 - Never transition to `COMPLETED` while a required approval, blocking finding, failed compile/build, failed or blocked mandatory tester verification, unresolved mandatory artifact, incomplete documentation/comment assessment, or a required documentation/comment update remains.
 
+## Stage Clock and Wall-Clock SLO
+
+Testing stages carry a wall-clock SLO so a stalled dispatch becomes visible instead of silently consuming hours. The clock is advisory telemetry: it never drops obligations, weakens a guard, creates a transition, or replaces the effort-based `design_budget`.
+
+Maintain an optional `execution.stage_clock` object while a tester-owned stage is open:
+
+```yaml
+stage_clock:
+  state: PRE_IMPLEMENT_TESTING | TESTING
+  dispatched_at: <ISO-8601 timestamp recorded before spawning the tester child>
+  returned_at: null            # set when the child returns
+  slo_minutes: null            # null = default; may only exceed the default
+  slo_scope_reason: null       # required by contract when slo_minutes is set
+  checked_at: null             # last check_stage_clock.py run
+  elapsed_minutes: null        # final elapsed recorded at child return
+  status: within_slo | exceeded | unmonitored | unknown
+  escalations: []              # {at, elapsed_minutes, slo_minutes, action, decided_by}
+```
+
+Default SLOs: `PRE_IMPLEMENT_TESTING` 30 minutes, `TESTING` 20 minutes. The clock resets on every re-entry of the state (each remediation/retest cycle is a fresh clock), and partitioned PRE integration stays covered by the PRE clock.
+
+Scope adjustment: when the approved verification scope or plan is materially larger than a default cycle, the orchestrator may record `slo_minutes` greater than the default, with `slo_scope_reason` pointing at the approved scope evidence. A value below the default is invalid; `check_stage_clock.py` enforces `max(default, recorded)` and warns on a below-default or reason-less recording.
+
+Orchestrator duties:
+
+1. Before spawning a tester child in `PRE_IMPLEMENT_TESTING` or `TESTING`, record `{state, dispatched_at, slo_minutes, slo_scope_reason}` and persist the updated runtime state.
+2. Run `python .agents/scripts/check_stage_clock.py --root <workspace> --workflow-id <id> --json` right after recording, whenever control returns to the orchestrator while the stage is open, and when the child returns; record `checked_at` and, at return, `returned_at`, `elapsed_minutes`, and the final `status`.
+3. On `exceeded`, append an escalation entry `{at, elapsed_minutes, slo_minutes, action: surfaced_to_user, decided_by: user}` and surface the exceedance to the user at the next interaction point; the user decides whether to keep waiting, abort, or re-dispatch. The orchestrator never aborts a child on the clock alone.
+
+Timestamps are ISO-8601 with an explicit timezone offset. Legacy records without `stage_clock` fall back to the newest `history` entry timestamp whose target equals the current state; a missing fallback yields `unknown`, not a pass or fail.
+
 ## Completion
 
 A workflow is complete only when its terminal-state guard is satisfied and the runtime state contains:

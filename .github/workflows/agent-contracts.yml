@@ -53,6 +53,8 @@ jobs:
         run: python -m unittest discover -s .agents/tests -p "test_pre_partition_pilot.py" -v
       - name: Test runtime-state schemas
         run: python -m unittest discover -s .agents/tests -p "test_runtime_state_schema.py" -v
+      - name: Test stage clock SLO checks
+        run: python -m unittest discover -s .agents/tests -p "test_stage_clock.py" -v
       - name: Test workflow lifecycle smoke paths
         run: python -m unittest discover -s .agents/tests -p "test_workflow_lifecycle_smoke.py" -v
       - name: Test test-scope selector contract

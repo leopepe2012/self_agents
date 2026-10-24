@@ -33,7 +33,7 @@ These are execution requirements. Read the stated contract in full before taking
 
 The selector does not apply and is not required for PRE. Before each final tester dispatch, load both testing and selector contracts: testing governs evidence, PRE boundaries, freshness, cumulative budget, and remediation; the selector governs final-scope classification and provenance.
 
-For each orchestrated implementer/tester dispatch, run the deterministic artifact-reference preflight in `DISPATCH_CONTRACT.md` against the current runtime state before spawning the child. A green preflight never overrides approval or mutation guards.
+For each orchestrated implementer/tester dispatch, run the deterministic artifact-reference preflight in `DISPATCH_CONTRACT.md` against the current runtime state before spawning the child. A green preflight never overrides approval or mutation guards. Before spawning a tester child in `PRE_IMPLEMENT_TESTING` or `TESTING`, also record `execution.stage_clock` per the stage-clock SLO rules in [`RUNTIME_CONTRACT.md`](./contracts/RUNTIME_CONTRACT.md) (default SLO, or a larger scope-adjusted value with its reason).
 
 ## Operating loop
 
@@ -41,7 +41,7 @@ For each orchestrated implementer/tester dispatch, run the deterministic artifac
 2. Load the planning contract and select the workflow from the requested outcome. Load the runtime and dispatch contracts before creating or resuming state and before every child dispatch; follow the selected workflow state model as topology authority.
 3. Obtain the required planning artifacts and approval before production or test mutation.
 4. For initial production or mixed implementation, load the testing contract and enter `PRE_IMPLEMENT_TESTING` after plan approval. Review remediation instead enters `REMEDIATION` after any needed approval, then final `TESTING` updates and executes approved checks without returning to PRE. For an optional PRE partition proposal, apply `PRE_TEST_PARTITIONER.md`; its result is a candidate, not dispatch authorization. Use partitioned tester execution only when the runtime has a verified concurrent-workspace isolation capability and an operational canonical aggregation barrier. Run dispatch preflight/postflight via `DISPATCH_CONTRACT.md`, then apply the prepare/finalize canonical PRE aggregation gate in `TESTING_CONTRACT.md` before considering any transition. If any prerequisite or guard is missing, failed, or unverified, use the existing single-tester PRE flow. Neither partial worker outputs nor guard success can authorize `baseline_ready`. `baseline_ready` permits the normal approved implementer dispatch; the testing contract defines the contained `approved_detecting_check_present`, tester `production_failure`, and already-baselined `BLOCKED` resume exceptions.
-5. After mutation, load testing and selector contracts, assess the actual delta, persist the final `test_execution_plan`, dispatch tester, then route valid evidence through review/re-review.
+5. After mutation, load testing and selector contracts, assess the actual delta, persist the final `test_execution_plan`, record the stage clock, dispatch tester, run `check_stage_clock.py` on return per the stage-clock SLO rules in [`RUNTIME_CONTRACT.md`](./contracts/RUNTIME_CONTRACT.md), then route valid evidence through review/re-review.
 6. Load the runtime contract before every transition, blocked resume, migration, and terminal completion decision.
 
 ## Validation

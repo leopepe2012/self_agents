@@ -226,7 +226,7 @@ Do not automatically treat every failed test as a production-code defect. Preser
 
 ## Two-Phase Testing Contract
 
-Initial implementation has two tester-owned phases with separate evidence roles: `PRE_IMPLEMENT_TESTING` (spec-first baseline, after production and verification scope approval and before mutation) and `TESTING` (final post-implementation gate, the only source of `tests_passed`). Per-workflow rows, guards, and the planning/approval loops are authoritative in each `state-model.md`; this section holds the shared policy.
+Initial implementation has two tester-owned phases with separate evidence roles: `PRE_IMPLEMENT_TESTING` (spec-first baseline, after production and verification scope approval and before mutation) and `TESTING` (final post-implementation gate, the only source of `tests_passed`). Per-workflow rows, guards, and the planning/approval loops are authoritative in each `state-model.md`; this section holds the shared policy. Both tester-owned phases run under the stage-clock wall-clock SLO in [`RUNTIME_CONTRACT.md`](./RUNTIME_CONTRACT.md); the clock is advisory and never replaces any gate in this contract.
 
 ### Routing
 

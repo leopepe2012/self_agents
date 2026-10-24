@@ -275,7 +275,67 @@
           "type": "integer",
           "minimum": 1
         },
-        "blocker": {}
+        "blocker": {},
+        "stage_clock": {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string"
+            },
+            "dispatched_at": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "returned_at": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "slo_minutes": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1
+            },
+            "slo_scope_reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "checked_at": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "elapsed_minutes": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "status": {
+              "enum": [
+                "within_slo",
+                "exceeded",
+                "unmonitored",
+                "unknown"
+              ]
+            },
+            "escalations": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            }
+          },
+          "additionalProperties": true
+        }
       },
       "additionalProperties": true
     },
