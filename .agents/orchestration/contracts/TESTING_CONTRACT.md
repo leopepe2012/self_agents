@@ -247,7 +247,52 @@ A `TESTING` cycle whose delta is small and bounded runs under a reduced ceremony
 
 **Assignment (deterministic):** assign `tier: micro` when all of the following hold — changed files ≤ 2; selected direct obligations ≤ 4; no public contract, schema, or API change; no cross-cutting risk tag (shared/core utility, security boundary, transaction/concurrency, messaging/cache/distributed state, global runtime configuration); `scope_mode: focused`; no expansion trigger. Every other configuration is `tier: standard`, which is the unchanged default path. `PRE_IMPLEMENT_TESTING` always remains standard in this version.
 
-**Minimal instances:** the plan and report keep their existing shapes — a micro cycle is a documented minimal instance, not a second schema. A micro plan may keep its `decisions` inline and compact (≤ 4 entries), omit semantic trace entirely, include `scoped_execution` only when actually used, and carry a minimal `verification_handoff` (approved expectations plus the actual delta, inline). A micro report is valid with `status`, the three references, `testing_source_state`, `execution` (commands and counts), one `case_results` entry per selected case, `failures` when present, and `conclusion`; empty or null `artifact_changes`, `design_budget`, `scoped_execution`, `gap_report`, and `coverage` blocks are acceptable for a micro cycle. Every per-case result, classification, and pass rule elsewhere in this contract and in `tester.md` applies unchanged.
+**Minimal instances:** the plan and report keep their existing shapes — a micro cycle is a documented minimal instance, not a second schema. A micro plan may keep its `decisions` inline and compact (≤ 4 entries), omit semantic trace entirely, include `scoped_execution` only when actually used, and carry a minimal `verification_handoff` (approved expectations plus the actual delta, inline). A micro report is valid with `status`, the three references, `testing_source_state`, `execution` (commands and counts) including `runner_seconds`, a minimal `design_budget {estimate_minutes, used_minutes}`, one `case_results` entry per selected case, `failures` when present, and `conclusion`; empty or null `test_artifacts`, `artifact_changes`, `scoped_execution`, `gap_report`, and `coverage` blocks are acceptable for a micro cycle. The always-present `runner_seconds` and minimal `design_budget` keep runner-versus-wall measurement and cumulative budget accounting intact. Every per-case result, classification, and pass rule elsewhere in this contract and in `tester.md` applies unchanged.
+
+A filled minimal instance looks like this:
+
+```yaml
+test_report:
+  status: passed
+  verification_plan_ref: <plan artifact>
+  test_execution_plan_ref: <execution-plan artifact>
+  source_change_ref: <implementation/remediation report>
+  testing_source_state: REMEDIATION
+  test_artifacts: {created: [], modified: []}
+  artifact_changes: []
+  design_budget: {estimate_minutes: 10, used_minutes: 5, batches_used: 0}
+  runner_seconds: 3.1
+  scoped_execution: []
+  gap_report: []
+  execution:
+    scope_mode: focused
+    commands:
+      - {command: 'python .agents/scripts/run_cached_check.py --workflow-id <id> --command "python .agents/scripts/validate_runtime_state.py"', exit_code: 0}
+    suites_run: []
+    total: 2
+    passed: 2
+    executed: 2
+    reused: 2
+    satisfied: 4
+    failed: 0
+    skipped: 0
+  case_results:
+    - case_id: VP-002
+      result: passed
+      evidence_mode: reused
+      origin_evidence_ref: <cached origin log>
+      validity_rationale: workspace fingerprint unchanged; cached pass reused
+      expected_result: <approved expectation>
+      observed_result: <actual observation>
+      evidence_refs: []
+  coverage: {approved_cases: [], selected_cases: [], executed_cases: [], reused_cases: [], satisfied_cases: [], conditional_cases_triggered: [], excluded_cases: [], exclusion_reasons: []}
+  conclusion:
+    result: passed
+    blocking_failures: []
+    residual_risks: []
+    recommended_next_agent: code_reviewer
+    recommended_next_action: <short evidence-based action>
+```
 
 **Static-check reuse pre-marking:** a micro plan marks its allowlisted static checks `reuse_if_valid` so [Deterministic static-check reuse](#deterministic-static-check-reuse) applies from the first cycle, not only on retests.
 
