@@ -241,6 +241,18 @@ When tester returns a `gap_report`, a mandatory gap blocks completion and routes
 
 Redispatch carries the cumulative design budget, actual usage, and expansion history; never reset it implicitly. After each cycle add `test_report.design_budget.used_minutes` and `batches_used` to `testing.design_budget`, and record every re-scope in `expansions` before redispatch. Normal reruns of selected detecting checks are not a new design batch; runner time (`runner_seconds`) is tracked separately, and required checks are never cut to fit a design estimate.
 
+### Micro-tier testing cycle
+
+A `TESTING` cycle whose delta is small and bounded runs under a reduced ceremony tier so its cost matches its size. The tier is metadata in the `test_execution_plan` (`tier: micro | standard` plus `tier_rationale`); it never changes transitions, guards, approval, or the `tests_passed` evidence bar.
+
+**Assignment (deterministic):** assign `tier: micro` when all of the following hold — changed files ≤ 2; selected direct obligations ≤ 4; no public contract, schema, or API change; no cross-cutting risk tag (shared/core utility, security boundary, transaction/concurrency, messaging/cache/distributed state, global runtime configuration); `scope_mode: focused`; no expansion trigger. Every other configuration is `tier: standard`, which is the unchanged default path. `PRE_IMPLEMENT_TESTING` always remains standard in this version.
+
+**Minimal instances:** the plan and report keep their existing shapes — a micro cycle is a documented minimal instance, not a second schema. A micro plan may keep its `decisions` inline and compact (≤ 4 entries), omit semantic trace entirely, include `scoped_execution` only when actually used, and carry a minimal `verification_handoff` (approved expectations plus the actual delta, inline). A micro report is valid with `status`, the three references, `testing_source_state`, `execution` (commands and counts), one `case_results` entry per selected case, `failures` when present, and `conclusion`; empty or null `artifact_changes`, `design_budget`, `scoped_execution`, `gap_report`, and `coverage` blocks are acceptable for a micro cycle. Every per-case result, classification, and pass rule elsewhere in this contract and in `tester.md` applies unchanged.
+
+**Static-check reuse pre-marking:** a micro plan marks its allowlisted static checks `reuse_if_valid` so [Deterministic static-check reuse](#deterministic-static-check-reuse) applies from the first cycle, not only on retests.
+
+**One-way escalation:** any mandatory `gap_report`, evidence of a wider blast radius, `second_batch_required`, a stage-clock SLO exceedance, or any need outside the minimal scope escalates the cycle — the orchestrator redispatches under `tier: standard` with the full profile. A tier never drops an obligation, weakens a guard, or changes approved expected results; freshness and reuse rules are identical in both tiers. The stage-clock SLO is not lowered because of a tier.
+
 ### Definition-version resume and migration
 
 `workflow_definition_version` pins the workflow definition a record was created under; the current version is `3` and equals each Markdown `schema_version`. Resume policy:
