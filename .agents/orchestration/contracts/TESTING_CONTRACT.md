@@ -114,6 +114,10 @@ Terminal legacy records remain preserved and read-only. An active workflow adopt
 
 The scoped runner is tester-owned. Standalone checks that do not support this identity contract continue as separately documented commands; do not claim they have scoped unittest evidence. The persisted `test_report` references scoped evidence by `evidence_ref`; the identity sets `expected/resolved/executed_test_ids` live only in the runner evidence JSON and are not duplicated inside the report.
 
+### Deterministic static-check reuse
+
+Selected cases backed by an allowlisted stdlib-only repository validator and marked `reuse_if_valid` in the plan are reuse-decided by `python .agents/scripts/run_cached_check.py --root <workspace> --workflow-id <id> --command <allowlisted command>`: a same-workflow cache entry with an identical workspace content fingerprint and a passed origin verdict is valid reuse; anything else runs fresh through the same wrapper. The fingerprint covers workspace content only — never Python, dependency, or environment identity — which is why allowlist membership requires the validator to stay standard-library-only; a validator that gains external dependencies must leave the allowlist. Reuse surfaces through the existing report shape (`case_results` with `evidence_mode: reused` and `origin_evidence_ref` to the cached log); `execution.commands` still lists only fresh executions. Behavioral test suites are never cached, and this mechanism never crosses workflow instances.
+
 Selection rules:
 
 1. Select every `always` verification case. Selection requires a per-case `execute` or `reuse` decision; legacy/missing `freshness_policy` is `fresh_required`.
