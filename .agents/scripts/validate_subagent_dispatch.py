@@ -83,6 +83,12 @@ def validate(root, runtime, dispatch):
             if not contains(texts["tasks"], ident):
                 errors.append(f"task ID {ident}: not present in tasks")
     if role == "tester":
+        token = dispatch.get("cycle_token")
+        if not isinstance(token, str) or not token.strip():
+            errors.append("cycle_token: required for tester dispatch (stage-return identity)")
+        handle = dispatch.get("handle")
+        if handle is not None and handle not in {"tracked_task", "resumed_turn"}:
+            errors.append("handle: must be tracked_task or resumed_turn when present")
         cases = selected_ids(assigned, "case_ids", errors)
         for ident in cases:
             if not contains(texts["verification_plan"], ident):

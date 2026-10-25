@@ -58,6 +58,7 @@ class DispatchTests(unittest.TestCase):
         self.refs["pre_test_execution_plan"] = "plan/pre.json"
         (self.root / "plan/pre.json").write_text('{"case_ids":["VP-001"]}')
         self.dispatch["artifacts"]["pre_test_execution_plan"] = "plan/pre.json"
+        self.dispatch["cycle_token"] = "cycle-20261025-pre-1"
         self.assertEqual(self.check(), [])
     def test_valid_post_tester(self):
         self.runtime["current_state"] = self.dispatch["current_state"] = "TESTING"
@@ -68,6 +69,25 @@ class DispatchTests(unittest.TestCase):
         self.dispatch["artifacts"].update({"test_execution_plan":"plan/post.json",
             "implementation_or_remediation_report":"plan/report.md"})
         self.dispatch["testing_source_state"] = "IMPLEMENTATION"
+        self.dispatch["cycle_token"] = "cycle-20261025-post-1"
+        self.assertEqual(self.check(), [])
+    def test_tester_requires_cycle_token_and_valid_handle(self):
+        self.runtime["current_state"] = self.dispatch["current_state"] = "TESTING"
+        self.runtime["active_agent"] = self.dispatch["agent"] = "tester"
+        self.dispatch["assignments"] = {"requirement_ids":["REQ-001"], "case_ids":["VP-001"]}
+        (self.root / "plan/post.json").write_text('{"case_ids":["VP-001"]}')
+        (self.root / "plan/report.md").write_text("Changed x.py")
+        self.dispatch["artifacts"].update({"test_execution_plan":"plan/post.json",
+            "implementation_or_remediation_report":"plan/report.md"})
+        self.dispatch["testing_source_state"] = "IMPLEMENTATION"
+        self.assertTrue(any("cycle_token" in error for error in self.check()))
+        self.dispatch["cycle_token"] = "   "
+        self.assertTrue(any("cycle_token" in error for error in self.check()))
+        self.dispatch["cycle_token"] = "cycle-20261025-post-2"
+        self.assertEqual(self.check(), [])
+        self.dispatch["handle"] = "carrier_pigeon"
+        self.assertTrue(any("handle" in error for error in self.check()))
+        self.dispatch["handle"] = "resumed_turn"
         self.assertEqual(self.check(), [])
 
 if __name__ == "__main__":

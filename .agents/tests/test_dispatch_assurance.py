@@ -125,6 +125,7 @@ class CliFixture:
             dispatch["assignments"]["task_ids"] = ["TASK-001"]
         else:
             dispatch["assignments"]["case_ids"] = ["VP-001"]
+            dispatch["cycle_token"] = "cycle-20261025-assurance-1"
         if state == "TESTING":
             dispatch["testing_source_state"] = "IMPLEMENTATION"
 
