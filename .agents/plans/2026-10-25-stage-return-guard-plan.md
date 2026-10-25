@@ -132,3 +132,17 @@ Thực thi trọn vẹn WS0–WS6 trong một session, 4 commit theo đúng th�
 - `execution.dispatch_return` được materialize trước dispatch tester (cycle_token + handle + wait_started_at) và được persist qua các lần re-check.
 - Sidecar `cycle-state.json` thật sự được tester cập nhật theo phases; verdict `in_progress` có sidecar_age/fresh hợp lệ.
 - Verdict `delivered` thoát wait đúng; trường hợp dispatch thật bị mất sẽ đi `testing_blocked` với blocker `cause: dispatch_lost` và user quyết định resume.
+
+### Follow-up review patch (2026-10-25, commit `4cd28c6`)
+
+Re-review theo quy tắc cũ: architecture PASS, 3 findings + 4 optimizations, tất cả đã áp trong một commit:
+
+- **F1** — duty 6 cũ gộp nhầm "hết hard cap còn sống" với "dispatch mất" (blocker `cause: dispatch_lost` sẽ sai sự thật khi sidecar còn fresh). Đã tách: hard cap + sidecar fresh → surface to user (duty 6 mới); `dispatch_lost` chỉ khi sidecar stale/vắng + probe im (duty 7 mới).
+- **F2 (hấp thụ bởi O1)** — script từng honor `wait_budget_minutes` recorded dưới sàn SLO, vi phạm rule "may only exceed".
+- **F3** — enum `last_verdict` thiếu `unmonitored` mà checker có thể emit; đã thêm vào schema + comment contract.
+- **O1** — xóa `wait_budget_minutes`/`hard_cap_minutes` khỏi `dispatch_return` (schema + contract + script): wait budget single-source từ `stage_clock.slo_minutes` (đã có sẵn floor `max(default, recorded)`), hard cap = 2×. F2 tự triệt tiêu.
+- **O2** — bỏ `arrived` khỏi enum `status` (`last_verdict: delivered` đã mô tả sự kiện đó; không script/test/duty nào dùng).
+- **O3** — recommendation của checker budget-aware: trong budget → "waiting, re-check"; qua budget → mới "triage/probe" (sửa guidance sai ở phút thứ 2, kể cả kịch bản `stale_leftover` của chính sự cố gốc).
+- **O4** — gộp `cycle_token` vào enumeration micro minimal-report, bỏ câu rời.
+
+Validation sau patch: 4 validator xanh; checker 28/28 (3 test mới: not_started/stale_leftover qua budget → triage, fresh-sidecar quá budget → budget-boundary rule); schema 24/24; stage-clock 21/21; smoke 23/23.
