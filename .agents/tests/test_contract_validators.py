@@ -376,6 +376,35 @@ class ContractValidatorTests(unittest.TestCase):
                 mutate(root)
                 self.assert_validator_fails(script, root, diagnostic)
 
+    def test_workflow_validator_rejects_inverted_or_contradictory_preparation_guards(self) -> None:
+        """Preparation routing requires the exact, non-contradictory predicate on each route."""
+        workflows = ("wf_feature_development", "wf_bug_resolving", "wf_quick_update")
+        routes = (
+            ("PREPARE_CODEBASE", "preparation_targets_declared", "no_preparation_targets_declared"),
+            ("PRE_IMPLEMENT_TESTING", "no_preparation_targets_declared", "preparation_targets_declared"),
+        )
+        for workflow_name in workflows:
+            for target, expected, opposite in routes:
+                for mutation in ("inverted", "contradictory"):
+                    with self.subTest(workflow=workflow_name, target=target, mutation=mutation):
+                        root = self.make_fixture()
+                        path = root / ".agents" / "orchestration" / workflow_name / "state-model.md"
+                        prefix = (
+                            "explicit_user_plan_approval_and_production_and_verification_scope_recorded_and_"
+                        )
+                        guard = prefix + expected
+                        mutated_guard = prefix + opposite if mutation == "inverted" else guard + "_and_" + opposite
+                        self.replace_once(
+                            path,
+                            f"| `PLAN_REVIEW` | `approved` | `{guard}` | `{target}` |",
+                            f"| `PLAN_REVIEW` | `approved` | `{mutated_guard}` | `{target}` |",
+                        )
+                        self.assert_validator_fails(
+                            "validate_workflow_contracts.py",
+                            root,
+                            expected if mutation == "inverted" else opposite,
+                        )
+
     def test_workflow_contract_validator_accepts_current_contract_tree(self) -> None:
         root = self.make_fixture()
         self.assert_validator_passes(

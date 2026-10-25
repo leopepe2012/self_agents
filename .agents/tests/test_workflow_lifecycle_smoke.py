@@ -435,8 +435,22 @@ class WorkflowLifecycleSmokeTests(unittest.TestCase):
                     {"PREPARE_CODEBASE", "PRE_IMPLEMENT_TESTING"},
                 )
                 guards = {item.target: item.guard for item in routes}
-                self.assertIn("preparation_targets_declared", guards["PREPARE_CODEBASE"])
-                self.assertIn("no_preparation_targets_declared", guards["PRE_IMPLEMENT_TESTING"])
+                for target, expected, opposite in (
+                    ("PREPARE_CODEBASE", "preparation_targets_declared", "no_preparation_targets_declared"),
+                    ("PRE_IMPLEMENT_TESTING", "no_preparation_targets_declared", "preparation_targets_declared"),
+                ):
+                    with self.subTest(target=target):
+                        predicates = guards[target].split("_and_")
+                        self.assertEqual(
+                            predicates.count(expected),
+                            1,
+                            f"{target} guard must include exact predicate {expected!r}",
+                        )
+                        self.assertNotIn(
+                            opposite,
+                            predicates,
+                            f"{target} guard must forbid opposite predicate {opposite!r}",
+                        )
                 preparation = definition.states["PREPARE_CODEBASE"]
                 self.assertEqual(preparation.agent, "implementer")
                 self.assertFalse(preparation.approval_required)
@@ -462,7 +476,7 @@ class WorkflowLifecycleSmokeTests(unittest.TestCase):
             ["preparation_blocked", "resume_codebase_preparation", "codebase_prepared"],
         )
 
-    def test_preparation_revision_reconciles_scaffold_and_refreshes_pre_refs(self) -> None:
+    def test_preparation_revision_requires_no_pending_preparation_for_direct_pre(self) -> None:
         """VP-PREP-06: revision may return directly to PRE only when no preparation remains."""
         for workflow_name in ("wf_feature_development", "wf_bug_resolving", "wf_quick_update"):
             with self.subTest(workflow=workflow_name):

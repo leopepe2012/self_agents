@@ -37,3 +37,7 @@ The approved [spec](spec.md), [implementation plan](implementation-plan.md), [ta
 Proof is bounded to local topology/schema/dispatch/assurance execution and policy-text checks. Declaration interpretation, scaffold reconciliation, aggregate provenance and manual migration remain agent-operated contracts; no live provider/agent pilot was run. Existing nonterminal definition-v3 workflows require explicit migration before resume. Existing terminal records were preserved.
 
 Runtime evidence is workspace-local and Git-ignored; this report links it for current review and does not make versioned source depend on it.
+
+## Follow-up pilot
+
+The subsequent [bounded live-agent preparation pilot](preparation-pilot-report.md) records review-item-2 execution separately from the original release proof above. It covers controlled revision/cleanup, fresh PRE and scaffold-only aggregate inclusion; consult its current status and limits before treating it as accepted evidence.

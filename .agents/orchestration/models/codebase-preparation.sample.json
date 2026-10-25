@@ -1,0 +1,38 @@
+{
+  "workflow_id": "<workflow-id>",
+  "implementation_plan_ref": {
+    "path": "<workspace-relative-path-to-approved-implementation-plan>",
+    "sha256": "<sha256-of-approved-implementation-plan-content>"
+  },
+  "entries": [
+    {
+      "surface_id": "widget-schema",
+      "path": "schemas/widget.schema.json",
+      "symbol": "Widget",
+      "kind": "schema",
+      "task_ids": [
+        "TASK-001"
+      ],
+      "signature": "JSON Schema for the approved Widget surface"
+    }
+  ],
+  "gaps": [
+    {
+      "surface_id": "widget-create-route",
+      "path_or_symbol": "routes/createWidget",
+      "reason": "No neutral response is valid for the approved PRE usage without inventing business behavior."
+    }
+  ],
+  "no_scaffold_rationale": null,
+  "compile_validation_ref": {
+    "path": ".agents/orchestration/runtime/<workflow-id>-evidence/compile-validation.json",
+    "plan_snapshot_ref": {
+      "path": "<workspace-relative-path-to-approved-implementation-plan>",
+      "sha256": "<sha256-of-plan-content-validated-by-compile-evidence>"
+    }
+  },
+  "reconciliation_report_ref": {
+    "path": ".agents/orchestration/runtime/<workflow-id>-evidence/implementation-report.md",
+    "fragment": "<approved-completed-cleanup-disposition>"
+  }
+}

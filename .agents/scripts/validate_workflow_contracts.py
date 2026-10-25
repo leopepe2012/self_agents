@@ -557,6 +557,29 @@ def validate_pre_implement_testing(model: StateModel, workflow_name: str) -> Non
             if not any(fragment in transition.guard for transition in matches):
                 fail(path, f"{source}/{event} -> {target}: guard must contain {fragment!r}")
 
+        expected_predicate = {
+            PREPARATION_STATE: "preparation_targets_declared",
+            PRE_STATE: "no_preparation_targets_declared",
+        }.get(target) if (source, event) == ("PLAN_REVIEW", "approved") else None
+        if expected_predicate:
+            opposite_predicate = (
+                "no_preparation_targets_declared"
+                if expected_predicate == "preparation_targets_declared"
+                else "preparation_targets_declared"
+            )
+            for transition in matches:
+                predicates = transition.guard.split("_and_")
+                if expected_predicate not in predicates:
+                    fail(
+                        path,
+                        f"{source}/{event} -> {target}: guard must contain {expected_predicate!r}",
+                    )
+                if opposite_predicate in predicates:
+                    fail(
+                        path,
+                        f"{source}/{event} -> {target}: guard must not contain {opposite_predicate!r}",
+                    )
+
     blocked_section = model.state_sections.get("BLOCKED")
     if blocked_section and PRE_RESUME_EVENT not in blocked_section.allowed_events:
         fail(path, f"BLOCKED: allowed events must include {PRE_RESUME_EVENT}")

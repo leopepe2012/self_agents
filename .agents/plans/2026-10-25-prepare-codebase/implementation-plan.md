@@ -162,7 +162,7 @@ Chỉnh các chỗ hiện có (additive, giữ nguyên byte pinned markers):
 ## 8. Rủi ro và giảm thiểu
 
 - **Hai row cùng event `approved`** → harness yêu cầu `target=` (hỗ trợ sẵn); orchestrator đánh giá guard như fork `design_required/design_not_required` vốn đã idiomatic.
-- **Fragment substring** (`preparation_targets_declared` ⊂ `no_preparation_targets_declared`) — vô hại vì validator match theo tuple (source, event, target) trước, mới check fragment trên row khớp.
+- **Conditional approval predicates** (`preparation_targets_declared` và `no_preparation_targets_declared`) — validator kiểm tra từng route khớp theo exact `_and_` token: có predicate kỳ vọng và không có predicate đối nghịch; duplicate đúng không thể che route sai hoặc contradictory.
 - **Scaffold-only file bị POST bỏ sót hoặc assurance reject** → handoff luôn per-dispatch; orchestrator aggregate từ trustworthy baseline trước preparation + accepted reports, không mutate `handoff_ok`. Dirty/untracked user changes và net reversions phải được phân biệt, provenance thiếu thì block.
 - **Neutral return gây runtime error** → type/constructor/approved usage phải hợp lệ; infeasible target ghi gap/blocker, không tự thêm business logic. Assertion-red chỉ là kết quả có thể có; không bảo đảm bằng null/zero.
 - **Declaration thiếu hoặc sai** → missing legacy/valid empty mới no preparation; malformed cần clarification/planning. Rule narrowing chỉ áp sau valid preparation của current approved revision; không khóa legacy plan khỏi readiness.
