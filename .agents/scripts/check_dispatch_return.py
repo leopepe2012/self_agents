@@ -269,7 +269,7 @@ def compute_verdict(
     past_budget = (
         isinstance(budget_minutes, int)
         and isinstance(waited, (int, float))
-        and waited > budget_minutes
+        and waited >= budget_minutes
     )
     if sidecar["cycle_token"] == token:
         verdict_data["verdict"] = "in_progress"
@@ -286,8 +286,12 @@ def compute_verdict(
             )
         else:
             verdict_data["recommendation"] = (
-                "triage: sidecar is STALE; probe the child channel once, then follow the "
-                "dispatch-loss rules (no obligation may be dropped)"
+                "triage: sidecar is STALE past the wait budget; probe the child channel "
+                "once, then follow the dispatch-loss rules (no obligation may be dropped)"
+                if past_budget
+                else "waiting: sidecar is STALE but the wait budget is not exhausted — a "
+                "long phase may exceed the cadence; re-check, and probe once the budget "
+                "is reached"
             )
     elif superseded:
         verdict_data["verdict"] = "stale_leftover"

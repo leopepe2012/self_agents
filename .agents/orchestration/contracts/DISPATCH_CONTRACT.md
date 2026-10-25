@@ -51,12 +51,11 @@ content, remain required exceptions to compactness.
 
 ### Return channel declaration
 
-Every orchestrated `tester` dispatch declares how its result returns:
+Every orchestrated `tester` dispatch declares how its result returns — as top-level fields of the dispatch envelope (the same values are recorded in `execution.dispatch_return` in the runtime state):
 
 ```yaml
-dispatch_return:
-  handle: tracked_task | resumed_turn
-  cycle_token: <nonempty string, fresh per dispatch>
+handle: tracked_task | resumed_turn
+cycle_token: <nonempty string, fresh per dispatch>
 ```
 
 - `tracked_task` is a fresh tracked dispatch the runtime can wait on. It is the default and required form for tester dispatches in `PRE_IMPLEMENT_TESTING` and `TESTING`: dispatches are self-contained by this contract, so a fresh dispatch loses no context.

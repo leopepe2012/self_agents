@@ -256,6 +256,30 @@ class WaitingTests(DispatchReturnTestCase):
         self.assertTrue(verdict["sidecar"]["fresh"])
         self.assertIn("past the wait budget", verdict["recommendation"])
 
+    def test_boundary_waited_equals_budget_recommends_triage(self) -> None:
+        self.write_state(build_state(
+            "TESTING",
+            dispatch_return=dispatch_return_block("tok-20", wait_started_at=minutes_ago(20)),
+        ))
+        result = self.run_check()
+        self.assertEqual(result.returncode, 3, result.stderr)
+        verdict = self.verdict(result)
+        self.assertEqual(verdict["verdict"], "not_started")
+        self.assertIn("triage", verdict["recommendation"])
+
+    def test_stale_sidecar_past_budget_recommends_triage(self) -> None:
+        self.write_state(build_state(
+            "TESTING",
+            dispatch_return=dispatch_return_block("tok-21", wait_started_at=minutes_ago(25)),
+        ))
+        self.write_evidence("cycle-state.json", sidecar("tok-21", "running", 30.0))
+        result = self.run_check()
+        self.assertEqual(result.returncode, 3, result.stderr)
+        verdict = self.verdict(result)
+        self.assertEqual(verdict["verdict"], "in_progress")
+        self.assertFalse(verdict["sidecar"]["fresh"])
+        self.assertIn("triage", verdict["recommendation"])
+
 
 class UnknownAndUnmonitoredTests(DispatchReturnTestCase):
     def test_missing_dispatch_return_is_unknown_with_warning(self) -> None:
