@@ -1,0 +1,114 @@
+# Stage-return guard plan
+
+- **Ngày:** 2026-10-25
+- **Trạng thái:** In progress (2026-10-25)
+- **Nguồn:** Session review sự cố "tester vòng 2 reuse session → wait no-op (`Nothing to wait for`) → poll `test-report.json` in-band chết (exit 130) → orchestrator block vô hạn 31 phút".
+- **Phạm vi:** `.agents/orchestration/contracts/{RUNTIME_CONTRACT,DISPATCH_CONTRACT,TESTING_CONTRACT,SUBAGENT_TASK_PROMPT_TEMPLATE,SUBAGENT_DISPATCH_ARTIFACT_GUIDE}.md`, `.agents/orchestration/ORCHESTRATOR.md`, `.agents/agent_instructions/tester.md`, `.agents/orchestration/runtime-state.common.schema.json`, `.agents/scripts/check_dispatch_return.py` (mới), `.agents/scripts/validate_subagent_dispatch.py`, `.agents/tests/test_check_dispatch_return.py` (mới), `.agents/tests/test_validate_subagent_dispatch.py`, `.github/workflows/agent-contracts.yml`.
+
+## 1. Bối cảnh và nguyên nhân gốc
+
+Dispatch tester dạng reuse session (lượt mới của agent đã có) không tạo tracked task nên `wait` không còn handle để bám — trả về ngay "Nothing to wait for". Orchestrator ứng cứu bằng lệnh Python poll mtime `test-report.json` chạy in-band; kernel bị ngắt (exit 130) làm mất luôn observer duy nhất. Report slot lại bị overwrite in place theo rule "Single canonical report artifact" và không mang danh tính cycle, nên "file không đổi 31 phút" không phân biệt được *đang chạy* / *đã chết* / *chưa từng nhận dispatch*. Stage-clock SLO chỉ được kiểm tra "khi control quay về orchestrator" — chính xác sự kiện không bao giờ xảy ra. Kết quả: block vô hạn, vượt SLO TESTING 20 phút vô hình.
+
+Guard biến câu hỏi "cycle N đã trả kết quả chưa?" thành **hàm thuần của file durable**: cycle token fencing (đẳng thức, không suy đoán mtime) + sidecar liveness + single-shot checker có giới hạn + routing `dispatch_lost` vào machinery `BLOCKED` sẵn có.
+
+## 2. Mục tiêu / Không mục tiêu
+
+Mục tiêu:
+
+- **G1:** Mỗi dispatch tester có danh tính cycle (`cycle_token`) được echo vào report; delivery được định nghĩa bằng đẳng thức token.
+- **G2:** Trạng thái stage luôn tính được từ file durable (verdict `delivered | in_progress | not_started | stale_leftover`), bất kể observer/process sống hay chết.
+- **G3:** Không tồn tại wait không có deadline: budget = effective SLO, hard cap 2×, triage ladder deterministic, escalate về user.
+- **G4:** `dispatch_lost` route qua event `testing_blocked`/`pre_testing_blocked` và `execution.blocker` hiện có — không state/transition mới, không schema version bump.
+- **G5:** Return channel được khai báo tường minh: fresh tracked dispatch là mặc định cho tester; reuse session opt-in có khai báo; `wait` no-op sau dispatch là lỗi mechanism (`handle_lost`), cấm ứng cứu bằng in-band poll.
+- **G6:** Preflight fail-closed: envelope tester thiếu `cycle_token` bị chặn trước khi dispatch.
+
+Không mục tiêu:
+
+- Không auto-abort child; mọi abort/re-dispatch do user quyết định (clock vẫn advisory).
+- Không đổi state-model, transition, guard fragment, workflow schema, runtime instance nào.
+- Không theo dõi liveness của implementer/reviewer (chỉ tester-owned stages trong phạm vi này).
+- Không thay đổi rule single-canonical-report (sidecar là dispatch/liveness record, không phải report twin).
+
+## 3. Quyết định thiết kế đã chốt (2026-10-25)
+
+| # | Quyết định | Lý do |
+|---|---|---|
+| D1 | Fresh tracked dispatch là mặc định cho PRE/TESTING; reuse session opt-in khai báo `handle: resumed_turn`, khi đó artifact protocol là kênh completion duy nhất | Dispatch contract vốn yêu cầu self-contained envelope nên fresh không mất thông tin; reuse là nguồn gốc sự cố, phải là lựa chọn có chủ đích |
+| D2 | `validate_subagent_dispatch.py` bắt buộc `cycle_token` nonempty cho role tester, fail-closed (exit 1) | Envelope tạo mới từ runtime state mỗi dispatch nên chi phí chuyển đổi ≈ 0; đúng văn hóa fail-closed của repo |
+| D3 | Áp dụng cho cả PRE lẫn TESTING | PRE có rủi ro kẹt y hệt; rule theo convention áp dụng cho "mọi testing slot" |
+| D4 | Script là single-shot checker (`check_dispatch_return.py`), không phải blocking waiter; có `--wait-seconds` trần 300s | Blocking waiter dài sẽ vượt tool-timeout của orchestrator agent; trạng thái nằm trong file nên re-run rẻ và an toàn |
+| D5 | Sidecar tên `cycle-state.json` (không prefix `cycle<N>-`), phases `received\|scope_mapped\|running\|writing_report\|done`, cadence ≤ 5 phút, stale threshold 10 phút | Tránh pattern filename bị cấm (TESTING_CONTRACT L220); 2× cadence là ngưỡng phân biệt alive/dead hợp lý |
+| D6 | `dispatch_lost` ghi blocker `{classification: environment_or_tooling, cause: dispatch_lost, detail, resume_target}` + event hiện có; report muộn mang token cũ = late evidence, không auto-apply | Blocker schema free-form; guard các event cause-agnostic; không bao giờ để kết quả đến muộn tự tạo transition |
+
+## 4. Ràng buộc bất biến khi sửa contract
+
+### 4.1 Marker ghim trong tester.md
+
+`validate_agent_contracts.py` `TWO_PHASE_MARKERS` ghim 17 chuỗi exact-substring trong `tester.md` (ví dụ `` `expected_red` with reason `behavioral_mismatch` ``, `` `runner_seconds: 0` ``, câu `gap_report[] {...}`). `validate_test_scope_selector.py` ghim thêm "informational selector trace only" và "Do not call Jev or another semantic resolver, reinterpret its probability/outcome". Chỉ thêm text mới, không viết lại bất kỳ câu chứa marker nào.
+
+### 4.2 Marker ghim trong TESTING_CONTRACT.md
+
+7 markers gồm `freshness_policy`, `original executed evidence`, `Reuse is invalid`, `verification_handoff:`, heading `### Definition-version resume and migration`. Giữ nguyên byte.
+
+### 4.3 Guard fragments và template keys
+
+Không đụng `wf_*/state-model.md` (guard fragments ghim trong `validate_workflow_contracts.py` L39–107), không đụng `wf_*/runtime-state.schema.json`, không đụng `runtime/*.json`. `ORCHESTRATOR.md`: giữ catalog table row shape và 5 link contract ghim.
+
+### 4.4 An toàn đổi schema
+
+`dispatch_return` là property tùy chọn trong `$defs/execution.properties` của common schema (pattern commit `56719af` cho `stage_clock`); chỉ dùng keyword subset validator hỗ trợ (không oneOf/anyOf/if/format/maximum); không bump `runtime_schema_version` (const 1) hay `workflow_definition_version` (const 3). Không thêm vào bất kỳ template state-model nào.
+
+## 5. Workstreams
+
+### WS1 — Contracts (additive, tiếng Anh)
+
+1. `RUNTIME_CONTRACT.md`: section mới `## Stage Return and Dispatch-Loss Guard` sau section Stage Clock — yaml block `execution.dispatch_return`, bảng verdict, orchestrator duties (ghi trước dispatch song song stage_clock; re-check cadence ≤ budget; triage ladder; hard cap), rule `handle_lost`, routing `dispatch_lost`, late-report rule, quan hệ với stage clock (advisory giữ nguyên).
+2. `DISPATCH_CONTRACT.md`: subsection `### Return channel declaration` — enum `handle`, mặc định fresh cho tester, reuse opt-in, envelope thêm `cycle_token` + `handle`, rule handle_lost (cấm in-band poll).
+3. `TESTING_CONTRACT.md`: delivery = token đẳng thức; report thiếu/khác token hiện tại = superseded cycle (history only, không phải điều kiện thoát wait); carve-out sidecar trong section Single canonical report artifact + phân loại sidecar thuộc "dispatch records" trong evidence dir.
+4. `SUBAGENT_TASK_PROMPT_TEMPLATE.md`: dòng Assignment khai báo cycle_token + handle; dòng Handoff echo token + sidecar duty.
+5. `SUBAGENT_DISPATCH_ARTIFACT_GUIDE.md`: envelope example thêm `cycle_token`/`handle`; nới câu "pure workspace-relative file paths only".
+6. `tester.md`: required dispatch inputs nhận `cycle_token`; `test_report` YAML + `pre_test_report` fenced YAML thêm `cycle_token` top-level; câu token-equality ở đoạn persistence; carve-out sidecar trong Allowed workspace writes; phases + cadence trong Execution procedure; phase `done` bắt buộc trong Pass and handoff rules.
+7. `ORCHESTRATOR.md`: operating loop ghi `dispatch_return` trước dispatch tester (cùng stage_clock), chạy checker khi control quay về; Validation section thêm unittest discover cho test mới.
+
+### WS2 — Schema
+
+`runtime-state.common.schema.json`: `dispatch_return` tùy chọn trong `$defs/execution.properties` với `cycle_token` (string minLength 1), `handle` (enum), `wait_started_at` (["string","null"]), `wait_budget_minutes`/`hard_cap_minutes` (["integer","null"] minimum 1), `status` (enum waiting|arrived|handle_lost|dispatch_lost), `checked_at` (["string","null"]), `last_verdict` (enum delivered|in_progress|not_started|stale_leftover|unknown), `triage` (array of object); `additionalProperties: true`.
+
+### WS3 — Script `check_dispatch_return.py`
+
+Stdlib, read-only, style `check_stage_clock.py`. Args `--root --workflow-id [--cycle-token] [--staleness-minutes 10] [--wait-seconds 0..300] [--now] --json`. Đọc runtime state → evidence dir `<id>-evidence/` → `cycle-state.json` → `test-report.json` (JSON) và `pre-test-report.md` (regex `cycle_token` trong fenced `pre_test_report:` YAML; mơ hồ → không delivered). Exit codes: 0 delivered, 3 waiting, 1 data error, 2 refusal.
+
+### WS4 — Preflight fail-closed
+
+`validate_subagent_dispatch.py` nhánh tester: require `cycle_token` nonempty (PRE + TESTING); chấp nhận `handle` enum khi có. Cập nhật test fixtures + case fail. Không đụng `dispatch_assurance.py` (TOP allowlist, role_payload key sets).
+
+### WS5 — Tests + CI
+
+`.agents/tests/test_check_dispatch_return.py` theo pattern `test_stage_clock.py` (temp tree, subprocess, BASE_NOW, build_state/build_evidence): delivered qua JSON/PRE-md, in_progress fresh/stale, not_started, stale_leftover, report-wins, mismatch, exit 2/1, `--wait-seconds`. CI yml thêm dòng discover cạnh `test_stage_clock.py`.
+
+### WS6 — Validation & rollout
+
+4 validator xanh + unittest liên quan xanh + smoke xanh; grep xác nhận không diff state-model/workflow-schema/runtime-instance; §9 execution log; shipped-item line trong `plans/2026-10-24-testing-overhead-backlog.md`. Watch-item rollout: workflow thật đầu tiên phải materialize `dispatch_return` và verdict `delivered` hoạt động.
+
+## 6. Acceptance criteria
+
+- 4 validator xanh; các suite liên quan xanh (30 failure tiền tồn đã documented không tăng); smoke xanh.
+- Envelope tester thiếu/blank `cycle_token` → exit 1 lỗi rõ; envelope implementer không đổi.
+- Checker đúng exit-code contract; đủ 4 verdict; deterministic qua `--now`.
+- Không diff `wf_*/state-model.md`, `wf_*/runtime-state.schema.json`, `runtime/*.json`.
+- Pinned markers byte-identical (validator đảm nhiệm).
+
+## 7. Rủi ro và giảm thiểu
+
+- **Tester agent không tuân thủ sidecar/token** → verdict `not_started` → triage escalate, không block im lặng; preflight fail-closed chặn trước khi thiếu nhận thức contract; workflow thật đầu tiên là kiểm chứng.
+- **Regex extract token từ PRE Markdown** → permissive; mơ hồ → không delivered (fail toward waiting, có hard cap).
+- **State cũ không có stage_clock** → checker fallback default SLO theo state; thiếu cả hai → `unknown`.
+- **Tool-timeout** → single-shot mặc định; `--wait-seconds` trần 300s.
+
+## 8. Ước lượng và thứ tự thực thi
+
+Thứ tự commit (English, nhỏ): (1) `docs(plans): add stage-return guard implementation plan`; (2) `docs(contracts): add stage return guard, return-channel declaration, cycle-token fencing`; (3) `feat(orchestration): add dispatch_return schema block and stage-return checker` (schema + script + tests + CI, gộp như 56719af); (4) `feat(orchestration): require cycle_token on tester dispatch preflight`. Validation chạy trước mỗi commit và sau tất cả.
+
+## 9. Trạng thái thực thi
+
+(chưa có — sẽ append theo tiến độ)
