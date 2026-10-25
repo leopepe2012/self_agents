@@ -335,6 +335,71 @@
             }
           },
           "additionalProperties": true
+        },
+        "dispatch_return": {
+          "type": "object",
+          "properties": {
+            "cycle_token": {
+              "type": "string",
+              "minLength": 1
+            },
+            "handle": {
+              "enum": [
+                "tracked_task",
+                "resumed_turn"
+              ]
+            },
+            "wait_started_at": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "wait_budget_minutes": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1
+            },
+            "hard_cap_minutes": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1
+            },
+            "status": {
+              "enum": [
+                "waiting",
+                "arrived",
+                "handle_lost",
+                "dispatch_lost"
+              ]
+            },
+            "checked_at": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "last_verdict": {
+              "enum": [
+                "delivered",
+                "in_progress",
+                "not_started",
+                "stale_leftover",
+                "unknown"
+              ]
+            },
+            "triage": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            }
+          },
+          "additionalProperties": true
         }
       },
       "additionalProperties": true
