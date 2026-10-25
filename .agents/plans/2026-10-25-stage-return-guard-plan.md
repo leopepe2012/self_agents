@@ -70,7 +70,7 @@ Không đụng `wf_*/state-model.md` (guard fragments ghim trong `validate_workf
 6. `tester.md`: required dispatch inputs nhận `cycle_token`; `test_report` YAML + `pre_test_report` fenced YAML thêm `cycle_token` top-level; câu token-equality ở đoạn persistence; carve-out sidecar trong Allowed workspace writes; phases + cadence trong Execution procedure; phase `done` bắt buộc trong Pass and handoff rules.
 7. `ORCHESTRATOR.md`: operating loop ghi `dispatch_return` trước dispatch tester (cùng stage_clock), chạy checker khi control quay về; Validation section thêm unittest discover cho test mới.
 
-### WS2 — Schema
+### WS2 — Schema (thiết kế gốc — superseded bởi follow-up patch §9)
 
 `runtime-state.common.schema.json`: `dispatch_return` tùy chọn trong `$defs/execution.properties` với `cycle_token` (string minLength 1), `handle` (enum), `wait_started_at` (["string","null"]), `wait_budget_minutes`/`hard_cap_minutes` (["integer","null"] minimum 1), `status` (enum waiting|arrived|handle_lost|dispatch_lost), `checked_at` (["string","null"]), `last_verdict` (enum delivered|in_progress|not_started|stale_leftover|unknown), `triage` (array of object); `additionalProperties: true`.
 
@@ -146,3 +146,14 @@ Re-review theo quy tắc cũ: architecture PASS, 3 findings + 4 optimizations, t
 - **O4** — gộp `cycle_token` vào enumeration micro minimal-report, bỏ câu rời.
 
 Validation sau patch: 4 validator xanh; checker 28/28 (3 test mới: not_started/stale_leftover qua budget → triage, fresh-sidecar quá budget → budget-boundary rule); schema 24/24; stage-clock 21/21; smoke 23/23.
+
+### Re-review phase 2 (2026-10-25, commit `0e38ab5`)
+
+Re-review trạng thái sau `4cd28c6`: PASS. Bằng chứng máy: 4 validator xanh, checker 28/28, sweep xác nhận không còn tham chiếu active nào tới từ vựng đã xóa. 3 findings + 1 cosmetic, tất cả đã áp trong một commit:
+
+- **P2-F1** — yaml §"Return channel declaration" (DISPATCH_CONTRACT) lồng field dưới `dispatch_return:` trong khi envelope thực tế là top-level (validator đọc `dispatch.get("cycle_token")`, GUIDE ghi "top-level") — agent theo yaml sẽ dựng envelope bị preflight từ chối. Đã phẳng hóa yaml + mệnh đề nối tới `execution.dispatch_return` của runtime state.
+- **P2-F2** — `past_budget` dùng `>` trong khi ladder contract bắt đầu "at the budget boundary" (`waited == budget` vẫn khuyên re-check). Đã đổi `>=`.
+- **P2-F3** — nhánh sidecar-stale luôn khuyên probe/triage bất kể vị trí budget, lệch nhịp với duty 5. Đã thêm vế budget-aware cho nhánh stale.
+- **P2-O1** — marker "(thiết kế gốc — superseded bởi follow-up patch §9)" ở heading WS2.
+
+Checker suite 28 → 30 (2 test mới: boundary `waited == budget` → triage; stale-sidecar quá budget → triage). 4 validator + dispatch suite 10/10 xanh sau patch. Observations không hành động: report ghi dở → exit 1 (fail-closed đúng); sidecar phase free-text; token collision chỉ khi orchestrator tái dùng token (contract đã cấm).
