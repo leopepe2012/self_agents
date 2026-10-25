@@ -18,6 +18,7 @@ Reading: runner time is 0.003–0.5% of test-stage wall time. The cost is agent 
 ## Done
 
 - **Stage-clock telemetry + wall-clock SLO** (idea 1) — commit `56719af`: `execution.stage_clock`, `check_stage_clock.py`, defaults PRE 30m / TESTING 20m, scope-adjustable upward only, advisory escalation to the user. Acceptance on first real workflow run under the clock.
+- **Stage-return guard** (2026-10-25, follow-up to the reuse-session infinite-block incident) — commits `dc14801`/`b4a2759`/`e2940d4`/`1ff08a3`: `execution.dispatch_return` cycle-token fencing, `cycle-state.json` liveness sidecar, `check_dispatch_return.py` verdict checker, `dispatch_lost` routing through existing BLOCKED events, fail-closed `cycle_token` preflight for tester envelopes. Plan: `2026-10-25-stage-return-guard-plan.md`. Acceptance on first real workflow that materializes `dispatch_return` and returns a `delivered` verdict.
 
 ## Item A — Dormant machinery with no measured value (elevated 2026-10-24)
 

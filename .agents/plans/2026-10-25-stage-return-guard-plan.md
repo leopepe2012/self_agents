@@ -111,4 +111,24 @@ Thứ tự commit (English, nhỏ): (1) `docs(plans): add stage-return guard imp
 
 ## 9. Trạng thái thực thi
 
-(chưa có — sẽ append theo tiến độ)
+### Execution log (2026-10-25)
+
+Thực thi trọn vẹn WS0–WS6 trong một session, 4 commit theo đúng thứ tự §8:
+
+1. `dc14801` — `docs(plans): add stage-return guard implementation plan` (WS0).
+2. `b4a2759` — `docs(contracts): add stage return guard, return-channel declaration, cycle-token fencing` (WS1: RUNTIME_CONTRACT §"Stage Return and Dispatch-Loss Guard"; DISPATCH_CONTRACT §"Return channel declaration"; TESTING_CONTRACT token-delivery + sidecar carve-out + micro-tier sentence; tester.md 7 điểm chèn; template/guide/ORCHESTRATOR).
+3. `e2940d4` — `feat(orchestration): add dispatch_return schema block and stage-return checker` (WS2 + WS3 + WS5: schema additive theo pattern 56719af; script 25-test suite; CI line).
+4. `1ff08a3` — `feat(orchestration): require cycle_token on tester dispatch preflight` (WS4).
+
+### Validation log (2026-10-25)
+
+- `validate_workflow_contracts.py` / `validate_runtime_state.py` / `validate_agent_contracts.py` / `validate_test_scope_selector.py`: all green.
+- `test_check_dispatch_return.py` 25/25 OK; `test_validate_subagent_dispatch.py` 10/10 OK (fixtures tester thêm token, implementer giữ nguyên — bất đối xứng được phủ); `test_stage_clock.py` 21/21 OK; `test_runtime_state_schema.py` 24/24 OK; `test_workflow_lifecycle_smoke.py` 23/23 OK.
+- Phát hiện giữa chừng: `test_dispatch_assurance.py` fail 20 subtests vì fixtures dựng tester dispatch không có `cycle_token` — validator lồng (legacy) từ chối đúng thiết kế. Đã sửa fixtures (thêm token cho role tester; script `dispatch_assurance.py` không đụng theo ràng buộc §4). 6/6 OK sau sửa.
+- Scope diff xác nhận: không đụng `wf_*/state-model.md`, `wf_*/runtime-state.schema.json`, `orchestration/runtime/*.json`; pinned markers nguyên vẹn (validator xanh đảm nhiệm).
+
+### Watch-items cho workflow thật đầu tiên
+
+- `execution.dispatch_return` được materialize trước dispatch tester (cycle_token + handle + wait_started_at) và được persist qua các lần re-check.
+- Sidecar `cycle-state.json` thật sự được tester cập nhật theo phases; verdict `in_progress` có sidecar_age/fresh hợp lệ.
+- Verdict `delivered` thoát wait đúng; trường hợp dispatch thật bị mất sẽ đi `testing_blocked` với blocker `cause: dispatch_lost` và user quyết định resume.
