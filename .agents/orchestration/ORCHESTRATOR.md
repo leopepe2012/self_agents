@@ -33,7 +33,7 @@ These are execution requirements. Read the stated contract in full before taking
 
 The selector does not apply and is not required for PRE. Before each final tester dispatch, load both testing and selector contracts: testing governs evidence, PRE boundaries, freshness, cumulative budget, and remediation; the selector governs final-scope classification and provenance.
 
-For each orchestrated implementer/tester dispatch, run the deterministic artifact-reference preflight in `DISPATCH_CONTRACT.md` against the current runtime state before spawning the child. A green preflight never overrides approval or mutation guards. Before spawning a tester child in `PRE_IMPLEMENT_TESTING` or `TESTING`, also record `execution.stage_clock` per the stage-clock SLO rules in [`RUNTIME_CONTRACT.md`](./contracts/RUNTIME_CONTRACT.md) (default SLO, or a larger scope-adjusted value with its reason).
+For each orchestrated implementer/tester dispatch, run the deterministic artifact-reference preflight in `DISPATCH_CONTRACT.md` against the current runtime state before spawning the child. A green preflight never overrides approval or mutation guards. Before spawning a tester child in `PRE_IMPLEMENT_TESTING` or `TESTING`, also record `execution.stage_clock` per the stage-clock SLO rules in [`RUNTIME_CONTRACT.md`](./contracts/RUNTIME_CONTRACT.md) (default SLO, or a larger scope-adjusted value with its reason) and the stage-return `execution.dispatch_return` block (fresh `cycle_token`, declared `handle`, `wait_started_at`) per the same contract's stage-return guard; treat any immediate wait no-op after dispatch as `handle_lost`, never as completion.
 
 ## Operating loop
 
@@ -41,7 +41,7 @@ For each orchestrated implementer/tester dispatch, run the deterministic artifac
 2. Load the planning contract and select the workflow from the requested outcome. Load the runtime and dispatch contracts before creating or resuming state and before every child dispatch; follow the selected workflow state model as topology authority.
 3. Obtain the required planning artifacts and approval before production or test mutation.
 4. For initial production or mixed implementation, load the testing contract and enter `PRE_IMPLEMENT_TESTING` after plan approval. Review remediation instead enters `REMEDIATION` after any needed approval, then final `TESTING` updates and executes approved checks without returning to PRE. Partitioned PRE is dormant tooling under `PRE_TEST_PARTITIONER.md`; the existing single-tester PRE flow is the only active path, and neither a partition candidate, partial worker output, nor guard success authorizes `baseline_ready`. Run dispatch preflight/postflight via `DISPATCH_CONTRACT.md` before considering any transition. `baseline_ready` permits the normal approved implementer dispatch; the testing contract defines the contained `approved_detecting_check_present`, tester `production_failure`, and already-baselined `BLOCKED` resume exceptions.
-5. After mutation, load testing and selector contracts, assess the actual delta, persist the final `test_execution_plan`, assign the cycle tier by the deterministic rule in the testing contract (`micro` for small bounded deltas; record `tier` and `tier_rationale` in the plan; escalate to `standard` on any trigger), record the stage clock, dispatch tester, run `check_stage_clock.py` on return per the stage-clock SLO rules in [`RUNTIME_CONTRACT.md`](./contracts/RUNTIME_CONTRACT.md), then route valid evidence through review/re-review.
+5. After mutation, load testing and selector contracts, assess the actual delta, persist the final `test_execution_plan`, assign the cycle tier by the deterministic rule in the testing contract (`micro` for small bounded deltas; record `tier` and `tier_rationale` in the plan; escalate to `standard` on any trigger), record the stage clock and the stage-return `dispatch_return` block, dispatch tester with a fresh `cycle_token`, run `check_stage_clock.py` and `check_dispatch_return.py` on return and whenever control returns while the stage is open, per the stage-clock SLO and stage-return guard rules in [`RUNTIME_CONTRACT.md`](./contracts/RUNTIME_CONTRACT.md), then route valid evidence through review/re-review.
 6. Load the runtime contract before every transition, blocked resume, migration, and terminal completion decision.
 
 ## Validation
@@ -54,6 +54,7 @@ python .agents/scripts/validate_runtime_state.py
 python .agents/scripts/validate_agent_contracts.py
 python .agents/scripts/validate_test_scope_selector.py
 python -m unittest discover -s .agents/tests -p test_validate_subagent_dispatch.py
+python -m unittest discover -s .agents/tests -p test_check_dispatch_return.py
 ```
 
 These validators check declared contracts and do not execute workflows or replace semantic review.

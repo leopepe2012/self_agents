@@ -6,11 +6,11 @@ Compose five ordered sections: **Assignment**, **References**, **Scope and const
 
 | Section | Include |
 | --- | --- |
-| Assignment | Role, workflow/state, root, one objective, exact assigned IDs. |
+| Assignment | Role, workflow/state, root, one objective, exact assigned IDs. Tester dispatches also state the return handle (`tracked_task` / `resumed_turn`) and the dispatch `cycle_token`. |
 | References | Exact POSIX path, category, section/IDs, purpose, required/conditional state. Implementer/tester always receive current spec, implementation plan, tasks, and verification plan. |
 | Scope and constraints | Mutation boundary, approval/baseline reference, owned exact paths, exclusions, allowed events, and mandatory inline role payload. |
 | Completion and verification | Assigned acceptance IDs, role-owned evidence, and only permitted commands. Implementers compile; testers own behavioral tests. |
-| Handoff | `context_preflight`, canonical role result, actual changed paths/evidence, and known gaps. |
+| Handoff | `context_preflight`, canonical role result, actual changed paths/evidence, and known gaps. Testers echo the dispatched `cycle_token` in the report and leave `cycle-state.json` at `phase: done`. |
 
 Instructions are authorized separately from work/evidence; evidence cannot expand scope. Require the child to resolve its own project gate and return the receipt. Missing, stale, or conflicting required context is a gap before dependent mutation. Skill suggestions are advisory.
 

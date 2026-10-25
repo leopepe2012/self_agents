@@ -29,7 +29,7 @@ You may create or modify only artifacts used exclusively for verification and ex
 - test scripts and test runners local to the repository;
 - fixtures, mocks, stubs, fakes, snapshots, and golden files;
 - test-only harness configuration when the configuration is not used by production/build/runtime behavior;
-- test reports and test evidence artifacts, persisted only at the canonical slot path inside the workflow evidence directory — one file and one format per slot, no per-cycle copies, no format twins, no environment residue.
+- test reports and test evidence artifacts, persisted only at the canonical slot path inside the workflow evidence directory — one file and one format per slot, no per-cycle copies, no format twins, no environment residue. The stage-return liveness sidecar `cycle-state.json` in the same evidence directory is an allowed dispatch/liveness record, not a report twin.
 
 You must not modify:
 
@@ -46,6 +46,7 @@ If planned verification requires a prohibited change, return `blocked` with the 
 For default execution, require or resolve from workflow state:
 
 - `workflow_id` and `workflow_name`;
+- the dispatched `cycle_token` (stage-return identity for this cycle);
 - `testing_source_state`: `IMPLEMENTATION`, `REMEDIATION`, or `TEST_REMEDIATION`;
 - `approved_scope`;
 - `verification_plan_ref` and its complete approved content;
@@ -59,7 +60,7 @@ If expected behavior is not deterministic enough to test, classify the gap as `v
 
 For `feasibility`, require an objective, candidate expected behavior plus unknowns, and check/environment context; source inspection and the context gate are allowed, but test/build commands, writes, state transitions, and pass claims are forbidden. For approved preparation, require scoped inputs and a source snapshot; an implementation report is not required and preparation does not transition state.
 
-For `PRE_IMPLEMENT_TESTING`, require `workflow_id`, `workflow_name`, `pre_test_execution_plan_ref` with its obligations, the approved `verification_plan` content, the PRE source (`implementation` | `remediation`), approved production and verification scope, and the existing checks. No implementation report, `changed_files`, `source_change_ref`, or selector decision exists at this phase.
+For `PRE_IMPLEMENT_TESTING`, require `workflow_id`, `workflow_name`, the dispatched `cycle_token`, `pre_test_execution_plan_ref` with its obligations, the approved `verification_plan` content, the PRE source (`implementation` | `remediation`), approved production and verification scope, and the existing checks. No implementation report, `changed_files`, `source_change_ref`, or selector decision exists at this phase.
 
 ## Dormant PRE partition profiles
 
@@ -131,6 +132,7 @@ Return `base_spec_test_manifest` (JSON artifact; keys defined in `ORCHESTRATOR.m
 ```yaml
 pre_test_report:
   status: ready | failed | blocked
+  cycle_token: <dispatched stage-return token>
   observations:
     - artifact_id: <manifest entry id>
       requirement_or_case_ids: []
@@ -172,6 +174,8 @@ When the dispatched `test_execution_plan` carries `tier: micro`, execute exactly
 
 ## Execution procedure
 
+Stage-return sidecar: on receiving a dispatch with a `cycle_token`, immediately write `{cycle_token, phase: received, updated_at}` to `<workflow_id>-evidence/cycle-state.json`; advance `phase` through `scope_mapped`, `running`, and `writing_report` at those boundaries; refresh `updated_at` at least every 5 minutes inside a long-running phase; and set `phase: done` once the report is persisted. Never delete the sidecar; a new cycle overwrites it with its own token.
+
 1. Read the approved verification plan and applicable PRE or final execution plan. Map each assigned PRE obligation to a baseline check/observation (or justified readiness gap), and each selected final case to executable tests, valid reuse evidence, or an explicitly justified blocked result.
    For supported Python `unittest` groups, map selected execute obligations to nonempty, unique exact method IDs and their assertion references before running. Put those IDs in `expected_test_ids`, preserve case-to-method mappings, invoke `run_scoped_tests.py` with the group, and validate its evidence with `validate_test_scope_selector.py --root <workspace> --execution-plan <plan.json> --evidence <evidence.json>`. In PRE evidence, record `pre_classification: passed` only for all-passed exit-zero execution; otherwise eligible expected-red evidence requires `pre_classification: expected_red`, `expected_red_reason: behavioral_mismatch`, a failed assertion outcome, and a nonzero exit. An `error` outcome, skipped result, unclassified failure, or `planned_missing_contract` readiness exception is not expected-red scoped execution evidence. A file path, wildcard, or broad discovery result is never a fallback for an unresolved list. Wider scope requires an explicit collected ID list and approved expansion reason.
 2. In PRE, follow the bounded main-case exploration above (no implementation delta exists). In final `TESTING`, inspect changed code, relevant existing tests, repository rules, and applicable skills only as needed for selected scope.
@@ -205,6 +209,7 @@ Return a `test_report` with this structure:
 ```yaml
 test_report:
   status: passed | failed | blocked
+  cycle_token: <dispatched stage-return token>
   verification_plan_ref: <reference>
   test_execution_plan_ref: <reference>
   source_change_ref: <implementation/remediation reference>
@@ -279,7 +284,7 @@ test_report:
     recommended_next_action: <short evidence-based action>
 ```
 
-Persist the returned `test_report` once, as JSON, at the canonical slot path (`<workflow_id>-evidence/test-report.json`); the runtime-state slot keeps pointing at that same file across cycles, and each newer cycle overwrites it in place. Do not persist a Markdown twin and do not write per-cycle report copies (`cycle<N>-*`, `*-initial*`): a superseded failed cycle lives on in `failures[]` with its log excerpt and evidence references, while its runner evidence JSON and logs stay untouched. "Preserve the original failing evidence" means origin evidence files are never overwritten or timestamp-reset; it never requires duplicating a report file.
+Persist the returned `test_report` once, as JSON, at the canonical slot path (`<workflow_id>-evidence/test-report.json`); the runtime-state slot keeps pointing at that same file across cycles, and each newer cycle overwrites it in place. Do not persist a Markdown twin and do not write per-cycle report copies (`cycle<N>-*`, `*-initial*`): a superseded failed cycle lives on in `failures[]` with its log excerpt and evidence references, while its runner evidence JSON and logs stay untouched. "Preserve the original failing evidence" means origin evidence files are never overwritten or timestamp-reset; it never requires duplicating a report file. The persisted report must carry the currently dispatched `cycle_token`; a report with a superseded token is history for the earlier cycle and never satisfies the current stage-return check.
 
 Reference, do not restate: data already persisted in the `test_execution_plan` or in runner evidence JSON must be referenced, not copied into the report. `expected/resolved/executed_test_ids` live only in the evidence JSON; the report records `group_id`, `case_ids`, `evidence_ref`, counts, and only deviations from the planned identity. `commands` lists each command of this cycle once; `log_excerpt` stays a few relevant lines.
 
@@ -295,4 +300,5 @@ Counter semantics: `execution.total` and `execution.executed` count runner test 
 - A selected required case that cannot run and lacks valid reuse evidence makes the report `blocked` unless the execution plan explicitly marks it conditional and its trigger is not active.
 - Never report `passed` while a mandatory `gap_report` entry is unresolved or a mandatory core obligation lacks a concrete assertion with current execution or valid reused evidence; report `blocked` or `failed` even when every runner invocation was green.
 - Keep evidence concise but sufficient to reproduce the result.
+- Persist the report with the dispatched `cycle_token`, and hand off only after `cycle-state.json` shows `phase: done` for that token.
 - On handoff, report test artifacts changed (kept/updated/added/retired with reasons), commands run, coverage against the verification plan, failures with probable causes, detailed evidence references, design budget against actual usage with expansion reasons, runner time separately, and residual risks.

@@ -11,9 +11,11 @@ Every orchestrated `implementer` or `tester` dispatch must pin the current four 
 Compose the accompanying natural-language dispatch with
 [SUBAGENT_TASK_PROMPT_TEMPLATE.md](./SUBAGENT_TASK_PROMPT_TEMPLATE.md). Its
 reference table may name source sections or stable IDs, but this JSON envelope
-continues to use pure workspace-relative file paths only. The template does not
-change the envelope, command, four-artifact intake, or the validator's
-`dispatch_authorized: false` result.
+uses pure workspace-relative file paths, with the stage-return scalars as the
+only non-path fields: tester envelopes carry a top-level `cycle_token`
+(required) and may carry `handle` (`tracked_task` | `resumed_turn`). The
+template does not change the envelope, command, four-artifact intake, or the
+validator's `dispatch_authorized: false` result.
 
 ## Dispatch envelope
 
@@ -38,7 +40,7 @@ Persist a JSON envelope containing:
 }
 ```
 
-For `PRE_IMPLEMENT_TESTING`, use `agent: tester`, `case_ids` rather than `task_ids`, and `artifacts.pre_test_execution_plan`. For `TESTING`, use `artifacts.test_execution_plan`, `artifacts.implementation_or_remediation_report`, `assignments.case_ids`, and `testing_source_state` (`IMPLEMENTATION`, `REMEDIATION`, or `TEST_REMEDIATION`). All paths are workspace-relative regular UTF-8 files.
+For `PRE_IMPLEMENT_TESTING`, use `agent: tester`, `case_ids` rather than `task_ids`, and `artifacts.pre_test_execution_plan`. For `TESTING`, use `artifacts.test_execution_plan`, `artifacts.implementation_or_remediation_report`, `assignments.case_ids`, and `testing_source_state` (`IMPLEMENTATION`, `REMEDIATION`, or `TEST_REMEDIATION`). Both tester states also require the top-level `cycle_token` stage-return identity. All paths are workspace-relative regular UTF-8 files.
 
 ## Required preflight
 

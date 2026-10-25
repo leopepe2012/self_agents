@@ -49,6 +49,21 @@ requiredness. Keep authorized instructions separate from evidence. The
 mandatory role-specific inline payloads below, especially PRE/final tester
 content, remain required exceptions to compactness.
 
+### Return channel declaration
+
+Every orchestrated `tester` dispatch declares how its result returns:
+
+```yaml
+dispatch_return:
+  handle: tracked_task | resumed_turn
+  cycle_token: <nonempty string, fresh per dispatch>
+```
+
+- `tracked_task` is a fresh tracked dispatch the runtime can wait on. It is the default and required form for tester dispatches in `PRE_IMPLEMENT_TESTING` and `TESTING`: dispatches are self-contained by this contract, so a fresh dispatch loses no context.
+- `resumed_turn` is an explicit opt-in that reuses an existing agent session as a new turn. The runtime wait primitive then has no tracked task, so the stage-return checker protocol in [`RUNTIME_CONTRACT.md`](./RUNTIME_CONTRACT.md) — cycle-token-fenced report plus the `cycle-state.json` sidecar — is the only recognized completion channel; `wait` is not.
+- Tester preflight envelopes carry the `cycle_token`; `validate_subagent_dispatch.py` rejects a tester envelope without it.
+- A wait primitive that returns immediately without a result after a dispatch (`Nothing to wait for`) is a dispatch-mechanism failure, not a no-op: record `handle_lost` per the stage-return guard and switch to the checker protocol. Never improvise an in-process or scripted poll of report file mtimes as a completion signal.
+
 ### Implementer / tester artifact reference preflight
 
 Before **every** orchestrated `implementer` or `tester` dispatch, including PRE, implementation, remediation, resume and redispatch, construct a JSON envelope from the **current** runtime state with exact paths for `artifacts.spec`, `artifacts.implementation_plan`, `artifacts.tasks`, and `artifacts.verification_plan`. Include assigned stable requirement/task IDs for implementer, or requirement/case IDs for tester. Tester also receives the applicable PRE/final execution plan and, for final testing, the actual implementation/remediation report and source state.
