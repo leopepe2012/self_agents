@@ -355,24 +355,9 @@
                 "null"
               ]
             },
-            "wait_budget_minutes": {
-              "type": [
-                "integer",
-                "null"
-              ],
-              "minimum": 1
-            },
-            "hard_cap_minutes": {
-              "type": [
-                "integer",
-                "null"
-              ],
-              "minimum": 1
-            },
             "status": {
               "enum": [
                 "waiting",
-                "arrived",
                 "handle_lost",
                 "dispatch_lost"
               ]
@@ -389,7 +374,8 @@
                 "in_progress",
                 "not_started",
                 "stale_leftover",
-                "unknown"
+                "unknown",
+                "unmonitored"
               ]
             },
             "triage": {

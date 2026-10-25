@@ -80,10 +80,13 @@ def extract_pre_report_token(md_text: str) -> str | None:
     return None
 
 
-def resolve_budget(
-    state: dict[str, Any], dispatch_return: dict[str, Any] | None, state_name: str
-) -> dict[str, Any]:
-    """Effective wait budget/hard cap: dispatch_return override, else SLO rules."""
+def resolve_budget(state: dict[str, Any], state_name: str) -> dict[str, Any]:
+    """Effective wait budget/hard cap, single-sourced from the stage clock.
+
+    The wait budget is the effective stage-clock SLO (``max(default,
+    recorded)``; scope adjustments go through ``stage_clock.slo_minutes``
+    with its reason rule) and the hard cap is 2x that budget.
+    """
     default_slo = DEFAULT_SLO_MINUTES.get(state_name)
     recorded_slo = None
     execution = state.get("execution")
@@ -95,21 +98,12 @@ def resolve_budget(
     effective_slo = None
     if default_slo is not None:
         effective_slo = max(default_slo, recorded_slo) if recorded_slo else default_slo
-    budget = None
-    hard_cap = None
-    if isinstance(dispatch_return, dict):
-        budget = dispatch_return.get("wait_budget_minutes")
-        hard_cap = dispatch_return.get("hard_cap_minutes")
-    if not isinstance(budget, int) or isinstance(budget, bool) or budget < 1:
-        budget = effective_slo
-    if not isinstance(hard_cap, int) or isinstance(hard_cap, bool) or hard_cap < 1:
-        hard_cap = 2 * budget if isinstance(budget, int) else None
     return {
         "default_slo_minutes": default_slo,
         "recorded_slo_minutes": recorded_slo,
         "effective_slo_minutes": effective_slo,
-        "wait_budget_minutes": budget,
-        "hard_cap_minutes": hard_cap,
+        "wait_budget_minutes": effective_slo,
+        "hard_cap_minutes": 2 * effective_slo if effective_slo else None,
     }
 
 
@@ -230,7 +224,7 @@ def compute_verdict(
                         sidecar["age_minutes"] = round(age, 1)
                         sidecar["fresh"] = age <= staleness_minutes
 
-    verdict_data["budget"] = resolve_budget(state, dispatch_return, state_name)
+    verdict_data["budget"] = resolve_budget(state, state_name)
     if isinstance(dispatch_return, dict):
         started = parse_timestamp(
             dispatch_return.get("wait_started_at"),
@@ -270,24 +264,48 @@ def compute_verdict(
             sidecar["cycle_token"],
         )
     )
+    budget_minutes = verdict_data["budget"].get("wait_budget_minutes")
+    waited = verdict_data["waited_minutes"]
+    past_budget = (
+        isinstance(budget_minutes, int)
+        and isinstance(waited, (int, float))
+        and waited > budget_minutes
+    )
     if sidecar["cycle_token"] == token:
         verdict_data["verdict"] = "in_progress"
-        verdict_data["recommendation"] = (
-            "waiting: sidecar is current"
-            + (" and fresh" if sidecar["fresh"] else " but STALE")
-            + "; re-check within the wait budget, then run the triage ladder"
-        )
+        if sidecar["fresh"]:
+            verdict_data["recommendation"] = (
+                "waiting: sidecar is current and fresh; "
+                + (
+                    "it is still fresh past the wait budget — apply the budget-boundary rule "
+                    "(one extension to the hard cap, then surface to the user; a live "
+                    "dispatch is never recorded as lost)"
+                    if past_budget
+                    else "re-check within the wait budget"
+                )
+            )
+        else:
+            verdict_data["recommendation"] = (
+                "triage: sidecar is STALE; probe the child channel once, then follow the "
+                "dispatch-loss rules (no obligation may be dropped)"
+            )
     elif superseded:
         verdict_data["verdict"] = "stale_leftover"
         verdict_data["recommendation"] = (
-            "triage: only superseded-cycle evidence exists; probe the child channel once, "
-            "then follow the dispatch-loss rules (no obligation may be dropped)"
+            "triage: only superseded-cycle evidence remains past the wait budget; probe "
+            "the child channel once, then follow the dispatch-loss rules "
+            "(no obligation may be dropped)"
+            if past_budget
+            else "waiting: only superseded-cycle evidence exists so far; re-check within "
+            "the wait budget (a superseded report is history, never a wait-exit condition)"
         )
     else:
         verdict_data["verdict"] = "not_started"
         verdict_data["recommendation"] = (
-            "triage: no current-cycle evidence at all; probe the child channel once, "
-            "then follow the dispatch-loss rules (no obligation may be dropped)"
+            "triage: no current-cycle evidence past the wait budget; probe the child "
+            "channel once, then follow the dispatch-loss rules (no obligation may be dropped)"
+            if past_budget
+            else "waiting: no current-cycle evidence yet; re-check within the wait budget"
         )
     return verdict_data
 

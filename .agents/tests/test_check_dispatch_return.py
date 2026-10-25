@@ -222,6 +222,40 @@ class WaitingTests(DispatchReturnTestCase):
         self.assertEqual(result.returncode, 3, result.stderr)
         self.assertEqual(self.verdict(result)["waited_minutes"], 12.0)
 
+    def test_not_started_past_budget_recommends_triage(self) -> None:
+        self.write_state(build_state(
+            "TESTING",
+            dispatch_return=dispatch_return_block("tok-17", wait_started_at=minutes_ago(25)),
+        ))
+        result = self.run_check()
+        self.assertEqual(result.returncode, 3, result.stderr)
+        verdict = self.verdict(result)
+        self.assertEqual(verdict["verdict"], "not_started")
+        self.assertIn("triage", verdict["recommendation"])
+
+    def test_stale_leftover_past_budget_recommends_triage(self) -> None:
+        self.write_state(build_state(
+            "TESTING",
+            dispatch_return=dispatch_return_block("tok-18", wait_started_at=minutes_ago(25)),
+        ))
+        self.write_evidence("test-report.json", {"status": "blocked", "cycle_token": "tok-old"})
+        result = self.run_check()
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn("triage", self.verdict(result)["recommendation"])
+
+    def test_fresh_sidecar_past_budget_flags_budget_boundary(self) -> None:
+        self.write_state(build_state(
+            "TESTING",
+            dispatch_return=dispatch_return_block("tok-19", wait_started_at=minutes_ago(25)),
+        ))
+        self.write_evidence("cycle-state.json", sidecar("tok-19", "running", 3.0))
+        result = self.run_check()
+        self.assertEqual(result.returncode, 3, result.stderr)
+        verdict = self.verdict(result)
+        self.assertEqual(verdict["verdict"], "in_progress")
+        self.assertTrue(verdict["sidecar"]["fresh"])
+        self.assertIn("past the wait budget", verdict["recommendation"])
+
 
 class UnknownAndUnmonitoredTests(DispatchReturnTestCase):
     def test_missing_dispatch_return_is_unknown_with_warning(self) -> None:
