@@ -301,4 +301,8 @@ Counter semantics: `execution.total` and `execution.executed` count runner test 
 - Never report `passed` while a mandatory `gap_report` entry is unresolved or a mandatory core obligation lacks a concrete assertion with current execution or valid reused evidence; report `blocked` or `failed` even when every runner invocation was green.
 - Keep evidence concise but sufficient to reproduce the result.
 - Persist the report with the dispatched `cycle_token`, and hand off only after `cycle-state.json` shows `phase: done` for that token.
+
+## Prepared-codebase PRE intake
+
+When PRE follows `PREPARE_CODEBASE`, inspect the current-revision manifest, declared gaps, and post-preparation source snapshot. Apply prepared-only `planned_missing_contract` narrowing only when the manifest is valid and current. Only a genuine legacy/no-preparation route falls back to existing classification: a required or executed preparation with a missing, stale, malformed, or otherwise invalid canonical manifest blocks or repairs before PRE. A valid partial or zero-entry manifest remains eligible when every obligation is accounted for and has a valid readiness classification; an empty `preparation_targets` declaration is no-preparation, while an empty manifest requires its zero-entry rationale. Runtime errors are not expected-red. A replan/reconciliation requires fresh PRE references; do not reuse prior PRE snapshots as current evidence.
 - On handoff, report test artifacts changed (kept/updated/added/retired with reasons), commands run, coverage against the verification plan, failures with probable causes, detailed evidence references, design budget against actual usage with expansion reasons, runner time separately, and residual risks.

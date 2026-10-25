@@ -1,6 +1,6 @@
 # State Model — Code Review and Remediation
 
-`name: wf_code_review` · `schema_version: 3`
+`name: wf_code_review` · `schema_version: 4`
 
 Review an existing Git change set, triage findings, optionally remediate approved issues, verify remediation through tester, and re-review.
 
@@ -258,7 +258,7 @@ The orchestrator instantiates and maintains this structure per workflow run (per
 ```json
 {
   "runtime_schema_version": 1,
-  "workflow_definition_version": 3,
+  "workflow_definition_version": 4,
   "workflow_id": null,
   "workflow_name": "wf_code_review",
   "status": "running",

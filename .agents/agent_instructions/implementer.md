@@ -81,3 +81,7 @@ Change discipline:
 - Keep the diff focused and reviewable.
 - Do not overwrite unrelated user changes.
 - Do not commit, push, publish, deploy, migrate production data, or perform destructive operations unless the user explicitly approves that specific action.
+
+## Codebase preparation profile (PREPARE_CODEBASE)
+
+For a current approved `preparation_targets` declaration, build only safe importable/callable scaffolds. Confirm each neutral return/object is valid for the declared type, non-null and constructor invariants, and approved PRE use; otherwise record a gap or blocker rather than inventing behavior or a runtime failure. Reconciliation/cleanup requires current revised scope, ownership evidence, and a trustworthy baseline; do not overwrite or delete concurrent user work. Report the manifest, executed compile evidence, and actual current-dispatch delta. At later IMPLEMENTATION, retain that delta rule and reference the orchestrator-owned baseline/report chain for aggregate workflow context rather than substituting an aggregate handoff.

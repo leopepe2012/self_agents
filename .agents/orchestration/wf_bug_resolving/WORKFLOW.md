@@ -160,7 +160,7 @@ The supplied plan may bypass both planning states only when verified bug scope, 
 ### Pre-implementation testing
 
 ```text
-PLAN_REVIEW --approved--> PRE_IMPLEMENT_TESTING <-- plan_revision_ready -- QUICK_FIX_PLANNING | FIX_PLANNING
+PLAN_REVIEW --approved--> PREPARE_CODEBASE --codebase_prepared--> PRE_IMPLEMENT_TESTING <-- plan_revision_ready -- QUICK_FIX_PLANNING | FIX_PLANNING
                               |   ^
                               |   +-- test_artifact_failure (stays in PRE)
                               |
@@ -170,7 +170,7 @@ PLAN_REVIEW --approved--> PRE_IMPLEMENT_TESTING <-- plan_revision_ready -- QUICK
                               +-- pre_testing_blocked ---------------------> BLOCKED
 ```
 
-Initial plan approval enters `PRE_IMPLEMENT_TESTING`, including zero-obligation scopes. Review remediation enters `REMEDIATION` directly for production/mixed findings, then final `TESTING`; the tester owns any missing detecting-check updates.
+Initial plan approval enters `PREPARE_CODEBASE` only for valid nonempty `preparation_targets` (including required reconciliation); missing or valid-empty declarations without pending cleanup enter PRE. Preparation blocks/resumes through `BLOCKED`, and only `codebase_prepared` advances it to tester-owned PRE. Review remediation enters `REMEDIATION` directly for production/mixed findings, then final `TESTING`; the tester owns any missing detecting-check updates.
 
 ### Implementation and testing
 

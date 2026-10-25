@@ -289,6 +289,93 @@ class ContractValidatorTests(unittest.TestCase):
 
     # Workflow contract validator.
 
+    def test_preparation_declaration_readiness_and_provenance_policy(self) -> None:
+        """VP-PREP-01/02/05/06: pin agent-operated routing, manifest and provenance rules."""
+        root = self.make_fixture()
+        testing = (root / ".agents/orchestration/contracts/TESTING_CONTRACT.md").read_text(encoding="utf-8")
+        dispatch = (root / ".agents/orchestration/contracts/DISPATCH_CONTRACT.md").read_text(encoding="utf-8")
+        tester = (root / ".agents/agent_instructions/tester.md").read_text(encoding="utf-8")
+
+        for marker in (
+            "valid nonempty `preparation_targets`",
+            "Missing legacy declarations and valid empty declarations use PRE only after required cleanup is absent or complete; malformed declarations return for revision rather than silently bypassing preparation.",
+            "A neutral scaffold must be valid for its type, non-null/constructor invariants, and declared PRE usage; it must not invent business behavior, use null merely to compile, or manufacture an expected-red runtime failure.",
+            "The canonical `<workflow_id>-evidence/codebase-preparation.json` records current plan identity, entries, gaps, zero-entry rationale, and executed compile evidence. Every target is accounted for by an entry, gap, or approved completed reconciliation disposition.",
+            "Only a valid current-revision manifest narrows `planned_missing_contract` to declared gaps.",
+            "Partial or zero-entry preparation may proceed when each obligation has valid readiness and current compile evidence; runtime errors are failures/blockers, never expected-red.",
+            "Replanning preserves ownership/history: cleanup or replacement requires revised approved scope and fresh baseline, manifest, and PRE snapshots.",
+            "the orchestrator derives aggregate workflow context from the trustworthy pre-preparation baseline and accepted reports, excluding preexisting/interleaved user work and net reversions.",
+        ):
+            with self.subTest(marker=marker):
+                self.assertIn(marker, testing)
+
+        self.assertIn("preflight requires current approved target/task references", dispatch)
+        self.assertIn("it does not require evidence that cannot exist before dispatch", dispatch)
+        self.assertIn("postflight requires current executed compile evidence for the prepared snapshot plus a current manifest accounting for every target", dispatch)
+        self.assertIn("Only a genuine legacy/no-preparation route falls back to existing classification", tester)
+        self.assertIn("a required or executed preparation with a missing, stale, malformed, or otherwise invalid canonical manifest blocks or repairs before PRE", tester)
+        self.assertIn("an empty `preparation_targets` declaration is no-preparation", tester)
+
+    def test_preparation_contract_rejects_pin_owner_slot_guard_and_event_drift(self) -> None:
+        """VP-PREP-07: malformed preparation contracts and removed pinned gates fail closed."""
+        cases = (
+            (
+                "owner",
+                "validate_workflow_contracts.py",
+                lambda root: self.replace_once(
+                    root / ".agents/orchestration/wf_feature_development/state-model.md",
+                    "| `PREPARE_CODEBASE` | `implementer` | — | — |",
+                    "| `PREPARE_CODEBASE` | `planner` | — | — |",
+                ),
+                "PREPARE_CODEBASE must be a non-approval, non-terminal implementer state",
+            ),
+            (
+                "guard",
+                "validate_workflow_contracts.py",
+                lambda root: self.replace_once(
+                    root / ".agents/orchestration/wf_feature_development/state-model.md",
+                    "_and_compile_evidence_valid",
+                    "",
+                ),
+                "PREPARE_CODEBASE",
+            ),
+            (
+                "slot",
+                "validate_workflow_contracts.py",
+                lambda root: self.replace_once(
+                    root / ".agents/orchestration/wf_feature_development/state-model.md",
+                    '"codebase_preparation_manifest": null,\n',
+                    "",
+                ),
+                "artifacts.codebase_preparation_manifest",
+            ),
+            (
+                "event",
+                "validate_workflow_contracts.py",
+                lambda root: self.replace_once(
+                    root / ".agents/orchestration/wf_feature_development/state-model.md",
+                    "`preparation_blocked`",
+                    "`unrecognized_preparation_event`",
+                ),
+                "PREPARE_CODEBASE",
+            ),
+            (
+                "pinned routing marker",
+                "validate_agent_contracts.py",
+                lambda root: self.replace_once(
+                    root / ".agents/orchestration/contracts/TESTING_CONTRACT.md",
+                    "Initial `PLAN_REVIEW --approved-->` enters PRE before the first implementation.",
+                    "Initial plan approval enters PRE before implementation.",
+                ),
+                "missing two-phase testing contract marker (VP-002)",
+            ),
+        )
+        for label, script, mutate, diagnostic in cases:
+            with self.subTest(label=label):
+                root = self.make_fixture()
+                mutate(root)
+                self.assert_validator_fails(script, root, diagnostic)
+
     def test_workflow_contract_validator_accepts_current_contract_tree(self) -> None:
         root = self.make_fixture()
         self.assert_validator_passes(
@@ -502,15 +589,15 @@ class ContractValidatorTests(unittest.TestCase):
         )
 
     def test_workflow_validator_rejects_schema_version_other_than_definition_version(self) -> None:
-        """State-model schema_version must equal the workflow definition version (3), not merely be >= 3."""
+        """State-model schema_version must equal the workflow definition version (4), not merely be >= 4."""
         for workflow in ("wf_feature_development", "wf_bug_resolving", "wf_quick_update"):
             with self.subTest(workflow=workflow):
                 root = self.make_fixture()
-                self.mutate_state_model(root, workflow, r"`schema_version: 3`", "`schema_version: 4`")
+                self.mutate_state_model(root, workflow, r"`schema_version: 4`", "`schema_version: 3`")
                 self.assert_validator_fails(
                     "validate_workflow_contracts.py",
                     root,
-                    "schema_version must equal workflow definition version 3, got 4",
+                    "schema_version must equal workflow definition version 4, got 3",
                 )
 
     # VP-002..VP-004 (CR-001): each negative fixture mutates one state-model row and is pinned to

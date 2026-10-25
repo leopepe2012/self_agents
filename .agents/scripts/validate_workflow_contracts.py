@@ -28,12 +28,15 @@ PRE_EVENTS = frozenset(
     {"baseline_ready", "test_artifact_failure", "pre_testing_blocked", "spec_or_scope_change_required"}
 )
 PRE_RESUME_EVENT = "resume_pre_testing"
+PREPARATION_STATE = "PREPARE_CODEBASE"
+PREPARATION_RESUME_EVENT = "resume_codebase_preparation"
+PREPARATION_EVENTS = frozenset({"codebase_prepared", "preparation_blocked"})
 
 # Required rows, each (source, event, target, guard fragments), derived from the approved
 # "Transition rows từ PRE" table. Fragments keep the checks tolerant of guard wording order
 # while still pinning the semantics that matter (source of PRE, planning mode, eligibility).
 _BASELINE_READY_GUARD = ("pre_test_report_ready", "manifest_recorded")
-_PLAN_REVISION_GUARD = ("approved_expected_results_and_public_contracts_unchanged",)
+_PLAN_REVISION_GUARD = ("approved_expected_results_and_public_contracts_unchanged", "no_preparation_or_reconciliation_required")
 _PRE_ROWS_COMMON = (
     (PRE_STATE, "test_artifact_failure", PRE_STATE, ("approved_test_only_correction_scope_available",)),
     (PRE_STATE, "pre_testing_blocked", "BLOCKED", ("pre_testing_blocker_recorded_with_resume_target",)),
@@ -50,21 +53,27 @@ _PRE_ROWS_COMMON = (
 )
 _PRE_ROWS_IMPLEMENTATION_SOURCE = (
     (PRE_STATE, "baseline_ready", "IMPLEMENTATION", _BASELINE_READY_GUARD + ("pre_source_is_implementation",)),
-    ("PLAN_REVIEW", "approved", PRE_STATE, ("explicit_user",)),
     ("REMEDIATION_APPROVAL", "approved", "REMEDIATION", ("explicit_user_remediation_approval", "scope_delta_recorded", "production_or_mixed")),
     ("CODE_REVIEW", "findings_found", "REMEDIATION", ("production_or_mixed", "approved_production_scope")),
 )
 _PRODUCTION_REVISION_GUARD = (
     "pre_revision_delta_within_approved_production_and_verification_scope",
 ) + _PLAN_REVISION_GUARD
+_PREPARATION_ROWS = (
+    ("PLAN_REVIEW", "approved", PREPARATION_STATE, ("explicit_user", "production", "verification_scope", "preparation_targets_declared")),
+    ("PLAN_REVIEW", "approved", PRE_STATE, ("explicit_user", "production", "verification_scope", "no_preparation_targets_declared")),
+    (PREPARATION_STATE, "codebase_prepared", PRE_STATE, ("scaffold_manifest_recorded", "created_surfaces_match_approved_plan", "all_targets_accounted_for", "compile_evidence_valid")),
+    (PREPARATION_STATE, "preparation_blocked", "BLOCKED", ("preparation_blocker_recorded_with_resume_target",)),
+    ("BLOCKED", PREPARATION_RESUME_EVENT, PREPARATION_STATE, ("preparation_blocker_resolved", "resume_target_is_prepare_codebase")),
+)
 PRE_ROWS_BY_WORKFLOW: dict[str, tuple] = {
-    "wf_feature_development": _PRE_ROWS_COMMON
+    "wf_feature_development": _PRE_ROWS_COMMON + _PREPARATION_ROWS
     + _PRE_ROWS_IMPLEMENTATION_SOURCE
     + (
         (PRE_STATE, "spec_or_scope_change_required", "PLANNING", ("spec_change_recorded", "pre_source_is_implementation")),
         ("PLANNING", "plan_revision_ready", PRE_STATE, _PRODUCTION_REVISION_GUARD),
     ),
-    "wf_bug_resolving": _PRE_ROWS_COMMON
+    "wf_bug_resolving": _PRE_ROWS_COMMON + _PREPARATION_ROWS
     + _PRE_ROWS_IMPLEMENTATION_SOURCE
     + (
         (
@@ -83,7 +92,7 @@ PRE_ROWS_BY_WORKFLOW: dict[str, tuple] = {
         ("FIX_PLANNING", "plan_revision_ready", PRE_STATE, _PRODUCTION_REVISION_GUARD),
         ("COMPLEXITY_ASSESSMENT", "provided_plan_ready", "PLAN_REVIEW", ("planning_mode_recorded",)),
     ),
-    "wf_quick_update": _PRE_ROWS_COMMON
+    "wf_quick_update": _PRE_ROWS_COMMON + _PREPARATION_ROWS
     + _PRE_ROWS_IMPLEMENTATION_SOURCE
     + (
         (PRE_STATE, "spec_or_scope_change_required", "QUICK_PLANNING", ("spec_change_recorded", "pre_source_is_implementation")),
@@ -99,7 +108,7 @@ PRE_ROWS_BY_WORKFLOW: dict[str, tuple] = {
             "REMEDIATION_PLANNING",
             "plan_revision_ready",
             "REMEDIATION",
-            ("pre_revision_delta_within_approved_remediation_scope",) + _PLAN_REVISION_GUARD,
+            ("pre_revision_delta_within_approved_remediation_scope", "approved_expected_results_and_public_contracts_unchanged"),
         ),
         ("REMEDIATION_APPROVAL", "approved", "REMEDIATION", ("explicit_user_approval", "scope_recorded", "production_or_mixed")),
         ("RE_REVIEW", "findings_remain", "REMEDIATION", ("production_or_mixed", "scope_valid")),
@@ -384,6 +393,8 @@ def validate_transitions(model: StateModel) -> None:
 
         if source_row and source_row.agent == "implementer":
             allowed_targets = {transition.source, "TESTING", "BLOCKED"}
+            if transition.source == PREPARATION_STATE:
+                allowed_targets.add(PRE_STATE)
             if transition.target not in allowed_targets:
                 fail(
                     path,
@@ -440,6 +451,13 @@ def validate_transitions(model: StateModel) -> None:
         fail(path, "workflow has implementer-owned mutation states but no code_reviewer-owned state")
 
     for state in implementer_states:
+        if state == PREPARATION_STATE:
+            if not any(
+                transition.source == state and transition.event == "codebase_prepared" and transition.target == PRE_STATE
+                for transition in model.transitions
+            ):
+                fail(path, f"{state}: must route codebase_prepared to {PRE_STATE}")
+            continue
         if not any(
             transition.source == state and transition.target == "TESTING"
             for transition in model.transitions
@@ -511,6 +529,7 @@ def validate_pre_implement_testing(model: StateModel, workflow_name: str) -> Non
             direct_allowed = (
                 transition.source == "BLOCKED"
                 or (source_row is not None and source_row.agent == "tester")
+                or (transition.source == "PLAN_REVIEW" and transition.target == PREPARATION_STATE)
             )
             remediation_route = transition.target == "REMEDIATION" and transition.source in {
                 "CODE_REVIEW", "RE_REVIEW", "REMEDIATION_APPROVAL", "REMEDIATION_PLANNING"
@@ -541,6 +560,27 @@ def validate_pre_implement_testing(model: StateModel, workflow_name: str) -> Non
     blocked_section = model.state_sections.get("BLOCKED")
     if blocked_section and PRE_RESUME_EVENT not in blocked_section.allowed_events:
         fail(path, f"BLOCKED: allowed events must include {PRE_RESUME_EVENT}")
+
+    preparation = model.state_table.get(PREPARATION_STATE)
+    if workflow_name == "wf_code_review":
+        if preparation is not None:
+            fail(path, f"{PREPARATION_STATE} is not part of code-review topology")
+        return
+    if preparation is None or preparation.agent != "implementer" or preparation.approval or preparation.terminal:
+        fail(path, f"{PREPARATION_STATE} must be a non-approval, non-terminal implementer state")
+        return
+    section = model.state_sections.get(PREPARATION_STATE)
+    if section and section.allowed_events != set(PREPARATION_EVENTS):
+        fail(path, f"{PREPARATION_STATE}: allowed events must exactly match {sorted(PREPARATION_EVENTS)}")
+    if blocked_section and PREPARATION_RESUME_EVENT not in blocked_section.allowed_events:
+        fail(path, f"BLOCKED: allowed events must include {PREPARATION_RESUME_EVENT}")
+    for transition in model.transitions:
+        if transition.event == "codebase_prepared" and (transition.source != PREPARATION_STATE or transition.target != PRE_STATE):
+            fail(path, f"{transition.source}/codebase_prepared must route {PREPARATION_STATE} -> {PRE_STATE}")
+        if transition.event == "preparation_blocked" and (transition.source != PREPARATION_STATE or transition.target != "BLOCKED"):
+            fail(path, f"{transition.source}/preparation_blocked must route {PREPARATION_STATE} -> BLOCKED")
+        if transition.event == PREPARATION_RESUME_EVENT and (transition.source != "BLOCKED" or transition.target != PREPARATION_STATE):
+            fail(path, f"{PREPARATION_RESUME_EVENT} must route BLOCKED -> {PREPARATION_STATE}")
 
 
 def validate_runtime_template(model: StateModel) -> None:
@@ -605,6 +645,10 @@ def validate_runtime_template(model: StateModel) -> None:
             key in template_testing for key in ("pre_implementation", "design_budget")
         ):
             fail(path, f"workflow with {PRE_STATE} must expose testing.pre_implementation and testing.design_budget")
+    if PREPARATION_STATE in model.state_table:
+        template_artifacts = template.get("artifacts")
+        if not isinstance(template_artifacts, dict) or "codebase_preparation_manifest" not in template_artifacts:
+            fail(path, f"workflow with {PREPARATION_STATE} must expose artifacts.codebase_preparation_manifest")
 
     metadata = template.get("metadata")
     if not isinstance(metadata, dict):

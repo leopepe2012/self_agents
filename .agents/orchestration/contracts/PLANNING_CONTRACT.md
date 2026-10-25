@@ -2,6 +2,10 @@
 
 This is a mandatory workflow contract. The orchestrator must read and apply it when the condition in `ORCHESTRATOR.md` requires it. It is canonical active guidance; the backup archive is never a validator input.
 
+## Codebase preparation declaration
+
+An implementation plan may declare `preparation_targets: []` with `no_preparation_rationale`. A nonempty declaration identifies each new approved PRE surface (stable ID, path/symbol, kind, approved shape, task and obligation references), or an existing-scaffold reconciliation target with approved cleanup/replacement scope. Missing legacy and valid empty declarations are no-preparation only when no required reconciliation remains; null, non-list, duplicate, incomplete, or rationale-conflicting declarations are malformed. Revisions must state scaffold retention, cleanup ownership, or replacement and cannot use an empty declaration to bypass required cleanup.
+
 ## Clarify Before Selecting a Workflow
 
 Do not select a workflow from the user's first wording alone. First establish a normalized request brief, normally by using `req_analyzer` when the request contains external documents, issue links, incomplete requirements, or mixed intent.

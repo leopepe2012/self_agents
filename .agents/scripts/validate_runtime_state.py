@@ -16,7 +16,7 @@ ORCHESTRATION_DIR = ROOT / ".agents" / "orchestration"
 DRAFT_2020_12 = "https://json-schema.org/draft/2020-12/schema"
 RUNTIME_SCHEMA_VERSION = 1
 # Current workflow definition version: Markdown `schema_version` header and template `workflow_definition_version`.
-WORKFLOW_DEFINITION_VERSION = 3
+WORKFLOW_DEFINITION_VERSION = 4
 PRE_ARTIFACT_SLOTS = ("pre_test_execution_plan", "base_spec_test_manifest", "pre_test_report")
 
 errors: list[str] = []

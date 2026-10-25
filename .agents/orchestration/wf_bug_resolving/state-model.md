@@ -1,6 +1,6 @@
 # State Model — Bug Resolution
 
-`name: wf_bug_resolving` · `schema_version: 3`
+`name: wf_bug_resolving` · `schema_version: 4`
 
 Resolve a verified defect or regression through bug clarification, impact exploration, evidence-based root-cause assessment, approved fixing, tester verification, and review.
 
@@ -25,6 +25,7 @@ Resolve a verified defect or regression through bug clarification, impact explor
 | `QUICK_FIX_PLANNING` | `planner` | — | — |
 | `FIX_PLANNING` | `planner` | — | — |
 | `PLAN_REVIEW` | `main` | yes | — |
+| `PREPARE_CODEBASE` | `implementer` | — | — |
 | `PRE_IMPLEMENT_TESTING` | `tester` | — | — |
 | `IMPLEMENTATION` | `implementer` | — | — |
 | `TESTING` | `tester` | — | — |
@@ -123,6 +124,17 @@ Present the four planning artifacts, expected behavior, risks, validation, and s
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `user_clarifications`, `constraints`, `notes`
 
+### `PREPARE_CODEBASE`
+
+Build only the approved production surfaces when a neutral scaffold is valid for the declared PRE usage. Record infeasible targets as gaps or blockers; this is prototype context, never behavioral evidence.
+
+- **Agent:** `implementer`
+- **Approval required:** no
+- **Expected outputs:** `codebase_preparation_manifest`, `compile_validation`
+- **Allowed events:** `codebase_prepared`, `preparation_blocked`
+- **Metadata · raw context:** `agent_outputs`
+- **Metadata · additional context:** `repository_rules`, `project_skills`, `constraints`, `notes`
+
 ### `PRE_IMPLEMENT_TESTING`
 
 Create or normalize the minimal spec-first test baseline from the approved `verification_plan` and return `base_spec_test_manifest` plus `pre_test_report`; a bug reproducer is the preferred baseline artifact. Observations (`expected_red`, `passed`, `not_executed`, `blocked`) are readiness data for initial `IMPLEMENTATION`, never final evidence. Zero-obligation scope still runs this state with an empty manifest.
@@ -197,7 +209,7 @@ Resolve missing evidence, access, tooling, approval, or scope blockers while pre
 - **Agent:** `main`
 - **Approval required:** no
 - **Expected outputs:** `blocker_resolution`, `resume_target`
-- **Allowed events:** `resume_analysis`, `resume_exploration`, `resume_implementation`, `resume_complexity_assessment`, `resume_quick_planning`, `resume_full_planning`, `resume_pre_testing`, `resume_testing`, `resume_remediation_approval`, `cancelled`
+- **Allowed events:** `resume_analysis`, `resume_exploration`, `resume_implementation`, `resume_complexity_assessment`, `resume_quick_planning`, `resume_full_planning`, `resume_pre_testing`, `resume_codebase_preparation`, `resume_testing`, `resume_remediation_approval`, `cancelled`
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `user_clarifications`, `constraints`, `notes`
 
@@ -241,17 +253,20 @@ Every legal move. A transition may fire only when its guard holds; approval-gate
 | `COMPLEXITY_ASSESSMENT` | `clarification_needed` | `planning_classification_depends_on_missing_information_and_resume_state_recorded` | `CLARIFICATION_REQUIRED` |
 | `COMPLEXITY_ASSESSMENT` | `blocked` | `blocker_recorded` | `BLOCKED` |
 | `QUICK_FIX_PLANNING` | `quick_plan_ready` | `concise_scope_change_and_validation_are_complete_and_no_escalation_trigger_present_and_verification_plan_complete` | `PLAN_REVIEW` |
-| `QUICK_FIX_PLANNING` | `plan_revision_ready` | `pre_revision_delta_within_approved_production_and_verification_scope_and_approved_expected_results_and_public_contracts_unchanged` | `PRE_IMPLEMENT_TESTING` |
+| `QUICK_FIX_PLANNING` | `plan_revision_ready` | `pre_revision_delta_within_approved_production_and_verification_scope_and_approved_expected_results_and_public_contracts_unchanged_and_no_preparation_or_reconciliation_required` | `PRE_IMPLEMENT_TESTING` |
 | `QUICK_FIX_PLANNING` | `escalate_to_full_planning` | `new_cross_cutting_risk_or_scope_uncertainty_discovered` | `FIX_PLANNING` |
 | `QUICK_FIX_PLANNING` | `clarification_needed` | `blocking_quick_plan_question_present_and_resume_state_recorded` | `CLARIFICATION_REQUIRED` |
 | `QUICK_FIX_PLANNING` | `blocked` | `blocker_recorded` | `BLOCKED` |
 | `FIX_PLANNING` | `plan_ready` | `no_blocking_plan_questions_and_verification_plan_complete` | `PLAN_REVIEW` |
-| `FIX_PLANNING` | `plan_revision_ready` | `pre_revision_delta_within_approved_production_and_verification_scope_and_approved_expected_results_and_public_contracts_unchanged` | `PRE_IMPLEMENT_TESTING` |
+| `FIX_PLANNING` | `plan_revision_ready` | `pre_revision_delta_within_approved_production_and_verification_scope_and_approved_expected_results_and_public_contracts_unchanged_and_no_preparation_or_reconciliation_required` | `PRE_IMPLEMENT_TESTING` |
 | `PLAN_REVIEW` | `changes_requested` | `user_requested_plan_changes_and_planning_mode_is_quick_fix` | `QUICK_FIX_PLANNING` |
 | `PLAN_REVIEW` | `changes_requested` | `user_requested_plan_changes_and_planning_mode_is_full` | `FIX_PLANNING` |
-| `PLAN_REVIEW` | `approved` | `explicit_user_plan_approval_and_production_and_verification_scope_recorded` | `PRE_IMPLEMENT_TESTING` |
+| `PLAN_REVIEW` | `approved` | `explicit_user_plan_approval_and_production_and_verification_scope_recorded_and_preparation_targets_declared` | `PREPARE_CODEBASE` |
+| `PLAN_REVIEW` | `approved` | `explicit_user_plan_approval_and_production_and_verification_scope_recorded_and_no_preparation_targets_declared` | `PRE_IMPLEMENT_TESTING` |
 | `PLAN_REVIEW` | `rejected` | `user_rejected_plan` | `CANCELLED` |
 | `PRE_IMPLEMENT_TESTING` | `baseline_ready` | `pre_test_report_ready_and_manifest_recorded_and_pre_source_is_implementation` | `IMPLEMENTATION` |
+| `PREPARE_CODEBASE` | `codebase_prepared` | `scaffold_manifest_recorded_and_created_surfaces_match_approved_plan_and_all_targets_accounted_for_and_compile_evidence_valid` | `PRE_IMPLEMENT_TESTING` |
+| `PREPARE_CODEBASE` | `preparation_blocked` | `preparation_blocker_recorded_with_resume_target` | `BLOCKED` |
 | `PRE_IMPLEMENT_TESTING` | `test_artifact_failure` | `approved_test_only_correction_scope_available` | `PRE_IMPLEMENT_TESTING` |
 | `PRE_IMPLEMENT_TESTING` | `pre_testing_blocked` | `pre_testing_blocker_recorded_with_resume_target` | `BLOCKED` |
 | `PRE_IMPLEMENT_TESTING` | `spec_or_scope_change_required` | `spec_change_recorded_and_pre_source_is_implementation_and_planning_mode_is_quick_fix` | `QUICK_FIX_PLANNING` |
@@ -285,6 +300,7 @@ Every legal move. A transition may fire only when its guard holds; approval-gate
 | `BLOCKED` | `resume_implementation` | `implementation_blocker_resolved_and_scope_approved` | `IMPLEMENTATION` |
 | `BLOCKED` | `resume_testing` | `testing_blocker_resolved_and_verification_scope_authoritative` | `TESTING` |
 | `BLOCKED` | `resume_pre_testing` | `pre_testing_blocker_resolved_and_resume_target_is_pre_implement_testing_and_verification_scope_authoritative` | `PRE_IMPLEMENT_TESTING` |
+| `BLOCKED` | `resume_codebase_preparation` | `preparation_blocker_resolved_and_resume_target_is_prepare_codebase` | `PREPARE_CODEBASE` |
 | `BLOCKED` | `resume_remediation_approval` | `scope_expansion_decision_ready_for_user_approval` | `REMEDIATION_APPROVAL` |
 | `CLARIFICATION_REQUIRED` | `cancelled` | `user_cancelled` | `CANCELLED` |
 | `BUG_ANALYSIS` | `cancelled` | `user_cancelled` | `CANCELLED` |
@@ -304,7 +320,7 @@ The orchestrator instantiates and maintains this structure per workflow run (per
 ```json
 {
   "runtime_schema_version": 1,
-  "workflow_definition_version": 3,
+  "workflow_definition_version": 4,
   "workflow_id": null,
   "workflow_name": "wf_bug_resolving",
   "status": "running",
@@ -345,6 +361,7 @@ The orchestrator instantiates and maintains this structure per workflow run (per
     "pre_test_execution_plan": null,
     "base_spec_test_manifest": null,
     "pre_test_report": null,
+    "codebase_preparation_manifest": null,
     "implementation_report": null,
     "documentation_updates": [],
     "comment_coverage": [],

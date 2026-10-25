@@ -221,3 +221,7 @@ Operating constraints:
 - Before every write, resolve and verify that the target path is within the current workspace and is one of the four planning Markdown artifacts; if it is not, report the plan instead of writing it.
 - Produce a plan only; do not implement code.
 - Prefer concise, outcome-oriented change guidance over generic recommendations or statement-level coding instructions.
+
+## Codebase preparation declaration
+
+For new approved PRE surfaces, declare `preparation_targets` in the implementation plan with stable surface IDs, target shape, task/obligation references, and a valid empty-declaration rationale when no preparation applies. Missing legacy/valid empty declarations route directly to PRE only when no cleanup remains; malformed declarations require revision. When revising scaffolded work, record retention, approved cleanup/replacement scope, and ownership so an empty declaration cannot bypass required reconciliation.

@@ -33,6 +33,13 @@ class DispatchTests(unittest.TestCase):
     def check(self): return validate(self.root, self.runtime, self.dispatch)
 
     def test_valid_implementer(self): self.assertEqual(self.check(), [])
+
+    def test_valid_prepare_codebase_implementer(self):
+        self.runtime["current_state"] = self.dispatch["current_state"] = "PREPARE_CODEBASE"
+        self.runtime["active_agent"] = self.dispatch["agent"] = "implementer"
+        self.dispatch["assignments"] = {"requirement_ids":["REQ-001"], "task_ids":["TASK-001"]}
+        self.assertEqual(self.check(), [])
+
     def test_missing_spec(self):
         self.dispatch["artifacts"]["spec"] = "plan/missing.md"
         self.assertTrue(self.check())

@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from workflow_smoke_harness import LifecycleError, WorkflowLifecycle
+from workflow_smoke_harness import LifecycleError, WorkflowLifecycle, parse_workflow
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -63,7 +63,7 @@ class WorkflowLifecycleSmokeTests(unittest.TestCase):
             approval_required=True,
         )
 
-        lifecycle.transition("approved", user_approved=True)
+        lifecycle.transition("approved", target="PRE_IMPLEMENT_TESTING", user_approved=True)
         self.assert_lifecycle(lifecycle, "PRE_IMPLEMENT_TESTING", "tester", 4)
 
         lifecycle.transition("baseline_ready", target="IMPLEMENTATION")
@@ -116,7 +116,7 @@ class WorkflowLifecycleSmokeTests(unittest.TestCase):
             approval_required=True,
         )
 
-        lifecycle.transition("approved", user_approved=True)
+        lifecycle.transition("approved", target="PRE_IMPLEMENT_TESTING", user_approved=True)
         self.assert_lifecycle(lifecycle, "PRE_IMPLEMENT_TESTING", "tester", 6)
 
         lifecycle.transition("baseline_ready", target="IMPLEMENTATION")
@@ -257,7 +257,7 @@ class WorkflowLifecycleSmokeTests(unittest.TestCase):
         lifecycle.transition("requirements_ready")
         lifecycle.transition("design_not_required")
         lifecycle.transition("plan_ready")
-        lifecycle.transition("approved", user_approved=True)
+        lifecycle.transition("approved", target="PRE_IMPLEMENT_TESTING", user_approved=True)
         self.assert_lifecycle(lifecycle, "PRE_IMPLEMENT_TESTING", "tester", 4)
 
         lifecycle.transition("baseline_ready", target="IMPLEMENTATION")
@@ -276,7 +276,7 @@ class WorkflowLifecycleSmokeTests(unittest.TestCase):
         lifecycle.transition("requirements_ready")
         lifecycle.transition("design_not_required")
         lifecycle.transition("plan_ready")
-        lifecycle.transition("approved", user_approved=True)
+        lifecycle.transition("approved", target="PRE_IMPLEMENT_TESTING", user_approved=True)
         self.assert_lifecycle(lifecycle, "PRE_IMPLEMENT_TESTING", "tester", 4)
 
         lifecycle.transition("baseline_ready", target="IMPLEMENTATION")
@@ -364,7 +364,7 @@ class WorkflowLifecycleSmokeTests(unittest.TestCase):
         self.assert_lifecycle(lifecycle, "QUICK_PLANNING", "planner", 2)
         lifecycle.transition("quick_plan_ready")
         self.assert_lifecycle(lifecycle, "PLAN_REVIEW", "main", 3, approval_required=True)
-        lifecycle.transition("approved", user_approved=True)
+        lifecycle.transition("approved", target="PRE_IMPLEMENT_TESTING", user_approved=True)
         self.assert_lifecycle(lifecycle, "PRE_IMPLEMENT_TESTING", "tester", 4)
 
         lifecycle.transition("baseline_ready", target="IMPLEMENTATION")
@@ -383,7 +383,7 @@ class WorkflowLifecycleSmokeTests(unittest.TestCase):
         self.assert_lifecycle(lifecycle, "TARGETED_EXPLORATION", "explorer", 2)
         lifecycle.transition("context_ready")
         lifecycle.transition("quick_plan_ready")
-        lifecycle.transition("approved", user_approved=True)
+        lifecycle.transition("approved", target="PRE_IMPLEMENT_TESTING", user_approved=True)
         lifecycle.transition("baseline_ready", target="IMPLEMENTATION")
         lifecycle.transition("implementation_ready")
         lifecycle.transition("tests_passed")
@@ -412,7 +412,7 @@ class WorkflowLifecycleSmokeTests(unittest.TestCase):
         lifecycle.transition("design_not_required")
         lifecycle.transition("plan_ready")
 
-        lifecycle.transition("approved", user_approved=True)
+        lifecycle.transition("approved", target="PRE_IMPLEMENT_TESTING", user_approved=True)
         self.assert_lifecycle(lifecycle, "PRE_IMPLEMENT_TESTING", "tester", 4)
 
         lifecycle.transition("pre_testing_blocked")
@@ -421,13 +421,73 @@ class WorkflowLifecycleSmokeTests(unittest.TestCase):
         lifecycle.transition("resume_pre_testing")
         self.assert_lifecycle(lifecycle, "PRE_IMPLEMENT_TESTING", "tester", 6)
 
+    def test_preparation_declaration_routing(self) -> None:
+        """VP-PREP-01: all three production workflows have explicit preparation/no-preparation routes."""
+        for workflow_name in ("wf_feature_development", "wf_bug_resolving", "wf_quick_update"):
+            with self.subTest(workflow=workflow_name):
+                definition = parse_workflow(self.make_fixture(), workflow_name)
+                routes = [
+                    item for item in definition.transitions
+                    if item.source == "PLAN_REVIEW" and item.event == "approved"
+                ]
+                self.assertEqual(
+                    {item.target for item in routes},
+                    {"PREPARE_CODEBASE", "PRE_IMPLEMENT_TESTING"},
+                )
+                guards = {item.target: item.guard for item in routes}
+                self.assertIn("preparation_targets_declared", guards["PREPARE_CODEBASE"])
+                self.assertIn("no_preparation_targets_declared", guards["PRE_IMPLEMENT_TESTING"])
+                preparation = definition.states["PREPARE_CODEBASE"]
+                self.assertEqual(preparation.agent, "implementer")
+                self.assertFalse(preparation.approval_required)
+                self.assertFalse(preparation.terminal)
+
+    def test_preparation_blocked_and_resumed(self) -> None:
+        """VP-PREP-02: blocker resume returns to preparation before PRE can start."""
+        lifecycle = WorkflowLifecycle(self.make_fixture(), "wf_feature_development")
+        lifecycle.transition("requirements_ready")
+        lifecycle.transition("design_not_required")
+        lifecycle.transition("plan_ready")
+        lifecycle.transition("approved", target="PREPARE_CODEBASE", user_approved=True)
+        self.assert_lifecycle(lifecycle, "PREPARE_CODEBASE", "implementer", 4)
+
+        lifecycle.transition("preparation_blocked")
+        self.assert_lifecycle(lifecycle, "BLOCKED", "main", 5, status="blocked")
+        lifecycle.transition("resume_codebase_preparation")
+        self.assert_lifecycle(lifecycle, "PREPARE_CODEBASE", "implementer", 6)
+        lifecycle.transition("codebase_prepared")
+        self.assert_lifecycle(lifecycle, "PRE_IMPLEMENT_TESTING", "tester", 7)
+        self.assertEqual(
+            [entry["event"] for entry in lifecycle.state["history"][-3:]],
+            ["preparation_blocked", "resume_codebase_preparation", "codebase_prepared"],
+        )
+
+    def test_preparation_revision_reconciles_scaffold_and_refreshes_pre_refs(self) -> None:
+        """VP-PREP-06: revision may return directly to PRE only when no preparation remains."""
+        for workflow_name in ("wf_feature_development", "wf_bug_resolving", "wf_quick_update"):
+            with self.subTest(workflow=workflow_name):
+                definition = parse_workflow(self.make_fixture(), workflow_name)
+                direct_pre = [
+                    item for item in definition.transitions
+                    if item.event == "plan_revision_ready" and item.target == "PRE_IMPLEMENT_TESTING"
+                ]
+                self.assertTrue(direct_pre)
+                self.assertTrue(
+                    all("no_preparation_or_reconciliation_required" in item.guard for item in direct_pre)
+                )
+                approved_preparation = [
+                    item for item in definition.transitions
+                    if item.source == "PLAN_REVIEW" and item.event == "approved" and item.target == "PREPARE_CODEBASE"
+                ]
+                self.assertEqual(len(approved_preparation), 1)
+
     def test_review_remediation_missing_check_still_uses_final_testing(self) -> None:
         """Detecting-check absence does not re-enter PRE after review."""
         root = self.make_fixture()
         lifecycle = WorkflowLifecycle(root, "wf_quick_update")
         for event in ("analysis_ready", "context_sufficient", "quick_plan_ready"):
             lifecycle.transition(event)
-        lifecycle.transition("approved", user_approved=True)
+        lifecycle.transition("approved", target="PRE_IMPLEMENT_TESTING", user_approved=True)
         lifecycle.transition("baseline_ready")
         lifecycle.transition("implementation_ready")
         lifecycle.transition("tests_passed")
@@ -445,7 +505,7 @@ class WorkflowLifecycleSmokeTests(unittest.TestCase):
         lifecycle = WorkflowLifecycle(root, "wf_quick_update")
         for event in ("analysis_ready", "context_sufficient", "quick_plan_ready"):
             lifecycle.transition(event)
-        lifecycle.transition("approved", user_approved=True)
+        lifecycle.transition("approved", target="PRE_IMPLEMENT_TESTING", user_approved=True)
         lifecycle.transition("baseline_ready")
         lifecycle.transition("implementation_ready")
         lifecycle.transition("tests_passed")
@@ -509,7 +569,7 @@ class WorkflowLifecycleSmokeTests(unittest.TestCase):
         lifecycle.transition("design_not_required")
         lifecycle.transition("plan_ready")
 
-        lifecycle.transition("approved", user_approved=True)
+        lifecycle.transition("approved", target="PRE_IMPLEMENT_TESTING", user_approved=True)
         self.assert_lifecycle(lifecycle, "PRE_IMPLEMENT_TESTING", "tester", 4)
 
         lifecycle.transition("spec_or_scope_change_required", target="PLANNING")

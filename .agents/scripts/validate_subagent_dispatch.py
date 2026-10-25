@@ -7,7 +7,7 @@ import re
 from pathlib import Path, PurePosixPath
 
 FOUR = ("spec", "implementation_plan", "tasks", "verification_plan")
-STATES = {"implementer": {"IMPLEMENTATION", "REMEDIATION"},
+STATES = {"implementer": {"PREPARE_CODEBASE", "IMPLEMENTATION", "REMEDIATION"},
           "tester": {"PRE_IMPLEMENT_TESTING", "TESTING"}}
 ID = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
 

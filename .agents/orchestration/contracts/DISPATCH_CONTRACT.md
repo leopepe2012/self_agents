@@ -2,6 +2,10 @@
 
 This is a mandatory workflow contract. The orchestrator must read and apply it when the condition in `ORCHESTRATOR.md` requires it. It is canonical active guidance; the backup archive is never a validator input.
 
+## Codebase preparation dispatch
+
+For `PREPARE_CODEBASE`, preflight requires current approved target/task references, the implementer production boundary, a trustworthy pre-preparation baseline, existing-scaffold ownership when applicable, and the required compile command/acceptance requirements; it does not require evidence that cannot exist before dispatch. Before `codebase_prepared`, postflight requires current executed compile evidence for the prepared snapshot plus a current manifest accounting for every target. An accepted handoff retains only its current dispatch delta; baseline and accepted-report references form the provenance chain for later aggregate workflow context without changing assurance equality.
+
 ## Optional executable assurance
 
 After the legacy preflight succeeds, an approved implementer, PRE tester, or final tester dispatch may use this local byte-assurance cycle:

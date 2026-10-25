@@ -719,6 +719,122 @@ class AssuranceTests(unittest.TestCase):
             )
         )
 
+    def test_preparation_then_implementation_preserves_dispatch_delta_and_aggregate_refs(self) -> None:
+        """VP-PREP-05: sequential handoffs contain only each dispatch's delta."""
+        fixture = self._fixture("implementer", "PREPARE_CODEBASE")
+        fixture.evidence_dir = ".agents/orchestration/runtime/wf-fixture-preparation-evidence"
+        allowed = ["work/result.txt", SUPPLEMENTAL_WORK, "work/scaffold.py"]
+        runtime = json.loads(fixture.runtime_path.read_text(encoding="utf-8"))
+        runtime["approval"]["approved_scope"] = allowed
+        runtime["approval"]["approved_verification_scope"] = allowed
+        fixture.save_runtime(runtime)
+        value = fixture.reload_input()
+        value["mutation"]["allowed_paths"] = allowed
+        value["dispatch_id"] = "dispatch-preparation"
+        fixture.save_input(value)
+        tracked_before = (fixture.root / "preexisting.txt").read_bytes()
+        untracked_before = (fixture.root / "preexisting-untracked.txt").read_bytes()
+
+        prepared = self._prepare(fixture)
+        binding = self._bind(fixture, prepared)
+        _write_text(fixture.root / "work/scaffold.py", "# prepared scaffold\n")
+        preparation_result = self._successful_role_result(fixture)
+        preparation_result["impact_handoff"]["changed_files"] = ["work/scaffold.py"]
+        self._handoff(
+            fixture,
+            prepared,
+            binding,
+            changed_paths=["work/scaffold.py"],
+            result=preparation_result,
+            dispatch_id="dispatch-preparation",
+        )
+        accepted = self._assert_success(
+            self._run(
+                fixture,
+                "accept",
+                "--binding-sha256",
+                binding["binding_sha256"],
+                "--submitted-prompt",
+                f"{fixture.evidence_dir}/submitted-prompt.txt",
+            )
+        )
+        self.assertEqual(accepted.get("changed_paths"), ["work/scaffold.py"])
+
+        fixture.state = "IMPLEMENTATION"
+        fixture.evidence_dir = ".agents/orchestration/runtime/wf-fixture-implementation-evidence"
+        fixture.dispatch["current_state"] = "IMPLEMENTATION"
+        fixture.runtime = json.loads(fixture.runtime_path.read_text(encoding="utf-8"))
+        fixture.runtime["current_state"] = "IMPLEMENTATION"
+        fixture.runtime["active_agent"] = "implementer"
+        fixture.save_runtime(fixture.runtime)
+        value = fixture._input_for("implementer", "IMPLEMENTATION", fixture.dispatch, allowed)
+        value["dispatch_id"] = "dispatch-implementation"
+        fixture.save_input(value)
+        prepared = self._prepare(fixture)
+        binding = self._bind(fixture, prepared)
+        implementation_result = self._successful_role_result(fixture)
+        implementation_result["impact_handoff"]["changed_files"] = ["work/result.txt"]
+        self._handoff(
+            fixture,
+            prepared,
+            binding,
+            changed_paths=["work/result.txt"],
+            result=implementation_result,
+            dispatch_id="dispatch-implementation",
+        )
+        _write_text(fixture.root / "work/result.txt", "approved implementation\n")
+        accepted = self._assert_success(
+            self._run(
+                fixture,
+                "accept",
+                "--binding-sha256",
+                binding["binding_sha256"],
+                "--submitted-prompt",
+                f"{fixture.evidence_dir}/submitted-prompt.txt",
+            )
+        )
+        self.assertEqual(accepted.get("changed_paths"), ["work/result.txt"])
+        self.assertEqual((fixture.root / "work/scaffold.py").read_text(encoding="utf-8"), "# prepared scaffold\n")
+        self.assertEqual((fixture.root / "preexisting.txt").read_bytes(), tracked_before)
+        self.assertEqual((fixture.root / "preexisting-untracked.txt").read_bytes(), untracked_before)
+
+        forged = self._fixture("implementer", "IMPLEMENTATION")
+        forged.evidence_dir = ".agents/orchestration/runtime/wf-fixture-forged-cumulative-evidence"
+        forged_allowed = ["work/result.txt", SUPPLEMENTAL_WORK, "work/scaffold.py"]
+        forged_runtime = json.loads(forged.runtime_path.read_text(encoding="utf-8"))
+        forged_runtime["approval"]["approved_scope"] = forged_allowed
+        forged_runtime["approval"]["approved_verification_scope"] = forged_allowed
+        forged.save_runtime(forged_runtime)
+        _write_text(forged.root / "work/scaffold.py", "prior accepted scaffold\n")
+        forged_input = forged.reload_input()
+        forged_input["mutation"]["allowed_paths"] = forged_allowed
+        forged_input["dispatch_id"] = "dispatch-forged-cumulative"
+        forged.save_input(forged_input)
+        prepared = self._prepare(forged)
+        binding = self._bind(forged, prepared)
+        forged_result = self._successful_role_result(forged)
+        forged_paths = ["work/result.txt", "work/scaffold.py"]
+        forged_result["impact_handoff"]["changed_files"] = forged_paths
+        self._handoff(
+            forged,
+            prepared,
+            binding,
+            changed_paths=forged_paths,
+            result=forged_result,
+            dispatch_id="dispatch-forged-cumulative",
+        )
+        _write_text(forged.root / "work/result.txt", "approved implementation\n")
+        self._assert_rejected(
+            self._run(
+                forged,
+                "accept",
+                "--binding-sha256",
+                binding["binding_sha256"],
+                "--submitted-prompt",
+                f"{forged.evidence_dir}/submitted-prompt.txt",
+            )
+        )
+
     def test_postflight_tracks_real_delta_and_preserves_dirty_baseline(self) -> None:
         fixture = self._fixture()
         tracked_before = (fixture.root / "preexisting.txt").read_bytes()
