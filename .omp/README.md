@@ -40,7 +40,7 @@ Latest same-tier direct-provider references:
 - OpenAI Astra tier candidate: `openai-codex/gpt-6-astra` (Codex backend observed; runtime-check before use)
 - OpenAI Sol tier: `openai-codex/gpt-6-sol`
 - OpenAI Luna tier: `openai-codex/gpt-6-luna`
-- OpenAI Terra tier: `openai-codex/gpt-5.6-terra`
+- OpenAI Terra tier: `openai-codex/gpt-6.1-terra` (upgraded 2026-10-27)
 
 Claude Sonnet 5.5 was announced by Anthropic on 2026-09-28 as the successor to Sonnet 5. Treat it as the preferred same-tier candidate for future Sonnet routing updates. The active runtime may still reference `anthropic/claude-sonnet-5`; `.omp/config.yml` remains authoritative until a separate routing change is approved.
 
@@ -53,6 +53,8 @@ omp models
 ```
 
 and confirm the exact selector plus supported reasoning-effort levels exposed by the installed Anthropic provider.
+
+The 2026-10-27 explicit routing update upgrades the four previous GPT-5.6 Terra references in `config.yml` to `openai-codex/gpt-6.1-terra:medium`, retaining their existing effort, route positions, and fallback order. Verify live discovery with `omp models refresh` and `omp models openai-codex`.
 
 When upgrading within the same model tier, preserve the existing role and reasoning-effort policy unless a separate routing change is explicitly approved. Extension-backed provider inventories such as Command Code must be verified independently before replacing their selectors.
 

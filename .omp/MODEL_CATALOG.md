@@ -10,7 +10,7 @@ Responsibilities are intentionally separated:
 
 Before changing `.omp/config.yml`, resolve the target model here and verify it is still exposed by the active provider with `omp models`.
 
-> Last provider/reference review: 2026-10-20 (public OMP/OpenCode references; local authenticated provider inventory not verified).
+> Last provider/reference review: 2026-10-27 (public OMP/OpenCode references; local authenticated provider inventory not verified).
 >
 > Provider catalogs can change independently of this repository. Runtime discovery wins over this snapshot when they disagree.
 
@@ -42,7 +42,7 @@ The latest direct-provider generation baseline recognized by this repository is:
 - OpenAI high-reasoning Astra tier: `openai-codex/gpt-6-astra` (discovered Codex SKU; not yet repo-approved for routing)
 - OpenAI Sol tier: `openai-codex/gpt-6-sol`
 - OpenAI Luna tier: `openai-codex/gpt-6-luna`
-- OpenAI Terra tier remains `openai-codex/gpt-5.6-terra` until a same-tier replacement is explicitly adopted.
+- OpenAI Terra tier: `openai-codex/gpt-6.1-terra` (replaces GPT-5.6 Terra in approved repository routing as of 2026-10-27).
 
 `claude-sonnet-5-5` is the latest Sonnet generation announced by Anthropic on 2026-09-28. It supersedes Sonnet 5 for same-tier evaluation, but active OMP routing remains whatever is explicitly configured in `.omp/config.yml` until a routing change is approved and the selector is confirmed with `omp models`.
 
@@ -98,11 +98,13 @@ Direct OpenAI Codex models currently approved by this repository.
 | --- | --- | --- | --- | --- |
 | GPT-6 Astra | `openai-codex/gpt-6-astra` | runtime-verify | demanding orchestration, deep reasoning, long-context architecture work | OMP Codex backend observed; candidate for repo approval |
 | GPT-6 Sol | `openai-codex/gpt-6-sol` | `medium`, `high` | advisor, technical reasoning, architecture challenge, code review | approved |
-| GPT-5.6 Terra | `openai-codex/gpt-5.6-terra` | `high` | exploration, testing, code execution, implementation fallback | approved |
+| GPT-6.1 Terra | `openai-codex/gpt-6.1-terra` | `medium` (repo routing); other efforts runtime-verify | exploration, scoped code fixes, computer use, testing and implementation fallback | approved route; verify Codex OMP availability |
+| GPT-5.6 Terra | `openai-codex/gpt-5.6-terra` | `high` (historical) | prior exploration and testing baseline | legacy; retained for rollback reference |
 | GPT-6 Luna | `openai-codex/gpt-6-luna` | `max` | lower-cost fallback for bounded execution | approved fallback |
 
-### New-generation Codex discovery notes (2026-10-20)
+### New-generation Codex discovery notes (updated 2026-10-27)
 
+- OpenAI released GPT-6.1 Terra on 2026-10-26 (model ID `gpt-6.1-terra`); `medium` effort is supported by the OpenAI API. OpenAI documents it as available in Codex, but this repository cannot independently query the user's installed OMP Codex registry. Source: https://developers.openai.com/api/docs/models/gpt-6.1-terra and https://developers.openai.com/api/docs/changelog .
 - `gpt-6-astra`, `gpt-6-sol`, and `gpt-6-luna` have been observed on the authenticated Codex backend in OMP reports. Availability still depends on the installed OMP version and subscription account.
 - OMP 18.2.10 fixed a Codex discovery client-version issue that previously hid Sol/Luna on some installations; refresh the model cache when a known SKU is absent.
 - `gpt-6.1-sol` is documented through an OpenCode-specific route, **not verified as an `openai-codex` selector**. Do not invent or adopt `openai-codex/gpt-6.1-sol` without an actual `omp models openai-codex` result.
@@ -117,11 +119,11 @@ Evidence: https://github.com/can1357/oh-my-pi/issues/12884 , https://github.com/
 | --- | --- |
 | Default advisor | `openai-codex/gpt-6-sol:medium` |
 | Thinker primary | `openai-codex/gpt-6-sol:medium` |
-| Explore | `openai-codex/gpt-5.6-terra:high` |
-| Test fallback | `openai-codex/gpt-5.6-terra:high` |
+| Explore | `openai-codex/gpt-6.1-terra:medium` |
+| Test fallback | `openai-codex/gpt-6.1-terra:medium` |
 | Review | `openai-codex/gpt-6-sol:medium` |
 | Planner fallback/advisor candidate | `openai-codex/gpt-6-sol:high` |
-| Execution fallback | `openai-codex/gpt-5.6-terra:high` |
+| Execution fallback | `openai-codex/gpt-6.1-terra:medium` |
 | Low-cost execution fallback | `openai-codex/gpt-6-luna:max` |
 
 ---
@@ -332,3 +334,11 @@ OMP's bundled catalog is an offline baseline. Dynamic discovery and shared model
 - The candidate selectors above are **not** substitutions for `anthropic/*`, `openai-codex/*`, or `commandcode/*` selectors.
 - Do not automatically promote an OpenCode Go or OpenCode Console model to an active role.
 - No changes to `.omp/config.yml`, advisor routing, WATCHDOG, or retry chains are authorized by this refresh.
+
+
+## 2026-10-27 routing alignment
+
+- `.omp/config.yml` now selects `openai-codex/gpt-6.1-terra:medium` for `modelRoles.explore` and the `task`, `implement`, and `test` fallback chains.
+- GPT-5.6 Terra remains cataloged as a historical generation for rollback/documentation; it is no longer selected in these four active routes.
+- Other role/advisor models, retry ordering, and effort settings remain unchanged.
+- After pulling the change, run `omp models refresh` and `omp models openai-codex` to confirm this selector is exposed by the installed OMP version and authenticated Codex provider.
