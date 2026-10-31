@@ -158,6 +158,7 @@ class PreVerificationQualityTests(unittest.TestCase):
                        "artifacts": {**refs, "pre_test_execution_plan": "plan/pre.json"}}
             envelope = {"workflow_id": "wf1", "workflow_name": "wf_feature_development",
                         "current_state": "PRE_IMPLEMENT_TESTING", "agent": "tester",
+                        "cycle_token": "test-pre-dispatch-001",
                         "artifacts": {**refs, "pre_test_execution_plan": "plan/pre.json"},
                         "assignments": {"requirement_ids": ["REQ-001"], "case_ids": ["VP-001"]}}
             self.assertEqual(dispatch_check(root, runtime, envelope), [])
