@@ -532,8 +532,8 @@ class ContractValidatorTests(unittest.TestCase):
         path = root / ".agents/orchestration/wf_feature_development/state-model.md"
         self.replace_once(
             path,
-            "`explicit_user_plan_approval_and_production_and_verification_scope_recorded`",
-            "`plan_approval_and_production_and_verification_scope_recorded`",
+            "`explicit_user_plan_approval_and_production_and_verification_scope_recorded_and_preparation_targets_declared`",
+            "`plan_approval_and_production_and_verification_scope_recorded_and_preparation_targets_declared`",
         )
 
         self.assert_validator_fails(
