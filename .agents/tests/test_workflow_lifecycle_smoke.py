@@ -202,7 +202,7 @@ class WorkflowLifecycleSmokeTests(unittest.TestCase):
             LifecycleError,
             "requires explicit user approval",
         ):
-            lifecycle.transition("approved")
+            lifecycle.transition("approved", target="PRE_IMPLEMENT_TESTING")
 
         self.assertEqual(json.dumps(lifecycle.state, sort_keys=True), before)
         self.assert_lifecycle(
