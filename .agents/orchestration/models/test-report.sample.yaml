@@ -1,0 +1,78 @@
+# Final TESTING report shape (illustrative; replace placeholders with real evidence).
+# Persist as JSON at the canonical test-report.json; this YAML is NOT another report slot.
+# For tier: micro, optional empty blocks may be omitted as permitted in TESTING_CONTRACT.md.
+test_report:
+  status: passed | failed | blocked
+  cycle_token: <dispatched stage-return token>
+  verification_plan_ref: <reference>
+  test_execution_plan_ref: <reference>
+  source_change_ref: <implementation/remediation reference>
+  testing_source_state: IMPLEMENTATION | REMEDIATION | TEST_REMEDIATION
+
+  test_artifacts:
+    created: []
+    modified: []
+
+  artifact_changes:
+    - path: <path>
+      action: kept | updated | added | retired
+      reason: <why>
+      requirement_or_case_ids: []
+  design_budget:
+    estimate_minutes: null
+    used_minutes: 0
+    batches_used: 0
+  runner_seconds: 0
+  scoped_execution: []           # {group_id, case_ids, evidence_ref, counts {expected, resolved, executed}, id_set_sha256?}
+  gap_report: []
+
+  execution:
+    scope_mode: focused | expanded
+    commands: []
+    suites_run: []
+    total: 0
+    passed: 0
+    executed: 0
+    reused: 0
+    satisfied: 0
+    failed: 0
+    skipped: 0
+
+  case_results:
+    - case_id: <stable plan case id>
+      result: passed | failed | skipped | blocked
+      evidence_mode: executed | reused
+      origin_evidence_ref: <reference or null>
+      validity_rationale: <why this evidence is current>
+      expected_result: <approved expectation>
+      observed_result: <actual observation>
+      evidence_refs: []
+
+  failures:
+    - case_id: <stable plan case id>
+      classification: production_code | test_artifact | environment_or_tooling | verification_plan_gap | unknown
+      probable_cause: <evidence-based cause>
+      confidence: high | medium | low
+      command: <command>
+      exit_code: <code or null>
+      log_excerpt: <small relevant excerpt>
+      stack_trace_ref: <reference or null>
+      file_refs: []
+      artifact_refs: []
+
+  coverage:
+    approved_cases: []
+    selected_cases: []
+    executed_cases: []
+    reused_cases: []
+    satisfied_cases: []
+    conditional_cases_triggered: []
+    excluded_cases: []
+    exclusion_reasons: []
+
+  conclusion:
+    result: passed | failed | blocked
+    blocking_failures: []
+    residual_risks: []
+    recommended_next_agent: code_reviewer | implementer | tester | explorer | planner | main
+    recommended_next_action: <short evidence-based action>

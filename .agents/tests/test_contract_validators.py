@@ -294,7 +294,7 @@ class ContractValidatorTests(unittest.TestCase):
         root = self.make_fixture()
         testing = (root / ".agents/orchestration/contracts/TESTING_CONTRACT.md").read_text(encoding="utf-8")
         dispatch = (root / ".agents/orchestration/contracts/DISPATCH_CONTRACT.md").read_text(encoding="utf-8")
-        tester = (root / ".agents/agent_instructions/tester.md").read_text(encoding="utf-8")
+        pre_tester = (root / ".agents/agent_instructions/playbooks/tester/pre_implementation.md").read_text(encoding="utf-8")
 
         for marker in (
             "valid nonempty `preparation_targets`",
@@ -312,9 +312,9 @@ class ContractValidatorTests(unittest.TestCase):
         self.assertIn("preflight requires current approved target/task references", dispatch)
         self.assertIn("it does not require evidence that cannot exist before dispatch", dispatch)
         self.assertIn("postflight requires current executed compile evidence for the prepared snapshot plus a current manifest accounting for every target", dispatch)
-        self.assertIn("Only a genuine legacy/no-preparation route falls back to existing classification", tester)
-        self.assertIn("a required or executed preparation with a missing, stale, malformed, or otherwise invalid canonical manifest blocks or repairs before PRE", tester)
-        self.assertIn("an empty `preparation_targets` declaration is no-preparation", tester)
+        self.assertIn("Only a genuine legacy/no-preparation route falls back to existing classification", pre_tester)
+        self.assertIn("a required or executed preparation with a missing, stale, malformed, or otherwise invalid canonical manifest blocks or repairs before PRE", pre_tester)
+        self.assertIn("an empty `preparation_targets` declaration is no-preparation", pre_tester)
 
     def test_preparation_contract_rejects_pin_owner_slot_guard_and_event_drift(self) -> None:
         """VP-PREP-07: malformed preparation contracts and removed pinned gates fail closed."""
@@ -892,7 +892,7 @@ class ContractValidatorTests(unittest.TestCase):
             (".agents/agent_instructions/implementer.md",
              "`implementation_feedback` is not final evidence, is not reusable by `TESTING`, and is never copied into `test_report.case_results`",
              "VP-005"),
-            (".agents/agent_instructions/tester.md",
+            (".agents/agent_instructions/playbooks/tester/pre_implementation.md",
              "PRE observations are not final evidence: they raise no final coverage counter and cannot satisfy `tests_passed`",
              "VP-005"),
         ]
@@ -911,16 +911,16 @@ class ContractValidatorTests(unittest.TestCase):
     def test_agent_contract_validator_rejects_missing_vp006_markers(self) -> None:
         """VP-006: removing any two-phase marker for PRE observation classification fails."""
         cases = [
-            (".agents/agent_instructions/tester.md",
+            (".agents/agent_instructions/playbooks/tester/pre_implementation.md",
              "`expected_red` with reason `behavioral_mismatch`", "VP-006"),
-            (".agents/agent_instructions/tester.md",
+            (".agents/agent_instructions/playbooks/tester/pre_implementation.md",
              "`expected_red` with reason `planned_missing_contract`", "VP-006"),
-            (".agents/agent_instructions/tester.md",
+            (".agents/orchestration/models/pre-test-report.sample.yaml",
              "observation: expected_red | passed | not_executed | blocked", "VP-006"),
-            (".agents/agent_instructions/tester.md",
+            (".agents/agent_instructions/playbooks/tester/pre_implementation.md",
              "a narrow readiness exception with a stated reason; `not_executed` creates no pass evidence",
              "VP-006"),
-            (".agents/agent_instructions/tester.md",
+            (".agents/agent_instructions/playbooks/tester/pre_implementation.md",
              "arbitrary import error, missing tool/service/credential, and harness failure are not red",
              "VP-006"),
             (".agents/orchestration/contracts/TESTING_CONTRACT.md",
@@ -942,29 +942,29 @@ class ContractValidatorTests(unittest.TestCase):
     def test_agent_contract_validator_rejects_missing_vp008_markers(self) -> None:
         """VP-008: removing any two-phase marker for design budget, stop conditions, or report fields fails."""
         cases = [
-            (".agents/agent_instructions/tester.md",
+            (".agents/agent_instructions/playbooks/tester/final_testing.md",
              "`new_harness_or_dependency` (a new harness, framework, dependency, or integration environment is needed)",
              "VP-008"),
-            (".agents/agent_instructions/tester.md",
+            (".agents/agent_instructions/playbooks/tester/final_testing.md",
              "`unverified_behavior_or_consumer` (a new behavior/contract expectation or broader unverified consumer surface appears)",
              "VP-008"),
-            (".agents/agent_instructions/tester.md",
+            (".agents/agent_instructions/playbooks/tester/final_testing.md",
              "`second_batch_required` (a second expanding amendment batch is needed)", "VP-008"),
-            (".agents/agent_instructions/tester.md",
+            (".agents/agent_instructions/playbooks/tester/final_testing.md",
              "`budget_exhausted` (the cycle's finite design budget is used)", "VP-008"),
-            (".agents/agent_instructions/tester.md",
+            (".agents/agent_instructions/playbooks/tester/final_testing.md",
              "1. Setup/fixture/adapter change with unchanged behavior and assertions: allowed within approved verification scope",
              "VP-008"),
-            (".agents/agent_instructions/tester.md",
+            (".agents/agent_instructions/playbooks/tester/final_testing.md",
              "Retire a baseline artifact only when its requirement has an approved retirement or another artifact fully replaces its coverage",
              "VP-008"),
-            (".agents/agent_instructions/tester.md",
+            (".agents/agent_instructions/playbooks/tester/final_testing.md",
              "design budget against actual usage with expansion reasons, runner time separately, and residual risks",
              "VP-008"),
-            (".agents/agent_instructions/tester.md", "runner_seconds: 0", "VP-008"),
-            (".agents/agent_instructions/tester.md",
+            (".agents/orchestration/models/test-report.sample.yaml", "runner_seconds: 0", "VP-008"),
+            (".agents/orchestration/models/test-report.sample.yaml",
              "action: kept | updated | added | retired", "VP-008"),
-            (".agents/agent_instructions/tester.md",
+            (".agents/agent_instructions/playbooks/tester/final_testing.md",
              "Stop and return `gap_report[] {gap_id, requirement_or_case_ids, mandatory, evidence_refs, impacted_obligations, smallest_remaining_scope, estimate_minutes, stop_reason}`",
              "VP-008"),
             (".agents/agent_instructions/tester.md",
@@ -990,6 +990,95 @@ class ContractValidatorTests(unittest.TestCase):
                     root,
                     f"missing two-phase testing contract marker ({vp_case}): {marker!r}",
                 )
+
+
+    # VP-TESTER-MODULAR: execute the guard checks against isolated tampered fixtures.
+
+    def test_tester_modular_profiles_preserve_phase_boundary_and_evidence_gates(self) -> None:
+        core = ".agents/agent_instructions/tester.md"
+        pre = ".agents/agent_instructions/playbooks/tester/pre_implementation.md"
+        final = ".agents/agent_instructions/playbooks/tester/final_testing.md"
+        cases = (
+            (core, "**Only for orchestrated `PRE_IMPLEMENT_TESTING` and final `TESTING`**",
+             "tester core missing mandatory guard"),
+            (core, "**No PRE/final execution-plan references, `cycle_token`, liveness sidecar, or test-report slot are required for feasibility**",
+             "tester core missing mandatory guard"),
+            (core, "**Only on a `PRE_IMPLEMENT_TESTING` or `TESTING` stage dispatch with a `cycle_token`**",
+             "tester core missing mandatory guard"),
+            (core, "**stable interfaces, separate ownership, and a checked execution snapshot**",
+             "tester core missing mandatory guard"),
+            (core, "**For every selected final case, verify an explicit `execute` or `reuse` decision",
+             "tester core missing mandatory guard"),
+            (core, "**A selected required case that cannot execute and has no valid passed reuse evidence makes final `test_report.status: blocked`",
+             "tester core missing mandatory guard"),
+            (pre, "`pre_classification: expected_red`",
+             "tester PRE missing mandatory guard"),
+            (pre, "`expected_red_reason: behavioral_mismatch`",
+             "tester PRE missing mandatory guard"),
+            (pre, "`run_scoped_tests.py`",
+             "tester PRE missing mandatory guard"),
+            (final, "final adopted scoped execution requires post-run input snapshot validation",
+             "tester final missing mandatory guard"),
+        )
+        for relative, marker, expected_error in cases:
+            with self.subTest(path=relative, marker=marker):
+                root = self.make_fixture()
+                self.replace_once(root / relative, marker, "REMOVED_GUARD")
+                self.assert_validator_fails("validate_agent_contracts.py", root, expected_error)
+
+    def test_tester_modular_reference_and_report_receipt_are_required(self) -> None:
+        core = ".agents/agent_instructions/tester.md"
+        model = ".agents/orchestration/models/pre-test-report.sample.yaml"
+        for relative, marker, expected_error in (
+            (core, "**read in full** `.agents/agent_instructions/playbooks/tester/pre_implementation.md` before PRE actions",
+             "tester must load PRE playbook before PRE actions"),
+            (core, "**read in full** `.agents/agent_instructions/playbooks/tester/final_testing.md` before final testing actions",
+             "tester must load final playbook before final testing actions"),
+            (model, "context_preflight:", "PRE report model missing context_preflight:"),
+            (model, "bootstrap_gate_sha256:", "PRE report model missing bootstrap_gate_sha256:"),
+        ):
+            with self.subTest(relative=relative, marker=marker):
+                root = self.make_fixture()
+                self.replace_once(root / relative, marker, "REMOVED_REFERENCE")
+                self.assert_validator_fails("validate_agent_contracts.py", root, expected_error)
+
+    def test_tester_phase_resolution_and_handoff_are_mandatory(self) -> None:
+        core = ".agents/agent_instructions/tester.md"
+        prompt = ".agents/orchestration/contracts/SUBAGENT_TASK_PROMPT_TEMPLATE.md"
+        dispatch = ".agents/orchestration/contracts/DISPATCH_CONTRACT.md"
+        cases = (
+            (core, "## Phase resolution — before loading any phase playbook",
+             "tester phase resolution guard missing"),
+            (core, "`current_state: PRE_IMPLEMENT_TESTING` → `pre_implementation`",
+             "tester phase resolution guard missing"),
+            (core, "`current_state: TESTING` → `post_implementation`",
+             "tester phase resolution guard missing"),
+            (core, "**Never assume `TESTING` because it is the default profile",
+             "tester phase resolution guard missing"),
+            (core, "a conflicting profile/runtime state",
+             "tester phase resolution guard missing"),
+            (core, "do not load both phase playbooks as a default",
+             "tester phase resolution guard missing"),
+            (prompt, "state the exact `current_state: PRE_IMPLEMENT_TESTING` or `current_state: TESTING` from the validated dispatch envelope",
+             "tester prompt must communicate the authoritative dispatch phase"),
+            (dispatch, "explicitly echo the validated envelope's `current_state`",
+             "tester dispatcher must explicitly pass current_state"),
+        )
+        for relative, marker, error in cases:
+            with self.subTest(path=relative, marker=marker):
+                root = self.make_fixture()
+                self.replace_once(root / relative, marker, "REMOVED_PHASE_RULE")
+                self.assert_validator_fails("validate_agent_contracts.py", root, error)
+
+    def test_tester_final_playbook_rejects_pre_only_evidence_rules(self) -> None:
+        root = self.make_fixture()
+        target = root / ".agents/agent_instructions/playbooks/tester/final_testing.md"
+        with target.open("a", encoding="utf-8") as handle:
+            handle.write("\n`pre_classification: expected_red`\n")
+        self.assert_validator_fails(
+            "validate_agent_contracts.py", root,
+            "PRE-only scoped classification must live in PRE playbook",
+        )
 
 
 if __name__ == "__main__":

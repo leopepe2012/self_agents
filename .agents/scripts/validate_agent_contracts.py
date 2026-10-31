@@ -45,13 +45,17 @@ TWO_PHASE_MARKERS: dict[str, tuple[tuple[str, str], ...]] = {
         ("Record it under `implementation_feedback` as `[] {artifact_id, command, exit_code, result: passed | failed}`", "VP-005"),
         ("`implementation_feedback` is not final evidence, is not reusable by `TESTING`, and is never copied into `test_report.case_results`", "VP-005"),
     ),
-    ".agents/agent_instructions/tester.md": (
+    ".agents/agent_instructions/playbooks/tester/pre_implementation.md": (
         ("`expected_red` with reason `behavioral_mismatch`", "VP-006"),
         ("`expected_red` with reason `planned_missing_contract`", "VP-006"),
-        ("observation: expected_red | passed | not_executed | blocked", "VP-006"),
         ("a narrow readiness exception with a stated reason; `not_executed` creates no pass evidence", "VP-006"),
         ("arbitrary import error, missing tool/service/credential, and harness failure are not red", "VP-006"),
         ("PRE observations are not final evidence: they raise no final coverage counter and cannot satisfy `tests_passed`", "VP-005"),
+    ),
+    ".agents/orchestration/models/pre-test-report.sample.yaml": (
+        ("observation: expected_red | passed | not_executed | blocked", "VP-006"),
+    ),
+    ".agents/agent_instructions/playbooks/tester/final_testing.md": (
         ("`new_harness_or_dependency` (a new harness, framework, dependency, or integration environment is needed)", "VP-008"),
         ("`unverified_behavior_or_consumer` (a new behavior/contract expectation or broader unverified consumer surface appears)", "VP-008"),
         ("`second_batch_required` (a second expanding amendment batch is needed)", "VP-008"),
@@ -59,9 +63,13 @@ TWO_PHASE_MARKERS: dict[str, tuple[tuple[str, str], ...]] = {
         ("1. Setup/fixture/adapter change with unchanged behavior and assertions: allowed within approved verification scope", "VP-008"),
         ("Retire a baseline artifact only when its requirement has an approved retirement or another artifact fully replaces its coverage", "VP-008"),
         ("design budget against actual usage with expansion reasons, runner time separately, and residual risks", "VP-008"),
+        ("Stop and return `gap_report[] {gap_id, requirement_or_case_ids, mandatory, evidence_refs, impacted_obligations, smallest_remaining_scope, estimate_minutes, stop_reason}`", "VP-008"),
+    ),
+    ".agents/orchestration/models/test-report.sample.yaml": (
         ("runner_seconds: 0", "VP-008"),
         ("action: kept | updated | added | retired", "VP-008"),
-        ("Stop and return `gap_report[] {gap_id, requirement_or_case_ids, mandatory, evidence_refs, impacted_obligations, smallest_remaining_scope, estimate_minutes, stop_reason}`", "VP-008"),
+    ),
+    ".agents/agent_instructions/tester.md": (
         ("Never report `passed` while a mandatory `gap_report` entry is unresolved or a mandatory core obligation lacks a concrete assertion", "VP-008"),
     ),
     ".agents/orchestration/contracts/TESTING_CONTRACT.md": (
@@ -414,6 +422,103 @@ def validate_omp_model_roles(roles: list[str]) -> None:
             fail(path, f"modelRoles missing alias {alias!r} required by {role!r}")
 
 
+def validate_tester_modularity() -> None:
+    """Guard phase routing, PRE scoped evidence and final blocked decisions.
+
+    Marker tests alone do not catch misplaced rules: the correct phase must load
+    its own procedure and must not inherit unrelated write/report requirements.
+    """
+    core_path = CANONICAL_DIR / "tester.md"
+    pre_path = CANONICAL_DIR / "playbooks" / "tester" / "pre_implementation.md"
+    final_path = CANONICAL_DIR / "playbooks" / "tester" / "final_testing.md"
+    pre_model_path = ROOT / ".agents/orchestration/models/pre-test-report.sample.yaml"
+    final_model_path = ROOT / ".agents/orchestration/models/test-report.sample.yaml"
+    core = read_text(core_path)
+    pre = read_text(pre_path)
+    final = read_text(final_path)
+    pre_model = read_text(pre_model_path)
+    final_model = read_text(final_model_path)
+
+    def required(path: Path, content: str, marker: str, message: str) -> None:
+        if content and marker not in content:
+            fail(path, message)
+
+    for profile, path, content, markers in (
+        ("core", core_path, core, (
+            "**Only for orchestrated `PRE_IMPLEMENT_TESTING` and final `TESTING`**",
+            "**No PRE/final execution-plan references, `cycle_token`, liveness sidecar, or test-report slot are required for feasibility**",
+            "**Only on a `PRE_IMPLEMENT_TESTING` or `TESTING` stage dispatch with a `cycle_token`**",
+            "**Do not create or require this sidecar for feasibility or approved early preparation.**",
+            "**stable interfaces, separate ownership, and a checked execution snapshot**",
+            "**For every selected final case, verify an explicit `execute` or `reuse` decision",
+            "**A selected required case that cannot execute and has no valid passed reuse evidence makes final `test_report.status: blocked`",
+        )),
+        ("PRE", pre_path, pre, (
+            "## PRE scoped execution and evidence",
+            "`expected_test_ids`",
+            "`run_scoped_tests.py`",
+            "`validate_test_scope_selector.py --root <workspace> --execution-plan <plan.json> --evidence <evidence.json>`",
+            "`pre_classification: expected_red`",
+            "`expected_red_reason: behavioral_mismatch`",
+            "genuine failed assertion outcome",
+            "file path, wildcard, or broad discovery result is never a fallback",
+        )),
+        ("final", final_path, final, (
+            "current final `test_execution_plan`",
+            "mapped executable check, valid reuse evidence, or an explicitly justified blocked result",
+            "inactive conditional case is an exclusion",
+            "final adopted scoped execution requires post-run input snapshot validation",
+        )),
+    ):
+        for marker in markers:
+            required(path, content, marker, f"tester {profile} missing mandatory guard: {marker}")
+
+    for marker in (
+        "## Phase resolution — before loading any phase playbook",
+        "Read `current_state` from the orchestrator's **current dispatch envelope**",
+        "`current_state: PRE_IMPLEMENT_TESTING` → `pre_implementation`",
+        "`current_state: TESTING` → `post_implementation`",
+        "Explicit standalone `profile: feasibility`",
+        "a conflicting profile/runtime state",
+        "**Never assume `TESTING` because it is the default profile",
+        "`testing_source_state`, `source_state`, `tier: micro`",
+        "do not load both phase playbooks as a default",
+    ):
+        required(core_path, core, marker, f"tester phase resolution guard missing: {marker}")
+
+    prompt_path = ROOT / ".agents/orchestration/contracts/SUBAGENT_TASK_PROMPT_TEMPLATE.md"
+    dispatch_path = ROOT / ".agents/orchestration/contracts/DISPATCH_CONTRACT.md"
+    required(prompt_path, read_text(prompt_path),
+             "state the exact `current_state: PRE_IMPLEMENT_TESTING` or `current_state: TESTING` from the validated dispatch envelope",
+             "tester prompt must communicate the authoritative dispatch phase")
+    required(dispatch_path, read_text(dispatch_path),
+             "explicitly echo the validated envelope's `current_state`",
+             "tester dispatcher must explicitly pass current_state")
+
+    required(core_path, core,
+             "**read in full** `.agents/agent_instructions/playbooks/tester/pre_implementation.md` before PRE actions",
+             "tester must load PRE playbook before PRE actions")
+    required(core_path, core,
+             "**read in full** `.agents/agent_instructions/playbooks/tester/final_testing.md` before final testing actions",
+             "tester must load final playbook before final testing actions")
+    if final and any(marker in final for marker in (
+        "`pre_classification: expected_red`",
+        "`expected_red_reason: behavioral_mismatch`",
+        "In PRE, follow the bounded main-case",
+    )):
+        fail(final_path, "PRE-only scoped classification must live in PRE playbook")
+
+    for marker in ("context_preflight:", "repository_root:", "runtime:",
+                   "resolved_model:", "authoritative_gate:", "bootstrap_gate_path:",
+                   "bootstrap_gate_sha256:", "role_instruction:",
+                   "nested_instruction_paths:", "skills_loaded:", "pre_test_report:",
+                   "cycle_token:"):
+        required(pre_model_path, pre_model, marker, f"PRE report model missing {marker}")
+    for marker in ("test_report:", "cycle_token:", "case_results:", "execution:",
+                   "failures:", "coverage:", "conclusion:"):
+        required(final_model_path, final_model, marker, f"final report model missing {marker}")
+
+
 def validate_two_phase_markers() -> None:
     for relative, markers in TWO_PHASE_MARKERS.items():
         path = ROOT / relative
@@ -471,6 +576,7 @@ def main(root: Path = DEFAULT_ROOT) -> int:
     validate_omp_boundary_extension()
     validate_omp_model_roles(roles)
     validate_two_phase_markers()
+    validate_tester_modularity()
 
     if errors:
         print("Agent contract validation FAILED:", file=sys.stderr)

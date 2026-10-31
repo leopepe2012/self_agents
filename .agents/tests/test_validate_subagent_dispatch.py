@@ -78,6 +78,24 @@ class DispatchTests(unittest.TestCase):
         self.dispatch["testing_source_state"] = "IMPLEMENTATION"
         self.dispatch["cycle_token"] = "cycle-20261025-post-1"
         self.assertEqual(self.check(), [])
+    def test_tester_phase_is_validated_against_runtime_state(self):
+        self.runtime["current_state"] = "PRE_IMPLEMENT_TESTING"
+        self.dispatch["current_state"] = "TESTING"
+        self.runtime["active_agent"] = self.dispatch["agent"] = "tester"
+        self.dispatch["assignments"] = {"requirement_ids": ["REQ-001"], "case_ids": ["VP-001"]}
+        self.dispatch["cycle_token"] = "cycle-20261031-1"
+        self.assertTrue(any("current_state: does not match runtime" in error for error in self.check()))
+
+    def test_tester_unknown_or_missing_phase_is_not_defaulted_to_final(self):
+        self.runtime["current_state"] = "TESTING"
+        self.runtime["active_agent"] = self.dispatch["agent"] = "tester"
+        self.dispatch["assignments"] = {"requirement_ids": ["REQ-001"], "case_ids": ["VP-001"]}
+        self.dispatch["cycle_token"] = "cycle-20261031-2"
+        for state in (None, "", "REMEDIATION"):
+            with self.subTest(state=state):
+                self.dispatch["current_state"] = state
+                self.assertTrue(any("agent/current_state: invalid role-state pairing" in e for e in self.check()))
+
     def test_tester_requires_cycle_token_and_valid_handle(self):
         self.runtime["current_state"] = self.dispatch["current_state"] = "TESTING"
         self.runtime["active_agent"] = self.dispatch["agent"] = "tester"

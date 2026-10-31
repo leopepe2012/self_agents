@@ -1,0 +1,34 @@
+# PRE report shape (illustrative; replace placeholders with real evidence).
+# Persist as the fenced YAML payload in the canonical pre-test-report.md,
+# alongside the required context_preflight block. Normative rules: TESTING_CONTRACT.md.
+# Single illustrative fenced YAML payload; never create a separate preflight/report twin.
+# Values are placeholders: resolve the current gate independently per CONTEXT_GATE.md.
+context_preflight:
+  status: complete
+  repository_root: <resolved repository or workspace root>
+  runtime: <claude|codex|omp|other>
+  resolved_model: <model or null>
+  authoritative_gate: <resolved path or not_found>
+  bootstrap_gate_path: <path or not_injected>
+  bootstrap_gate_sha256: <sha256 or not_injected>
+  role_instruction: .agents/agent_instructions/tester.md
+  nested_instruction_paths: []
+  skills_loaded: []
+
+pre_test_report:
+  status: ready | failed | blocked
+  cycle_token: <dispatched stage-return token>
+  pre_test_execution_plan_ref: <current PRE execution plan>
+  manifest_ref: <current base-spec manifest>
+  source_snapshot_ref: <current PRE source snapshot>
+  observations:
+    - artifact_id: <manifest entry id>
+      requirement_or_case_ids: []
+      observation: expected_red | passed | not_executed | blocked
+      reason: behavioral_mismatch | planned_missing_contract | null
+      diagnostic: <exact failing assertion or missing surface>
+      command: <approved command>
+      exit_code: <code or null>
+      evidence_refs: []
+  artifact_changes: []   # {path, action: reuse | extend | create, reason}
+  blockers: []           # {classification, detail, evidence_ref}; `production_code` is not used at this phase

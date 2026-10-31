@@ -6,7 +6,7 @@ Compose five ordered sections: **Assignment**, **References**, **Scope and const
 
 | Section | Include |
 | --- | --- |
-| Assignment | Role, workflow/state, root, one objective, exact assigned IDs. Tester dispatches also state the return handle (`tracked_task` / `resumed_turn`) and the dispatch `cycle_token`. |
+| Assignment | Role, workflow/state, root, one objective, exact assigned IDs. **For tester, state the exact `current_state: PRE_IMPLEMENT_TESTING` or `current_state: TESTING` from the validated dispatch envelope** (not a guessed profile), together with return handle (`tracked_task` / `resumed_turn`) and `cycle_token`. The tester resolves phase from this state before loading the corresponding playbook. |
 | References | Exact POSIX path, category, section/IDs, purpose, required/conditional state. Implementer/tester always receive current spec, implementation plan, tasks, and verification plan. |
 | Scope and constraints | Mutation boundary, approval/baseline reference, owned exact paths, exclusions, allowed events, and mandatory inline role payload. |
 | Completion and verification | Assigned acceptance IDs, role-owned evidence, and only permitted commands. Implementers compile; testers own behavioral tests. |
