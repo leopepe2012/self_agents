@@ -290,7 +290,7 @@ class ContractValidatorTests(unittest.TestCase):
     def test_worker_role_requires_writable_omp_adapter(self) -> None:
         root = self.make_fixture()
         path = root / ".omp/agents/worker.md"
-        self.replace_once(path, "  - edit\\n  - write\\n", "")
+        self.replace_once(path, "  - edit\n  - write\n", "")
         self.assert_validator_fails("validate_agent_contracts.py", root, "delegated writer missing required tools")
 
     def test_worker_codex_approval_drift_is_rejected(self) -> None:
