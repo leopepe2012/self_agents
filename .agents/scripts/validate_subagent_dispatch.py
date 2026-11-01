@@ -70,7 +70,9 @@ def validate_worker_delegation(root, runtime, dispatch, errors):
     if not isinstance(paths, list) or not 1 <= len(paths) <= 8 or len(paths) != len(set(map(str, paths))):
         errors.append("worker_scope.allowed_paths: 1-8 distinct exact paths required")
         return
-    approval = runtime.get("approval", {})
+    approval = runtime.get("approval")
+    if not isinstance(approval, dict):
+        approval = {}
     approved = (approval.get("approved_remediation_scope", []) if dispatch.get("current_state") == "REMEDIATION" else approval.get("approved_scope", []))
     if not isinstance(approved, list):
         approved = []

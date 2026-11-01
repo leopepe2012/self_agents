@@ -147,6 +147,11 @@ class DispatchTests(unittest.TestCase):
         self.dispatch["worker_scope"]["allowed_paths"] = ["../outside.py"]
         self.assertIn("unsafe path", str(self.check()))
 
+    def test_worker_missing_approval_object_returns_error(self):
+        self.worker_dispatch()
+        self.runtime["approval"] = None
+        self.assertIn("approval", str(self.check()))
+
     def test_worker_rejects_missing_baseline_and_approval(self):
         self.worker_dispatch()
         self.dispatch["mutation_boundary"]["workspace_baseline_ref"] = None

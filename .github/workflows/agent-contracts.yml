@@ -35,6 +35,8 @@ jobs:
         run: node --test .omp/advisor-contract/tests/*.test.mjs
       - name: Test contract validators
         run: python -m unittest discover -s .agents/tests -p "test_contract_validators.py" -v
+      - name: Test delegated worker and standard subagent dispatch preflight
+        run: python -m unittest discover -s .agents/tests -p "test_validate_subagent_dispatch.py" -v
       - name: Test planning artifact ID/reference validation
         run: python -m unittest discover -s .agents/tests -p "test_planning_artifacts.py" -v
       - name: Test PRE verification plan quality (advisory fixtures)
