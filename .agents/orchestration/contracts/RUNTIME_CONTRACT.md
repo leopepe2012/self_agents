@@ -128,7 +128,7 @@ The orchestrator must record:
 
 If implementation expands beyond the approved scope, return to the relevant review or approval state.
 
-Every implementation or remediation scope must account for the risk-based documentation/comment policy in the canonical implementer instructions. The implementer must return `documentation_updates`, a `comment_coverage` assessment including justified `not_required` entries where appropriate, and successful `compile_validation`. Missing documentation or intent context blocks handoff only when the policy requires it; trivial/self-evident logic does not require artificial comments. The approved verification scope must cover tester-owned artifacts required by the verification plan; missing mandatory tester evidence blocks completion.
+Every implementation or remediation scope must account for the risk-based documentation/comment policy in the canonical implementer instructions. The accountable implementer—or an explicitly delegated worker with an accepted implementer-compatible handoff—must supply `documentation_updates`, a `comment_coverage` assessment including justified `not_required` entries where appropriate, and successful `compile_validation` before the workflow can advance. A worker validation gap must be resolved by the accountable owner, never counted as a pass. Missing documentation or intent context blocks handoff only when the policy requires it; trivial/self-evident logic does not require artificial comments. The approved verification scope must cover tester-owned artifacts required by the verification plan; missing mandatory tester evidence blocks completion.
 
 ## Failure, Timeout, and Blocked Handling
 
