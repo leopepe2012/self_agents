@@ -25,6 +25,7 @@ modelRoles:
   explore: openai-codex/gpt-6.1-terra:medium
   plan: openai-codex/gpt-6-astra:medium
   thinker: openai-codex/gpt-6-astra:medium
+  worker: commandcode/deepseek/deepseek-v4.1-flash:max
   implement: anthropic/claude-sonnet-5-5:medium
   test: commandcode/z-ai/glm-5.3-flash:high
 
@@ -60,6 +61,9 @@ retry:
 
     thinker:
       - anthropic/claude-opus-5-5:medium
+
+    worker:
+      - openai-codex/gpt-6-luna:max
 
     implement:
       - openai-codex/gpt-6.1-terra:medium
@@ -100,6 +104,7 @@ task:
   #   - req_analyzer
   #   - explorer
   #   - thinker
+  #   - worker
   #   - uiux_designer
   agentAdvisor:
 #    planner: anthropic/claude-opus-5-5:high

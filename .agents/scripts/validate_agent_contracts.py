@@ -16,6 +16,7 @@ CANONICAL_DIR = ROOT / ".agents" / "agent_instructions"
 
 SPECIAL_CANONICAL_FILES = {"README.md", "CONTEXT_GATE.md", "SOURCE_TRUST.md"}
 READ_ONLY_ROLES = {"thinker", "uiux_designer"}
+DELEGATED_WRITE_ROLES = {"worker"}
 WORKSPACE_WRITE_ANALYSIS_ROLES = {"req_analyzer", "explorer"}
 RETURN_ONLY_ROLES = {"code_reviewer"}
 CODEX_READ_ONLY_ROLES = READ_ONLY_ROLES | RETURN_ONLY_ROLES
@@ -23,6 +24,7 @@ OMP_MODEL_ALIASES = {
     "req_analyzer": "analyze",
     "explorer": "explore",
     "thinker": "thinker",
+    "worker": "worker",
     "planner": "plan",
     "implementer": "implement",
     "tester": "test",
@@ -165,6 +167,13 @@ def validate_claude(role: str) -> None:
         if fields.get("permissionMode") != "dontAsk":
             fail(path, "read-only role must use permissionMode: dontAsk")
 
+    if role in DELEGATED_WRITE_ROLES:
+        if fields.get("permissionMode") != "default":
+            fail(path, "delegated writer must use permissionMode: default")
+        denied = {item.strip() for item in fields.get("disallowedTools", "").split(",") if item.strip()}
+        if {"Edit", "Write"} & denied:
+            fail(path, "delegated writer must allow Edit and Write")
+
     if role in WORKSPACE_WRITE_ANALYSIS_ROLES:
         denied = {
             item.strip()
@@ -188,6 +197,9 @@ def validate_codex(role: str) -> None:
     expected_sandbox = "read-only" if role in CODEX_READ_ONLY_ROLES else "workspace-write"
     if data.get("sandbox_mode") != expected_sandbox:
         fail(path, f"sandbox_mode must be {expected_sandbox!r}")
+    if role in DELEGATED_WRITE_ROLES and (data.get("approval_policy") != "on-request" or data.get("model_reasoning_effort") != "max"):
+        fail(path, "delegated writer requires on-request approval and max effort")
+
     if role in READ_ONLY_ROLES and data.get("approval_policy") != "never":
         fail(path, "read-only role must use approval_policy = 'never'")
 
@@ -220,6 +232,12 @@ def validate_omp(role: str) -> None:
         missing = {"edit", "write", "bash"} - exposed
         if missing:
             fail(path, f"workspace-write analysis role missing tools: {sorted(missing)}")
+
+    if role in DELEGATED_WRITE_ROLES:
+        required_tools = {"edit", "write", "bash"}
+        declared = set(re.findall(r"(?m)^\\s+-\\s+(edit|write|bash)\\s*$", text))
+        if not required_tools.issubset(declared):
+            fail(path, f"delegated writer missing required tools: {sorted(required_tools - declared)}")
 
     if role in RETURN_ONLY_ROLES:
         forbidden = re.findall(r"(?m)^\s+-\s+(edit|write)\s*$", text)
