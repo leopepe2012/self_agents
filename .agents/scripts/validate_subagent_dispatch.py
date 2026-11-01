@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail-closed, read-only validation of implementer/tester artifact dispatch."""
+"""Fail-closed, read-only validation of implementer/tester and delegated worker dispatch."""
 from __future__ import annotations
 import argparse
 import json
@@ -58,6 +58,11 @@ def validate_worker_delegation(root, runtime, dispatch, errors):
         not isinstance(boundary.get("workspace_baseline_ref"), str) or not boundary["workspace_baseline_ref"].strip(),
     )):
         errors.append("worker: approved_production boundary, approval reference and trustworthy baseline required")
+    # Nonempty strings are not proof of trustworthy evidence.
+    # Validate the artifact paths; freshness/approval remains the parent's duty.
+    if isinstance(boundary, dict):
+        for field in ("approved_scope_ref", "workspace_baseline_ref"):
+            artifact(root, boundary.get(field), f"mutation_boundary.{field}", errors)
     scope = dispatch.get("worker_scope")
     if not isinstance(scope, dict):
         errors.append("worker_scope: explicit operation, allowed_paths and expected_change required")
@@ -73,7 +78,12 @@ def validate_worker_delegation(root, runtime, dispatch, errors):
     approval = runtime.get("approval")
     if not isinstance(approval, dict):
         approval = {}
-    approved = (approval.get("approved_remediation_scope", []) if dispatch.get("current_state") == "REMEDIATION" else approval.get("approved_scope", []))
+    if dispatch.get("current_state") == "REMEDIATION":
+        if approval.get("remediation_status") not in {"approved", "granted"}:
+            errors.append("worker: approved remediation_status required for delegated remediation")
+        approved = approval.get("approved_remediation_scope", [])
+    else:
+        approved = approval.get("approved_scope", [])
     if not isinstance(approved, list):
         approved = []
     for value in paths:
@@ -87,6 +97,10 @@ def validate_worker_delegation(root, runtime, dispatch, errors):
         target = root / value
         if target.is_symlink() or not target.resolve().is_relative_to(root):
             errors.append(f"worker_scope.allowed_paths: symlink/outside workspace {value!r}")
+        if scope.get("operation") in {"replace", "update"} and not target.is_file():
+            errors.append(f"worker_scope.allowed_paths: existing regular file required for {value!r}")
+        if scope.get("operation") == "create" and target.exists():
+            errors.append(f"worker_scope.allowed_paths: create target already exists {value!r}")
         if value not in approved:
             errors.append(f"worker_scope.allowed_paths: {value!r} not in current approved production scope")
 
@@ -106,6 +120,8 @@ def validate(root, runtime, dispatch):
         errors.append("agent: does not match runtime.active_agent (or delegated worker owner)")
     if role == "worker":
         validate_worker_delegation(root, runtime, dispatch, errors)
+    if role == "worker" and str(runtime.get("status", "")).lower() != "running":
+        errors.append("worker: runtime must be running for delegated execution")
     if str(runtime.get("status", "")).lower() in {"blocked", "completed", "cancelled", "deferred"}:
         errors.append("runtime: not dispatchable")
     current = runtime.get("artifacts")

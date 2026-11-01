@@ -116,6 +116,11 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(self.check(), [])
 
     def worker_dispatch(self):
+        (self.root / "src").mkdir(exist_ok=True)
+        (self.root / "src/x.py").write_text("value = 1\n", encoding="utf-8")
+        (self.root / "evidence").mkdir(exist_ok=True)
+        (self.root / "evidence/worker-baseline.json").write_text('{"before": "snapshot"}', encoding="utf-8")
+        self.runtime["status"] = "running"
         self.dispatch["agent"] = "worker"
         self.dispatch["delegated_owner"] = "implementer"
         self.dispatch["execution_mode"] = "delegated_production"
@@ -173,7 +178,40 @@ class DispatchTests(unittest.TestCase):
         self.runtime["current_state"] = self.dispatch["current_state"] = "REMEDIATION"
         self.runtime["approval"]["approved_scope"] = []
         self.runtime["approval"]["approved_remediation_scope"] = ["src/x.py"]
+        self.runtime["approval"]["remediation_status"] = "approved"
         self.assertEqual(self.check(), [])
+
+    def test_worker_rejects_nonexistent_baseline_reference(self):
+        self.worker_dispatch()
+        self.dispatch["mutation_boundary"]["workspace_baseline_ref"] = "evidence/absent.json"
+        self.assertIn("missing", str(self.check()))
+
+    def test_worker_rejects_outside_approval_reference(self):
+        self.worker_dispatch()
+        self.dispatch["mutation_boundary"]["approved_scope_ref"] = "../external.md"
+        self.assertIn("unsafe path", str(self.check()))
+
+    def test_worker_remediation_requires_specific_approval(self):
+        self.worker_dispatch()
+        self.runtime["current_state"] = self.dispatch["current_state"] = "REMEDIATION"
+        self.runtime["approval"]["approved_remediation_scope"] = ["src/x.py"]
+        self.runtime["approval"]["remediation_status"] = "pending"
+        self.assertIn("approved remediation_status", str(self.check()))
+
+    def test_worker_update_rejects_missing_target_and_create_collision(self):
+        self.worker_dispatch()
+        self.dispatch["worker_scope"]["allowed_paths"] = ["src/new.py"]
+        self.runtime["approval"]["approved_scope"] = ["src/new.py"]
+        self.assertIn("existing regular file required", str(self.check()))
+        self.dispatch["worker_scope"]["allowed_paths"] = ["src/x.py"]
+        self.dispatch["worker_scope"]["operation"] = "create"
+        self.runtime["approval"]["approved_scope"] = ["src/x.py"]
+        self.assertIn("create target already exists", str(self.check()))
+
+    def test_worker_requires_running_runtime(self):
+        self.worker_dispatch()
+        self.runtime["status"] = "paused"
+        self.assertIn("runtime must be running", str(self.check()))
 
 if __name__ == "__main__":
     unittest.main()
