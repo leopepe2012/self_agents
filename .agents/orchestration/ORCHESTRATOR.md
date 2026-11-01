@@ -31,6 +31,7 @@ These are execution requirements. Read the stated contract in full before taking
 | Clarifying, assessing a supplied plan, selecting a workflow, choosing planning granularity/profile, or persisting planning artifacts | [`PLANNING_CONTRACT.md`](./contracts/PLANNING_CONTRACT.md) |
 | Initializing, resuming, validating, persisting, transitioning, approving, blocking, or completing runtime state | [`RUNTIME_CONTRACT.md`](./contracts/RUNTIME_CONTRACT.md) |
 | Dispatching any child agent or applying child-context and mutation-boundary rules | [`DISPATCH_CONTRACT.md`](./contracts/DISPATCH_CONTRACT.md) |
+| OMP nested planner/reviewer evidence delegation | [`NESTED_DELEGATION_CONTRACT.md`](./contracts/NESTED_DELEGATION_CONTRACT.md) |
 | Entering codebase preparation (`PREPARE_CODEBASE`) or PRE, giving implementer baseline feedback, assessing final `TESTING`, selecting evidence reuse, applying the design budget, or routing testing remediation | [`TESTING_CONTRACT.md`](./contracts/TESTING_CONTRACT.md) |
 | Evaluating an optional planner PRE partition, requesting Jev advisory judgment, reducing policy outcomes or bounded adjustment | [`PRE_TEST_PARTITIONER.md`](./contracts/PRE_TEST_PARTITIONER.md) |
 | Selecting final post-implementation/remediation test scope only | [`TEST_SCOPE_SELECTOR.md`](./contracts/TEST_SCOPE_SELECTOR.md) |

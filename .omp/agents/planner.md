@@ -10,7 +10,8 @@ tools:
   - write
   - web_search
   - yield
-spawns: []
+spawns:
+  - explorer
 model: "@plan"
 ---
 

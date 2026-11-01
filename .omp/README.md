@@ -137,7 +137,7 @@ Production ownership remains explicit:
 - `code_reviewer` owns review judgment.
 - The main orchestrator owns workflow state, approvals, transitions, and dispatch.
 
-Child agent spawning is closed in the initial project-agent adapters (`spawns: []`). Reopen it per agent only when a workflow explicitly requires nested delegation.
+Child-to-child OMP spawning is enabled **only** for `planner → explorer`, `code_reviewer → explorer`, and `implementer → explorer | worker`. Other adapters retain `spawns: []`. `task.maxRecursionDepth: 2` preserves the root → parent → nested child topology; the project nested guard enforces the shared per-parent quota, role pair and mutation boundary.
 
 ### Worker model routing
 
@@ -173,3 +173,22 @@ npm install --prefix .omp/extensions/jev
 Then export `TYPESAFE_API_KEY` before starting OMP. The extension registers `jev_judge`, which exposes TypeSafe's `choice`, `noul`, and `score` primitives through one OMP tool.
 
 Keep semantic judgment in Jev and workflow/execution policy in code or the orchestrating agent. Prefer narrow questions and review thresholds/questions as repository-owned constants when a use case becomes stable.
+
+## Nested subagent delegation — OMP first
+
+- Allowed: planner → explorer, code_reviewer → explorer, and implementer → explorer/worker. Each parent has **2 total active/reserved children**, shared across types. Third spawn is rejected. Root orchestrator dispatch remains unchanged.
+- A nested task includes a standard five-section prompt and the JSON envelope documented at `.agents/orchestration/contracts/NESTED_DELEGATION_CONTRACT.md`. Actual source requirements/review scope are mandatory. Planning artifacts need not exist before an explorer gathers evidence.
+- Use the OMP task tool with `name`, one allowed `agent` role (explorer/worker), `solutionSpace`, explicit `tools` and a task string. The task name must match `delegation_id`; OMP prefixes the actual lifecycle `id` and spawnKey with `<parent.id>.`. Choose unique names; automatically suffixed collisions fail closed.
+- `mutation_boundary.write_intent: none` is recommended. For authorized `support_artifacts`, writes are restricted to `.agents/orchestration/runtime/nested-support/<delegation_id>/`; directory and output path ancestors are checked for symlinks before creation/writes, and the parent remains responsible for baseline/isolation evidence and postflight.
+- Slot release normally requires a matching terminal event on OMP `task:subagent:lifecycle`. A synchronous `task` error with confirmed pre-launch failure can also release only its reserved slot; in-flight async jobs and unmatched/ambiguous events never free slots. Exceeding two slots consumes/rejects that attempt rather than queueing it. Nested exploratory shell is read-only inspection.
+
+Static validation:
+
+```bash
+node --test .omp/extensions/nested-delegation-guard.test.mjs
+python .agents/scripts/validate_agent_contracts.py
+```
+
+**Live OMP verification deferred by user:** parent identity, spawnKey-to-lifecycle-ID, event bus delivery, error/cancellation/revival recovery and concurrent write isolation remain unverified. These changes are a reviewable implementation candidate, **not yet a certified runtime guard**. To roll back, restore planner, code_reviewer and implementer adapters to `spawns: []`, `maxRecursionDepth: 1` and remove the nested guard extension registration. Claude/Codex changes are deferred.
+
+For implementer → worker, read-only tasks use `ownership: read_only`, `write_intent: none`. Production tasks use `ownership: approved_production`, `write_intent: production`, with an existing orchestrator-issued worker dispatch JSON, current runtime state JSON, exact approved worker_scope/allowed paths, four current planning artifacts, baseline and approval. The nested guard reuses `.agents/scripts/validate_subagent_dispatch.py` before spawn and rechecks before file mutation. Production nesting fails closed if Python or authoritative dispatch evidence is missing. The implementer retains implementation ownership, actual-diff review and final handoff; worker cannot delegate further.

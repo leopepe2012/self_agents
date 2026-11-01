@@ -85,3 +85,5 @@ On a workstation with the runtimes installed, use `--live` to probe the installe
 ## Trade-off
 
 This references the shared file at runtime instead of inlining it, so it depends on the agent actually reading the file (the pointer instruction is written to be unambiguous). In exchange there is no script dependency and nothing to regenerate — chosen deliberately over the earlier generator approach to avoid a build-step compatibility risk. `generate_agents.py.deprecated` is the retired generator, kept only for reference.
+
+OMP-only bounded nested evidence delegation is documented in `.agents/orchestration/contracts/NESTED_DELEGATION_CONTRACT.md` and is limited to planner/reviewer → explorer and implementer → explorer/worker. Claude Code and Codex nested policy/guard changes are deferred; this OMP runtime capability does not imply cross-runtime certification.

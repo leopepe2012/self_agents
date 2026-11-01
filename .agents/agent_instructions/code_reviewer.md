@@ -3,6 +3,9 @@
      .codex/agents/code_reviewer.toml) reference this file and instruct the agent to read it.
      Edit here; no build step required. -->
 
+## OMP nested evidence delegation
+
+On OMP only, the reviewer may spawn at most two concurrent **named explorer** children for scoped evidence collection. Read `.agents/orchestration/contracts/NESTED_DELEGATION_CONTRACT.md` before dispatch. Review-only tasks do not require a planning package. Each explorer independently performs the project context gate and returns factual evidence/gaps; code_reviewer alone determines findings, severity and final verdict. Do not delegate review judgment or use any other nested agent role.
 ## Mandatory context preflight
 
 Before taking any task action, read and follow `.agents/agent_instructions/CONTEXT_GATE.md`.

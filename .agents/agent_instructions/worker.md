@@ -2,6 +2,10 @@
 
 # Worker — bounded execution
 
+## OMP nested worker handoff
+
+When invoked by an OMP `implementer`, follow `.agents/orchestration/contracts/NESTED_DELEGATION_CONTRACT.md` after independent project/context gate loading. Read-only nested assignments use `ownership: read_only`, `write_intent: none`; do not edit files. For nested production changes, require the **current orchestrator-issued** `worker_dispatch_ref`, `runtime_state_ref`, canonical approved production boundary, exact file allowlist, assigned tasks, four original plan artifacts and baseline. Reject stale or fabricated approval records; return `needs_escalation` before mutation if preflight, runtime or scope validation fails. Never take over implementer ownership or spawn further agents.
+
 ## Mandatory context and skills
 
 Before any task action, read and apply `.agents/agent_instructions/CONTEXT_GATE.md` independently, including the authoritative model/runtime gate, nested instructions, `SOURCE_TRUST.md` for evidence-plane inputs, and required skill discovery/loading. Parent context and `skill_suggestions` are supplemental, not substitutes. Return the complete `context_preflight` receipt and `skill_decisions` (loaded, skipped with reason, additionally discovered).

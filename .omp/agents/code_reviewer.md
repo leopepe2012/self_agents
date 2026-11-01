@@ -9,7 +9,8 @@ tools:
   - lsp
   - web_search
   - yield
-spawns: []
+spawns:
+  - explorer
 model: "@review"
 ---
 

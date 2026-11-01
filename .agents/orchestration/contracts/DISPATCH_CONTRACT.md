@@ -18,6 +18,10 @@ python .agents/scripts/dispatch_assurance.py accept --root <root> --runtime <run
 
 It checks structured references, frozen bytes, exact prompt bytes, caller-held digests, and tracked/nonignored postflight changes. Every result has `dispatch_authorized: false`. It neither submits a prompt nor proves provider delivery, sandbox enforcement, locking, or caller identity. Keep independent provider trace evidence when delivery is required. Legacy validation, approvals, transitions, and role/testing contracts remain mandatory.
 
+## OMP nested evidence delegation
+
+OMP planner/reviewer-to-explorer and implementer-to-explorer/worker supporting dispatches use [NESTED_DELEGATION_CONTRACT.md](./NESTED_DELEGATION_CONTRACT.md), plus the five-section prompt and existing context/mutation rules. Only `planner → explorer`, `code_reviewer → explorer`, and `implementer → explorer | worker` are permitted. Implementer-to-worker **production** dispatch requires an orchestrator-approved existing worker envelope and runtime-state evidence validated through the canonical delegated-worker dispatch validator; read-only worker dispatches require only source-linked context. No planning artifact package is required before evidence gathering, but any supplied references must be valid. Main orchestrator dispatch, active-agent/state ownership, approval, implementation/test preflight, and final verdict remain unchanged.
+
 ## Agent Dispatch Contract
 
 Compose the natural-language task with the canonical

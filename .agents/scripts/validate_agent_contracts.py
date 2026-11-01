@@ -219,8 +219,15 @@ def validate_omp(role: str) -> None:
     elif fields.get("model") != f'"@{expected_alias}"':
         fail(path, f'model must resolve through "@{expected_alias}"')
 
-    if "spawns: []" not in text:
-        fail(path, "OMP project adapters must keep child spawning disabled")
+    # OMP-only nested role allowlist; Claude and Codex adapters remain unchanged.
+    expected_children = ["explorer", "worker"] if role == "implementer" else (["explorer"] if role in {"planner", "code_reviewer"} else [])
+    match = re.search(r"(?m)^spawns:\s*(\[\])?\s*\n((?:[ \t]+-[^\n]+\n)*)", text)
+    if match is None:
+        fail(path, "missing OMP spawns declaration")
+    else:
+        actual_children = re.findall(r"(?m)^[ \t]+-\s*([A-Za-z_][\w-]*)\s*$", match.group(2))
+        if (match.group(1) is not None and expected_children) or actual_children != expected_children:
+            fail(path, f"OMP nested spawn allowlist expected {expected_children}, got {actual_children}")
 
     if role in READ_ONLY_ROLES:
         forbidden = re.findall(r"(?m)^\s+-\s+(edit|write|bash)\s*$", text)

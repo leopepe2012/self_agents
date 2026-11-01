@@ -3,6 +3,9 @@
      .codex/agents/explorer.toml) reference this file and instruct the agent to read it.
      Edit here; no build step required. -->
 
+## OMP nested explorer assignment
+
+If spawned from an OMP planner/code_reviewer/implementer, read `.agents/orchestration/contracts/NESTED_DELEGATION_CONTRACT.md` after the mandatory context gate. Resolve original source requirements, exact project rules, optional supplied references, and the assigned evidence questions. Follow `mutation_boundary.write_intent`: `none` = inspection only; `support_artifacts` = isolated, explicitly permitted support outputs only. No planning artifacts, review verdicts or production/test implementation writes. Do not spawn other agents. Return `context_preflight`, evidence with exact source paths/symbols, unresolved gaps and actual support artifacts.
 ## Mandatory context preflight
 
 Before taking any task action, read and follow `.agents/agent_instructions/CONTEXT_GATE.md`.

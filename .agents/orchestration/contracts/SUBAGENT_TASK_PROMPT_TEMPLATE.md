@@ -25,3 +25,7 @@ dispatch_assurance.py accept ... --binding-sha256 <caller-held-digest> --submitt
 ```
 
 The renderer produces the same five sections with assignments/artifacts, typed references, configuration, exact allowed paths, role payload, events, advisory skills, and root. It checks bytes and postflight paths only. It does not submit a prompt, prove provider delivery, authorize a transition, lock the workspace, or enforce a sandbox. Keep independent provider evidence when delivery is required. Canonical role, approval, testing, runtime, and transition contracts remain authoritative.
+
+## OMP nested explorer evidence prompt
+
+OMP `planner`, `code_reviewer`, and `implementer` use the same five section headings for bounded nested explorer or worker tasks. Include the structured JSON envelope between `NESTED_DELEGATION_ENVELOPE_BEGIN` and `NESTED_DELEGATION_ENVELOPE_END` as described in [NESTED_DELEGATION_CONTRACT.md](./NESTED_DELEGATION_CONTRACT.md). The envelope identifies parent invocation, source-linked requirements or review questions, repository root, optional **existing** references, child boundary, and expected evidence handoff. The child independently reads its project gate. This nested flow has no requirement for pre-existing `spec`, `implementation_plan`, `tasks` or `verification_plan` files.

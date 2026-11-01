@@ -106,7 +106,8 @@ test("project adapters preserve ownership and routing boundaries", () => {
 
   expect(projectConfig).toContain("modelRoleStorage: project");
   expect(projectConfig).toMatch(/maxConcurrency:\s*[1-9]\d*/);
-  expect(projectConfig).toContain("maxRecursionDepth: 1");
+  expect(projectConfig).toContain("maxRecursionDepth: 2");
+  expect(projectConfig).toContain("./.omp/extensions/nested-delegation-guard.mjs");
   expect(projectConfig).toMatch(/disabledAgents:\s+- task\s+- sonic/s);
   expect(projectConfig).toContain("./.omp/extensions/enforce-agent-boundaries.mjs");
 
@@ -119,7 +120,13 @@ test("project adapters preserve ownership and routing boundaries", () => {
     const source = readFileSync(join(repoRoot, ".omp", "agents", \`\${agent}.md\`), "utf8");
     expect(source).toContain(\`.agents/agent_instructions/\${agent}.md\`);
     expect(source).toContain(\`model: "@\${spec.role}"\`);
-    expect(source).toContain("spawns: []");
+    if (agent === "implementer") {
+      expect(source).toMatch(/spawns:\s+\- explorer\s+\- worker\s+model:/);
+    } else if (["planner", "code_reviewer"].includes(agent)) {
+      expect(source).toMatch(/spawns:\s+- explorer\s+model:/);
+    } else {
+      expect(source).toContain("spawns: []");
+    }
 
     const toolsBlock = source.match(/\ntools:\r?\n([\s\S]*?)\r?\nspawns:/)?.[1] ?? "";
     const actualTools = new Set(

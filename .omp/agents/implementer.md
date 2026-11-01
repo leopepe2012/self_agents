@@ -11,7 +11,9 @@ tools:
   - lsp
   - web_search
   - yield
-spawns: []
+spawns:
+  - explorer
+  - worker
 model: "@implement"
 ---
 

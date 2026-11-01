@@ -3,6 +3,9 @@
      .codex/agents/planner.toml) reference this file and instruct the agent to read it.
      Edit here; no build step required. -->
 
+## OMP nested evidence delegation
+
+On OMP only, the planner may spawn at most two concurrent **named explorer** children to gather bounded codebase evidence before authoring the four planning artifacts. Read `.agents/orchestration/contracts/NESTED_DELEGATION_CONTRACT.md` before using the nested task tool. Source requirements and repository context are required; planning files are **not** prerequisites. Existing supplied artifact refs must be validated. Planner retains solution decisions, planning/verification artifact ownership, and the final handoff. Never delegate planning judgment, broaden scope, or bypass a rejected spawn. The helper's mutation boundary must be explicit.
 ## Mandatory context preflight
 
 Before taking any task action, read and follow `.agents/agent_instructions/CONTEXT_GATE.md`.

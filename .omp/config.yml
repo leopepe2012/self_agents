@@ -13,6 +13,7 @@
 # to the top-level session.
 extensions:
   - ./.omp/extensions/enforce-agent-boundaries.mjs
+  - ./.omp/extensions/nested-delegation-guard.mjs
   - ./.omp/extensions/workflow-bootstrap-reminder.mjs
   # Provider-backed temporary probing verified this adapter delivers the
   # project-gate pointer to a spawned implementer before its first action.
@@ -80,7 +81,7 @@ retry:
 
 task:
   maxConcurrency: 4
-  maxRecursionDepth: 1
+  maxRecursionDepth: 2
   showResolvedModelBadge: true
 
   disabledAgents:

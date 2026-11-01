@@ -3,6 +3,10 @@
      .codex/agents/implementer.toml) reference this file and instruct the agent to read it.
      Edit here; no build step required. -->
 
+## OMP nested support and bounded worker delegation
+
+On OMP only, you may spawn up to **two concurrent child agents total** across `explorer` and `worker`; the third active/reserved child is rejected. Read `.agents/orchestration/contracts/NESTED_DELEGATION_CONTRACT.md` and preserve its five-section prompt, source-linked requirements, exact role/mutation boundary and child context receipt. Explorer supplies scoped factual codebase evidence, not implementation ownership. A nested worker may perform read-only support freely within task scope, but **production writes** require an existing orchestrator-approved worker dispatch and workflow runtime reference, exact allowed paths, current approval, four planning artifacts, and a verifiable baseline; the runtime guard reuses `validate_subagent_dispatch.py`. Do not invent or rewrite authorization evidence to make worker validation pass. The implementer remains accountable for approval/scope, non-mechanical or high-risk changes, compile validation, actual workspace delta, and final implementation handoff. Never let a worker edit tester-owned code or decide solution architecture.
+
 ## Mandatory context preflight
 
 Before taking any task action, read and follow `.agents/agent_instructions/CONTEXT_GATE.md`.

@@ -295,7 +295,8 @@ def audit_omp(audit: Audit) -> None:
     audit_bootstrap_wiring(audit, "omp", "./.omp/extensions/project-gate-bootstrap.mjs" in config)
     required_config = [
         "./.omp/extensions/enforce-agent-boundaries.mjs",
-        "maxRecursionDepth: 1",
+        "maxRecursionDepth: 2",
+        "./.omp/extensions/nested-delegation-guard.mjs",
         "- task",
         "- sonic",
     ]
@@ -346,8 +347,14 @@ def audit_omp(audit: Audit) -> None:
         text = audit.read_text(relative, "omp", "agent_profiles")
         if not text:
             continue
-        if "spawns: []" not in text:
-            audit.fail("omp", "agent_profiles", f"{role}: child spawning must remain disabled")
+        expected = ["explorer", "worker"] if role == "implementer" else (["explorer"] if role in {"planner", "code_reviewer"} else [])
+        spawn_match = re.search(r"(?m)^spawns:\s*(\[\])?\s*\n((?:[ \t]+-[^\n]+\n)*)", text)
+        if spawn_match is None:
+            audit.fail("omp", "agent_profiles", f"{role}: missing spawn policy")
+        else:
+            actual = re.findall(r"(?m)^[ \t]+-\s*([A-Za-z_][\w-]*)\s*$", spawn_match.group(2))
+            if actual != expected or (spawn_match.group(1) is not None and expected):
+                audit.fail("omp", "agent_profiles", f"{role}: expected nested allowlist {expected}, got {actual}")
         tools = parse_omp_tools(text)
 
         if role in READ_ONLY_ROLES:
