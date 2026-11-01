@@ -74,4 +74,12 @@ assert.equal(blocked("tester", "write", { path: "src/test/FooTest.java" }), fals
 assert.equal(blocked("tester", "bash", { command: "mvn test" }), false);
 assert.equal(blocked("implementer", "edit", { path: "src/main/Foo.java" }), false);
 
+assert.equal(blocked("worker", "edit", { path: "src/x.py" }), false);
+assert.equal(blocked("worker", "write", { path: "README.md" }), false);
+assert.equal(blocked("worker", "mcp__github_update_file", {}), true);
+assert.equal(blocked("worker", "write", { path: "xd://mcp__github_create_issue", content: "{}" }), true);
+assert.equal(blocked("worker", "mcp__github_get_issue", {}), false);
+assert.equal(blocked("worker", "bash", { command: "git push origin main" }), true);
+assert.equal(blocked("worker", "bash", { command: "git diff" }), false);
+
 console.log("OMP agent boundary guard tests passed");

@@ -235,7 +235,7 @@ def validate_omp(role: str) -> None:
 
     if role in DELEGATED_WRITE_ROLES:
         required_tools = {"edit", "write", "bash"}
-        declared = set(re.findall(r"(?m)^\\s+-\\s+(edit|write|bash)\\s*$", text))
+        declared = set(re.findall(r"(?m)^\s+-\s+(edit|write|bash)\s*$", text))
         if not required_tools.issubset(declared):
             fail(path, f"delegated writer missing required tools: {sorted(required_tools - declared)}")
 

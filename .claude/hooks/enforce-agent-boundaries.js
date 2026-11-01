@@ -131,7 +131,7 @@ function evaluate(input) {
     if (mcpClass === "mutating" || mcpClass === "unknown") return `Blocked: worker may not call mutating/unknown MCP action '${tool}'.`;
     if (SHELL_TOOLS.has(tool)) {
       const command = extractCommand(toolInput);
-      if (typeof command === "string" && /(?:^|[;&|\\n])\\s*git\\s+(?:add|commit|push|reset|checkout|switch|clean|merge|rebase|cherry-pick|tag|fetch|pull)\\b/i.test(command)) {
+      if (typeof command === "string" && /(?:^|[;&|\n])\s*git\s+(?:add|commit|push|reset|checkout|switch|clean|merge|rebase|cherry-pick|tag|fetch|pull)\b/i.test(command)) {
         return "Blocked: worker may not mutate Git state or history.";
       }
     }

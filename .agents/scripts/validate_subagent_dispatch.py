@@ -75,7 +75,7 @@ def validate_worker_delegation(root, runtime, dispatch, errors):
     if not isinstance(approved, list):
         approved = []
     for value in paths:
-        if not isinstance(value, str) or not value or "\\\\" in value:
+        if not isinstance(value, str) or not value or "\\" in value:
             errors.append("worker_scope.allowed_paths: unsafe non-POSIX path")
             continue
         p = PurePosixPath(value)

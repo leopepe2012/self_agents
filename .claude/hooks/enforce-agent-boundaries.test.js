@@ -33,4 +33,10 @@ assert.match(evaluate({ agent_type: "uiux_designer", tool_name: "mcp__GitHub__up
 assert.equal(evaluate({ agent_type: "implementer", tool_name: "Write", tool_input: {} }), null);
 assert.equal(evaluate({ tool_name: "Write", tool_input: {} }), null); // main thread
 
+assert.equal(evaluate({ agent_type: "worker", tool_name: "Edit", tool_input: {} }), null);
+assert.equal(evaluate({ agent_type: "worker", tool_name: "Write", tool_input: {} }), null);
+assert.match(evaluate({ agent_type: "worker", tool_name: "mcp__GitHub__update_file", tool_input: {} }), /worker may not/);
+assert.match(evaluate({ agent_type: "worker", tool_name: "Bash", tool_input: { command: "git commit -m x" } }), /Git state/);
+assert.equal(evaluate({ agent_type: "worker", tool_name: "Bash", tool_input: { command: "git diff" } }), null);
+
 console.log("enforce-agent-boundaries: all tests passed");

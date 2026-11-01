@@ -217,7 +217,7 @@ export function evaluateToolCall(role, toolName, input) {
     if (mcpClass !== "not_mcp") return mcpClass === "read_only" ? null : "worker may not mutate or use unclassified MCP tools";
     if (normalizedTool === "bash") {
       const cmd = String(input?.command ?? "").trim();
-      if (/(?:^|[;&|\\n])\\s*git\\s+(?:add|commit|push|reset|checkout|switch|clean|merge|rebase|cherry-pick|tag|fetch|pull)\\b/i.test(cmd)) {
+      if (/(?:^|[;&|\n])\s*git\s+(?:add|commit|push|reset|checkout|switch|clean|merge|rebase|cherry-pick|tag|fetch|pull)\b/i.test(cmd)) {
         return "worker may not mutate Git state or history";
       }
     }
