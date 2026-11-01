@@ -124,7 +124,7 @@ function isAllowedWorkerShellCommand(command) {
   if (/(?:--output(?:=|\\s)|--ext-diff|--pre(?:=|\\s)|--pre-glob|--exec-path)/.test(raw)) return false;
   if (isSafeShellCommand(raw)) return true;
   if (hasUnsafeShellSyntax(raw)) return false;
-  const words = raw.match(/(?:[^\\s"']+|"[^"]*"|'[^']*')+/g) || [];
+  const words = raw.split(/\s+/).filter(Boolean);
   if (["mvn", "./mvnw"].includes(words[0])) {
     return words.includes("compile") && words.slice(1).every(arg => ["-q", "-DskipTests", "-DskipTests=true", "compile"].includes(arg));
   }
