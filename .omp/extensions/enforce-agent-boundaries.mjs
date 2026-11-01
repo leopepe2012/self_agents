@@ -199,6 +199,24 @@ export function isSafeInspectionBash(command) {
   return SAFE_GIT_SUBCOMMANDS.has(subcommand);
 }
 
+export function isAllowedWorkerBash(command) {
+  const raw = String(command ?? "").trim();
+  if (!raw || /[\\n\\r;&|<>`]/.test(raw) || /\\$\\(/.test(raw)) return false;
+  if (/(?:--output(?:=|\\s)|--ext-diff|--pre(?:=|\\s)|--pre-glob|--exec-path)/.test(raw)) return false;
+  if (isSafeInspectionBash(raw)) return true;
+  const words = shellWords(raw);
+  if (["rg", "grep", "cat", "head", "tail", "ls", "wc", "pwd"].includes(words[0])) {
+    return !words.some((arg, index) => index > 0 && arg.startsWith("-") && !["-n", "-l", "--files", "--fixed-strings", "-F"].includes(arg));
+  }
+  // Bounded build commands can run project hooks; filesystem isolation is
+  // still a separate concern and the parent must review the actual delta.
+  if (["mvn", "./mvnw"].includes(words[0])) {
+    return words.includes("compile") && words.slice(1).every(arg => ["-q", "-DskipTests", "-DskipTests=true", "compile"].includes(arg));
+  }
+  if (words[0] === "node") return words.length === 3 && words[1] === "--check" && !words[2].startsWith("-");
+  return false;
+}
+
 export function evaluateToolCall(role, toolName, input) {
   const normalizedRole = String(role ?? "").trim().toLowerCase();
   const normalizedTool = String(toolName ?? "").trim().toLowerCase();
@@ -211,15 +229,16 @@ export function evaluateToolCall(role, toolName, input) {
   // services or Git history through the project guard. Shell checks are
   // defense-in-depth; approval, sandbox and postflight remain authoritative.
   if (BOUNDED_WRITE_ROLES.has(normalizedRole)) {
+    const xdDevice = extractXdDevice(input);
+    if (normalizedTool === "write" && xdDevice && !xdDevice.startsWith("mcp__")) {
+      return "worker may not call unknown xd:// devices";
+    }
     const mcpDevice = classifyXdMcpCall(normalizedTool, input);
     if (mcpDevice) return mcpDevice.classification === "read_only" ? null : "worker may not mutate or use unclassified MCP devices";
     const mcpClass = classifyMcpToolName(normalizedTool);
     if (mcpClass !== "not_mcp") return mcpClass === "read_only" ? null : "worker may not mutate or use unclassified MCP tools";
-    if (normalizedTool === "bash") {
-      const cmd = String(input?.command ?? "").trim();
-      if (/(?:^|[;&|\n])\s*git\s+(?:add|commit|push|reset|checkout|switch|clean|merge|rebase|cherry-pick|tag|fetch|pull)\b/i.test(cmd)) {
-        return "worker may not mutate Git state or history";
-      }
+    if (normalizedTool === "bash" && !isAllowedWorkerBash(input?.command)) {
+      return "worker bash restricted to inspection or narrow compile/static commands";
     }
     return null;
   }

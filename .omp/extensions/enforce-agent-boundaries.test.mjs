@@ -3,6 +3,7 @@ import extensionFactory, {
   classifyMcpToolName,
   evaluateToolCall,
   isSafeInspectionBash,
+  isAllowedWorkerBash,
 } from "./enforce-agent-boundaries.mjs";
 
 assert.equal(typeof extensionFactory, "function");
@@ -80,6 +81,14 @@ assert.equal(blocked("worker", "mcp__github_update_file", {}), true);
 assert.equal(blocked("worker", "write", { path: "xd://mcp__github_create_issue", content: "{}" }), true);
 assert.equal(blocked("worker", "mcp__github_get_issue", {}), false);
 assert.equal(blocked("worker", "bash", { command: "git push origin main" }), true);
+assert.equal(blocked("worker", "bash", { command: "git -C . push origin main" }), true);
+assert.equal(blocked("worker", "bash", { command: "python -c 'print(1)'" }), true);
+assert.equal(blocked("worker", "bash", { command: "curl https://example.com" }), true);
+assert.equal(blocked("worker", "bash", { command: "git diff --output=/tmp/out" }), true);
+assert.equal(blocked("worker", "bash", { command: "rg --pre=evil x ." }), true);
+assert.equal(blocked("worker", "write", { path: "xd://custom_service", content: "{}" }), true);
+assert.equal(isAllowedWorkerBash("mvn -q -DskipTests compile"), true);
+assert.equal(isAllowedWorkerBash("node --check src/index.js"), true);
 assert.equal(blocked("worker", "bash", { command: "git diff" }), false);
 
 console.log("OMP agent boundary guard tests passed");

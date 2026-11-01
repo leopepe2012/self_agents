@@ -118,6 +118,20 @@ function extractCommand(toolInput) {
   return toolInput.command ?? toolInput.cmd ?? toolInput.script ?? null;
 }
 
+function isAllowedWorkerShellCommand(command) {
+  if (typeof command !== "string" || !command.trim()) return false;
+  const raw = command.trim();
+  if (/(?:--output(?:=|\\s)|--ext-diff|--pre(?:=|\\s)|--pre-glob|--exec-path)/.test(raw)) return false;
+  if (isSafeShellCommand(raw)) return true;
+  if (hasUnsafeShellSyntax(raw)) return false;
+  const words = raw.match(/(?:[^\\s"']+|"[^"]*"|'[^']*')+/g) || [];
+  if (["mvn", "./mvnw"].includes(words[0])) {
+    return words.includes("compile") && words.slice(1).every(arg => ["-q", "-DskipTests", "-DskipTests=true", "compile"].includes(arg));
+  }
+  if (words[0] === "node") return words.length === 3 && words[1] === "--check" && !words[2].startsWith("-");
+  return false;
+}
+
 function evaluate(input) {
   const caller = input.agent_type || input.agentType;
   if (!caller || (!READ_ONLY_AGENTS.has(caller) && !BOUNDED_WRITE_AGENTS.has(caller))) return null;
@@ -129,11 +143,8 @@ function evaluate(input) {
     // Worker keeps filesystem Edit/Write permission, not external mutation authority.
     const mcpClass = classifyMcpTool(tool);
     if (mcpClass === "mutating" || mcpClass === "unknown") return `Blocked: worker may not call mutating/unknown MCP action '${tool}'.`;
-    if (SHELL_TOOLS.has(tool)) {
-      const command = extractCommand(toolInput);
-      if (typeof command === "string" && /(?:^|[;&|\n])\s*git\s+(?:add|commit|push|reset|checkout|switch|clean|merge|rebase|cherry-pick|tag|fetch|pull)\b/i.test(command)) {
-        return "Blocked: worker may not mutate Git state or history.";
-      }
+    if (SHELL_TOOLS.has(tool) && !isAllowedWorkerShellCommand(extractCommand(toolInput))) {
+      return "Blocked: worker shell restricted to inspection or narrow compile/static commands.";
     }
     return null;
   }
@@ -178,4 +189,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { classifyMcpTool, evaluate, isSafeShellCommand };
+module.exports = { classifyMcpTool, evaluate, isSafeShellCommand, isAllowedWorkerShellCommand };
