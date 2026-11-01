@@ -7,6 +7,8 @@
  * external systems through built-in write tools, shell commands, or MCP actions.
  */
 
+const BOUNDED_WRITE_AGENTS = new Set(["worker"]);
+
 const READ_ONLY_AGENTS = new Set([
   "thinker",
   "uiux_designer",
@@ -118,10 +120,23 @@ function extractCommand(toolInput) {
 
 function evaluate(input) {
   const caller = input.agent_type || input.agentType;
-  if (!caller || !READ_ONLY_AGENTS.has(caller)) return null;
+  if (!caller || (!READ_ONLY_AGENTS.has(caller) && !BOUNDED_WRITE_AGENTS.has(caller))) return null;
 
   const tool = input.tool_name || input.toolName || "";
   const toolInput = input.tool_input || input.toolInput || {};
+
+  if (BOUNDED_WRITE_AGENTS.has(caller)) {
+    // Worker keeps filesystem Edit/Write permission, not external mutation authority.
+    const mcpClass = classifyMcpTool(tool);
+    if (mcpClass === "mutating" || mcpClass === "unknown") return `Blocked: worker may not call mutating/unknown MCP action '${tool}'.`;
+    if (SHELL_TOOLS.has(tool)) {
+      const command = extractCommand(toolInput);
+      if (typeof command === "string" && /(?:^|[;&|\\n])\\s*git\\s+(?:add|commit|push|reset|checkout|switch|clean|merge|rebase|cherry-pick|tag|fetch|pull)\\b/i.test(command)) {
+        return "Blocked: worker may not mutate Git state or history.";
+      }
+    }
+    return null;
+  }
 
   if (DIRECT_WRITE_TOOLS.has(tool)) {
     return `Blocked: '${caller}' is a read-only agent and may not use ${tool}.`;

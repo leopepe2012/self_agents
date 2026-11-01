@@ -103,7 +103,7 @@ Typical `WORKFLOW` cases include:
 
 Preserve the canonical ownership rules:
 
-- production/runtime/configuration/code changes -> `implementer`;
+- production/runtime/configuration/code changes -> `implementer` by default, or `worker` only for explicitly authorized, low-risk, exact-target mechanical code/doc/config changes that satisfy the shared worker delegation contract;
 - test-only artifacts and planned behavioral verification -> `tester`;
 - review judgment -> `code_reviewer`;
 - deep independent solution analysis -> `thinker` when needed;
@@ -125,7 +125,7 @@ Examples:
 - model/config value update -> validate syntax/shape and the affected configuration contract;
 - mechanical non-runtime maintenance -> run the smallest relevant static check when one exists.
 
-`DIRECT` does not automatically require the full workflow tester/reviewer lifecycle. If the required validation or discovered impact becomes equivalent to workflow-managed delivery, escalate before broadening execution.
+`DIRECT` does not automatically require the full workflow tester/reviewer lifecycle. When a DIRECT change is assigned to `worker`, require explicit user write authorization, precise target/operation, correct context/skills, and applicable baseline and diff/static validation; no speculative behavior changes. If the required validation or discovered impact becomes equivalent to workflow-managed delivery, escalate before broadening execution.
 
 ## Mandatory Escalation Signals
 

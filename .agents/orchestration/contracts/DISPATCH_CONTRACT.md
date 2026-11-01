@@ -144,6 +144,7 @@ Use these ownership mappings:
 - `code_reviewer` -> `review_reports`.
 - `tester` -> `test_only`.
 - `implementer` -> `approved_production`.
+- `worker` -> `read_only` for factual support or `approved_production` only for explicitly delegated mechanical production/doc/config execution in `IMPLEMENTATION`/`REMEDIATION` (or a separately authorized bounded DIRECT write).
 
 
 ### Baseline capture policy
@@ -157,7 +158,7 @@ Use these defaults:
 - `planning_docs`: default to `write_intent: planning_docs`, `baseline_required: true`; planning normally writes its required artifacts. Use `write_intent: none`, `baseline_required: false` only for an explicit user no-write request, recorded in the dispatch and runtime metadata.
 - `review_reports`: use `write_intent: none`, `baseline_required: false` for return-only review runtimes such as the current OMP reviewer profile. Require a baseline only when an active review report will actually be persisted.
 - `test_only`: `write_intent: test_artifacts`, `baseline_required: true`.
-- `approved_production`: `write_intent: production`, `baseline_required: true`.
+- `approved_production`: `write_intent: production`, `baseline_required: true`, including explicitly delegated worker production writes.
 
 For `workspace_write` support operations that are guaranteed by the runtime/tool to stay inside isolated tool-managed cache/index state and cannot touch tracked product/test/configuration files, a Git baseline may remain `baseline_required: false`; record the isolated path/tool scope as boundary evidence instead. If that isolation cannot be established, capture the normal baseline before allowing the write.
 
@@ -187,9 +188,22 @@ Runtime hooks, sandboxes, or permission controls are defense-in-depth and do not
 
 ## Code Generation and Mutation Boundary
 
-- `implementer` is the exclusive agent for generating and modifying production code, runtime configuration, schemas, migrations, build/dependency files, infrastructure-as-code, and production code-adjacent documentation or comments.
+- `implementer` is the default accountable production owner and the exclusive executor for non-mechanical or high-risk production changes. A `worker` is an optional delegated executor only for an approved, low-risk, exact-target mechanical code/document/config delta; it never becomes the state owner or gains broader production authority. Schema/migration, dependency, infrastructure, security, concurrency and contract-sensitive changes stay with `implementer`.
 - `tester` is the exclusive agent for approved test-only source, test scripts, fixtures, mocks/stubs/fakes, snapshots/golden files, test-only harness configuration, and test reports/evidence.
 - The main agent may clarify requirements, select workflows, manage state, present approvals, and summarize results, but must not generate implementation or test code or perform code-related writes itself.
 - This boundary applies to direct requests, quick fixes, feature implementation, bug fixes, remediation, validation fixes, and code examples intended as deliverable output.
 - For non-mutating production code generation, dispatch `implementer` with the requested output scope. For workspace writes, also provide the approved plan and exact approved scope.
-- Never bypass the appropriate write-owning agent because a change is small, local, mechanical, or time-sensitive.
+- Never bypass role ownership because a change is small or time-sensitive. The worker exception requires explicit delegated scope, verified approval, baseline and canonical production handoff; otherwise dispatch `implementer`.
+
+## Bounded Worker Support and Delegated Execution
+
+The orchestrator may dispatch `worker` as a **support executor**, without changing the authoritative workflow state, `runtime.active_agent`, or transition owner. Worker is not a PRE partition worker and never supplies tester evidence or review judgment.
+
+- **Read support**: require the standard five-section prompt, exact references, self-performed context gate and skill discovery; `mutation_boundary: {ownership: read_only, write_intent: none, baseline_required: false}`. A read-only worker does not use the implementer/tester artifact preflight; the parent still verifies scope and the full `context_preflight` receipt.
+- **Production/doc/config write**: allowed only for low-risk mechanical work with explicit approved task IDs, exact path allowlist, expected operation/change, still-valid approval, pre-dispatch baseline and isolated ownership of target files. Use `mutation_boundary: {ownership: approved_production, write_intent: production, baseline_required: true}`. No parallel writes to the same file. The worker must read the current four plan artifacts and follow the implementer-compatible compilation, documentation and factual impact handoff requirements.
+- **Workflow dispatch**: only from `IMPLEMENTATION` or `REMEDIATION` with `runtime.active_agent: implementer`. Set `agent: worker`, `delegated_owner: implementer`, `execution_mode: delegated_production`, and `worker_scope: {operation, allowed_paths, expected_change}`. The **current** runtime approval and approved scope must cover every allowed path. Run `validate_subagent_dispatch.py` on this explicit worker envelope before dispatch, in addition to all existing approval/baseline guards. A valid envelope is not permission to mutate without authorization.
+- **DIRECT write**: governed by `.omp/WORKFLOW_ROUTER.md`; explicit user authorization and bounded scope are required. Do not claim the workflow-only validator ran for DIRECT work. A behavior-changing production request still routes to WORKFLOW by default.
+- **Postflight**: compare the actual delta to the pre-dispatch baseline and allowed paths, preserve pre-existing changes, reject unauthorized mutation, and accept only an implementer-compatible report with `executor_agent: worker`, actual `impact_handoff`, `compile_validation` and applicable documentation/comment findings. Preserve provenance under existing artifacts/metadata; do not invent a new runtime state or worker-specific verification schema. The orchestrator owns final acceptance, test scope, tester/reviewer dispatch and transitions.
+- **Escalate** immediately on a missing gate/skill/approval/baseline, ambiguous behavior, unexplained dependency, broader risk, scope expansion, or a failing required check that cannot be repaired within approval. Never treat `worker.status: completed` as `tests_passed` or a workflow transition.
+
+Worker model/context requirements: reuse `CONTEXT_GATE.md`, `SOURCE_TRUST.md` and `SUBAGENT_TASK_PROMPT_TEMPLATE.md` instead of copying their rules. The parent provides detailed exact references and `skill_suggestions`; the worker independently loads mandatory skills and reports `skill_decisions` and the preflight receipt.

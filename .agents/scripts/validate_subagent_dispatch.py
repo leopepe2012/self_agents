@@ -8,6 +8,7 @@ from pathlib import Path, PurePosixPath
 
 FOUR = ("spec", "implementation_plan", "tasks", "verification_plan")
 STATES = {"implementer": {"PREPARE_CODEBASE", "IMPLEMENTATION", "REMEDIATION"},
+          "worker": {"IMPLEMENTATION", "REMEDIATION"},
           "tester": {"PRE_IMPLEMENT_TESTING", "TESTING"}}
 ID = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
 
@@ -44,6 +45,49 @@ def selected_ids(data, key, errors):
 def contains(document, ident):
     return bool(re.search(r"(?<![\w-])" + re.escape(ident) + r"(?![\w-])", document))
 
+def validate_worker_delegation(root, runtime, dispatch, errors):
+    """Require explicit state-owner-preserving delegation for a bounded production write."""
+    if dispatch.get("delegated_owner") != "implementer" or dispatch.get("execution_mode") != "delegated_production":
+        errors.append("worker: explicit implementer delegation and delegated_production mode required")
+    boundary = dispatch.get("mutation_boundary")
+    if not isinstance(boundary, dict) or any((
+        boundary.get("ownership") != "approved_production",
+        boundary.get("write_intent") != "production",
+        boundary.get("baseline_required") is not True,
+        not isinstance(boundary.get("approved_scope_ref"), str) or not boundary["approved_scope_ref"].strip(),
+        not isinstance(boundary.get("workspace_baseline_ref"), str) or not boundary["workspace_baseline_ref"].strip(),
+    )):
+        errors.append("worker: approved_production boundary, approval reference and trustworthy baseline required")
+    scope = dispatch.get("worker_scope")
+    if not isinstance(scope, dict):
+        errors.append("worker_scope: explicit operation, allowed_paths and expected_change required")
+        return
+    paths = scope.get("allowed_paths")
+    if scope.get("operation") not in {"replace", "update", "create"}:
+        errors.append("worker_scope.operation: allowed values are replace, update, create")
+    if not isinstance(scope.get("expected_change"), str) or not scope["expected_change"].strip():
+        errors.append("worker_scope.expected_change: nonempty description required")
+    if not isinstance(paths, list) or not 1 <= len(paths) <= 8 or len(paths) != len(set(map(str, paths))):
+        errors.append("worker_scope.allowed_paths: 1-8 distinct exact paths required")
+        return
+    approval = runtime.get("approval", {})
+    approved = (approval.get("approved_remediation_scope", []) if dispatch.get("current_state") == "REMEDIATION" else approval.get("approved_scope", []))
+    if not isinstance(approved, list):
+        approved = []
+    for value in paths:
+        if not isinstance(value, str) or not value or "\\\\" in value:
+            errors.append("worker_scope.allowed_paths: unsafe non-POSIX path")
+            continue
+        p = PurePosixPath(value)
+        if p.is_absolute() or p.as_posix() != value or any(x in {"", ".", ".."} for x in value.split("/")):
+            errors.append(f"worker_scope.allowed_paths: unsafe path {value!r}")
+            continue
+        target = root / value
+        if target.is_symlink() or not target.resolve().is_relative_to(root):
+            errors.append(f"worker_scope.allowed_paths: symlink/outside workspace {value!r}")
+        if value not in approved:
+            errors.append(f"worker_scope.allowed_paths: {value!r} not in current approved production scope")
+
 def validate(root, runtime, dispatch):
     errors = []
     root = Path(root).resolve()
@@ -55,8 +99,11 @@ def validate(root, runtime, dispatch):
     for field in ("workflow_id", "workflow_name", "current_state"):
         if not isinstance(dispatch.get(field), str) or not dispatch[field].strip() or dispatch[field] != runtime.get(field):
             errors.append(f"{field}: does not match runtime")
-    if role != runtime.get("active_agent"):
-        errors.append("agent: does not match runtime.active_agent")
+    owner = "implementer" if role == "worker" else role
+    if owner != runtime.get("active_agent"):
+        errors.append("agent: does not match runtime.active_agent (or delegated worker owner)")
+    if role == "worker":
+        validate_worker_delegation(root, runtime, dispatch, errors)
     if str(runtime.get("status", "")).lower() in {"blocked", "completed", "cancelled", "deferred"}:
         errors.append("runtime: not dispatchable")
     current = runtime.get("artifacts")
@@ -71,13 +118,13 @@ def validate(root, runtime, dispatch):
     approval = runtime.get("approval")
     if not isinstance(approval, dict) or approval.get("status") not in {"approved", "granted"}:
         errors.append("approval: approved/granted runtime status required")
-    if not isinstance(approval, dict) or not (approval.get("approved_scope") or approval.get("approved_verification_scope")):
+    if not isinstance(approval, dict) or not (approval.get("approved_scope") or approval.get("approved_verification_scope") or approval.get("approved_remediation_scope") or approval.get("approved_remediation_verification_scope")):
         errors.append("approval: nonempty approved scope required")
     assigned = dispatch.get("assignments")
     if not isinstance(assigned, dict):
         return errors + ["assignments: expected object"]
     reqs = selected_ids(assigned, "requirement_ids", errors)
-    if role == "implementer":
+    if role in {"implementer", "worker"}:
         tasks = selected_ids(assigned, "task_ids", errors)
         for ident in tasks:
             if not contains(texts["tasks"], ident):

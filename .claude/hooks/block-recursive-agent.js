@@ -26,6 +26,11 @@ process.stdin.on("end", () => {
   const ti = input.tool_input || input.toolInput || {};
   const target = ti.subagent_type || ti.agent_type;
 
+  if (caller === "worker" && target) {
+    process.stdout.write(JSON.stringify({hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "Blocked: worker cannot spawn any child agents."}}));
+    process.exit(0);
+  }
+
   if (caller && target && caller === target) {
     process.stdout.write(JSON.stringify({
       hookSpecificOutput: {

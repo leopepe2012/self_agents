@@ -22,6 +22,8 @@ export const CANONICAL_READ_ONLY_ROLES = new Set([
 // document persistence is an intentional capability.
 export const RETURN_ONLY_ROLES = new Set(["code_reviewer"]);
 
+const BOUNDED_WRITE_ROLES = new Set(["worker"]);
+
 const FILE_MUTATION_TOOLS = new Set([
   "write",
   "edit",
@@ -204,6 +206,23 @@ export function evaluateToolCall(role, toolName, input) {
   const protectedRole =
     CANONICAL_READ_ONLY_ROLES.has(normalizedRole) ||
     RETURN_ONLY_ROLES.has(normalizedRole);
+
+  // Worker may write approved workspace files, but cannot mutate external MCP
+  // services or Git history through the project guard. Shell checks are
+  // defense-in-depth; approval, sandbox and postflight remain authoritative.
+  if (BOUNDED_WRITE_ROLES.has(normalizedRole)) {
+    const mcpDevice = classifyXdMcpCall(normalizedTool, input);
+    if (mcpDevice) return mcpDevice.classification === "read_only" ? null : "worker may not mutate or use unclassified MCP devices";
+    const mcpClass = classifyMcpToolName(normalizedTool);
+    if (mcpClass !== "not_mcp") return mcpClass === "read_only" ? null : "worker may not mutate or use unclassified MCP tools";
+    if (normalizedTool === "bash") {
+      const cmd = String(input?.command ?? "").trim();
+      if (/(?:^|[;&|\\n])\\s*git\\s+(?:add|commit|push|reset|checkout|switch|clean|merge|rebase|cherry-pick|tag|fetch|pull)\\b/i.test(cmd)) {
+        return "worker may not mutate Git state or history";
+      }
+    }
+    return null;
+  }
 
   if (!protectedRole) return null;
 
