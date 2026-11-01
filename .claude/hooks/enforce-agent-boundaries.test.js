@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { classifyMcpTool, evaluate, isSafeShellCommand, isAllowedWorkerShellCommand } = require("./enforce-agent-boundaries.js");
+const { classifyMcpTool, evaluate, isSafeShellCommand } = require("./enforce-agent-boundaries.js");
 
 assert.equal(isSafeShellCommand("git status --short"), true);
 assert.equal(isSafeShellCommand("git diff -- src/main/App.java"), true);
@@ -40,7 +40,7 @@ assert.match(evaluate({ agent_type: "worker", tool_name: "Bash", tool_input: { c
 assert.match(evaluate({ agent_type: "worker", tool_name: "Bash", tool_input: { command: "git -C . push origin main" } }), /worker shell/);
 assert.match(evaluate({ agent_type: "worker", tool_name: "Bash", tool_input: { command: "python -c 'print(1)'" } }), /worker shell/);
 assert.match(evaluate({ agent_type: "worker", tool_name: "Bash", tool_input: { command: "rg --pre=evil x ." } }), /worker shell/);
-assert.equal(isAllowedWorkerShellCommand("mvn -q -DskipTests compile"), true);
+assert.equal(evaluate({ agent_type: "worker", tool_name: "Bash", tool_input: { command: "mvn -q -DskipTests compile" } }), null);
 assert.equal(evaluate({ agent_type: "worker", tool_name: "Bash", tool_input: { command: "git diff" } }), null);
 
 console.log("enforce-agent-boundaries: all tests passed");
