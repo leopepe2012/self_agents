@@ -121,7 +121,7 @@ function extractCommand(toolInput) {
 function isAllowedWorkerShellCommand(command) {
   if (typeof command !== "string" || !command.trim()) return false;
   const raw = command.trim();
-  if (/(?:--output(?:=|\\s)|--ext-diff|--pre(?:=|\\s)|--pre-glob|--exec-path)/.test(raw)) return false;
+  if (/(?:--output(?:=|\s)|--ext-diff|--pre(?:=|\s)|--pre-glob|--exec-path)/.test(raw)) return false;
   if (isSafeShellCommand(raw)) return true;
   if (hasUnsafeShellSyntax(raw)) return false;
   const words = raw.split(/\s+/).filter(Boolean);
