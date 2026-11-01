@@ -189,4 +189,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { classifyMcpTool, evaluate, isSafeShellCommand, isAllowedWorkerShellCommand };
+module.exports = { classifyMcpTool, evaluate, isSafeShellCommand };
