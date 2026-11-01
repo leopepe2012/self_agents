@@ -201,8 +201,8 @@ export function isSafeInspectionBash(command) {
 
 export function isAllowedWorkerBash(command) {
   const raw = String(command ?? "").trim();
-  if (!raw || /[\\n\\r;&|<>`]/.test(raw) || /\\$\\(/.test(raw)) return false;
-  if (/(?:--output(?:=|\\s)|--ext-diff|--pre(?:=|\\s)|--pre-glob|--exec-path)/.test(raw)) return false;
+  if (!raw || /[\n\r;&|<>`]/.test(raw) || /\$\(/.test(raw)) return false;
+  if (/(?:--output(?:=|\s)|--ext-diff|--pre(?:=|\s)|--pre-glob|--exec-path)/.test(raw)) return false;
   if (isSafeInspectionBash(raw)) return true;
   const words = shellWords(raw);
   if (["rg", "grep", "cat", "head", "tail", "ls", "wc", "pwd"].includes(words[0])) {
