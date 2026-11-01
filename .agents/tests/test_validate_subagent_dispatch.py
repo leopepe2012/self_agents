@@ -115,5 +115,60 @@ class DispatchTests(unittest.TestCase):
         self.dispatch["handle"] = "resumed_turn"
         self.assertEqual(self.check(), [])
 
+    def worker_dispatch(self):
+        self.dispatch["agent"] = "worker"
+        self.dispatch["delegated_owner"] = "implementer"
+        self.dispatch["execution_mode"] = "delegated_production"
+        self.dispatch["worker_scope"] = {"operation": "replace", "allowed_paths": ["src/x.py"],
+                                         "expected_change": "exact old -> new"}
+        self.dispatch["mutation_boundary"] = {
+            "ownership": "approved_production", "write_intent": "production",
+            "baseline_required": True, "approved_scope_ref": "plan/implementation.md",
+            "workspace_baseline_ref": "evidence/worker-baseline.json",
+        }
+
+    def test_worker_delegated_implementation_preserves_owner(self):
+        self.worker_dispatch()
+        self.assertEqual(self.check(), [])
+        self.assertEqual(self.runtime["active_agent"], "implementer")
+
+    def test_worker_rejects_wrong_owner_and_missing_delegation(self):
+        self.worker_dispatch()
+        self.dispatch["delegated_owner"] = "tester"
+        self.assertIn("explicit implementer delegation", str(self.check()))
+        self.dispatch["delegated_owner"] = "implementer"
+        self.runtime["active_agent"] = "worker"
+        self.assertIn("runtime.active_agent", str(self.check()))
+
+    def test_worker_rejects_unapproved_path_and_traversal(self):
+        self.worker_dispatch()
+        self.dispatch["worker_scope"]["allowed_paths"] = ["src/unapproved.py"]
+        self.assertIn("not in current approved production scope", str(self.check()))
+        self.dispatch["worker_scope"]["allowed_paths"] = ["../outside.py"]
+        self.assertIn("unsafe path", str(self.check()))
+
+    def test_worker_rejects_missing_baseline_and_approval(self):
+        self.worker_dispatch()
+        self.dispatch["mutation_boundary"]["workspace_baseline_ref"] = None
+        self.assertIn("trustworthy baseline", str(self.check()))
+        self.dispatch["mutation_boundary"]["workspace_baseline_ref"] = "baseline-ref"
+        self.runtime["approval"]["status"] = "pending"
+        self.assertIn("approval", str(self.check()))
+
+    def test_worker_rejects_unknown_task_and_preparation_state(self):
+        self.worker_dispatch()
+        self.dispatch["assignments"]["task_ids"] = ["TASK-999"]
+        self.assertIn("TASK-999", str(self.check()))
+        self.dispatch["assignments"]["task_ids"] = ["TASK-001"]
+        self.runtime["current_state"] = self.dispatch["current_state"] = "PREPARE_CODEBASE"
+        self.assertIn("invalid role-state pairing", str(self.check()))
+
+    def test_worker_remediation_uses_current_remediation_approval(self):
+        self.worker_dispatch()
+        self.runtime["current_state"] = self.dispatch["current_state"] = "REMEDIATION"
+        self.runtime["approval"]["approved_scope"] = []
+        self.runtime["approval"]["approved_remediation_scope"] = ["src/x.py"]
+        self.assertEqual(self.check(), [])
+
 if __name__ == "__main__":
     unittest.main()

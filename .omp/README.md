@@ -117,6 +117,7 @@ Use exact OMP agent names in the task tool:
 - `req_analyzer`
 - `explorer`
 - `thinker`
+- `worker`
 - `planner`
 - `implementer`
 - `tester`
@@ -125,17 +126,22 @@ Use exact OMP agent names in the task tool:
 
 Bundled OMP agents may be routed through `task.agentModelOverrides` in `.omp/config.yml`; inspect the current config instead of relying on documentation copies of those mappings.
 
-The generic bundled `task` and `sonic` agents are disabled in the current architecture because their native write surface is broader than the project-specific ownership model. Use the eight project agents instead.
+The generic bundled `task` and `sonic` agents are disabled in the current architecture because their native write surface is broader than the project-specific ownership model. Use the nine project agents instead.
 
 Production ownership remains explicit:
 
 - `thinker` is read-only and advisory: independent problem reasoning, option analysis, architecture challenge, and solution review. It owns no workflow transition or final review judgment.
-- `implementer` owns production code/runtime mutations.
+- `worker` independently loads context and task-relevant skills; it returns actual delta/evidence, not review/test verdicts or workflow transitions.
+- `implementer` owns production code/runtime mutations; `worker` may execute only explicitly approved low-risk mechanical changes in the bounded delegated-executor contract.
 - `tester` owns test-only artifacts and verification execution.
 - `code_reviewer` owns review judgment.
 - The main orchestrator owns workflow state, approvals, transitions, and dispatch.
 
 Child agent spawning is closed in the initial project-agent adapters (`spawns: []`). Reopen it per agent only when a workflow explicitly requires nested delegation.
+
+### Worker model routing
+
+The project OMP worker uses `@worker` → `commandcode/deepseek/deepseek-v4.1-flash:max`, with retry fallback `openai-codex/gpt-6-luna:max`, no default advisor, and `spawns: []`. Verify live selector and effort availability with `omp models`; the local catalog does not guarantee provider availability.
 
 ## Verification checklist
 
@@ -145,7 +151,7 @@ Child agent spawning is closed in the initial project-agent adapters (`spawns: [
 - `omp config get task.agentModelOverrides --json`
 - `omp config get task.agentAdvisor --json`
 - `omp models`
-- Start a fresh `omp` session from the project root (`.`); verify the task tool lists the eight project agents and the resolved model badge shows the expected role model on spawn.
+- Start a fresh `omp` session from the project root (`.`); verify the task tool lists the nine project agents and the resolved model badge shows the expected role model on spawn.
 
 
 ## TypeSafe AI / Jev

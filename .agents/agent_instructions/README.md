@@ -13,6 +13,7 @@ All agent types also share [`CONTEXT_GATE.md`](./CONTEXT_GATE.md). Every invocat
 | `req_analyzer.md` | `.claude/agents/req_analyzer.md` | `.codex/agents/req_analyzer.toml` | `.omp/agents/req_analyzer.md` |
 | `explorer.md` | `.claude/agents/explorer.md` | `.codex/agents/explorer.toml` | `.omp/agents/explorer.md` |
 | `thinker.md` | `.claude/agents/thinker.md` | `.codex/agents/thinker.toml` | `.omp/agents/thinker.md` |
+| `worker.md` | `.claude/agents/worker.md` | `.codex/agents/worker.toml` | `.omp/agents/worker.md` |
 | `uiux_designer.md` | `.claude/agents/uiux_designer.md` | `.codex/agents/uiux_designer.toml` | `.omp/agents/uiux_designer.md` |
 | `planner.md` | `.claude/agents/planner.md` | `.codex/agents/planner.toml` | `.omp/agents/planner.md` |
 | `implementer.md` | `.claude/agents/implementer.md` | `.codex/agents/implementer.toml` | `.omp/agents/implementer.md` |

@@ -47,6 +47,13 @@ Performs focused, workspace-enabled exploration of the codebase and returns impl
 
 Workspace-write enabled for exploration/support artifacts, local indexes/caches, and code-intelligence synchronization; production/test implementation ownership remains with `implementer`/`tester`. Model: sonnet.
 
+### `worker`
+
+- **Role:** Bounded read/write executor for explicit low-risk mechanical code, documentation and configuration tasks; not a workflow owner, tester or reviewer.
+- **Model:** `claude-sonnet-5-5`, effort `low` via Anthropic (verify in the active runtime).
+- **Safety:** Exact path/operation and approval/baseline for writes, no subagent spawning; independent project gate and required skill loading.
+- **Result:** Factual delta/evidence and existing implementation-compatible handoff when writing.
+
 ### `thinker`
 
 Provides an independent technical second opinion without owning workflow state, implementation, testing, or final review judgment.

@@ -287,6 +287,18 @@ class ContractValidatorTests(unittest.TestCase):
             "configured hook command target does not exist",
         )
 
+    def test_worker_role_requires_writable_omp_adapter(self) -> None:
+        root = self.make_fixture()
+        path = root / ".omp/agents/worker.md"
+        self.replace_once(path, "  - edit\\n  - write\\n", "")
+        self.assert_validator_fails("validate_agent_contracts.py", root, "delegated writer missing required tools")
+
+    def test_worker_codex_approval_drift_is_rejected(self) -> None:
+        root = self.make_fixture()
+        path = root / ".codex/agents/worker.toml"
+        self.replace_once(path, 'approval_policy = "on-request"', 'approval_policy = "never"')
+        self.assert_validator_fails("validate_agent_contracts.py", root, "delegated writer requires on-request approval")
+
     # Workflow contract validator.
 
     def test_preparation_declaration_readiness_and_provenance_policy(self) -> None:

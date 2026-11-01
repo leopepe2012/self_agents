@@ -45,6 +45,13 @@ Typical responsibilities:
 
 Codex runtime profile: `workspace-write` for exploration/support artifacts, local indexes/caches, and code-intelligence synchronization. Production/test implementation remains owned by `implementer`/`tester`.
 
+## `worker`
+
+- **Role:** Bounded read/write executor for approved mechanical code/docs/config tasks; no state, testing, or review ownership.
+- **Model:** `openai-codex/gpt-6-luna:max` (`model = "gpt-6-luna"`, `model_reasoning_effort = "max"`).
+- **Sandbox/approval:** `workspace-write`, `on-request`; independently load project gate and required skills, no child spawning by policy.
+- **Handoff:** Actual diff/evidence and implementation-compatible report on production mutation.
+
 ## `thinker`
 
 Provides an independent technical second opinion without owning workflow state, implementation, testing, or final review judgment.
