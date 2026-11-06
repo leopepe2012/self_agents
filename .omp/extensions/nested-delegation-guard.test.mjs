@@ -14,7 +14,7 @@ function task(name = "nd-a", write = "none") {
     source: { kind: "request", reference: "user request in active dispatch" },
     context: { repository_root: ".", requirements: ["Trace source consumers"], artifact_refs: [] },
     mutation_boundary: boundary, handoff: { context_preflight: true, evidence_refs: true } };
-  return { name, agent: "explorer", tools: write === "none" ? ["read", "grep", "glob", "yield"] : ["read", "grep", "glob", "edit", "write", "yield"],
+  return { name, agent: "explorer",
     task: ["Assignment", "References", "Scope and constraints", "Completion and verification", "Handoff", ENVELOPE_BEGIN, JSON.stringify(e), ENVELOPE_END].join("\n") };
 }
 function harness(cwd = root) {
@@ -119,9 +119,23 @@ test("parent receives true runtime identity before composing task prompt", () =>
   assert.match(r.message.content,/planner/);
 });
 
-test("nested task must permit independent project-gate reading", () => {
-  const t = task(); t.tools = ["yield"];
-  assert.match(validateNestedTask(t, parent, root), /project gate/);
+test("native OMP built-in tool lists must not be passed as task.tools", () => {
+  const item = task();
+  assert.equal(Object.hasOwn(item, "tools"), false);
+  assert.equal(validateNestedTask(item, parent, root), null);
+  item.tools = ["read", "grep", "glob", "bash", "yield"];
+  assert.match(validateNestedTask(item, parent, root), /eval-kernel tools/);
+  const h = harness();
+  assert.match(h.dispatch("tool_call", { toolName: "task", toolCallId: "call-eval-bug", input: item }).reason, /omit task\.tools/);
+  item.tools = [];
+  assert.match(validateNestedTask(item, parent, root), /omit task\.tools/);
+});
+test("built-in read access is specified in OMP agent profiles, not task invocation", () => {
+  for (const role of ["explorer", "worker"]) {
+    const profile = fs.readFileSync(path.join(root, ".omp", "agents", role + ".md"), "utf8");
+    assert.match(profile, /\ntools:\s*\n\s+- read\s*\n/);
+    assert.match(profile, /\nspawns: \[\]/);
+  }
 });
 
 test("pre-spawn rejects an unprefixed or collision-renamed OMP id", () => {
@@ -274,7 +288,6 @@ function nestedTaskFor(parent, role, name = "n-child", intent = "none") {
     if (intent === "production") {
       e.runtime_state_ref=".agents/orchestration/runtime/wf-1.json";
       e.worker_dispatch_ref=".agents/orchestration/runtime/dispatch/worker-1.json";
-      item.tools=["read","edit","write","bash","yield"];
     }
   }
   item.task=["Assignment","References","Scope and constraints",
@@ -349,6 +362,7 @@ test("nested worker production requires actual current orchestrator approval and
 test("production worker rejects unsupported evidence, missing authorization, and unapproved scope",()=>{
   const t=nestedTaskFor(implementer,"worker","bad-prod","production");
   assert.match(validateNestedTask(t,implementer,root),/existing workflow dispatch/);
-  const noTool=nestedTaskFor(implementer,"worker","no-tool");noTool.tools.push("edit");
-  assert.match(validateNestedTask(noTool,implementer,root),/cannot expose/);
+  const erroneous=nestedTaskFor(implementer,"worker","bad-eval-tools");
+  erroneous.tools=["read","edit","write"];
+  assert.match(validateNestedTask(erroneous,implementer,root),/omit task\.tools/);
 });

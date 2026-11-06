@@ -12,7 +12,7 @@
 
 ## OMP task invocation
 
-Use the built-in task tool with a **unique named** item using a permitted child role (explorer or worker), `solutionSpace`, `task` containing the five standard section headings (Assignment, References, Scope and constraints, Completion and verification, Handoff), and an explicit bounded `tools` list. A batch uses the same named item shape inside `tasks[]`. The mandatory embedded JSON envelope is surrounded by the exact marker strings below.
+Use the built-in task tool with a **unique named** item using a permitted child role (explorer or worker), `solutionSpace`, `task` containing the five standard section headings (Assignment, References, Scope and constraints, Completion and verification, Handoff), and **no `tools` field** in the invocation. OMP's `task.tools` is reserved for **parent eval-kernel-defined custom tools**, not the child's built-in tools. A batch uses the same named item shape inside `tasks[]`. The mandatory embedded JSON envelope is surrounded by the exact marker strings below.
 
 ```text
 NESTED_DELEGATION_ENVELOPE_BEGIN
@@ -38,7 +38,7 @@ NESTED_DELEGATION_ENVELOPE_BEGIN
 NESTED_DELEGATION_ENVELOPE_END
 ```
 
-The JSON must appear as raw text in the actual task prompt (not inside a Markdown code fence). For reviewer tasks use `source.kind: review`, `parent.role: code_reviewer`, the actual parent invocation ID (supplied in a hidden `before_agent_start` identity reminder) and a concrete diff/review scope. The task `name` must equal `delegation_id` (the short requested name); OMP assigns the actual depth-2 runtime ID as `<parent.id>.<delegation_id>`. Admission `spawnKey`, child `ctx.agent.id`, and lifecycle `id` must match that **prefixed** ID. Reusing a name may cause OMP to append `-2`; such collisions are rejected and require a new unique delegation name. The no-write explorer/worker child tool list is typically `read`, `grep`, `glob`, `yield` (plus `lsp` or `web_search` if available). The prompt itself carries exact questions and constraints; do not copy the entire conversation.
+The JSON must appear as raw text in the actual task prompt (not inside a Markdown code fence). For reviewer tasks use `source.kind: review`, `parent.role: code_reviewer`, the actual parent invocation ID (supplied in a hidden `before_agent_start` identity reminder) and a concrete diff/review scope. The task `name` must equal `delegation_id` (the short requested name); OMP assigns the actual depth-2 runtime ID as `<parent.id>.<delegation_id>`. Admission `spawnKey`, child `ctx.agent.id`, and lifecycle `id` must match that **prefixed** ID. Reusing a name may cause OMP to append `-2`; such collisions are rejected and require a new unique delegation name. Built-in tools such as `read`, `grep`, `glob`, `bash`, `edit`, `write`, and hidden `yield` are configured on the child's `.omp/agents/<role>.md` adapter; never list them in `task.tools`. The guard checks actual child tool calls against `mutation_boundary` (including write scope). The prompt itself carries exact questions and constraints; do not copy the entire conversation.
 
 ### Mutation boundary
 
@@ -74,7 +74,7 @@ Write-capable worker is allowed only for low-risk mechanical updates; migration,
 
 ## Admission, lifecycle and acceptance
 
-1. Parent task `tool_call` validates **parent-child role pair**, unique name, envelope, five prompt sections, root, source-linked requirements, optional artifact references, tool exposure and mutation boundary. Worker production additionally requires a passing current dispatch validator and matching runtime state.
+1. Parent task `tool_call` validates **parent-child role pair**, unique name, envelope, five prompt sections, root, source-linked requirements, optional artifact references, the role adapter's built-in tool policy and the declared mutation boundary. It rejects a supplied `task.tools` instead of allowing OMP to interpret built-in tool names as unregistered eval tools. Worker production additionally requires a passing current dispatch validator and matching runtime state.
 2. `before_subagent_spawn` checks the caller is a depth-1 planner, reviewer or implementer, validates the task spawn key, and **synchronously** reserves at most two slots in its session-local ledger. All other nested paths, including eval and unvalidated names, are denied.
 3. OMP `task:subagent:lifecycle` started marks the slot active; matching completed/failed/aborted with the **same parent task toolCallId** releases the named slot once. Missing or mismatched identity retains the slot. Unknown/missing events never free it by assumption. Terminal event `id` must match the **parent-prefixed** runtime child ID; runtime integration remains to be verified.
 5. A conclusive synchronous `task` tool result reporting a failed child **before** a lifecycle `started` event may reclaim its reserved (not active) slot if the original `toolCallId` and failed child ID(s) match. Running/unknown async jobs, ambiguous tool errors and already-started children do not release on inference.

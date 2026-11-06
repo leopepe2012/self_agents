@@ -87,22 +87,23 @@ export function validateNestedTask(item, agent, root) {
   if (e.handoff?.context_preflight !== true || e.handoff?.evidence_refs !== true) return "child preflight/evidence handoff required";
   const refs = e.context?.artifact_refs ?? [];
   if (!Array.isArray(refs) || refs.some(p => !existingRegularReference(root, p))) return "missing, unsafe, or stale explicit artifact reference";
+  // OMP task.tools is NOT a builtin-tool allowlist. It references tools
+  // registered in the parent's Python/JS eval kernel and causes the native
+  // "Unknown eval tool(s)" failure for read/grep/glob/bash/yield.
+  // Builtin tool exposure comes from .omp/agents/<role>.md instead; every
+  // nested child tool call is checked against its mutation boundary below.
+  if (Object.hasOwn(item, "tools")) return "omit task.tools: it selects parent eval-kernel tools, not built-in subagent permissions";
   const boundary = e.mutation_boundary;
-  if (!Array.isArray(item.tools) || !item.tools.includes("read")) return "child must expose read for independent project gate";
-  const allowedReads = new Set([...READ_TOOLS, "bash"]);
   if (item.agent === "worker") {
     if (boundary?.write_intent === "none") {
       if (boundary.ownership !== "read_only" || boundary.baseline_required !== false ||
           !Array.isArray(boundary.allowed_paths) || boundary.allowed_paths.length !== 0) return "read-only worker boundary required";
-      if (item.tools.some(tool => !allowedReads.has(tool))) return "read-only worker cannot expose mutation tools";
     } else if (boundary?.write_intent === "production") {
       if (agent.name !== "implementer" || boundary.ownership !== "approved_production" ||
           boundary.baseline_required !== true || !existingRegularReference(root, boundary.approved_scope_ref) ||
           !existingRegularReference(root, boundary.workspace_baseline_ref) ||
           !existingRegularReference(root, e.worker_dispatch_ref) ||
           !existingRegularReference(root, e.runtime_state_ref)) return "approved worker requires existing workflow dispatch, approval and baseline refs";
-      if (!Array.isArray(item.tools) || item.tools.some(t => !new Set([...allowedReads, "edit", "write"]).has(t)))
-        return "unsupported worker production tools";
       if (!validateWorkerAuthorization(root, e)) return "worker production dispatch is not valid against runtime approval and scope";
     } else return "unsupported worker mutation boundary";
     return null;
@@ -112,9 +113,6 @@ export function validateNestedTask(item, agent, root) {
   if (boundary.write_intent === "support_artifacts") {
     if (boundary.baseline_required !== true || !Array.isArray(boundary.allowed_paths) || boundary.allowed_paths.length !== 1 || boundary.allowed_paths[0] !== SUPPORT_ROOT + "/" + item.name || !existingRegularReference(root, boundary.workspace_baseline_ref)) return "support write requires isolated scope and an existing baseline evidence file";
   }
-  const allowed = new Set([...allowedReads, ...(boundary.write_intent === "support_artifacts" ? ["edit", "write"] : [])]);
-  if (item.tools.some(t => !allowed.has(t))) return "unapproved nested tool exposure";
-  if (boundary.write_intent === "none" && item.tools.some(t => ["edit", "write"].includes(t))) return "no-write child exposes mutation tools";
   return null;
 }
 /**
