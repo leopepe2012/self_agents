@@ -174,6 +174,15 @@ export default function jevExtension(pi: ExtensionAPI) {
       .describe(
         "Optional TypeSafe model override. Defaults to the SDK model (currently jev-latest).",
       ),
+    request_timeout_ms: z
+      .number()
+      .int()
+      .min(1)
+      .max(10_000)
+      .optional()
+      .describe(
+        "Optional per-invocation SDK attempt timeout in ms (integer 1..10000). When set, SDK retries are disabled for this call; omit to keep the SDK defaults.",
+      ),
   });
 
   const batchQuestionSchema = z.object({
@@ -229,7 +238,10 @@ export default function jevExtension(pi: ExtensionAPI) {
             questions: { judgment: question },
             ...(input.model ? { model: input.model } : {}),
           },
-          { signal },
+          // The SDK timeout applies per attempt and defaults to 2 retries, so a bounded call must also disable retries.
+          input.request_timeout_ms === undefined
+            ? { signal }
+            : { signal, timeout: input.request_timeout_ms, retry: { maxRetries: 0 } },
         );
 
         const payload: JevToolDetails = {

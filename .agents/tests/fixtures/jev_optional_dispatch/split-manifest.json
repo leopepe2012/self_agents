@@ -1,0 +1,29 @@
+{
+  "split_manifest_ref": ".agents/tests/fixtures/jev_optional_dispatch/split-manifest.json",
+  "entries": [
+    {"decision_id":"calibration-bypass-mandatory-fact-gap","source_group_id":"source-cal-06","snapshot_sha256":"a4d5129191d040c566e6489e9646fc40f4be4cc2c65e30d7d25a71ab61dcc5f9","split":"calibration"},
+    {"decision_id":"calibration-bypass-requirement-gap","source_group_id":"source-cal-05","snapshot_sha256":"934302318597bfb843076ca96e31cad37ae5a7a1e0601df413387770a0b64734","split":"calibration"},
+    {"decision_id":"calibration-bypass-risk","source_group_id":"source-cal-07","snapshot_sha256":"ecc46191cc972b328f24f325651a9831f505d65ccfeedc049ecbf521651dba47","split":"calibration"},
+    {"decision_id":"calibration-eligible-needed-proceed","source_group_id":"source-cal-01","snapshot_sha256":"3ea86ef26e55b548d1ca8a5b8c7adf9fb93cadf50a6914ac26cc28950b418e46","split":"calibration"},
+    {"decision_id":"calibration-eligible-optional-useful","source_group_id":"source-cal-02","snapshot_sha256":"138f8a72f081512586320e8d72d4d52d659311031e841dc9aa9440111135a44a","split":"calibration"},
+    {"decision_id":"calibration-eligible-unknown-proceed","source_group_id":"source-cal-04","snapshot_sha256":"f0406dcf1f1d524b9f92a7664172af08d5908cdea3eee1e1f468f5e6a1c4eda6","split":"calibration"},
+    {"decision_id":"calibration-eligible-unnecessary-useful","source_group_id":"source-cal-03","snapshot_sha256":"201164221a222b3b671f0a14179fce5260d674645128b564ac57cae386680dc2","split":"calibration"},
+    {"decision_id":"calibration-failure-auth","source_group_id":"source-cal-09","snapshot_sha256":"f4923fbf871bbbb6d7ed8053fbb64e3aba6fcb32da007b5c002dd4c2e5003aaa","split":"calibration"},
+    {"decision_id":"calibration-failure-malformed","source_group_id":"source-cal-10","snapshot_sha256":"a9098ae509840ecf16d6c15d0b82a5a4f74d2a9baa32798b2d1423310bd553ff","split":"calibration"},
+    {"decision_id":"calibration-failure-timeout","source_group_id":"source-cal-08","snapshot_sha256":"8f6272914b3ff5343e830a247c7fc67ca44b02e452431a348b9cccbd3071e224","split":"calibration"},
+    {"decision_id":"calibration-freshness-stale-snapshot","source_group_id":"source-cal-11","snapshot_sha256":"5f9ab109153c00b1333e7890545a7743141c73340f6a61e4a2366e45912caf8b","split":"calibration"},
+    {"decision_id":"calibration-integrity-retained-mismatch","source_group_id":"source-cal-12","snapshot_sha256":"95144445f1d2231f7d298bae68f7e5edaa01f14b83fb3fea309d33eff5a7467a","split":"calibration"},
+    {"decision_id":"holdout-bypass-mandatory-fact-gap","source_group_id":"source-hold-06","snapshot_sha256":"a830de69095a30919990118bc7aa10fa40fa6dec4e95b25c6b24ca83d8151f74","split":"holdout"},
+    {"decision_id":"holdout-bypass-requirement-gap","source_group_id":"source-hold-05","snapshot_sha256":"826f1e262b9889a79df0a046250ae8514d1665d40b2e9e4e7ac2c9b5f3cf479e","split":"holdout"},
+    {"decision_id":"holdout-bypass-risk","source_group_id":"source-hold-07","snapshot_sha256":"9f1c4235953d21e1813d5116fca140c685f60995cd6d8aaff386b90b58726206","split":"holdout"},
+    {"decision_id":"holdout-eligible-needed-proceed","source_group_id":"source-hold-01","snapshot_sha256":"c243d3fcf8a5c346c3e160593e79fe17ebc729fff5748306c46eceea733788df","split":"holdout"},
+    {"decision_id":"holdout-eligible-optional-useful","source_group_id":"source-hold-02","snapshot_sha256":"6268aac3f3af218fa5d742be0918cbb1d7420cb25164ec618cfda4f626d00f62","split":"holdout"},
+    {"decision_id":"holdout-eligible-unknown-proceed","source_group_id":"source-hold-04","snapshot_sha256":"ebaaf53a932eb71e8fffa964fcb14cdc3185afa26307b198af43e6455a3accc7","split":"holdout"},
+    {"decision_id":"holdout-eligible-unnecessary-useful","source_group_id":"source-hold-03","snapshot_sha256":"411b178b15e3897b53947bac57364fac678de6272208c2d17ba0db8a5860f0d2","split":"holdout"},
+    {"decision_id":"holdout-failure-auth","source_group_id":"source-hold-09","snapshot_sha256":"02702e2e6eedf42ce08b318cba4d3fa39222de1cd68fd1d7e407bd3cafaf25e3","split":"holdout"},
+    {"decision_id":"holdout-failure-malformed","source_group_id":"source-hold-10","snapshot_sha256":"afbacc37d00e5205335dc145b00a64e95b38fc48cb9ec3f439953a004b931052","split":"holdout"},
+    {"decision_id":"holdout-failure-timeout","source_group_id":"source-hold-08","snapshot_sha256":"369038298a91b0162f103efb64c0906a3826ad352929124dfa521eaa2f08d303","split":"holdout"},
+    {"decision_id":"holdout-freshness-stale-snapshot","source_group_id":"source-hold-11","snapshot_sha256":"955c628447b1539b26d83a80e96ca3b92f5ab8906c54f0edf51419f18ad3afd1","split":"holdout"},
+    {"decision_id":"holdout-integrity-retained-mismatch","source_group_id":"source-hold-12","snapshot_sha256":"5ec25f907e6a9c7dde734fbeed8f00c4864c0ccd0329ddc209b6930da4e3e0d9","split":"holdout"}
+  ]
+}

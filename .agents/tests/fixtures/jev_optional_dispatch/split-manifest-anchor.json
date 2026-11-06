@@ -1,0 +1,6 @@
+{
+  "split_manifest_ref": ".agents/tests/fixtures/jev_optional_dispatch/split-manifest.json",
+  "pinned_sha256": "b2fe765a878bfdc18eac0c702a43adb45c7e3b0f412f9c26e73cdb340a27fd29",
+  "canonicalization": "UTF-8 JSON with sorted object keys, compact separators, ensure_ascii=true, allow_nan=false",
+  "evidence_limit": "Synthetic fixture pin; it is not a live caller-held baseline or provider-quality measurement."
+}

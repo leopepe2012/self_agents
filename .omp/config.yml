@@ -20,18 +20,18 @@ extensions:
   - ./.omp/extensions/project-gate-bootstrap.mjs
 
 modelRoles:
-  default: anthropic/claude-sonnet-5-5:high
-  advisor: anthropic/claude-opus-5-5:medium
+  default: openai-codex/gpt-6.1-sol:medium
+  advisor: openai-codex/gpt-6-astra:low
   analyze: openai-codex/gpt-6.1-sol:medium
   explore: openai-codex/gpt-6.1-terra:medium
   plan: openai-codex/gpt-6-astra:medium
   thinker: openai-codex/gpt-6-astra:medium
   worker: commandcode/deepseek/deepseek-v4.1-flash:max
-  implement: anthropic/claude-sonnet-5-5:medium
-  test: commandcode/z-ai/glm-5.3-flash:high
+  implement: openai-codex/gpt-6.1-sol:medium
+  test: openai-codex/gpt-6-luna:max
 
-  review: anthropic/claude-opus-5-5:medium
-  design: anthropic/claude-sonnet-5-5:high
+  review: openai-codex/gpt-6-astra:medium
+  design: openai-codex/gpt-6.1-sol:medium
 
 modelRoleStorage: project
 
@@ -41,8 +41,7 @@ retry:
 
   fallbackChains:
     task:
-      - openai-codex/gpt-6.1-terra:medium
-      - openai-codex/gpt-6-luna:max
+      - anthropic/claude-sonnet-5-5:medium
 
     default:
       - anthropic/claude-sonnet-5-5:medium
@@ -51,11 +50,10 @@ retry:
       - anthropic/claude-opus-5-5:medium
 
     analyze:
-      - openai-codex/gpt-5.6-sol:medium
+      - anthropic/claude-opus-5-5:medium
 
     explore:
       - anthropic/claude-sonnet-5-5:medium
-      - openai-codex/gpt-6-luna:max
 
     plan:
       - anthropic/claude-opus-5-5:high
@@ -67,17 +65,16 @@ retry:
       - openai-codex/gpt-6-luna:max
 
     implement:
-      - openai-codex/gpt-6.1-terra:medium
+      - anthropic/claude-sonnet-5-5:medium
 
     test:
-      - openai-codex/gpt-6.1-terra:medium
       - anthropic/claude-sonnet-5-5:medium
 
     review:
       - anthropic/claude-opus-5-5:medium
 
     design:
-      - openai-codex/gpt-6.1-sol:high
+      - anthropic/claude-opus-5-5:medium
 
 task:
   batch: true
@@ -110,6 +107,6 @@ task:
   #   - uiux_designer
   agentAdvisor:
 #    planner: anthropic/claude-opus-5-5:high
-    implementer: anthropic/claude-opus-5-5:medium
-    tester: commandcode/z-ai/glm-5.3:medium
+    implementer: openai-codex/gpt-6.1-sol:medium
+    tester: openai-codex/gpt-6.1-sol:medium
 #    code_reviewer: anthropic/claude-opus-5-5:medium

@@ -108,6 +108,7 @@ Parameter notes:
 - `score`: `criteria` is an ordered JSON array with at least two entries.
 - `state`: accepts raw text. If the string is valid JSON it is parsed and sent as structured state.
 - `model`: optional TypeSafe model override. If omitted, the SDK default is used.
+- `request_timeout_ms`: optional integer `1..10000`. When set, the single SDK call receives `timeout=request_timeout_ms`, `retry.maxRetries=0`, and the same abort signal, so it makes one attempt with that timeout. Omitted, the options stay exactly `{signal}` (SDK default timeout and retries). Invalid values return the normal error envelope before any SDK call. It bounds SDK fetch plus response buffering only, not the whole OMP turn, context preparation, or scheduling. `jev_judge_batch` has no such option. The optional-dispatch shadow pilot uses 3000 ms; see [the pilot contract](../../../.agents/orchestration/contracts/JEV_OPTIONAL_DISPATCH_PILOT.md).
 
 ### `jev_judge_batch`
 

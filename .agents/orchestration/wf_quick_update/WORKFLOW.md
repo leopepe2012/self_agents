@@ -40,6 +40,8 @@ QUICK_ANALYSIS (req_analyzer)
 
 At `CONTEXT_ASSESSMENT`, apply existing clarification, eligibility, risk, and blocker guards first. If planner readiness remains genuinely ambiguous, prefer available lightweight semantic decision support under the shared orchestration guidance. Ask whether verified requirement and repository context are sufficient for a safe `quick_execution_brief` without more inspection. The advice may inform routing, but `context_sufficient` still requires verified planner context and `exploration_required` requires a concrete repository gap. Otherwise use normal assessment; escalation remains under existing rules.
 
+**Shadow pilot branch (manual, opt-in):** only when the workflow carries the `jev_optional_dispatch=shadow_v1` opt-in note, follow [`JEV_OPTIONAL_DISPATCH_PILOT.md`](../contracts/JEV_OPTIONAL_DISPATCH_PILOT.md) at this state: guards -> baseline freeze -> optional call -> trace -> baseline event. Jev stays shadow-only and the baseline action remains the event; this is a manual advisory branch, not a hook or enforcement. Without the marker, the assessment above applies unchanged.
+
 `PREPARE_CODEBASE` follows initial `PLAN_REVIEW --approved--` only for valid nonempty `preparation_targets` (including required reconciliation); missing or valid-empty declarations without pending cleanup enter `PRE_IMPLEMENT_TESTING`. Preparation blocks/resumes through `BLOCKED`, and only `codebase_prepared` advances it to tester-owned PRE. After review, production/mixed remediation proceeds directly to `REMEDIATION`; final `TESTING` updates missing approved checks. Initial PRE planning loops remain unchanged.
 
 ## Planning contract

@@ -26,6 +26,8 @@ Remain in clarification when a missing fact could materially change the workflow
 
 For bounded workflow ambiguity remaining after existing guards, prefer an already-available, suitable lightweight decision tool (such as Jev or another System One tool) when it can simplify assessment. Do not require a specific provider or add setup/discovery work. Ask one narrow question using concise verified facts and explicit gaps. Tool output is advice, not new evidence or permission to bypass transition guards; the orchestrator owns the final event. If no suitable tool is available or its output is inconclusive, use normal assessment without retry.
 
+The opt-in `wf_quick_update` `CONTEXT_ASSESSMENT` shadow pilot (manual, baseline-preserving, never authorizing dispatch) is defined only in [`JEV_OPTIONAL_DISPATCH_PILOT.md`](./JEV_OPTIONAL_DISPATCH_PILOT.md); the generic guidance above is unchanged when a workflow has not opted in.
+
 ## Optional Independent Thinker
 
 `thinker` is an optional read-only advisory subagent for independent technical reasoning. It is not a required workflow state and does not own any transition.
