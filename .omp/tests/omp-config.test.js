@@ -107,6 +107,7 @@ test("project adapters preserve ownership and routing boundaries", () => {
   expect(projectConfig).toContain("modelRoleStorage: project");
   expect(projectConfig).toMatch(/maxConcurrency:\s*[1-9]\d*/);
   expect(projectConfig).toContain("maxRecursionDepth: 2");
+  expect(projectConfig).toContain("batch: true");
   expect(projectConfig).toContain("./.omp/extensions/nested-delegation-guard.mjs");
   expect(projectConfig).toMatch(/disabledAgents:\s+- task\s+- sonic/s);
   expect(projectConfig).toContain("./.omp/extensions/enforce-agent-boundaries.mjs");

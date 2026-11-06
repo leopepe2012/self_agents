@@ -12,7 +12,7 @@
 
 ## OMP task invocation
 
-Use the built-in task tool with a **unique named** item using a permitted child role (explorer or worker), `solutionSpace`, `task` containing the five standard section headings (Assignment, References, Scope and constraints, Completion and verification, Handoff), and **no `tools` field** in the invocation. OMP's `task.tools` is reserved for **parent eval-kernel-defined custom tools**, not the child's built-in tools. A batch uses the same named item shape inside `tasks[]`. The mandatory embedded JSON envelope is surrounded by the exact marker strings below.
+Use the built-in task tool with a **unique named** item using a permitted child role (explorer or worker), `solutionSpace`, `task` containing the five standard section headings (Assignment, References, Scope and constraints, Completion and verification, Handoff), and **no `tools` field** in the invocation. OMP's `task.tools` is reserved for **parent eval-kernel-defined custom tools**, not the child's built-in tools. **OMP `task.batch` is enabled:** every nested `task` call MUST contain a nonempty shared top-level `context` and nonempty `tasks[]`, including calls spawning exactly one child. Put `name`, `agent`, `solutionSpace` and `task` under each `tasks[]` item, never at the top level. The nested guard rejects the legacy flat shape before OMP reports `Missing tasks`. The mandatory embedded JSON envelope is surrounded by the exact marker strings below.
 
 ```text
 NESTED_DELEGATION_ENVELOPE_BEGIN
@@ -38,7 +38,23 @@ NESTED_DELEGATION_ENVELOPE_BEGIN
 NESTED_DELEGATION_ENVELOPE_END
 ```
 
-The JSON must appear as raw text in the actual task prompt (not inside a Markdown code fence). For reviewer tasks use `source.kind: review`, `parent.role: code_reviewer`, the actual parent invocation ID (supplied in a hidden `before_agent_start` identity reminder) and a concrete diff/review scope. The task `name` must equal `delegation_id` (the short requested name); OMP assigns the actual depth-2 runtime ID as `<parent.id>.<delegation_id>`. Admission `spawnKey`, child `ctx.agent.id`, and lifecycle `id` must match that **prefixed** ID. Reusing a name may cause OMP to append `-2`; such collisions are rejected and require a new unique delegation name. Built-in tools such as `read`, `grep`, `glob`, `bash`, `edit`, `write`, and hidden `yield` are configured on the child's `.omp/agents/<role>.md` adapter; never list them in `task.tools`. The guard checks actual child tool calls against `mutation_boundary` (including write scope). The prompt itself carries exact questions and constraints; do not copy the entire conversation.
+**OMP batch invocation example (replace the placeholder task with all five sections and the complete JSON envelope):**
+
+```json
+{
+  "context": "Original request, repository root and shared constraints. Independent context preflight required.",
+  "tasks": [
+    {
+      "name": "inspect_consumers",
+      "agent": "explorer",
+      "solutionSpace": "Trace consumers and dependencies within assigned scope",
+      "task": "Assignment: ... References: ... Scope and constraints: ... Completion and verification: ... Handoff: ... NESTED_DELEGATION_ENVELOPE_BEGIN ... NESTED_DELEGATION_ENVELOPE_END"
+    }
+  ]
+}
+```
+
+The JSON envelope must appear as raw text in **each item's** actual `task` prompt (not inside a Markdown code fence). Shared `context` is additional background and does not replace the per-child envelope. For reviewer tasks use `source.kind: review`, `parent.role: code_reviewer`, the actual parent invocation ID (supplied in a hidden `before_agent_start` identity reminder) and a concrete diff/review scope. The task `name` must equal `delegation_id` (the short requested name); OMP assigns the actual depth-2 runtime ID as `<parent.id>.<delegation_id>`. Admission `spawnKey`, child `ctx.agent.id`, and lifecycle `id` must match that **prefixed** ID. Reusing a name may cause OMP to append `-2`; such collisions are rejected and require a new unique delegation name. Built-in tools such as `read`, `grep`, `glob`, `bash`, `edit`, `write`, and hidden `yield` are configured on the child's `.omp/agents/<role>.md` adapter; never list them in `task.tools`. The guard checks actual child tool calls against `mutation_boundary` (including write scope). The prompt itself carries exact questions and constraints; do not copy the entire conversation.
 
 ### Mutation boundary
 

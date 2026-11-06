@@ -80,6 +80,7 @@ retry:
       - openai-codex/gpt-6.1-sol:high
 
 task:
+  batch: true
   maxConcurrency: 4
   maxRecursionDepth: 2
   showResolvedModelBadge: true

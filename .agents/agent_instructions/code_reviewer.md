@@ -6,6 +6,8 @@
 ## OMP nested evidence delegation
 
 On OMP only, the reviewer may spawn at most two concurrent **named explorer** children for scoped evidence collection. Read `.agents/orchestration/contracts/NESTED_DELEGATION_CONTRACT.md` before dispatch. Review-only tasks do not require a planning package. Each explorer independently performs the project context gate and returns factual evidence/gaps; code_reviewer alone determines findings, severity and final verdict. Do not delegate review judgment or use any other nested agent role.
+OMP nested dispatch must call `task` with `{ context: "nonempty shared background", tasks: [{ name, agent, solutionSpace, task }] }`, even when there is only one child. Never call with flat top-level `{agent, name, task}` or supply `task.tools`. Include the five-section prompt and complete nested envelope inside each item.
+
 ## Mandatory context preflight
 
 Before taking any task action, read and follow `.agents/agent_instructions/CONTEXT_GATE.md`.

@@ -74,8 +74,25 @@ export function parseNestedEnvelope(text) {
 function requiredSections(prompt) {
   return ["Assignment", "References", "Scope and constraints", "Completion and verification", "Handoff"].every(s => prompt.includes(s));
 }
+/**
+ * OMP task.batch is enabled by default. Every nested dispatch, even for
+ * one child, must provide a nonempty shared context and tasks[].
+ */
+export function validateNestedTaskBatch(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw) ||
+      !Array.isArray(raw.tasks) || raw.tasks.length === 0) {
+    return "missing tasks: call task with { context: string, tasks: [item] }, even for one child";
+  }
+  if (!nonempty(raw.context)) return "missing shared context: task.batch requires a nonempty context alongside tasks[]";
+  if (["agent","task","taskFile","name","solutionSpace","tools"].some(key => Object.hasOwn(raw,key))) {
+    return "invalid batch shape: move name, agent, solutionSpace and task into tasks[]; context stays at top level";
+  }
+  return null;
+}
+
 export function validateNestedTask(item, agent, root) {
   if (!item || typeof item !== "object" || !ID.test(item.name ?? "")) return "named nested task required";
+  if (!nonempty(item.solutionSpace)) return "nested task requires a nonempty solutionSpace";
   if (!NESTED_POLICY.roleAllowlist[agent?.name]?.includes(item.agent)) return "nested parent/child role pair denied";
   if (!nonempty(item.task) || !requiredSections(item.task)) return "five-section prompt required";
   const e = parseNestedEnvelope(item.task);
@@ -400,9 +417,10 @@ export default function nestedDelegationGuard(pi) {
     }
     if (agent.depth !== 1 || event?.toolName !== "task") return undefined;
     const raw = event?.input;
-    const items = Array.isArray(raw?.tasks) ? raw.tasks : [raw];
     if (!parentCanDelegate(agent)) return deny("parent role cannot delegate");
-    if (!items.length) return deny("empty task batch");
+    const shapeError = validateNestedTaskBatch(raw);
+    if (shapeError) return deny(shapeError);
+    const items = raw.tasks;
     if (!nonempty(event?.toolCallId)) return deny("task tool call identity missing");
     const seen = new Set();
     for (const item of items) {

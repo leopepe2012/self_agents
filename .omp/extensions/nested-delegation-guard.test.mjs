@@ -3,7 +3,7 @@ import test from "node:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import guard, { ENVELOPE_BEGIN, ENVELOPE_END, createNestedLedger, parseNestedEnvelope, validateNestedTask, evaluateNestedExplorerTool, evaluateNestedWorkerTool, validateWorkerAuthorization, nestedChildId, prepareSupportDirectory, reconcileFailedTaskResult } from "./nested-delegation-guard.mjs";
+import guard, { ENVELOPE_BEGIN, ENVELOPE_END, createNestedLedger, parseNestedEnvelope, validateNestedTask, validateNestedTaskBatch, evaluateNestedExplorerTool, evaluateNestedWorkerTool, validateWorkerAuthorization, nestedChildId, prepareSupportDirectory, reconcileFailedTaskResult } from "./nested-delegation-guard.mjs";
 const parent = { kind: "sub", name: "planner", id: "planner-17", depth: 1 };
 const root = process.cwd();
 function task(name = "nd-a", write = "none") {
@@ -14,8 +14,11 @@ function task(name = "nd-a", write = "none") {
     source: { kind: "request", reference: "user request in active dispatch" },
     context: { repository_root: ".", requirements: ["Trace source consumers"], artifact_refs: [] },
     mutation_boundary: boundary, handoff: { context_preflight: true, evidence_refs: true } };
-  return { name, agent: "explorer",
+  return { name, agent: "explorer", solutionSpace: "Bounded repository inspection and exact evidence",
     task: ["Assignment", "References", "Scope and constraints", "Completion and verification", "Handoff", ENVELOPE_BEGIN, JSON.stringify(e), ENVELOPE_END].join("\n") };
+}
+function batch(...items) {
+  return {context:"Original user requirement and repository root; independent context gate mandatory.",tasks:items};
 }
 function harness(cwd = root) {
   const handlers = new Map(); const listeners = new Map();
@@ -54,12 +57,12 @@ test("tool guard preserves read-only and scoped support writes", () => {
 test("pre-spawn denies unvalidated, disallowed, and over-quota requests", () => {
   const h = harness();
   assert.match(h.dispatch("before_subagent_spawn", { agent: "explorer", invocationKind: "task", spawnKey: "nd-a" }).reason, /validated/);
-  for (const name of ["nd-a", "nd-b", "nd-c"]) assert.equal(h.dispatch("tool_call", { toolName: "task", toolCallId: "call-" + name, input: task(name) }), undefined);
+  for (const name of ["nd-a", "nd-b", "nd-c"]) assert.equal(h.dispatch("tool_call", { toolName: "task", toolCallId: "call-" + name, input: batch(task(name)) }), undefined);
   for (const name of ["nd-a", "nd-b"]) assert.equal(h.dispatch("before_subagent_spawn", { agent: "explorer", invocationKind: "task", spawnKey: nestedChildId(parent.id, name) }), undefined);
   assert.match(h.dispatch("before_subagent_spawn", { agent: "explorer", invocationKind: "task", spawnKey: nestedChildId(parent.id, "nd-c") }).reason, /two active/);
   h.emit({ id: nestedChildId(parent.id, "nd-a"), parentToolCallId: "call-nd-a", status: "failed" });
   assert.match(h.dispatch("before_subagent_spawn", { agent: "explorer", invocationKind: "task", spawnKey: nestedChildId(parent.id, "nd-c") }).reason,/validated/);
-  assert.equal(h.dispatch("tool_call", {toolName:"task",toolCallId:"call-nd-d",input:task("nd-d")}),undefined);
+  assert.equal(h.dispatch("tool_call", {toolName:"task",toolCallId:"call-nd-d",input:batch(task("nd-d"))}),undefined);
   assert.equal(h.dispatch("before_subagent_spawn", { agent: "explorer", invocationKind: "task", spawnKey: nestedChildId(parent.id, "nd-d") }), undefined);
 });
 test("main tasks unaffected; unapproved nested roles rejected", () => {
@@ -126,7 +129,7 @@ test("native OMP built-in tool lists must not be passed as task.tools", () => {
   item.tools = ["read", "grep", "glob", "bash", "yield"];
   assert.match(validateNestedTask(item, parent, root), /eval-kernel tools/);
   const h = harness();
-  assert.match(h.dispatch("tool_call", { toolName: "task", toolCallId: "call-eval-bug", input: item }).reason, /omit task\.tools/);
+  assert.match(h.dispatch("tool_call", { toolName: "task", toolCallId: "call-eval-bug", input: batch(item) }).reason, /omit task\.tools/);
   item.tools = [];
   assert.match(validateNestedTask(item, parent, root), /omit task\.tools/);
 });
@@ -140,7 +143,7 @@ test("built-in read access is specified in OMP agent profiles, not task invocati
 
 test("pre-spawn rejects an unprefixed or collision-renamed OMP id", () => {
   const h = harness();
-  assert.equal(h.dispatch("tool_call", { toolName: "task", toolCallId: "call-a", input: task("nd-a") }), undefined);
+  assert.equal(h.dispatch("tool_call", { toolName: "task", toolCallId: "call-a", input: batch(task("nd-a")) }), undefined);
   assert.match(h.dispatch("before_subagent_spawn", { agent: "explorer", invocationKind: "task", spawnKey: "nd-a" }).reason, /validated/);
   assert.match(h.dispatch("before_subagent_spawn", { agent: "explorer", invocationKind: "task", spawnKey: "planner-17.nd-a-2" }).reason, /validated/);
   assert.equal(h.dispatch("before_subagent_spawn", { agent: "explorer", invocationKind: "task", spawnKey: "planner-17.nd-a" }), undefined);
@@ -249,14 +252,14 @@ test("parent tool_result listener reconciles a failed pre-launch reservation", (
   const h=harness();
   for (const n of ["a","b","c"]) {
     const item=task(n);
-    assert.equal(h.dispatch("tool_call",{toolName:"task",toolCallId:"call-"+n,input:item}),undefined);
+    assert.equal(h.dispatch("tool_call",{toolName:"task",toolCallId:"call-"+n,input:batch(item)}),undefined);
   }
   for (const n of ["a","b"]) assert.equal(h.dispatch("before_subagent_spawn",{agent:"explorer",invocationKind:"task",spawnKey:nestedChildId(parent.id,n)}),undefined);
   assert.match(h.dispatch("before_subagent_spawn",{agent:"explorer",invocationKind:"task",spawnKey:nestedChildId(parent.id,"c")}).reason,/two active/);
   h.dispatch("tool_result",{toolName:"task",toolCallId:"call-a",isError:true,
     content:[{type:"text",text:"Task execution failed: init error"}],details:{results:[]}});
   assert.match(h.dispatch("before_subagent_spawn",{agent:"explorer",invocationKind:"task",spawnKey:nestedChildId(parent.id,"c")}).reason,/validated/);
-  assert.equal(h.dispatch("tool_call",{toolName:"task",toolCallId:"call-d",input:task("d")}),undefined);
+  assert.equal(h.dispatch("tool_call",{toolName:"task",toolCallId:"call-d",input:batch(task("d"))}),undefined);
   assert.equal(h.dispatch("before_subagent_spawn",{agent:"explorer",invocationKind:"task",spawnKey:nestedChildId(parent.id,"d")}),undefined);
 });
 
@@ -275,6 +278,7 @@ test("failed native preflight revokes only matching unconsumed authorization", (
 const implementer = {kind:"sub",id:"impl-17",name:"implementer",depth:1};
 function nestedTaskFor(parent, role, name = "n-child", intent = "none") {
   const item = task(name);
+  item.solutionSpace = "Gather bounded evidence or make the already approved mechanical edit";
   const e = parseNestedEnvelope(item.task);
   e.parent = {id:parent.id,role:parent.name};
   e.child.role = role;
@@ -301,19 +305,19 @@ test("implementer can spawn explorer and read-only worker with one shared two-sl
   const extra=nestedTaskFor(implementer,"explorer","impl-extra");
   for (const [item,call] of [[ex,"call-x"],[wk,"call-w"],[extra,"call-e"]]) {
     assert.equal(validateNestedTask(item,implementer,root),null);
-    assert.equal(h.dispatch("tool_call",{toolName:"task",toolCallId:call,input:item},implementer),undefined);
+    assert.equal(h.dispatch("tool_call",{toolName:"task",toolCallId:call,input:batch(item)},implementer),undefined);
   }
   assert.equal(h.dispatch("before_subagent_spawn",{agent:"explorer",spawnKey:nestedChildId(implementer.id,"impl-explore"),invocationKind:"task"},implementer),undefined);
   assert.equal(h.dispatch("before_subagent_spawn",{agent:"worker",spawnKey:nestedChildId(implementer.id,"impl-worker"),invocationKind:"task"},implementer),undefined);
   assert.match(h.dispatch("before_subagent_spawn",{agent:"explorer",spawnKey:nestedChildId(implementer.id,"impl-extra"),invocationKind:"task"},implementer).reason,/two active/);
   h.emit({id:nestedChildId(implementer.id,"impl-worker"),parentToolCallId:"call-w",status:"completed"});
   const after=nestedTaskFor(implementer,"worker","impl-next");
-  assert.equal(h.dispatch("tool_call",{toolName:"task",toolCallId:"call-next",input:after},implementer),undefined);
+  assert.equal(h.dispatch("tool_call",{toolName:"task",toolCallId:"call-next",input:batch(after)},implementer),undefined);
   assert.equal(h.dispatch("before_subagent_spawn",{agent:"worker",spawnKey:nestedChildId(implementer.id,"impl-next"),invocationKind:"task"},implementer),undefined);
 });
 test("implementer child role mismatch denied before spawn and reviewer cannot spawn worker",()=>{
   const h=harness(),worker=nestedTaskFor(implementer,"worker","impl-check");
-  assert.equal(h.dispatch("tool_call",{toolName:"task",toolCallId:"call-a",input:worker},implementer),undefined);
+  assert.equal(h.dispatch("tool_call",{toolName:"task",toolCallId:"call-a",input:batch(worker)},implementer),undefined);
   assert.match(h.dispatch("before_subagent_spawn",{agent:"explorer",spawnKey:nestedChildId(implementer.id,"impl-check"),invocationKind:"task"},implementer).reason,/role differs/);
   assert.match(validateNestedTask(nestedTaskFor(parent,"worker","bad"),parent,root),/role pair denied/);
   assert.match(h.dispatch("before_subagent_spawn",{agent:"worker",spawnKey:"planner-17.bad",invocationKind:"task"},parent).reason,/role not allowed/);
@@ -349,7 +353,7 @@ test("nested worker production requires actual current orchestrator approval and
     assert.equal(validateWorkerAuthorization(base,parseNestedEnvelope(worker.task)),true);
     assert.equal(validateNestedTask(worker,implementer,base),null);
     const h=harness(base),child={kind:"sub",id:"impl-17.impl-prod",name:"worker",parentId:"impl-17",depth:2};
-    assert.equal(h.dispatch("tool_call",{toolName:"task",toolCallId:"call-p",input:worker},implementer),undefined);
+    assert.equal(h.dispatch("tool_call",{toolName:"task",toolCallId:"call-p",input:batch(worker)},implementer),undefined);
     assert.equal(h.dispatch("before_subagent_spawn",{agent:"worker",spawnKey:child.id,invocationKind:"task"},implementer),undefined);
     h.dispatch("before_agent_start",{prompt:worker.task},child);
     assert.equal(h.dispatch("tool_call",{toolName:"edit",input:{path:"src/x.py"}},child),undefined);
@@ -365,4 +369,43 @@ test("production worker rejects unsupported evidence, missing authorization, and
   const erroneous=nestedTaskFor(implementer,"worker","bad-eval-tools");
   erroneous.tools=["read","edit","write"];
   assert.match(validateNestedTask(erroneous,implementer,root),/omit task\.tools/);
+});
+
+test("task.batch wraps even one nested child with shared context",()=>{
+  const item=task("batch_one"),params=batch(item),h=harness();
+  assert.equal(validateNestedTaskBatch(params),null);
+  assert.equal(validateNestedTask(item,parent,root),null);
+  assert.equal(h.dispatch("tool_call",{toolName:"task",toolCallId:"batch-1",input:params}),undefined);
+  assert.equal(h.dispatch("before_subagent_spawn",{agent:"explorer",invocationKind:"task",spawnKey:nestedChildId(parent.id,item.name)}),undefined);
+});
+test("missing tasks, missing context and legacy flat nested calls fail before native task parser",()=>{
+  const item=task("flat"),h=harness();
+  const cases=[
+    [item,/missing tasks/],
+    [{context:"only context"},/missing tasks/],
+    [{context:"valid",tasks:[]},/missing tasks/],
+    [{tasks:[item]},/shared context/],
+    [{context:" ",tasks:[item]},/shared context/],
+    [{context:"valid",tasks:[item],agent:"explorer"},/invalid batch shape/],
+    [{context:"valid",tasks:[item],task:"legacy"},/invalid batch shape/]
+  ];
+  for(const [input,expected] of cases){
+    assert.match(validateNestedTaskBatch(input),expected);
+    assert.match(h.dispatch("tool_call",{toolName:"task",toolCallId:"invalid-shape",input}).reason,expected);
+  }
+});
+test("batch supports multiple children with a shared quota of two",()=>{
+  const h=harness(),items=[task("batch_a"),task("batch_b"),task("batch_c")];
+  assert.equal(h.dispatch("tool_call",{toolName:"task",toolCallId:"batch-3",input:batch(...items)}),undefined);
+  for(const item of items.slice(0,2)){
+    assert.equal(h.dispatch("before_subagent_spawn",{agent:"explorer",invocationKind:"task",spawnKey:nestedChildId(parent.id,item.name)}),undefined);
+  }
+  assert.match(h.dispatch("before_subagent_spawn",{agent:"explorer",invocationKind:"task",spawnKey:nestedChildId(parent.id,items[2].name)}).reason,/two active/);
+});
+test("batch item requires solutionSpace and still denies task.tools",()=>{
+  const h=harness(),missing=task("missing_space");delete missing.solutionSpace;
+  assert.match(validateNestedTask(missing,parent,root),/solutionSpace/);
+  assert.match(h.dispatch("tool_call",{toolName:"task",toolCallId:"call-missing",input:batch(missing)}).reason,/solutionSpace/);
+  const unknown=task("bad_tools");unknown.tools=["read","grep","bash"];
+  assert.match(h.dispatch("tool_call",{toolName:"task",toolCallId:"call-unknown",input:batch(unknown)}).reason,/omit task.tools/);
 });
