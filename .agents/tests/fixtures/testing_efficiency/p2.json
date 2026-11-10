@@ -1,0 +1,1 @@
+{"version": 1, "profiles": [{"id": "jvm", "runner": "maven-surefire", "evidence": "standalone", "test_globs": ["tests/**"]}]}

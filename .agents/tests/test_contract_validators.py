@@ -91,6 +91,102 @@ class ContractValidatorTests(unittest.TestCase):
         self.assertEqual(count, 1, f"state section {state} not found in {path}")
         path.write_text(updated, encoding="utf-8")
 
+    def test_testing_efficiency_validator_mutations(self) -> None:
+        """VP-013: each new structural or marker violation is rejected."""
+        markers = {
+            ".agents/orchestration/ORCHESTRATOR.md": [
+                'A contract already read in full in the current orchestrator session and byte-identical since that read satisfies "read before action"',
+                "A new session, a resumed workflow, context compaction or truncation, or any doubt that the full text is still loaded requires a full read",
+            ],
+            ".agents/orchestration/contracts/TESTING_CONTRACT.md": [
+                "PRE tier eligibility uses only the approved scope and the approved PRE obligations, never an implementation delta",
+                "Feedback is selective: run only the manifest commands relevant to the current change, not the whole manifest by default",
+                "A plan carrying `draft: true` or a nonempty `unresolved_cases` list is never dispatchable",
+            ],
+            ".agents/agent_instructions/implementer.md": [
+                "Selective feedback: run only the approved manifest commands that cover the behavior you are currently changing",
+            ],
+            ".agents/orchestration/contracts/RUNTIME_CONTRACT.md": [
+                "`tester_stage.py` writes only `execution.stage_clock`, `execution.dispatch_return`, and `metadata.updated_at`",
+                "a value the runtime cannot supply is recorded as `null`, never `0`",
+            ],
+        }
+        appendices = ("TESTING_APPENDIX_PRE.md", "TESTING_APPENDIX_SCOPED_UNITTEST.md")
+
+        def fixture():
+            root = self.make_fixture()
+            for relative, strings in markers.items():
+                path = root / relative
+                text = path.read_text(encoding="utf-8")
+                for marker in strings:
+                    if marker not in text:
+                        text += "\n" + marker + "\n"
+                path.write_text(text, encoding="utf-8")
+            orch = root / ".agents/orchestration/ORCHESTRATOR.md"
+            core = root / ".agents/orchestration/contracts/TESTING_CONTRACT.md"
+            for name in appendices:
+                appendix = root / ".agents/orchestration/contracts" / name
+                if not appendix.exists():
+                    appendix.write_text("# Appendix\n\n**Loading condition:** When applicable.\n\n" +
+                                        "Unique appendix content " + name + " " + "x" * 90 + "\n",
+                                        encoding="utf-8")
+                for path, link in ((orch, f"[{name}](contracts/{name})"),
+                                   (core, f"[{name}](./{name})")):
+                    text = path.read_text(encoding="utf-8")
+                    if name not in text:
+                        addition = f"| Appendix | {link} |\n" if path == orch else f"\n{link}\n"
+                        path.write_text(text + addition, encoding="utf-8")
+            return root
+
+        root = fixture()
+        for script, message in (("validate_workflow_contracts.py", "Workflow contract validation passed"),
+                                ("validate_agent_contracts.py", "Agent contract validation passed")):
+            with self.subTest(mutation="unmutated", script=script):
+                self.assert_validator_passes(script, root, message)
+
+        for mutation in ("remove_condition", "double_condition", "remove_row",
+                         "remove_link", "duplicate_text"):
+            with self.subTest(mutation=mutation):
+                root = fixture()
+                name = appendices[0]
+                appendix = root / ".agents/orchestration/contracts" / name
+                orch = root / ".agents/orchestration/ORCHESTRATOR.md"
+                core = root / ".agents/orchestration/contracts/TESTING_CONTRACT.md"
+                condition = next(line for line in appendix.read_text(encoding="utf-8").splitlines()
+                                 if line.startswith("**Loading condition:**"))
+                if mutation == "remove_condition":
+                    self.replace_once(appendix, condition, "")
+                    fragment = "appendix missing single loading condition"
+                elif mutation == "double_condition":
+                    self.replace_once(appendix, condition, condition + "\n" + condition)
+                    fragment = "appendix missing single loading condition"
+                elif mutation == "remove_row":
+                    row = next(line for line in orch.read_text(encoding="utf-8").splitlines() if name in line)
+                    self.replace_once(orch, row, "")
+                    fragment = "appendix must be linked exactly once in the loading table"
+                elif mutation == "remove_link":
+                    text = core.read_text(encoding="utf-8")
+                    link = re.search(r"\[[^\]]+\]\([^)]*" + re.escape(name) + r"[^)]*\)", text)
+                    self.assertIsNotNone(link)
+                    self.replace_once(core, link.group(), "")
+                    fragment = "core contract missing appendix link"
+                else:
+                    line = next(line for line in appendix.read_text(encoding="utf-8").splitlines()
+                                if len(line) >= 80 and line not in core.read_text(encoding="utf-8"))
+                    core.write_text(core.read_text(encoding="utf-8") + "\n" + line + "\n", encoding="utf-8")
+                    fragment = "appendix duplicates core contract text"
+                self.assert_validator_fails("validate_workflow_contracts.py", root, fragment)
+
+        for relative, strings in markers.items():
+            for marker in strings:
+                with self.subTest(marker=marker):
+                    root = fixture()
+                    self.replace_once(root / relative, marker, "")
+                    script = ("validate_workflow_contracts.py" if relative.endswith("ORCHESTRATOR.md")
+                              else "validate_agent_contracts.py")
+                    fragment = "missing contract reload rule" if script.startswith("validate_workflow") else marker
+                    self.assert_validator_fails(script, root, fragment)
+
     # Agent contract validator.
 
     def test_agent_contract_validator_accepts_current_contract_tree(self) -> None:

@@ -1,0 +1,1 @@
+{"version": 1, "profiles": [{"id": "py", "runner": "unittest", "evidence": "scoped", "test_globs": ["tests/**/*.py"]}]}

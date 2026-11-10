@@ -21,6 +21,17 @@ ORCHESTRATION_DIR = ROOT / ".agents" / "orchestration"
 ORCHESTRATOR_PATH = ORCHESTRATION_DIR / "ORCHESTRATOR.md"
 TESTING_CONTRACT_PATH = ORCHESTRATION_DIR / "contracts" / "TESTING_CONTRACT.md"
 
+# Contract reload rule (ORCHESTRATOR.md). Both sentences are needed: the first grants the
+# exemption, the second states when it is lost; dropping either changes when a contract is re-read.
+RELOAD_RULE_MARKERS = (
+    'A contract already read in full in the current orchestrator session and byte-identical since that read satisfies "read before action"',
+    "A new session, a resumed workflow, context compaction or truncation, or any doubt that the full text is still loaded requires a full read",
+)
+APPENDIX_GLOB = "TESTING_APPENDIX_*.md"
+LOADING_CONDITION_PREFIX = "**Loading condition:**"
+# Shorter lines (headings, fences, list stubs) repeat legitimately between core and appendix.
+APPENDIX_DUPLICATE_MIN_CHARS = 80
+
 errors: list[str] = []
 
 PRE_STATE = "PRE_IMPLEMENT_TESTING"
@@ -726,6 +737,30 @@ def validate_reuse_contract(workflow_dir: Path, model: StateModel) -> None:
             fail(model.path, f"{transition.source}/{transition.event} must require valid compile evidence")
 
 
+def validate_testing_appendices(orchestrator_text: str) -> None:
+    """Keep the testing core/appendix split loadable: one condition, one table row, one core link, no copies."""
+    for marker in RELOAD_RULE_MARKERS:
+        if marker not in orchestrator_text:
+            fail(ORCHESTRATOR_PATH, f"missing contract reload rule: {marker!r}")
+    appendices = sorted(TESTING_CONTRACT_PATH.parent.glob(APPENDIX_GLOB))
+    if not appendices:
+        return
+    core_text = read_text(TESTING_CONTRACT_PATH)
+    core_lines = set(core_text.splitlines())
+    table_text = "\n".join(line for line in orchestrator_text.splitlines() if line.startswith("|"))
+    for appendix in appendices:
+        name = re.escape(appendix.name)
+        lines = read_text(appendix).splitlines()
+        if sum(1 for line in lines if line.startswith(LOADING_CONDITION_PREFIX)) != 1:
+            fail(appendix, "appendix missing single loading condition")
+        if len(re.findall(rf"\]\((?:\./)?contracts/{name}\)", table_text)) != 1:
+            fail(ORCHESTRATOR_PATH, f"appendix must be linked exactly once in the loading table: {appendix.name}")
+        if not re.search(rf"\]\((?:\./)?{name}\)", core_text):
+            fail(TESTING_CONTRACT_PATH, f"core contract missing appendix link: {appendix.name}")
+        if any(len(line) >= APPENDIX_DUPLICATE_MIN_CHARS and line in core_lines for line in lines):
+            fail(appendix, "appendix duplicates core contract text")
+
+
 def parse_orchestrator_workflows() -> set[str]:
     text = read_text(ORCHESTRATOR_PATH)
     names: set[str] = set()
@@ -790,6 +825,7 @@ def main(root: Path = DEFAULT_ROOT) -> int:
             fail(path, "missing required canonical contract")
         elif f"./contracts/{name}" not in core:
             fail(ORCHESTRATOR_PATH, f"missing required contract load link: {name}")
+    validate_testing_appendices(core)
     workflow_dirs = discover_workflows()
     discovered_names = {path.name for path in workflow_dirs}
     catalog_names = parse_orchestrator_workflows()

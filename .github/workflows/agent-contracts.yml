@@ -71,6 +71,12 @@ jobs:
         run: python -m unittest discover -s .agents/tests -p "test_scoped*.py" -v
       - name: Test runtime compatibility audit
         run: python -m unittest discover -s .agents/tests -p "test_runtime_compatibility_audit.py" -v
+      - name: Test tester stage open/close/summary script
+        run: python -m unittest discover -s .agents/tests -p "test_tester_stage.py" -v
+      - name: Test test-execution-plan draft builder
+        run: python -m unittest discover -s .agents/tests -p "test_build_test_execution_plan.py" -v
+      - name: Test contract fingerprints
+        run: python -m unittest discover -s .agents/tests -p "test_contract_fingerprints.py" -v
       - name: Validate agent contracts
         run: python .agents/scripts/validate_agent_contracts.py
       - name: Validate workflow contracts

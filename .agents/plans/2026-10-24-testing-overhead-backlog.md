@@ -65,3 +65,31 @@ Three components carry large fixed cost (mandatory reading surface, maintenance,
 ## Sequencing recommendation
 
 A2 (pure deletion of reading surface, no behavior change) → D (enables A3 measurement) → A1 split + shadow window → B → C → E, re-measuring stage-clock data after each.
+
+## Deferred from the testing-efficiency workflow (2026-11-10)
+
+Recorded by workflow `2026-11-10-testing-efficiency` (plan: `2026-11-10-testing-efficiency/`). All three are **not started**. No adapter, configuration, or contract behavior changed for them; each needs its own plan and approval.
+
+Related status: the same workflow delivers the Item C draft builder (`build_test_execution_plan.py`; validator batching was not included because `run_cached_check.py` already makes each validator a cache decision) and extends Item B's tier to PRE under its own eligibility rule; both are pending that workflow's final `TESTING`.
+
+- **Item F — `resumed_turn` for retests** (not started): reuse the existing tester session as a new turn on a retest instead of a fresh tracked dispatch, to avoid re-paying the context load. The stage-return checker protocol already supports the `resumed_turn` handle; the open question is whether the saving outweighs losing the tracked-wait channel. Decide with retest telemetry from `tester_stage.py summary`.
+- **Item G — Lower Claude tester effort** (not started): the Claude tester adapter runs at `max` effort. Evaluate a lower effort for `tier: micro` or retest cycles. Needs a quality comparison on real cycles before any adapter change.
+- **Item H — Tester advisor cost measurement** (not started): measure what the tester's advisor consultation costs per dispatch in time and tokens before deciding whether to keep, bound, or drop it. Depends on per-dispatch usage being visible to the orchestrator, which is unverified on all three runtimes.
+
+## Gated checkpoint — zero-obligation PRE and retest intake (2026-11-10)
+
+**Status: blocked on telemetry; nothing is activated.** Two gate-changing items from the same workflow are specified only (its implementation plan, "Deferred designs") and wait for a user decision:
+
+- **REQ-008** — script-generated zero-obligation PRE without a tester dispatch.
+- **REQ-009** — reduced tester intake on retest cycles.
+
+Until the decision is recorded, `TESTING_CONTRACT.md`'s zero-obligation rule, the four-file tester intake, `validate_pre_verification_plan.py`, and `validate_subagent_dispatch.py` stay unchanged. Criteria accepted by the user at `PLAN_REVIEW` on 2026-11-10 (PQ-1, as proposed):
+
+- **When:** after 3 workflows reach a terminal state with telemetry, or 30 days after the telemetry record lands, whichever comes first.
+- **Data quality:** `elapsed_minutes` is non-null for at least 95% of attempts. The share of attempts with `null` usage is reported, not hidden. An all-`null` usage sample is acceptable (PQ-3); whether to add an OMP `tool_result` capture hook is decided at the checkpoint.
+- **REQ-008 presentation:** number of zero-obligation PRE attempts, their total and median elapsed minutes, and token totals where known.
+- **REQ-008 go rule:** at least 2 such attempts, median elapsed of 3 minutes or more, and every one returned `ready` with an empty manifest. Zero attempts in the sample means the recommendation is not to build it.
+- **REQ-009 presentation:** number of retest attempts, their median elapsed minutes, and the share of declared intake bytes taken by the four planning artifacts.
+- **REQ-009 go rule:** at least 3 retest attempts, planning artifacts at 20% or more of intake bytes, median elapsed of 5 minutes or more, and no retest that ended in a `verification_plan_gap` or context gap.
+- **Source of figures:** `python .agents/scripts/tester_stage.py summary` over `<workflow_id>-evidence/dispatch-metrics.jsonl`.
+- **Outcome:** the decision is recorded in runtime metadata and here, separately for REQ-008 and REQ-009. A go decision starts a new workflow with its own plan and approval; for REQ-008 that plan also decides the workflow definition version, because it changes three `state-model.md` files.

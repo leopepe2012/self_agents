@@ -181,6 +181,24 @@ class PruneRuntimeArtifactsTest(unittest.TestCase):
         self.assertTrue((runtime / f"{workflow_id}.json").exists())
         self.assertFalse((runtime / f"{workflow_id}-cycle1-selector.log").exists())
 
+    def test_dispatch_metrics_file_is_never_a_prune_candidate_and_survives_apply(self) -> None:
+        # CR-005: no runtime state references per-attempt telemetry, so the tool must keep it explicitly.
+        workflow_id = "wf-1"
+        runtime = build_workspace(self.root, workflow_id)
+        metrics = runtime / f"{workflow_id}-evidence" / "dispatch-metrics.jsonl"
+        metrics.write_text('{"cycle_token": "test-x"}\n', encoding="utf-8")
+        relative = metrics.relative_to(self.root).as_posix()
+        dry = run_prune(self.root, workflow_id, "--json")
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        summary = json.loads(dry.stdout)
+        self.assertNotIn(relative, [item["path"] for item in summary["prune_candidates"]])
+        self.assertIn(relative, summary["kept"])
+        applied = run_prune(self.root, workflow_id, "--apply", "--json")
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        self.assertNotIn(relative, json.loads(applied.stdout)["deleted"])
+        self.assertEqual(metrics.read_text(encoding="utf-8"), '{"cycle_token": "test-x"}\n')
+        self.assertFalse((runtime / f"{workflow_id}-evidence" / "cycle1-selector.log").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

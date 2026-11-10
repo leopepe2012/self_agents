@@ -36,7 +36,9 @@ errors: list[str] = []
 
 # Two-phase testing contract markers: relative file -> ((marker, verification case), ...).
 # Short stable strings that the canonical files must keep; they pin the role/orchestrator
-# declarations that cannot be checked structurally (VP-005, VP-006, VP-008).
+# declarations that cannot be checked structurally (VP-005, VP-006, VP-008). The entries labelled
+# VP-013 pin the testing-efficiency rules: PRE tier inputs, selective feedback, the draft-plan
+# dispatch ban, the stage script's write boundary, and null-not-zero telemetry.
 TWO_PHASE_MARKERS: dict[str, tuple[tuple[str, str], ...]] = {
     ".agents/agent_instructions/planner.md": (
         ("lacks a core requirement, behavior, observable interface, or deterministic expected result must not bypass planner revision", "VP-005"),
@@ -46,6 +48,7 @@ TWO_PHASE_MARKERS: dict[str, tuple[tuple[str, str], ...]] = {
         ("Approved baseline feedback is execute-only local feedback: re-run exactly the commands listed in the approved `base_spec_test_manifest`", "VP-005"),
         ("Record it under `implementation_feedback` as `[] {artifact_id, command, exit_code, result: passed | failed}`", "VP-005"),
         ("`implementation_feedback` is not final evidence, is not reusable by `TESTING`, and is never copied into `test_report.case_results`", "VP-005"),
+        ("Selective feedback: run only the approved manifest commands that cover the behavior you are currently changing", "VP-013"),
     ),
     ".agents/agent_instructions/playbooks/tester/pre_implementation.md": (
         ("`expected_red` with reason `behavioral_mismatch`", "VP-006"),
@@ -82,6 +85,13 @@ TWO_PHASE_MARKERS: dict[str, tuple[tuple[str, str], ...]] = {
         ("runner time (`runner_seconds`) is tracked separately, and required checks are never cut to fit a design estimate", "VP-008"),
         ("a mandatory gap blocks completion and routes to `BLOCKED`/planning handling", "VP-008"),
         ("### Definition-version resume and migration", "VP-009"),
+        ("PRE tier eligibility uses only the approved scope and the approved PRE obligations, never an implementation delta", "VP-013"),
+        ("Feedback is selective: run only the manifest commands relevant to the current change, not the whole manifest by default", "VP-013"),
+        ("A plan carrying `draft: true` or a nonempty `unresolved_cases` list is never dispatchable", "VP-013"),
+    ),
+    ".agents/orchestration/contracts/RUNTIME_CONTRACT.md": (
+        ("`tester_stage.py` writes only `execution.stage_clock`, `execution.dispatch_return`, and `metadata.updated_at`", "VP-013"),
+        ("a value the runtime cannot supply is recorded as `null`, never `0`", "VP-013"),
     ),
 }
 

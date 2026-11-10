@@ -1,0 +1,16 @@
+{
+  "cases": [
+    {"id": "FX-A1", "selection_policy": "always", "freshness_policy": "fresh_required",
+     "existing_check": "tests/pay/test_callback.py::CallbackTests.test_a1"},
+    {"id": "FX-A2", "selection_policy": "always", "freshness_policy": "reuse_if_valid",
+     "existing_check": "tests/pay/test_callback.py::CallbackTests.test_a2"},
+    {"id": "FX-I1", "selection_policy": "impact_based", "impact_paths": ["src/pay/**"],
+     "existing_check": "tests/pay/test_refund.py::RefundTests.test_i1"},
+    {"id": "FX-I2", "selection_policy": "impact_based", "impact_paths": ["src/ledger/**"],
+     "existing_check": "tests/pay/test_ledger.py::LedgerTests.test_i2"},
+    {"id": "FX-T1", "selection_policy": "trigger_based", "triggers": ["schema_changed"],
+     "existing_check": "tests/pay/test_schema.py::SchemaTests.test_t1"}
+  ],
+  "verification_mapping": [],
+  "zero_obligation_rationale": null
+}

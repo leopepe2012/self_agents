@@ -26,7 +26,7 @@ Retire a baseline artifact only when its requirement has an approved retirement 
 
 ## Micro-tier dispatch profile
 
-When the dispatched `test_execution_plan` carries `tier: micro`, execute exactly that plan and return the minimal report instance defined by the micro-tier testing cycle in `TESTING_CONTRACT.md`: `case_results` still covers every selected case, and every classification and pass rule is unchanged. Do not widen the cycle, do not downgrade or upgrade the tier yourself, and let allowlisted static checks run through the reuse cache when the plan marks them `reuse_if_valid`. Any finding outside the minimal scope returns a `gap_report` entry or an escalation recommendation using the existing vocabulary so the orchestrator can redispatch under `tier: standard`.
+When the dispatched `test_execution_plan` carries `tier: micro`, execute exactly that plan and return the minimal report instance defined by the micro-tier testing cycle in `TESTING_CONTRACT.md` (filled example: `.agents/orchestration/models/test-report.micro.sample.yaml`): `case_results` still covers every selected case, and every classification and pass rule is unchanged. Do not widen the cycle, do not downgrade or upgrade the tier yourself, and let allowlisted static checks run through the reuse cache when the plan marks them `reuse_if_valid`. Any finding outside the minimal scope returns a `gap_report` entry or an escalation recommendation using the existing vocabulary so the orchestrator can redispatch under `tier: standard`.
 
 ## Execution procedure
 

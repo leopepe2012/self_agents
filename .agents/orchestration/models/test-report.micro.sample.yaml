@@ -1,0 +1,49 @@
+# Micro-tier TESTING report: filled minimal instance (illustrative; replace placeholders with real evidence).
+# The block below was moved verbatim from the "Micro-tier testing cycle" section of TESTING_CONTRACT.md,
+# Markdown fence lines included, so read this file as a shape reference; it is not meant to be parsed.
+# Persist the real report as JSON at the canonical test-report.json; this file is NOT another report slot.
+# A real report also carries the dispatched stage-return `cycle_token` at top level.
+A filled minimal instance looks like this:
+
+```yaml
+test_report:
+  status: passed
+  verification_plan_ref: <plan artifact>
+  test_execution_plan_ref: <execution-plan artifact>
+  source_change_ref: <implementation/remediation report>
+  testing_source_state: REMEDIATION
+  test_artifacts: {created: [], modified: []}
+  artifact_changes: []
+  design_budget: {estimate_minutes: 10, used_minutes: 5, batches_used: 0}
+  runner_seconds: 3.1
+  scoped_execution: []
+  gap_report: []
+  execution:
+    scope_mode: focused
+    commands:
+      - {command: 'python .agents/scripts/run_cached_check.py --workflow-id <id> --command "python .agents/scripts/validate_runtime_state.py"', exit_code: 0}
+    suites_run: []
+    total: 2
+    passed: 2
+    executed: 2
+    reused: 2
+    satisfied: 4
+    failed: 0
+    skipped: 0
+  case_results:
+    - case_id: VP-002
+      result: passed
+      evidence_mode: reused
+      origin_evidence_ref: <cached origin log>
+      validity_rationale: workspace fingerprint unchanged; cached pass reused
+      expected_result: <approved expectation>
+      observed_result: <actual observation>
+      evidence_refs: []
+  coverage: {approved_cases: [], selected_cases: [], executed_cases: [], reused_cases: [], satisfied_cases: [], conditional_cases_triggered: [], excluded_cases: [], exclusion_reasons: []}
+  conclusion:
+    result: passed
+    blocking_failures: []
+    residual_risks: []
+    recommended_next_agent: code_reviewer
+    recommended_next_action: <short evidence-based action>
+```

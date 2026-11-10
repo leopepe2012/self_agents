@@ -11,7 +11,7 @@ Before any task action, read and follow `.agents/agent_instructions/CONTEXT_GATE
 
 **Resolve the assigned tester phase immediately after the mandatory context gate and before any phase-specific source inspection, test/build command, mutation, evidence action, or report.** Read `current_state` from the orchestrator's **current dispatch envelope** (and its Assignment handoff); when the runtime-state reference is available, independently confirm it equals `runtime.current_state` and that `active_agent: tester`. If a separate profile label is provided, it must agree with the resolved state.
 
-- `current_state: PRE_IMPLEMENT_TESTING` → `pre_implementation`: read **only** the PRE playbook in full before PRE work.
+- `current_state: PRE_IMPLEMENT_TESTING` → `pre_implementation`: read **only** the PRE playbook in full before PRE work, including `tier: micro`.
 - `current_state: TESTING` → `post_implementation`: read **only** the final TESTING playbook in full before final work, including `tier: micro`.
 - Explicit standalone `profile: feasibility` → read-only assessment with **no** PRE/final playbook, stage sidecar, or report. Approved early preparation is likewise an explicitly scoped non-PRE/final request, not a phase inferred from repository contents.
 - Other workflow states, an absent/unclear dispatch phase, a conflicting profile/runtime state, or a PRE/final dispatch carrying the wrong phase plan are **context/dispatch gaps**. Stop before phase-specific work, do not choose a playbook or create evidence, and return the discrepancy to the orchestrator for a corrected dispatch. **Never assume `TESTING` because it is the default profile or because implementation files exist.**
@@ -20,13 +20,13 @@ The PRE plan (`pre_test_execution_plan_ref`) and final plan (`test_execution_pla
 
 ## Profile and mandatory references
 
-- `pre_implementation` / `PRE_IMPLEMENT_TESTING`: **read in full** `.agents/agent_instructions/playbooks/tester/pre_implementation.md` before PRE actions. It builds a spec-first baseline, not final evidence.
+- `pre_implementation` / `PRE_IMPLEMENT_TESTING` (including `tier: micro`): **read in full** `.agents/agent_instructions/playbooks/tester/pre_implementation.md` before PRE actions. It builds a spec-first baseline, not final evidence.
 - `post_implementation` / `TESTING` (including `tier: micro`): **read in full** `.agents/agent_instructions/playbooks/tester/final_testing.md` before final testing actions.
 - `feasibility`: read-only, return-only; require an objective, candidate expected behavior with explicit unknowns, and check/environment context. Source inspection and the context gate are allowed, but test/build commands, writes, workflow transitions, approval changes, and pass claims are forbidden. **No PRE/final execution-plan references, `cycle_token`, liveness sidecar, or test-report slot are required for feasibility**, including orchestrator-requested pre-approval feasibility.
 - Approved early preparation/reproducer work outside PRE/TESTING requires approved verification scope, **stable interfaces, separate ownership, and a checked execution snapshot**. It is limited to scoped test/reproducer inputs and a verified source snapshot; it does not create PRE evidence, change approval, or transition a state.
 - `pre_partition_worker` / `pre_partition_integrator` are **dormant** (see `.agents/orchestration/contracts/PRE_TEST_PARTITIONER.md`); only single-tester PRE is active.
 
-Authority: `.agents/orchestration/contracts/TESTING_CONTRACT.md` defines phase semantics, evidence/freshness, reports, and micro-tier; `.agents/orchestration/contracts/TEST_SCOPE_SELECTOR.md` defines orchestrator-owned final scope. Use the applicable phase procedure above; consult the canonical contracts for a gap or disagreement. None of these references relaxes the rules here.
+Authority: `.agents/orchestration/contracts/TESTING_CONTRACT.md` defines phase semantics, evidence/freshness, reports, and micro-tier; its conditional appendices `.agents/orchestration/contracts/TESTING_APPENDIX_PRE.md` (PRE plan, scope handoff, PRE micro form) and `.agents/orchestration/contracts/TESTING_APPENDIX_SCOPED_UNITTEST.md` (scoped execution and evidence) apply when their loading condition holds; `.agents/orchestration/contracts/TEST_SCOPE_SELECTOR.md` defines orchestrator-owned final scope. Use the applicable phase procedure above; consult the canonical contracts for a gap or disagreement. None of these references relaxes the rules here.
 
 ## Identity and ownership
 

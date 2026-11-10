@@ -134,6 +134,8 @@ A semantic resolver cannot override these conditions.
 
 The canonical decision lives in `test_execution_plan.decisions` (shape defined in `TESTING_CONTRACT.md`): `case_id`, `mode: execute | reuse`, `selection_source`, `assessment_ref`, `reason`, `evidence_ref`, and `validity_assessment`. Active selection sources are `deterministic`, `risk_override`, and `fallback_conservative`; resolver-specific sources (`jev_promoted`, `jev_narrowed`, `shadow_baseline`) are defined in the archive. Link any resolver provenance through `selection_source` and `assessment_ref` only; never duplicate the complete final decision inside a semantic assessment, and never treat provenance as execution authority.
 
+`python .agents/scripts/build_test_execution_plan.py` may draft the deterministic part of these decisions (`always` cases, `impact_paths` glob matches, explicitly evaluated triggers); the draft lists every other case in `unresolved_cases`, never excludes an unresolved case, and is not dispatchable until the orchestrator resolves it under this selector.
+
 ## 6. Remediation Cycles
 
 Always rebuild impact assessment from the **current remediation delta**.

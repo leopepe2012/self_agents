@@ -2,6 +2,8 @@
 
 This is a mandatory workflow contract. The orchestrator must read and apply it when the condition in `ORCHESTRATOR.md` requires it. It is canonical active guidance; the backup archive is never a validator input.
 
+Conditional appendices sit beside this core; load one only when its loading condition in the `ORCHESTRATOR.md` loading table holds: [`TESTING_APPENDIX_PRE.md`](./TESTING_APPENDIX_PRE.md) (PRE plan, bounded PRE scope handoff, PRE micro form) and [`TESTING_APPENDIX_SCOPED_UNITTEST.md`](./TESTING_APPENDIX_SCOPED_UNITTEST.md) (scoped `unittest` execution and evidence).
+
 ## Codebase preparation stage (PREPARE_CODEBASE)
 
 `PLAN_REVIEW --approved--> PREPARE_CODEBASE` applies only to a current approved implementation plan with valid nonempty `preparation_targets`, including explicit existing-scaffold reconciliation. Missing legacy declarations and valid empty declarations use PRE only after required cleanup is absent or complete; malformed declarations return for revision rather than silently bypassing preparation.
@@ -101,26 +103,9 @@ test_execution_plan:
         artifact_action: reuse | extend | create
 ```
 
-### Scoped unittest execution and evidence
+Scoped `unittest` execution and evidence rules (exact method IDs, the frozen runner interface, and the paired plan and evidence validation) are in `TESTING_APPENDIX_SCOPED_UNITTEST.md`.
 
-For the supported Python `unittest` runner, the orchestrator selects verification obligations and `tester` maps every obligation marked `execute` to exact executable method IDs. A full test-file path, discovery result, wildcard, or command string never substitutes for `expected_test_ids`. Tester deduplicates the method list while preserving every obligation-to-method mapping; one method may support multiple case IDs and runs once per input snapshot, runner profile, and expectation.
-
-Each scoped group must carry nonempty unique `case_ids`, a workspace-relative `cwd`, `granularity: method`, `test_source {module, file}`, nonempty unique `expected_test_ids`, and `input_snapshot {ref, files[{path, sha256}]}`. An intended wider class, file, or suite scope still requires the explicit collected method-ID list and a recorded `expansion_reason`; it is not a fallback to full-file execution.
-
-Tester invokes the frozen runner interface with the plan and group ID:
-
-```text
-python .agents/scripts/run_scoped_tests.py --plan <execution-plan.json> --group <group-id> --output <evidence.json>
-python .agents/scripts/validate_test_scope_selector.py --root <workspace> --execution-plan <execution-plan.json> --evidence <evidence.json>
-```
-
-The runner evidence records interface version, workflow and phase identity, group and case IDs, workspace/test-source identity, expected/resolved/executed method IDs, per-method outcomes, matching input snapshot, integer exit code, and duration. The validator requires exact planned/resolved/executed identity sets, not matching counts. For `TESTING`, every executed method must pass and exit code must be zero. For PRE, all-passed exit-zero evidence requires `pre_classification: passed`; expected-red evidence requires `pre_classification: expected_red`, `expected_red_reason: behavioral_mismatch`, at least one failed assertion outcome, and a nonzero exit code. An `error` outcome is a harness, runtime, or environment exception and never qualifies as expected-red; skipped or unclassified failing evidence is also invalid. `planned_missing_contract` remains a PRE-report readiness exception, not scoped executed evidence. Missing, extra, unresolved, skipped, mismatched-source, stale-snapshot, or incomplete scoped evidence is a gate gap, never permission to run the whole file.
-
-For an adopted `TESTING` scoped group, evidence must also record `post_input_snapshot`, `snapshot_match: true`, and no `snapshot_error`; the post-run snapshot must establish that the executed inputs still match the planned `input_snapshot`. A no-argument `validate_test_scope_selector.py` pass validates static contract wiring only. It does not prove runner execution, scoped evidence, or satisfaction of an adopted execution gate. An adopted current-cycle plan with `interface_version: 1` and scoped groups requires the paired plan and evidence validation invocation above; absent artifact flags, plan, evidence, required snapshot fields, or a snapshot match is a gate gap.
-
-Terminal legacy records remain preserved and read-only. An active workflow adopts scoped execution only through explicit existing metadata/history; after adoption it must not silently downgrade to legacy/static-only validation when plan or evidence is missing.
-
-The scoped runner is tester-owned. Standalone checks that do not support this identity contract continue as separately documented commands; do not claim they have scoped unittest evidence. The persisted `test_report` references scoped evidence by `evidence_ref`; the identity sets `expected/resolved/executed_test_ids` live only in the runner evidence JSON and are not duplicated inside the report.
+**Draft builder:** `python .agents/scripts/build_test_execution_plan.py` may produce the deterministic part of this plan from the verification-plan projection, the changed paths, the impact handoff, the trigger evaluation, and the runner profiles declared in `.agents/runner-profiles.json`. The orchestrator resolves every `unresolved_cases` and `runner_profile_gaps` entry, adds the judgment fields the builder never emits (`scope_mode`, confidence, reuse validity, `expansion_triggers`, `design_budget`, `tier`), and then removes `draft` and the emptied `unresolved_cases`. A plan carrying `draft: true` or a nonempty `unresolved_cases` list is never dispatchable; `tester_stage.py open` refuses it. A missing or unbound runner profile is a recorded gap, never a default runner.
 
 ### Deterministic static-check reuse
 
@@ -187,20 +172,7 @@ Initial implementation has two tester-owned phases with separate evidence roles:
 
 ### PRE dispatch and report
 
-Build `pre_test_execution_plan` from the approved `verification_plan` and a source/test snapshot taken after valid preparation when preparation ran, otherwise before implementation. This phase has no `source_change_ref`, `impact_handoff`, production delta, or POST impact semantic selector. Only a valid current-revision preparation manifest narrows `planned_missing_contract` to declared, accounted-for gaps; legacy/no-preparation paths keep the existing readiness rule. Partitioned PRE is dormant tooling governed by [`PRE_TEST_PARTITIONER.md`](./PRE_TEST_PARTITIONER.md): single-tester PRE is the only active path, and neither a partition candidate, partial worker result, nor guard success authorizes `baseline_ready`. Tester returns `base_spec_test_manifest`, `pre_test_report`, and assertion traceability under the PRE profile in `tester.md`, which defines the observation set and classification rules.
-
-#### Bounded PRE scope handoff (orchestrator-owned)
-
-Before dispatch, summarize **every approved core** `verification_mapping` entry in a compact PRE handoff; preserve the original `pre_test_execution_plan.obligations` and source/test snapshot. This is dispatch guidance, not a new required runtime schema: include it inline, or as optional additive plan metadata only when supported.
-
-- **Primary behavior:** retain stable `PRE-O-*` / approved legacy mapping identity, all requirement/case IDs, observable Given–When–Then outcome, deterministic `expected_result`, `existing_check`, `coverage_gap`, `artifact_action`, and approved spec reference. One mapping need not equal one test method/file. Missing provenance or expectation is a plan gap, not an invented target.
-- **Initial targets:** reference only verified existing test/assertion paths, directly needed fixtures and public/observable interfaces; record unresolved targets as gaps, never fabricate paths or scan the whole module by default.
-- **Artifact policy:** reuse → extend → create; a new test artifact needs an approved uncovered behavior and recorded coverage gap. Calling an existing service/mapper/utility is not itself a test obligation. Independently approved component contracts/defects/risks remain valid.
-- **Deferred cases:** label POST-only `impact_based`/`trigger_based` cases as deferred (when known); do not use the POST impact selector, implementation delta or Jev to narrow PRE.
-- **Expansion:** permit only targeted additional reads for an evidenced missing check, needed fixture/interface, approved contract ambiguity or verified dependency/risk; record reason, evidence and target in the handoff/report. New expected behavior or verification scope follows existing planner/approval routing, never ad-hoc tester expansion.
-- **Stop/effort:** stop when all assigned approved obligations have traceable baseline evidence/readiness outcomes, or return a named gap/blocker when evidence, environment or the cumulative design budget prevents completion. Budget exhaustion never silently drops a mandatory obligation.
-
-**Completeness check:** reconcile the handoff against the full approved PRE mapping (exactly once per atomic entry, including valid legacy IDs). For `obligations: []`, require the approved `zero_obligation_rationale`; do not fabricate a main case. This policy does not change scoped-runner evidence, `baseline_ready` semantics or final `TESTING`.
+The PRE plan build rule, the bounded PRE scope handoff with its completeness check, and the PRE micro form are in `TESTING_APPENDIX_PRE.md`.
 
 `baseline_ready` confirms only that the manifest, artifacts, and observation classification are usable by implementation. It does not assert behavior correctness, does not raise final coverage counters, and creates no evidence reusable for `tests_passed`. `planned_missing_contract` is a readiness classification, not a compile pass.
 
@@ -251,6 +223,8 @@ Partitioned PRE integration is dormant tooling: the prepare/finalize aggregation
 
 During `IMPLEMENTATION`/`REMEDIATION`, `implementer` may re-run exactly the commands in the approved `base_spec_test_manifest` for red/green feedback. This is execute-only local feedback: it never edits tests, fixtures, assertions, expectations, or the manifest, and never widens the suite. Record it as `implementation_feedback[] {artifact_id, command, exit_code, result}` inside the implementation/remediation report (no separate slot); it is not final evidence and is never copied into `test_report.case_results`. Compile/build validation stays separate. A discrepancy found while coding is routed immediately to the orchestrator before any out-of-scope mutation.
 
+Feedback is selective: run only the manifest commands relevant to the current change, not the whole manifest by default. Selecting narrows which approved commands are re-run; it never adds a command, widens a scoped group, or turns feedback into evidence.
+
 ### Final `TESTING` assessment and bounded design
 
 Before dispatching `TESTING`, extend the `test_execution_plan` with `design_budget {estimate_minutes, max_batches: 1}` and `permitted_artifact_actions[] {requirement_or_case_ids, action: reuse | repair | extend | create}` beside `expansion_triggers`. The budget is a finite effort estimate for the cycle, not a test-count quota. For review remediation, `TESTING` first repairs/extends/creates approved detecting checks if required, then executes fresh selected verification on the remediation delta. The first post-implementation cycle fresh-runs every direct base obligation: PRE observations and `implementation_feedback` are invalid after production mutation. Later remediation cycles select by remediation delta under the normal freshness contract, and the check that detected a defect reruns after its fix.
@@ -265,54 +239,13 @@ Redispatch carries the cumulative design budget, actual usage, and expansion his
 
 A `TESTING` cycle whose delta is small and bounded runs under a reduced ceremony tier so its cost matches its size. The tier is metadata in the `test_execution_plan` (`tier: micro | standard` plus `tier_rationale`); it never changes transitions, guards, approval, or the `tests_passed` evidence bar.
 
-**Assignment (deterministic):** assign `tier: micro` when all of the following hold — changed files ≤ 2; selected direct obligations ≤ 4; no public contract, schema, or API change; no cross-cutting risk tag (shared/core utility, security boundary, transaction/concurrency, messaging/cache/distributed state, global runtime configuration); `scope_mode: focused`; no expansion trigger. Every other configuration is `tier: standard`, which is the unchanged default path. `PRE_IMPLEMENT_TESTING` always remains standard in this version.
+**Assignment (deterministic):** assign `tier: micro` when all of the following hold — changed files ≤ 2; selected direct obligations ≤ 4; no public contract, schema, or API change; no cross-cutting risk tag (shared/core utility, security boundary, transaction/concurrency, messaging/cache/distributed state, global runtime configuration); `scope_mode: focused`; no expansion trigger. Every other configuration is `tier: standard`, which is the unchanged default path. `PRE_IMPLEMENT_TESTING` uses the separate PRE tier rule below.
+
+**PRE tier (deterministic):** assign `tier: micro` to a `pre_test_execution_plan` only when all of the following hold — no preparation ran (`preparation_targets` is empty or absent and `artifacts.codebase_preparation_manifest` is `null`); `approval.approved_scope` has 1 or 2 entries and each is an exact workspace-relative file path; the plan has 1 to 4 core obligations; every obligation's `artifact_action` is `reuse` or `extend`; and the union of `risk_tags` over the referenced verification cases is empty. PRE tier eligibility uses only the approved scope and the approved PRE obligations, never an implementation delta. Every other PRE plan is `tier: standard`; a zero-obligation plan keeps its existing rule and carries no tier. The tier shortens the PRE plan and report form only, as described by the PRE micro form in `TESTING_APPENDIX_PRE.md`, and `tester_stage.py open` rejects a `tier: micro` claim that fails this rule.
 
 **Minimal instances:** the plan and report keep their existing shapes — a micro cycle is a documented minimal instance, not a second schema. A micro plan may keep its `decisions` inline and compact (≤ 4 entries), omit semantic trace entirely, include `scoped_execution` only when actually used, and carry a minimal `verification_handoff` (approved expectations plus the actual delta, inline). A micro report is valid with `status`, the stage-return `cycle_token`, the three references, `testing_source_state`, `execution` (commands and counts) including `runner_seconds`, a minimal `design_budget {estimate_minutes, used_minutes}`, one `case_results` entry per selected case, `failures` when present, and `conclusion`; empty or null `test_artifacts`, `artifact_changes`, `scoped_execution`, `gap_report`, and `coverage` blocks are acceptable for a micro cycle. The always-present `runner_seconds` and minimal `design_budget` keep runner-versus-wall measurement and cumulative budget accounting intact. Every per-case result, classification, and pass rule elsewhere in this contract and in `tester.md` applies unchanged.
 
-A filled minimal instance looks like this:
-
-```yaml
-test_report:
-  status: passed
-  verification_plan_ref: <plan artifact>
-  test_execution_plan_ref: <execution-plan artifact>
-  source_change_ref: <implementation/remediation report>
-  testing_source_state: REMEDIATION
-  test_artifacts: {created: [], modified: []}
-  artifact_changes: []
-  design_budget: {estimate_minutes: 10, used_minutes: 5, batches_used: 0}
-  runner_seconds: 3.1
-  scoped_execution: []
-  gap_report: []
-  execution:
-    scope_mode: focused
-    commands:
-      - {command: 'python .agents/scripts/run_cached_check.py --workflow-id <id> --command "python .agents/scripts/validate_runtime_state.py"', exit_code: 0}
-    suites_run: []
-    total: 2
-    passed: 2
-    executed: 2
-    reused: 2
-    satisfied: 4
-    failed: 0
-    skipped: 0
-  case_results:
-    - case_id: VP-002
-      result: passed
-      evidence_mode: reused
-      origin_evidence_ref: <cached origin log>
-      validity_rationale: workspace fingerprint unchanged; cached pass reused
-      expected_result: <approved expectation>
-      observed_result: <actual observation>
-      evidence_refs: []
-  coverage: {approved_cases: [], selected_cases: [], executed_cases: [], reused_cases: [], satisfied_cases: [], conditional_cases_triggered: [], excluded_cases: [], exclusion_reasons: []}
-  conclusion:
-    result: passed
-    blocking_failures: []
-    residual_risks: []
-    recommended_next_agent: code_reviewer
-    recommended_next_action: <short evidence-based action>
-```
+A filled minimal instance is kept as a shape reference in [`test-report.micro.sample.yaml`](../models/test-report.micro.sample.yaml).
 
 **Static-check reuse pre-marking:** a micro plan marks its allowlisted static checks `reuse_if_valid` so [Deterministic static-check reuse](#deterministic-static-check-reuse) applies from the first cycle, not only on retests.
 

@@ -55,6 +55,8 @@ A nonzero exit blocks dispatch. Script output includes `valid`, `errors`, and al
 
 The script checks role/state, current runtime paths, path safety/readability, stable ID text presence, current execution-plan case IDs and required report inputs. It does **not** prove semantic requirement-to-task-to-verification mapping. Continue applying planning-readiness review. For deliberately approved inline-only/no-write handoffs, explicitly review equivalent inline contents and record this exception; never claim the path-based preflight passed.
 
+For a tester dispatch, `python .agents/scripts/tester_stage.py open` builds the envelope above from the current runtime state, runs this preflight through the same `validate()` function, and persists the envelope at `.agents/orchestration/runtime/<workflow_id>-evidence/tester-dispatch-envelope.json`. The standalone command stays the form for implementer and worker dispatches and the fallback when the script cannot run.
+
 ## Validation
 
 ```bash

@@ -165,8 +165,8 @@ Scope adjustment: when the approved verification scope or plan is materially lar
 
 Orchestrator duties:
 
-1. Before spawning a tester child in `PRE_IMPLEMENT_TESTING` or `TESTING`, record `{state, dispatched_at, slo_minutes, slo_scope_reason}` and persist the updated runtime state.
-2. Run `python .agents/scripts/check_stage_clock.py --root <workspace> --workflow-id <id> --json` right after recording, whenever control returns to the orchestrator while the stage is open, and when the child returns; record `checked_at` and, at return, `returned_at`, `elapsed_minutes`, and the final `status`.
+1. Before spawning a tester child in `PRE_IMPLEMENT_TESTING` or `TESTING`, run `python .agents/scripts/tester_stage.py open --root <workspace> --workflow-id <id>` with the assigned case and requirement IDs; it records `{state, dispatched_at, slo_minutes, slo_scope_reason}` (the phase default explicitly when no scope adjustment is passed) and persists the updated runtime state.
+2. Run `python .agents/scripts/check_stage_clock.py --root <workspace> --workflow-id <id> --json` whenever control returns to the orchestrator while the stage is open; when the child returns, run `python .agents/scripts/tester_stage.py close --root <workspace> --workflow-id <id>`, which runs this checker and records `checked_at` and, at a delivered return, `returned_at`, `elapsed_minutes`, and the final `status`.
 3. On `exceeded`, append an escalation entry `{at, elapsed_minutes, slo_minutes, action: surfaced_to_user, decided_by: user}` and surface the exceedance to the user at the next interaction point; the user decides whether to keep waiting, abort, or re-dispatch. The orchestrator never aborts a child on the clock alone.
 
 Timestamps are ISO-8601 with an explicit timezone offset. Legacy records without `stage_clock` fall back to the newest `history` entry timestamp whose target equals the current state; a missing fallback yields `unknown`, not a pass or fail.
@@ -201,8 +201,8 @@ Delivery is defined by token equality only. A report whose `cycle_token` differs
 
 Orchestrator duties:
 
-1. Before spawning a tester child in `PRE_IMPLEMENT_TESTING` or `TESTING`, generate a fresh `cycle_token`, declare the return handle (`tracked_task` for a fresh tracked dispatch — the default per `DISPATCH_CONTRACT.md`; `resumed_turn` only for an explicitly declared session-reuse dispatch), record `{cycle_token, handle, wait_started_at}` beside the stage clock, and persist the runtime state.
-2. Run `check_dispatch_return.py` whenever control returns to the orchestrator while the stage is open, and at least once per wait budget while waiting; record `checked_at` and `last_verdict`. The script is a single-shot read-only checker, not a blocking waiter.
+1. Before spawning a tester child in `PRE_IMPLEMENT_TESTING` or `TESTING`, the same `tester_stage.py open` run generates a fresh `cycle_token`, takes the declared return handle (`tracked_task` for a fresh tracked dispatch — the default per `DISPATCH_CONTRACT.md`; `--handle resumed_turn` only for an explicitly declared session-reuse dispatch), records `{cycle_token, handle, wait_started_at}` beside the stage clock, and persists the runtime state.
+2. Run `check_dispatch_return.py` whenever control returns to the orchestrator while the stage is open, and at least once per wait budget while waiting; `tester_stage.py close` runs it and records `checked_at` and `last_verdict` (exit 0 delivered, exit 3 not delivered). The checker is a single-shot read-only checker, not a blocking waiter.
 3. Treat `delivered` as the only wait-exit condition, then apply the normal report and transition guards.
 4. If a wait primitive returns immediately without a result after any dispatch, record `status: handle_lost` and switch entirely to the checker protocol. Improvised in-band polling (for example a Python loop watching `test-report.json` change) is prohibited: it holds wait state in a fragile process whose death is unobservable.
 5. At the budget boundary (the wait budget) with a non-`delivered` verdict: if the sidecar is fresh (`updated_at` within the checker's staleness threshold), extend exactly once to the hard cap (2x the budget) and append a `triage` entry; otherwise probe the child channel once.
@@ -210,7 +210,15 @@ Orchestrator duties:
 7. On a stale or absent sidecar with a silent probe, record `status: dispatch_lost`, record `execution.blocker` as `{classification: environment_or_tooling, cause: dispatch_lost, detail: <evidence>, resume_target: TESTING | PRE_IMPLEMENT_TESTING}`, and route through the existing `testing_blocked` / `pre_testing_blocked` event into `BLOCKED`. The user decides resume via `resume_testing` / `resume_pre_testing`; this routing drops no obligations and weakens no guard.
 8. A report arriving after its cycle token was superseded (including after `dispatch_lost`) is late evidence: record it in metadata or report history, never auto-apply it, and never let it create a transition. A re-dispatch generates a new token.
 
-The guard composes with the stage clock: the wait budget is the effective stage-clock SLO (`max(default, recorded)` — a longer wait is a scope adjustment recorded through `stage_clock.slo_minutes` with its reason rule, never a second budget field), the hard cap is 2x that budget, escalation and abort decisions stay with the user, and the checker never mutates runtime state — the orchestrator persists `status`, `checked_at`, `last_verdict`, and `triage` itself.
+The guard composes with the stage clock: the wait budget is the effective stage-clock SLO (`max(default, recorded)` — a longer wait is a scope adjustment recorded through `stage_clock.slo_minutes` with its reason rule, never a second budget field), the hard cap is 2x that budget, escalation and abort decisions stay with the user, and the read-only checkers `check_stage_clock.py` and `check_dispatch_return.py` never mutate runtime state. The orchestrator persists these blocks by running `tester_stage.py`; `tester_stage.py` writes only `execution.stage_clock`, `execution.dispatch_return`, and `metadata.updated_at`. `status: handle_lost | dispatch_lost`, `triage`, `escalations`, and every transition remain orchestrator decisions that the orchestrator records itself.
+
+The field lists in the duties above define what is recorded. When the script cannot run, the orchestrator records the same fields by hand and validates the state with `validate_runtime_state.py --state`.
+
+`tester_stage.py open` starts both blocks fresh for the new attempt and does not carry the prior attempt's `triage` or `escalations` entries over; before a re-dispatch `open`, the orchestrator records any user re-dispatch decision in `history` or `metadata`. A delivered return is recorded once: a repeated `close` for the same token keeps `returned_at`, `elapsed_minutes`, and the final `status`.
+
+### Dispatch telemetry
+
+`tester_stage.py close` appends one JSON record per delivered tester dispatch attempt to `<workflow_id>-evidence/dispatch-metrics.jsonl`, and `tester_stage.py open` appends one `superseded_unclosed` record for a prior attempt that was never closed. A record carries the attempt identity (`workflow_id`, `phase`, `cycle`, `attempt`, `cycle_token`), `dispatched_at`, `returned_at`, `elapsed_minutes`, the declared intake size, `usage`, and `interruptions`. Token usage comes only from the orchestrator's `--usage-json`; a value the runtime cannot supply is recorded as `null`, never `0`. Telemetry is measurement only: no guard, verdict, transition, or exit code reads it, a write failure changes none of them, and `tester_stage.py summary` aggregates the records for a later user decision.
 
 ## Completion
 
@@ -232,6 +240,7 @@ After any production mutation, a passing mandatory `test_report`/verification co
 Runtime artifacts are working evidence, not permanent storage. Retention is manual and opt-in: the orchestrator may suggest pruning after a workflow reaches a terminal state, and nothing is deleted automatically.
 
 - Keep set (per terminal workflow): the runtime-state JSON; the planning, slot, and final-report artifacts it references (`pre_test_execution_plan`, `base_spec_test_manifest`, `pre_test_report`, `test_report`, final report); runner evidence, logs, and snapshots referenced by the final `test_report`, the final report, or a final review; and dispatch and boundary records of the final cycle that remain referenced.
+- Also keep `<workflow_id>-evidence/dispatch-metrics.jsonl`: per-attempt dispatch telemetry is read after the workflow ends and no runtime state references it, so `prune_runtime_artifacts.py` always keeps it and never lists it as a prune candidate.
 - Prune-eligible: superseded per-cycle intermediates (old selector logs, boundary audits, dispatch envelopes, report copies already represented in the final report) and environment residue (`.venv`, caches) inside the workflow evidence directory.
 - Never prune: artifacts of a nonterminal workflow, or any file still referenced by a live runtime state, final report, or a cross-workflow reuse chain (check all `runtime/*.json` references before applying).
 - The supported tool is `.agents/scripts/prune_runtime_artifacts.py` (dry-run by default, terminal-only, fail-closed); its summary is printed, not persisted as a new runtime file.
