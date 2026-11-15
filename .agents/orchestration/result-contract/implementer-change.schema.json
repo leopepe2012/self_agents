@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "implementer.change result (implementer and delegated worker production)",
+  "type": "object",
+  "required": ["compile_validation", "impact_handoff", "documentation_updates", "comment_coverage"],
+  "properties": {
+    "compile_validation": {
+      "type": "object",
+      "required": ["commands", "result", "mode"],
+      "properties": {
+        "commands": { "type": "array" },
+        "result": { "enum": ["passed", "failed", "blocked"] },
+        "mode": { "enum": ["executed", "reused"] }
+      }
+    },
+    "impact_handoff": {
+      "type": "object",
+      "required": [
+        "changed_files",
+        "changed_symbols",
+        "verified_consumers",
+        "verified_dependencies",
+        "behavior_refs",
+        "risk_signals",
+        "verification_relevant_gaps"
+      ],
+      "properties": {
+        "changed_files": { "type": "array" },
+        "changed_symbols": { "type": "array" },
+        "verified_consumers": { "type": "array" },
+        "verified_dependencies": { "type": "array" },
+        "behavior_refs": { "type": "array" },
+        "risk_signals": { "type": "array" },
+        "verification_relevant_gaps": { "type": "array" },
+        "structural_completeness": { "enum": ["complete", "partial", "unknown"] },
+        "unknowns": { "type": "array" }
+      }
+    },
+    "documentation_updates": { "type": "array" },
+    "comment_coverage": { "type": "array" }
+  }
+}

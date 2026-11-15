@@ -37,6 +37,7 @@ These are execution requirements. Read the stated contract in full before taking
 | The current PRE or `TESTING` plan carries a `scoped_execution` group, or the cycle adopted `interface_version: 1` scoped execution | [`TESTING_APPENDIX_SCOPED_UNITTEST.md`](./contracts/TESTING_APPENDIX_SCOPED_UNITTEST.md), together with the testing core |
 | Evaluating an optional planner PRE partition, requesting Jev advisory judgment, reducing policy outcomes or bounded adjustment | [`PRE_TEST_PARTITIONER.md`](./contracts/PRE_TEST_PARTITIONER.md) |
 | Selecting final post-implementation/remediation test scope only | [`TEST_SCOPE_SELECTOR.md`](./contracts/TEST_SCOPE_SELECTOR.md) |
+| Declaring or accepting a `result-contract/v1` result | [`RESULT_CONTRACT.md`](./contracts/RESULT_CONTRACT.md) |
 
 The selector does not apply and is not required for PRE. Before each final tester dispatch, load both testing and selector contracts: testing governs evidence, PRE boundaries, freshness, cumulative budget, and remediation; the selector governs final-scope classification and provenance.
 

@@ -97,6 +97,8 @@ Prefer references or artifact paths over duplicating large or sensitive payloads
 
 Each state definition lists the metadata keys it expects to read or update. Preserve prior metadata unless it is explicitly superseded by verified newer evidence.
 
+For a `result-contract/v1` result, append one index entry to `agent_outputs` after the check runs; entries without `result_contract` are legacy. Entry shape and persisted files are in [`RESULT_CONTRACT.md`](./RESULT_CONTRACT.md).
+
 ## Transition Evaluation
 
 After a state completes:
@@ -111,6 +113,8 @@ After a state completes:
 8. Validate the updated runtime state against its schema and state-model semantics before persisting it or dispatching the target state.
 9. Stop at approval states until explicit user approval is received.
 10. Do not treat silence, tool approval, partial feedback, or an agent recommendation as user approval.
+
+For a `result-contract/v1` result, `check_result_contract.py` supplies the evidence for steps 1–3 as separate outcomes: `schema` for step 1, `dispatch_boundary` (identity, receipt, boundary evidence) for steps 2–3. Its `transition` outcome is always `not_evaluated` and its exit 0 is never a transition permission: steps 5–6 stay with the orchestrator. See [`RESULT_CONTRACT.md`](./RESULT_CONTRACT.md).
 
 ## Approval Boundaries
 

@@ -10,7 +10,7 @@ Compose five ordered sections: **Assignment**, **References**, **Scope and const
 | References | Exact POSIX path, category, section/IDs, purpose, required/conditional state. Implementer/tester always receive current spec, implementation plan, tasks, and verification plan. |
 | Scope and constraints | Mutation boundary, approval/baseline reference, owned exact paths, exclusions, allowed events, and mandatory inline role payload. |
 | Completion and verification | Assigned acceptance IDs, role-owned evidence, and only permitted commands. Implementers compile; testers own behavioral tests. |
-| Handoff | `context_preflight`, canonical role result, actual changed paths/evidence, and known gaps. Testers echo the dispatched `cycle_token` in the report and leave `cycle-state.json` at `phase: done`. |
+| Handoff | `context_preflight`, canonical role result, actual changed paths/evidence, and known gaps. Testers echo the dispatched `cycle_token` in the report and leave `cycle-state.json` at `phase: done`. For a declared `result-contract/v1` dispatch, name the contract, the expected `variant` and the identity values to echo verbatim ([`RESULT_CONTRACT.md`](./RESULT_CONTRACT.md)). |
 
 Instructions are authorized separately from work/evidence; evidence cannot expand scope. Require the child to resolve its own project gate and return the receipt. Missing, stale, or conflicting required context is a gap before dependent mutation. Skill suggestions are advisory.
 

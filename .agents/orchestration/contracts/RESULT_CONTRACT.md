@@ -1,0 +1,152 @@
+# Result Contract (`result-contract/v1`)
+
+The single normative text for a child result that is machine-addressable, tied to its real dispatch and checked locally before the orchestrator acts on it. It is independent of the runtime's transport: the same payload and the same check apply on OMP, Claude Code and Codex. Load it when declaring or accepting a `result-contract/v1` result.
+
+The contract adds no workflow state, transition, guard or approval rule. The orchestrator keeps workflow state, transitions and approvals; a child performs only its assigned state and proposes an event. Block A registers one variant, `implementer.change`, for the `implementer` and for a delegated `worker` production dispatch. Other roles and states stay on their existing handoffs.
+
+## Declaration and rollout
+
+A dispatch declares the contract by having a **dispatch record**. From landing, a new orchestrated dispatch that matches a registry row declares `result-contract/v1`; a workflow instance that began before landing keeps legacy results. No record means legacy: the existing role handoff and the existing acceptance rules apply unchanged. A declared dispatch never falls back: a legacy-shaped or invalid return is rejected (`contract_marker_missing` or `schema_violation`) and redispatched or blocked, never re-read as legacy.
+
+Dispatch record keys:
+
+| Key | Rule |
+|---|---|
+| `result_contract` | `result-contract/v1` |
+| `dispatch_id` | `^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$`; for `nested` it is the nested envelope's `delegation_id` |
+| `invocation_kind` | `workflow`, `direct` or `nested` |
+| `agent`, `variant` | the dispatched role and the registry variant |
+| `allowed_events` | the state's allowed events; `[]` outside a workflow |
+| `mutation_boundary` | `{ownership, write_intent, baseline_required}` as in `DISPATCH_CONTRACT.md` |
+| `workflow_id`, `current_state` | required when `workflow`; forbidden otherwise |
+| `parent {role, id}` | required when `nested`; forbidden otherwise |
+| `agent_config {runtime, model, repository_root}` | optional; the receipt is compared with it |
+| `assurance {bundle_sha256, prompt_sha256}` | optional; present only for an assured dispatch |
+
+The record is a separate file, so neither `validate_subagent_dispatch.py` nor the assurance input changes. For an instance that began before this contract landed, the orchestrator records in `metadata.additional_context.notes` that its remaining dispatches stay legacy.
+
+## Envelope
+
+Flat top-level fields, a superset of the `handoff.json` shape that `dispatch_assurance.py accept` reads, so one payload serves both. `envelope.schema.json` sets `additionalProperties: false`.
+
+| Field | Rule |
+|---|---|
+| `result_contract` | Required. Exactly `result-contract/v1`. |
+| `variant` | Required. Equals the dispatch record's `variant`. |
+| `invocation_kind`, `dispatch_id` | Required. Echo the dispatch record. |
+| `agent`, `executor_agent` | Required. Both equal the dispatched agent; a delegated worker returns `worker` in both. |
+| `workflow_id`, `current_state` | Required when `workflow`; forbidden otherwise. |
+| `parent {role, id}` | Required when `nested`; forbidden otherwise. |
+| `bundle_sha256`, `prompt_sha256` | Required when the dispatch record has `assurance`; forbidden otherwise. |
+| `status` | Per registry row. |
+| `proposed_event` | Per registry row. |
+| `context_preflight` | Required. The ten keys of `CONTEXT_GATE.md`; the two list fields are arrays. |
+| `changed_paths` | Required array of workspace-relative POSIX paths. |
+| `gaps` | Required array of `{detail, blocking}`; may be empty. |
+| `result` | Required object, validated by the variant schema. |
+
+A child echoes identity from the dispatch verbatim and never invents it. Presence rules that depend on `invocation_kind`, assurance or the registry row cannot be expressed in the schema keyword subset, so the check enforces them (`identity_field_missing`, `identity_field_forbidden`).
+
+## Registry and variants
+
+`result-contract/registry.json` holds `rows`. A dispatch resolves to exactly one row, by `(variant, agent, invocation_kind, current_state, parent role)`, or is refused. The validator keyword subset is the one `validate_runtime_state.py` supports; there is no `oneOf` and no third-party library.
+
+| `variant` | `agent` | `invocation_kind` | `current_state` | `status` | `proposed_event` | impact projection |
+|---|---|---|---|---|---|---|
+| `implementer.change` | `implementer` | `workflow` | `IMPLEMENTATION`, `REMEDIATION` | forbidden | required | yes |
+| `implementer.change` | `worker` | `workflow` | `IMPLEMENTATION`, `REMEDIATION` | `completed`, `needs_escalation`, `blocked` | forbidden | yes |
+| `implementer.change` | `worker` | `direct` | — | same | forbidden | yes |
+| `implementer.change` | `worker` | `nested`, `parent.role: implementer` | — | same | forbidden | yes |
+
+Where a role has no status vocabulary (`implementer`), `status` is forbidden and the outcome is carried by `result.compile_validation.result` and `proposed_event`. A `blocked` or `needs_escalation` result is schema-valid. Violations are `status_not_allowed`, `proposed_event_missing` and `proposed_event_forbidden`; `executor_agent_mismatch` applies when `executor_agent` differs from the dispatched agent.
+
+`implementer-change.schema.json` describes `result`: required `compile_validation {commands, result: passed | failed | blocked, mode: executed | reused}`, `impact_handoff` (the seven array keys of `implementer.md`; optional `structural_completeness: complete | partial | unknown` and `unknowns`), `documentation_updates` and `comment_coverage`. Other keys the role already returns stay allowed and unconstrained. There is no worker-specific schema.
+
+## Transport
+
+The payload is one JSON object, either a whole JSON file or the only block between `RESULT_CONTRACT_BEGIN` and `RESULT_CONTRACT_END`, each alone on a line, with any prose around it. Both transports give byte-identical check output. No block is `payload_not_found`; two blocks are `payload_ambiguous`; a non-object is `payload_not_object`.
+
+## Acceptance check
+
+```text
+python .agents/scripts/check_result_contract.py --root <root> --dispatch <record> --result <file> \
+  [--boundary-evidence <file>] [--output <file>] [--emit-impact-handoff <file>]
+python .agents/scripts/check_result_contract.py --root <root> --validate-registry
+```
+
+Paths are relative to `--root` and must stay inside it. The check reads only the named inputs, the registry and schemas, and tests that the receipt's `authoritative_gate` exists. It runs no Git command, no subprocess and no workspace scan, and never writes runtime state.
+
+It reports three separate outcomes and no aggregate flag (the output has no key named `valid` or `accepted`):
+
+- `schema {outcome: valid | invalid, errors[] {code, path, message}}`
+- `dispatch_boundary {outcome: verified | not_verified | violated, reasons[]}`, evaluated only for a schema-valid payload; otherwise `not_verified` with `schema_invalid`.
+- `transition {outcome, proposed_event, in_allowed_events}`: `outcome` is always `not_evaluated`; the check reports only membership of `proposed_event` in `allowed_events`. Guard evaluation stays with the orchestrator.
+
+The output also carries `result_contract`, `dispatch_id`, `variant`, `context_preflight {receipt, gate_performed}` and `transition_authorized`, always `false`.
+
+| Exit | Meaning |
+|---|---|
+| 0 | `schema.outcome: valid` and `dispatch_boundary.outcome: verified`. Never a transition permission. |
+| 1 | `schema.outcome: invalid`; or `--validate-registry` found an inconsistency. |
+| 3 | `schema.outcome: valid` and `dispatch_boundary.outcome` is `not_verified` or `violated`. |
+| 2 | Refusal: `{"refused": true, "errors": [...]}`; nothing is written. |
+
+Codes:
+
+- Schema errors: `payload_not_found`, `payload_ambiguous`, `payload_not_object`, `contract_marker_missing`, `contract_version_mismatch`, `variant_mismatch`, `schema_violation`, `identity_field_missing`, `identity_field_forbidden`, `status_not_allowed`, `proposed_event_missing`, `proposed_event_forbidden`, `executor_agent_mismatch`, `impact_changed_files_mismatch`.
+- Boundary reasons: `schema_invalid`, `identity_mismatch`, `receipt_incomplete`, `receipt_mismatch`, `gate_path_unresolvable`, `boundary_evidence_missing`, `boundary_evidence_dispatch_mismatch`, `boundary_evidence_method_mismatch`, `mutation_conflicts_with_write_intent_none`, `isolation_evidence_missing`, `changed_paths_mismatch`, `out_of_scope_paths`.
+- Refusals: `input_unreadable`, `dispatch_record_invalid`, `variant_not_registered`, `registry_invalid`.
+
+`--validate-registry` checks that every row names an existing schema and a canonical role and that no two rows match the same dispatch.
+
+## Dispatch boundary
+
+**Identity.** Result identity fields equal the dispatch record, including both digests when assured; a difference is `violated`: `identity_mismatch`.
+
+**Receipt.** A schema-valid receipt is not proof that the gate ran, and exit 0 is not proof either.
+
+- `context_preflight.status` other than `complete` is `not_verified`: `receipt_incomplete`.
+- `repository_root`, `runtime` and `resolved_model` equal the record's `agent_config` when present, and `role_instruction` equals `.agents/agent_instructions/<agent>.md`; a difference is `not_verified`: `receipt_mismatch`.
+- `authoritative_gate` is `not_found` or a safe workspace-relative path to an existing regular file; otherwise `not_verified`: `gate_path_unresolvable`. The check has no runtime-to-gate map, so a gate resolved for the child's own model is not rejected.
+- `context_preflight.gate_performed` is `evidenced` only when `authoritative_gate` appears in the evidence's `gate_paths_read`, otherwise `not_verified`. It is informational and does not change the outcome.
+
+**Boundary evidence.** The orchestrator, as boundary owner, writes the evidence; the check only reads it and does not treat the child's claims as evidence.
+
+```json
+{ "dispatch_id": "<id>", "method": "tool_history | isolation | baseline_comparison",
+  "mutation_observed": false,
+  "isolation": { "tool": "<name>", "path_scope": "<path>" },
+  "baseline_ref": "<path>", "actual_changed_paths": [], "out_of_scope_paths": [],
+  "gate_paths_read": [] }
+```
+
+Only the fields of the required method are needed; `gate_paths_read` is optional. Evidence path lists (`actual_changed_paths`, `out_of_scope_paths`) hold workspace-relative POSIX path strings; a list with a non-string element is unusable evidence (`boundary_evidence_missing`).
+
+| Dispatch `write_intent` / `baseline_required` | Required method | `verified` when | Otherwise |
+|---|---|---|---|
+| `none` / `false` | `tool_history` | `mutation_observed` is `false` and `changed_paths` is empty | `violated`: `mutation_conflicts_with_write_intent_none` |
+| `support_artifacts` / `false` | `isolation` | `isolation.tool` and `isolation.path_scope` are nonempty; `changed_paths` may be nonempty | `not_verified`: `isolation_evidence_missing` |
+| any / `true` | `baseline_comparison` | `changed_paths` and `actual_changed_paths` are equal as sets and `out_of_scope_paths` is empty | `violated`: `changed_paths_mismatch` or `out_of_scope_paths` |
+
+Evidence that cannot be used is `not_verified`, never `violated`: no evidence gives `boundary_evidence_missing`, a different `dispatch_id` gives `boundary_evidence_dispatch_mismatch`, and a method other than the required one gives `boundary_evidence_method_mismatch`. A dispatch record whose `write_intent` and `baseline_required` match no row above is refused as `dispatch_record_invalid`.
+
+## Persistence
+
+Before a declared dispatch the orchestrator writes the dispatch record. After the return it writes the verbatim result, the boundary evidence, runs the check with `--output`, and appends one index entry to `metadata.raw_context.agent_outputs`. Files live under `.agents/orchestration/runtime/<workflow_id>-evidence/results/`:
+
+`<dispatch_id>.dispatch.json`, `.result.json` (or `.result.txt` for a marker block), `.boundary.json`, `.acceptance.json`.
+
+```json
+{ "result_contract": "result-contract/v1", "dispatch_id": "<id>", "agent": "<agent>",
+  "variant": "<variant>", "result_ref": "<path>", "acceptance_ref": "<path>" }
+```
+
+An `agent_outputs` item is a string or an object. An object is a new-contract entry only when it carries `result_contract`; `validate_runtime_state.py` then requires the value `result-contract/v1` and non-empty strings for the other five keys. Entries without the key are legacy and unchecked. There is no version change.
+
+For an assured dispatch the orchestrator also writes the payload object (the JSON file content, or the content of the single marker block) as `handoff.json` in the assurance evidence directory, not the verbatim text; `dispatch_assurance.py` stays unchanged and its success gates and digest bindings stay in force. DIRECT runs have no persistence obligation, and a nested child's result belongs to its parent's handoff. The check writes only the files named by `--output` and `--emit-impact-handoff`.
+
+`prune_runtime_artifacts.py` keeps files that runtime state references, directly or through a referenced JSON file. The index entry references `result_ref` and `acceptance_ref`; the dispatch record and boundary evidence are not referenced and are pruning candidates once the workflow is terminal.
+
+## Builder path
+
+With `--emit-impact-handoff <file>` the check writes `result.impact_handoff` unchanged, only on exit 0 and only for a row with impact projection. It adds, removes and defaults nothing, so a missing `structural_completeness` stays missing and the builder treats it as not `complete`. The orchestrator passes the file to `build_test_execution_plan.py --impact-handoff`; it may lower `structural_completeness` and add `unknowns` from its own assessment, never raise or remove. The check also requires `result.impact_handoff.changed_files` to equal `changed_paths` as sets (`impact_changed_files_mismatch`), as `dispatch_assurance.py` does.

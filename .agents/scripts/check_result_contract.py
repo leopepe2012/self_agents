@@ -1,0 +1,595 @@
+#!/usr/bin/env python3
+"""Local acceptance check for `result-contract/v1` results (contract: RESULT_CONTRACT.md).
+
+Reports three separate outcomes (schema, dispatch boundary, transition) and no aggregate flag. It reads only
+the named input files, the registry and schemas under the data directory, and tests that the receipt's
+`authoritative_gate` exists. It runs no Git command, no subprocess and no workspace scan, and never writes
+runtime state.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+CONTRACT_ID = "result-contract/v1"
+DATA_DIR = Path(".agents/orchestration/result-contract")
+ENVELOPE_SCHEMA = "envelope.schema.json"
+BEGIN_MARKER = "RESULT_CONTRACT_BEGIN"
+END_MARKER = "RESULT_CONTRACT_END"
+DISPATCH_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
+# Roles of the OMP project gate; the check must not scan the workspace for them.
+CANONICAL_ROLES = (
+    "req_analyzer", "explorer", "thinker", "planner", "implementer", "worker", "tester", "code_reviewer",
+    "uiux_designer",
+)
+INVOCATION_KINDS = ("workflow", "direct", "nested")
+EVENT_RULES = ("required", "forbidden")
+
+EXIT_VALID, EXIT_INVALID, EXIT_REFUSED, EXIT_NOT_VERIFIED = 0, 1, 2, 3
+
+
+class Refusal(Exception):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def issue(code: str, path: str, message: str) -> dict[str, str]:
+    return {"code": code, "path": path, "message": message}
+
+
+# --- keyword subset shared with validate_runtime_state.py (no oneOf/anyOf/if-then) ---------------------
+
+def type_matches(value: Any, expected: str) -> bool:
+    kinds = {
+        "null": lambda v: v is None, "object": lambda v: isinstance(v, dict),
+        "array": lambda v: isinstance(v, list), "string": lambda v: isinstance(v, str),
+        "boolean": lambda v: isinstance(v, bool),
+        "integer": lambda v: isinstance(v, int) and not isinstance(v, bool),
+        "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
+    }
+    return kinds.get(expected, lambda v: False)(value)
+
+
+def join(path: str, key: str) -> str:
+    return f"{path}.{key}" if path else key
+
+
+def validate(value: Any, schema: dict[str, Any], path: str, errors: list[dict[str, str]]) -> None:
+    def bad(message: str, at: str = path) -> None:
+        errors.append(issue("schema_violation", at, message))
+
+    if "const" in schema and value != schema["const"]:
+        bad(f"expected {schema['const']!r}")
+    if "enum" in schema and value not in schema["enum"]:
+        bad(f"value is not one of {schema['enum']!r}")
+    expected = schema.get("type")
+    if expected is not None:
+        allowed = expected if isinstance(expected, list) else [expected]
+        if not any(type_matches(value, item) for item in allowed):
+            bad(f"expected type {allowed!r}, got {type(value).__name__}")
+            return
+    if isinstance(value, dict):
+        for key in schema.get("required", []):
+            if key not in value:
+                bad("missing required property", join(path, key))
+        properties = schema.get("properties", {})
+        for key, child in properties.items():
+            if key in value:
+                validate(value[key], child, join(path, key), errors)
+        if schema.get("additionalProperties") is False:
+            for key in sorted(set(value) - set(properties)):
+                bad("unexpected property", join(path, key))
+    if isinstance(value, list):
+        if "minItems" in schema and len(value) < int(schema["minItems"]):
+            bad(f"requires at least {schema['minItems']} items")
+        if isinstance(schema.get("items"), dict):
+            for index, item in enumerate(value):
+                validate(item, schema["items"], f"{path}[{index}]", errors)
+    if isinstance(value, str):
+        if "minLength" in schema and len(value) < int(schema["minLength"]):
+            bad(f"shorter than {schema['minLength']} characters")
+        if "pattern" in schema and not re.search(str(schema["pattern"]), value):
+            bad(f"does not match pattern {schema['pattern']!r}")
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if "minimum" in schema and value < schema["minimum"]:
+            bad(f"below minimum {schema['minimum']!r}")
+
+
+# --- input handling -------------------------------------------------------------------------------------
+
+def resolve_inside(root: Path, argument: str, what: str) -> Path:
+    """Resolve `argument` against the root; refuse a path that leaves it, symlinks included."""
+    candidate = Path(argument)
+    resolved = Path(os.path.realpath(candidate if candidate.is_absolute() else root / candidate))
+    if resolved != root and root not in resolved.parents:
+        raise Refusal("input_unreadable", f"{what} path is outside the root: {argument}")
+    return resolved
+
+
+def read_text(path: Path, what: str) -> str:
+    try:
+        return path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise Refusal("input_unreadable", f"cannot read {what}: {exc}") from exc
+
+
+def load_json_object(path: Path, what: str, code: str) -> dict[str, Any]:
+    try:
+        value = json.loads(read_text(path, what))
+    except ValueError as exc:
+        raise Refusal(code, f"{what} is not valid JSON: {exc}") from exc
+    if not isinstance(value, dict):
+        raise Refusal(code, f"{what} must be a JSON object")
+    return value
+
+
+def extract_payload(text: str) -> tuple[Any, list[dict[str, str]]]:
+    """Return the payload from a JSON file or from exactly one marker block, else the error."""
+    try:
+        return json.loads(text), []
+    except ValueError:
+        pass
+    blocks: list[list[str]] = []
+    current: list[str] | None = None
+    malformed = False
+    for line in text.split("\n"):  # not splitlines(): U+0085/U+2028/U+2029 may sit raw inside JSON strings
+        marker = line.strip()
+        if marker == BEGIN_MARKER:
+            malformed = malformed or current is not None
+            current = []
+        elif marker == END_MARKER:
+            malformed = malformed or current is None
+            if current is not None:
+                blocks.append(current)
+            current = None
+        elif current is not None:
+            current.append(line)
+    if current is not None or malformed or not blocks:
+        return None, [issue("payload_not_found", "", "no complete RESULT_CONTRACT_BEGIN/END block")]
+    if len(blocks) > 1:
+        return None, [issue("payload_ambiguous", "", "more than one marker block")]
+    try:
+        return json.loads("\n".join(blocks[0])), []
+    except ValueError as exc:
+        return None, [issue("payload_not_found", "", f"marker block is not valid JSON: {exc}")]
+
+
+# --- registry -------------------------------------------------------------------------------------------
+
+def row_problems(index: int, row: Any, data_dir: Path) -> list[str]:
+    if not isinstance(row, dict):
+        return [f"row {index}: must be an object"]
+    problems: list[str] = []
+    where = f"row {index}"
+    for key in ("variant", "agent", "schema"):
+        if not isinstance(row.get(key), str) or not row[key]:
+            problems.append(f"{where}: {key} must be a non-empty string")
+    if row.get("agent") not in CANONICAL_ROLES:
+        problems.append(f"{where}: agent {row.get('agent')!r} is not a canonical role")
+    if row.get("invocation_kind") not in INVOCATION_KINDS:
+        problems.append(f"{where}: invocation_kind must be one of {INVOCATION_KINDS}")
+    for key in ("current_states", "status"):
+        value = row.get(key)
+        if value is not None and not (isinstance(value, list) and value and all(isinstance(v, str) for v in value)):
+            problems.append(f"{where}: {key} must be null or a non-empty list of strings")
+    if row.get("parent_role") is not None and row.get("parent_role") not in CANONICAL_ROLES:
+        problems.append(f"{where}: parent_role must be null or a canonical role")
+    if row.get("proposed_event") not in EVENT_RULES:
+        problems.append(f"{where}: proposed_event must be one of {EVENT_RULES}")
+    if not isinstance(row.get("impact_projection"), bool):
+        problems.append(f"{where}: impact_projection must be a boolean")
+    name = row.get("schema")
+    if isinstance(name, str) and name:
+        if Path(name).name != name or not (data_dir / name).is_file():
+            problems.append(f"{where}: schema {name!r} is not a file in the data directory")
+        else:
+            try:
+                if not isinstance(json.loads((data_dir / name).read_text(encoding="utf-8")), dict):
+                    problems.append(f"{where}: schema {name!r} must be a JSON object")
+            except (OSError, ValueError) as exc:
+                problems.append(f"{where}: schema {name!r} is unreadable: {exc}")
+    return problems
+
+
+def rows_overlap(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    if any(a[key] != b[key] for key in ("variant", "agent", "invocation_kind", "parent_role")):
+        return False
+    states_a, states_b = a["current_states"], b["current_states"]
+    return states_a is None or states_b is None or bool(set(states_a) & set(states_b))
+
+
+def registry_problems(root: Path) -> tuple[list[str], list[dict[str, Any]]]:
+    data_dir = root / DATA_DIR
+    try:
+        registry = json.loads((data_dir / "registry.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return [f"registry.json is unreadable: {exc}"], []
+    rows = registry.get("rows") if isinstance(registry, dict) else None
+    if not isinstance(registry, dict) or registry.get("result_contract") != CONTRACT_ID:
+        return [f"registry.json must be an object with result_contract {CONTRACT_ID!r}"], []
+    if not isinstance(rows, list) or not rows:
+        return ["registry.json rows must be a non-empty list"], []
+    problems = [p for index, row in enumerate(rows) for p in row_problems(index, row, data_dir)]
+    if not problems:
+        for i, first in enumerate(rows):
+            for j in range(i + 1, len(rows)):
+                if rows_overlap(first, rows[j]):
+                    problems.append(f"rows {i} and {j} match the same dispatch")
+    try:
+        if not isinstance(json.loads((data_dir / ENVELOPE_SCHEMA).read_text(encoding="utf-8")), dict):
+            problems.append(f"{ENVELOPE_SCHEMA} must be a JSON object")
+    except (OSError, ValueError) as exc:
+        problems.append(f"{ENVELOPE_SCHEMA} is unreadable: {exc}")
+    return problems, rows
+
+
+def load_schema(root: Path, name: str) -> dict[str, Any]:
+    return json.loads((root / DATA_DIR / name).read_text(encoding="utf-8"))
+
+
+# --- dispatch record ------------------------------------------------------------------------------------
+
+def required_method(boundary: dict[str, Any]) -> str | None:
+    """Boundary-evidence method the dispatch's mutation boundary requires (DEC-004), or None."""
+    if boundary["baseline_required"]:
+        return "baseline_comparison"
+    intent = boundary.get("write_intent")
+    return {"none": "tool_history", "support_artifacts": "isolation"}.get(intent) if isinstance(intent, str) else None
+
+
+def dispatch_problems(dispatch: dict[str, Any]) -> list[str]:
+    problems: list[str] = []
+
+    def text(key: str, container: dict[str, Any] = dispatch, label: str = "") -> bool:
+        ok = isinstance(container.get(key), str) and bool(container[key])
+        if not ok:
+            problems.append(f"{label}{key} must be a non-empty string")
+        return ok
+
+    if dispatch.get("result_contract") != CONTRACT_ID:
+        problems.append(f"result_contract must be {CONTRACT_ID!r}")
+    if text("dispatch_id") and not DISPATCH_ID_RE.match(dispatch["dispatch_id"]):
+        problems.append("dispatch_id does not match the dispatch_id pattern")
+    text("agent")
+    text("variant")
+    events = dispatch.get("allowed_events")
+    if not (isinstance(events, list) and all(isinstance(e, str) for e in events)):
+        problems.append("allowed_events must be a list of strings")
+    boundary = dispatch.get("mutation_boundary")
+    if isinstance(boundary, dict):
+        text("ownership", boundary, "mutation_boundary.")
+        text("write_intent", boundary, "mutation_boundary.")
+        if not isinstance(boundary.get("baseline_required"), bool):
+            problems.append("mutation_boundary.baseline_required must be a boolean")
+        elif required_method(boundary) is None:
+            problems.append(f"write_intent {boundary.get('write_intent')!r} with baseline_required false "
+                            "has no boundary-evidence method")
+    else:
+        problems.append("mutation_boundary must be an object")
+    kind = dispatch.get("invocation_kind")
+    if kind not in INVOCATION_KINDS:
+        problems.append(f"invocation_kind must be one of {INVOCATION_KINDS}")
+    for key in ("workflow_id", "current_state"):
+        if kind == "workflow":
+            text(key)
+        elif key in dispatch:
+            problems.append(f"{key} is only allowed for a workflow dispatch")
+    parent = dispatch.get("parent")
+    if kind == "nested":
+        if isinstance(parent, dict):
+            text("role", parent, "parent.")
+            text("id", parent, "parent.")
+        else:
+            problems.append("a nested dispatch requires parent {role, id}")
+    elif parent is not None:
+        problems.append("parent is only allowed for a nested dispatch")
+    config = dispatch.get("agent_config")
+    if config is not None:
+        if isinstance(config, dict):
+            for key in ("runtime", "model", "repository_root"):
+                text(key, config, "agent_config.")
+        else:
+            problems.append("agent_config must be an object")
+    assurance = dispatch.get("assurance")
+    if assurance is not None:
+        if isinstance(assurance, dict):
+            for key in ("bundle_sha256", "prompt_sha256"):
+                text(key, assurance, "assurance.")
+        else:
+            problems.append("assurance must be an object")
+    return problems
+
+
+def match_row(dispatch: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, Any]:
+    parent_role = dispatch["parent"]["role"] if dispatch["invocation_kind"] == "nested" else None
+    matches = [
+        row for row in rows
+        if row["variant"] == dispatch["variant"] and row["agent"] == dispatch["agent"]
+        and row["invocation_kind"] == dispatch["invocation_kind"] and row["parent_role"] == parent_role
+        and (row["current_states"] is None or dispatch.get("current_state") in row["current_states"])
+    ]
+    if not matches:
+        raise Refusal("variant_not_registered", "no registry row matches the dispatch "
+                      f"(variant {dispatch['variant']!r}, agent {dispatch['agent']!r}, "
+                      f"kind {dispatch['invocation_kind']!r})")
+    return matches[0]
+
+
+# --- schema outcome -------------------------------------------------------------------------------------
+
+def presence_errors(payload: dict[str, Any], dispatch: dict[str, Any], row: dict[str, Any]) -> list[dict[str, str]]:
+    """Presence rules the keyword subset cannot express; identity comes from the real dispatch record."""
+    errors: list[dict[str, str]] = []
+
+    def presence(keys: tuple[str, ...], required: bool, what: str) -> None:
+        for key in keys:
+            if required and key not in payload:
+                errors.append(issue("identity_field_missing", key, f"required for {what}"))
+            elif not required and key in payload:
+                errors.append(issue("identity_field_forbidden", key, f"not allowed for {what}"))
+
+    kind = dispatch["invocation_kind"]
+    presence(("workflow_id", "current_state"), kind == "workflow", f"a {kind} dispatch")
+    presence(("parent",), kind == "nested", f"a {kind} dispatch")
+    presence(("bundle_sha256", "prompt_sha256"), "assurance" in dispatch,
+             "an assured dispatch" if "assurance" in dispatch else "a dispatch without assurance")
+    if row["status"] is None:
+        if "status" in payload:
+            errors.append(issue("status_not_allowed", "status", f"{dispatch['agent']} results carry no status"))
+    elif payload.get("status") not in row["status"]:
+        errors.append(issue("status_not_allowed", "status", f"status must be one of {row['status']!r}"))
+    if row["proposed_event"] == "required" and "proposed_event" not in payload:
+        errors.append(issue("proposed_event_missing", "proposed_event", "required for this dispatch"))
+    if row["proposed_event"] == "forbidden" and "proposed_event" in payload:
+        errors.append(issue("proposed_event_forbidden", "proposed_event", "not allowed for this dispatch"))
+    if "executor_agent" in payload and payload["executor_agent"] != dispatch["agent"]:
+        errors.append(issue("executor_agent_mismatch", "executor_agent",
+                            f"must equal the dispatched agent {dispatch['agent']!r}"))
+    return errors
+
+
+def schema_outcome(payload: Any, dispatch: dict[str, Any], row: dict[str, Any], root: Path) -> list[dict[str, str]]:
+    if not isinstance(payload, dict):
+        return [issue("payload_not_object", "", "the payload must be a JSON object")]
+    if "result_contract" not in payload:
+        return [issue("contract_marker_missing", "result_contract", "the result_contract marker is absent")]
+    if payload["result_contract"] != CONTRACT_ID:
+        return [issue("contract_version_mismatch", "result_contract", f"expected {CONTRACT_ID!r}")]
+    errors: list[dict[str, str]] = []
+    if "variant" in payload and payload["variant"] != dispatch["variant"]:
+        errors.append(issue("variant_mismatch", "variant", f"expected {dispatch['variant']!r}"))
+    validate(payload, load_schema(root, ENVELOPE_SCHEMA), "", errors)
+    errors.extend(presence_errors(payload, dispatch, row))
+    result = payload.get("result")
+    if isinstance(result, dict):
+        validate(result, load_schema(root, row["schema"]), "result", errors)
+    changed = payload.get("changed_paths")
+    handoff = result.get("impact_handoff") if isinstance(result, dict) else None
+    files = handoff.get("changed_files") if isinstance(handoff, dict) else None
+    if (row["impact_projection"] and isinstance(changed, list) and isinstance(files, list)
+            and all(isinstance(p, str) for p in changed + files) and set(files) != set(changed)):
+        errors.append(issue("impact_changed_files_mismatch", "result.impact_handoff.changed_files",
+                            "must equal changed_paths as sets"))
+    return errors
+
+
+# --- dispatch-boundary outcome --------------------------------------------------------------------------
+
+def same_root(a: str, b: str) -> bool:
+    return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
+
+
+def posix(path: str) -> str:
+    return path.replace("\\", "/")
+
+
+def safe_gate_exists(root: Path, gate: str) -> bool:
+    if gate == "not_found":
+        return True
+    if not gate or Path(gate).is_absolute() or ".." in posix(gate).split("/"):
+        return False
+    resolved = Path(os.path.realpath(root / gate))
+    return root in resolved.parents and resolved.is_file()
+
+
+class Findings:
+    """Boundary reasons; `violated` outranks `not_verified`."""
+
+    def __init__(self) -> None:
+        self.reasons: list[tuple[str, str]] = []
+
+    def add(self, level: str, code: str) -> None:
+        if (level, code) not in self.reasons:
+            self.reasons.append((level, code))
+
+    def outcome(self) -> str:
+        levels = {level for level, _ in self.reasons}
+        return "violated" if "violated" in levels else "not_verified" if levels else "verified"
+
+    def codes(self) -> list[str]:
+        return [code for _, code in self.reasons]
+
+
+def identity_findings(payload: dict[str, Any], dispatch: dict[str, Any], found: Findings) -> None:
+    pairs = [(payload.get(key), dispatch.get(key)) for key in ("invocation_kind", "dispatch_id", "agent")]
+    if dispatch["invocation_kind"] == "workflow":
+        pairs += [(payload.get(key), dispatch.get(key)) for key in ("workflow_id", "current_state")]
+    if dispatch["invocation_kind"] == "nested":
+        pairs += [(payload["parent"].get(key), dispatch["parent"][key]) for key in ("role", "id")]
+    if "assurance" in dispatch:
+        pairs += [(payload.get(key), dispatch["assurance"][key]) for key in ("bundle_sha256", "prompt_sha256")]
+    if any(got != want for got, want in pairs):
+        found.add("violated", "identity_mismatch")
+
+
+def receipt_findings(payload: dict[str, Any], dispatch: dict[str, Any], root: Path, found: Findings) -> str:
+    receipt = payload["context_preflight"]
+    before = len(found.reasons)
+    if receipt["status"] != "complete":
+        found.add("not_verified", "receipt_incomplete")
+    config = dispatch.get("agent_config")
+    mismatch = receipt["role_instruction"] != f".agents/agent_instructions/{dispatch['agent']}.md"
+    if config:
+        mismatch = (mismatch or receipt["runtime"] != config["runtime"]
+                    or receipt["resolved_model"] != config["model"]
+                    or not same_root(receipt["repository_root"], config["repository_root"]))
+    if mismatch:
+        found.add("not_verified", "receipt_mismatch")
+    if not safe_gate_exists(root, receipt["authoritative_gate"]):
+        found.add("not_verified", "gate_path_unresolvable")
+    return "valid" if len(found.reasons) == before else "invalid"
+
+
+def evidence_findings(payload: dict[str, Any], dispatch: dict[str, Any], evidence: Any, found: Findings) -> None:
+    method = required_method(dispatch["mutation_boundary"])
+    if not isinstance(evidence, dict):
+        found.add("not_verified", "boundary_evidence_missing")
+        return
+    if evidence.get("dispatch_id") != dispatch["dispatch_id"]:
+        found.add("not_verified", "boundary_evidence_dispatch_mismatch")
+        return
+    if evidence.get("method") != method:
+        # Evidence gathered by another method cannot show a violation either way, so it is unusable, not damning.
+        found.add("not_verified", "boundary_evidence_method_mismatch")
+        return
+    changed = payload["changed_paths"]
+    if method == "tool_history":
+        if not isinstance(evidence.get("mutation_observed"), bool):
+            found.add("not_verified", "boundary_evidence_missing")
+        elif evidence["mutation_observed"] or changed:
+            found.add("violated", "mutation_conflicts_with_write_intent_none")
+    elif method == "isolation":
+        isolation = evidence.get("isolation")
+        if not (isinstance(isolation, dict) and all(isinstance(isolation.get(k), str) and isolation[k]
+                                                    for k in ("tool", "path_scope"))):
+            found.add("not_verified", "isolation_evidence_missing")
+    else:
+        actual, outside = evidence.get("actual_changed_paths"), evidence.get("out_of_scope_paths")
+        if not (isinstance(evidence.get("baseline_ref"), str) and evidence["baseline_ref"]
+                and isinstance(actual, list) and isinstance(outside, list)
+                and all(isinstance(p, str) for p in actual + outside)):
+            found.add("not_verified", "boundary_evidence_missing")
+            return
+        if set(actual) != set(changed):
+            found.add("violated", "changed_paths_mismatch")
+        if outside:
+            found.add("violated", "out_of_scope_paths")
+
+
+def boundary_outcome(payload: dict[str, Any], dispatch: dict[str, Any], evidence: Any, root: Path
+                     ) -> tuple[Findings, str, str]:
+    found = Findings()
+    identity_findings(payload, dispatch, found)
+    receipt = receipt_findings(payload, dispatch, root, found)
+    evidence_findings(payload, dispatch, evidence, found)
+    usable = isinstance(evidence, dict) and evidence.get("dispatch_id") == dispatch["dispatch_id"]
+    read = evidence.get("gate_paths_read") if usable else None
+    gate = payload["context_preflight"]["authoritative_gate"]
+    performed = ("evidenced" if isinstance(read, list)
+                 and gate in [posix(p) for p in read if isinstance(p, str)] else "not_verified")
+    return found, receipt, performed
+
+
+# --- driver ---------------------------------------------------------------------------------------------
+
+def build_report(args: argparse.Namespace, root: Path) -> tuple[int, dict[str, Any], dict[str, Any] | None]:
+    """Return (exit code, output object, impact handoff to emit)."""
+    problems, rows = registry_problems(root)
+    if problems:
+        raise Refusal("registry_invalid", "; ".join(problems))
+    dispatch = load_json_object(resolve_inside(root, args.dispatch, "dispatch"), "dispatch record",
+                                "dispatch_record_invalid")
+    bad = dispatch_problems(dispatch)
+    if bad:
+        raise Refusal("dispatch_record_invalid", "; ".join(bad))
+    row = match_row(dispatch, rows)
+    payload, errors = extract_payload(read_text(resolve_inside(root, args.result, "result"), "result"))
+    errors = errors or schema_outcome(payload, dispatch, row, root)
+    evidence: Any = None
+    if args.boundary_evidence:
+        try:
+            evidence = json.loads(read_text(resolve_inside(root, args.boundary_evidence, "boundary evidence"),
+                                            "boundary evidence"))
+        except ValueError:
+            evidence = None  # unparseable evidence is unusable, not a refusal
+
+    report: dict[str, Any] = {
+        "result_contract": CONTRACT_ID, "dispatch_id": dispatch["dispatch_id"], "variant": dispatch["variant"],
+        "schema": {"outcome": "invalid" if errors else "valid", "errors": errors},
+    }
+    if errors:
+        report["dispatch_boundary"] = {"outcome": "not_verified", "reasons": ["schema_invalid"]}
+        report["transition"] = {"outcome": "not_evaluated", "proposed_event": None, "in_allowed_events": None}
+        report["context_preflight"] = {"receipt": "not_evaluated", "gate_performed": "not_verified"}
+        code = EXIT_INVALID
+    else:
+        found, receipt, performed = boundary_outcome(payload, dispatch, evidence, root)
+        event = payload.get("proposed_event")
+        report["dispatch_boundary"] = {"outcome": found.outcome(), "reasons": found.codes()}
+        report["transition"] = {"outcome": "not_evaluated", "proposed_event": event,
+                                "in_allowed_events": event in dispatch["allowed_events"] if event else None}
+        report["context_preflight"] = {"receipt": receipt, "gate_performed": performed}
+        code = EXIT_VALID if found.outcome() == "verified" else EXIT_NOT_VERIFIED
+    report["transition_authorized"] = False
+    emit = payload["result"]["impact_handoff"] if code == EXIT_VALID and row["impact_projection"] else None
+    return code, report, emit
+
+
+def write_file(path: Path, text: str) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8", newline="\n")
+    except OSError as exc:
+        raise Refusal("input_unreadable", f"cannot write {path}: {exc}") from exc
+
+
+def run(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
+    root = Path(os.path.realpath(args.root))
+    if not root.is_dir():
+        raise Refusal("input_unreadable", f"root is not a directory: {args.root}")
+    if args.validate_registry:
+        problems, _ = registry_problems(root)
+        return (EXIT_INVALID if problems else EXIT_VALID), {
+            "registry": {"outcome": "inconsistent" if problems else "consistent",
+                         "errors": [issue("registry_invalid", "", p) for p in problems]}}
+    if not (args.dispatch and args.result):
+        raise Refusal("input_unreadable", "--dispatch and --result are required")
+    # Resolve every output path before any write so a refusal leaves nothing behind.
+    targets = [(flag, resolve_inside(root, value, flag)) for flag, value in
+               (("--output", args.output), ("--emit-impact-handoff", args.emit_impact_handoff)) if value]
+    code, report, emit = build_report(args, root)
+    text = json.dumps(report, indent=2) + "\n"
+    for flag, path in targets:
+        if flag == "--output":
+            write_file(path, text)
+        elif emit is not None:
+            write_file(path, json.dumps(emit, indent=2) + "\n")
+    return code, report
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", default=".")
+    parser.add_argument("--dispatch")
+    parser.add_argument("--result")
+    parser.add_argument("--boundary-evidence")
+    parser.add_argument("--output")
+    parser.add_argument("--emit-impact-handoff")
+    parser.add_argument("--validate-registry", action="store_true")
+    try:
+        code, report = run(parser.parse_args(argv))
+    except Refusal as refusal:
+        code, report = EXIT_REFUSED, {"refused": True, "errors": [{"code": refusal.code, "message": str(refusal)}]}
+    sys.stdout.write(json.dumps(report, indent=2) + "\n")
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

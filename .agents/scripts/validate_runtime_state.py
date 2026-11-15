@@ -367,6 +367,29 @@ def validate_definition_policy(state: dict[str, Any], terminal: bool, source_pat
                 )
 
 
+RESULT_CONTRACT_ID = "result-contract/v1"
+INDEX_ENTRY_STRING_KEYS = ("dispatch_id", "agent", "variant", "result_ref", "acceptance_ref")
+
+
+def validate_agent_output_entries(state: dict[str, Any], source_path: Path) -> None:
+    """Check only entries that carry the `result_contract` marker (RESULT_CONTRACT.md); legacy entries stay unchecked."""
+    metadata = state.get("metadata")
+    raw_context = metadata.get("raw_context") if isinstance(metadata, dict) else None
+    entries = raw_context.get("agent_outputs") if isinstance(raw_context, dict) else None
+    if not isinstance(entries, list):
+        return
+    for index, entry in enumerate(entries):
+        if not isinstance(entry, dict) or "result_contract" not in entry:
+            continue
+        where = f"$.metadata.raw_context.agent_outputs[{index}]"
+        if entry["result_contract"] != RESULT_CONTRACT_ID:
+            fail(source_path, f"{where}.result_contract: must be {RESULT_CONTRACT_ID!r}")
+        for key in INDEX_ENTRY_STRING_KEYS:
+            value = entry.get(key)
+            if not isinstance(value, str) or not value.strip():
+                fail(source_path, f"{where}.{key}: result index entry requires a non-empty string")
+
+
 def validate_semantics(
     state: dict[str, Any],
     workflow_name: str,
@@ -425,6 +448,8 @@ def validate_semantics(
                 source_path,
                 "$.metadata.updated_at: persisted runtime state requires a non-empty string",
             )
+
+        validate_agent_output_entries(state, source_path)
 
     if state.get("workflow_name") != workflow_name:
         fail(

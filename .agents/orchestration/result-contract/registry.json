@@ -1,0 +1,49 @@
+{
+  "result_contract": "result-contract/v1",
+  "rows": [
+    {
+      "variant": "implementer.change",
+      "agent": "implementer",
+      "invocation_kind": "workflow",
+      "current_states": ["IMPLEMENTATION", "REMEDIATION"],
+      "parent_role": null,
+      "status": null,
+      "proposed_event": "required",
+      "impact_projection": true,
+      "schema": "implementer-change.schema.json"
+    },
+    {
+      "variant": "implementer.change",
+      "agent": "worker",
+      "invocation_kind": "workflow",
+      "current_states": ["IMPLEMENTATION", "REMEDIATION"],
+      "parent_role": null,
+      "status": ["completed", "needs_escalation", "blocked"],
+      "proposed_event": "forbidden",
+      "impact_projection": true,
+      "schema": "implementer-change.schema.json"
+    },
+    {
+      "variant": "implementer.change",
+      "agent": "worker",
+      "invocation_kind": "direct",
+      "current_states": null,
+      "parent_role": null,
+      "status": ["completed", "needs_escalation", "blocked"],
+      "proposed_event": "forbidden",
+      "impact_projection": true,
+      "schema": "implementer-change.schema.json"
+    },
+    {
+      "variant": "implementer.change",
+      "agent": "worker",
+      "invocation_kind": "nested",
+      "current_states": null,
+      "parent_role": "implementer",
+      "status": ["completed", "needs_escalation", "blocked"],
+      "proposed_event": "forbidden",
+      "impact_projection": true,
+      "schema": "implementer-change.schema.json"
+    }
+  ]
+}

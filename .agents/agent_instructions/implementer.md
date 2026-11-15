@@ -72,7 +72,10 @@ Testing and verification:
     behavior_refs: []
     risk_signals: []
     verification_relevant_gaps: []
+    structural_completeness: complete | partial | unknown  # optional
+    unknowns: []  # optional
   ```
+- Optional `impact_handoff` keys: `structural_completeness` states how complete your own structural inspection was, and `unknowns` lists what you could not inspect. Never state `complete` without that inspection.
 - `changed_files` and `changed_symbols` describe only the actual current delta. For remediation, do not replay the original implementation scope unless the remediation truly changed it again.
 - `verified_consumers` and `verified_dependencies` must be repository-evidenced relationships observed during implementation/final inspection. Do not infer undocumented relationships merely to make the handoff complete.
 - `behavior_refs` must point to approved plan/acceptance/change-intent references already supplied to the implementation; they are not newly invented behavioral claims.
@@ -83,6 +86,9 @@ Testing and verification:
 - Return `compile_validation` with `commands`, `result: passed | failed | blocked`, `mode: executed | reused`, and supporting provenance/validity evidence for every implementation or production-code remediation handoff. For `reused`, inspect the origin evidence referenced by the current execution plan or prior `compile_validation`; compile reuse is independent of behavioral testing and commands list only checks run in this cycle.
 - During final diff inspection, check specifically for missing, stale, misleading, or orphaned documentation and comments.
 - Never claim a check was executed unless it actually ran successfully; a reused pass must retain its original evidence reference, command/check identity, scope, input snapshot, environment/toolchain profile, and invalidation assessment. A failure invalidates any earlier pass for the repaired check until it is run again.
+
+Result contract:
+- When the dispatch declares `result-contract/v1`, return one `implementer.change` payload as defined in `.agents/orchestration/contracts/RESULT_CONTRACT.md`: echo identity from the dispatch verbatim, never invent it, omit `status`, and set `proposed_event` to one of the dispatch's allowed events. Without a declaration keep the legacy handoff.
 
 Change discipline:
 - Keep the diff focused and reviewable.

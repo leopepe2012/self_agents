@@ -6,6 +6,8 @@
 
 Use one new direct child of `.agents/orchestration/runtime/` for only `bundle.json`, `prompt.txt`, `binding.json`, optional `submitted-prompt.txt`, `handoff.json`, and `acceptance.json`. It is narrow bookkeeping, never a broad exclusion. Caller-held SHA-256 anchors detect drift; they are not signatures or provider-delivery proof.
 
+For a declared `result-contract/v1` assured dispatch, the orchestrator writes the payload object (not the verbatim text) as `handoff.json` in that directory; the child writes none ([`RESULT_CONTRACT.md`](./RESULT_CONTRACT.md)).
+
 Every orchestrated `implementer` or `tester` dispatch must pin the current four planning artifacts in `runtime.artifacts`: `spec`, `implementation_plan`, `tasks`, and `verification_plan`. Do not infer files from filenames, prose summaries or earlier sessions. Keep existing workflow-specific implementation-plan aliases and historical IDs.
 
 Compose the accompanying natural-language dispatch with

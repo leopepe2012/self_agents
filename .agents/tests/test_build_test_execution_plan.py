@@ -132,6 +132,11 @@ class BuilderTests(unittest.TestCase):
         gaps = self.root / "handoff-gaps.json"
         gaps.write_text(json.dumps({**handoff, "unknowns": ["dynamic dispatch"]}), encoding="utf-8")
         variants = []
+        missing = self.root / "handoff-missing-completeness.json"
+        missing.write_text(json.dumps({key: value for key, value in handoff.items()
+                                       if key != "structural_completeness"}), encoding="utf-8")
+        variants.append(("missing_structural_completeness", self.vp009("--impact-handoff", missing.name),
+                         "FX-I2", "structural_completeness_not_complete"))
         variants.append(("partial", self.vp009("--impact-handoff", "handoff-partial.json"),
                          "FX-I2", "structural_completeness_not_complete"))
         variants.append(("gaps", self.vp009("--impact-handoff", "handoff-gaps.json"),

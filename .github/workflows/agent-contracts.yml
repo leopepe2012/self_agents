@@ -77,6 +77,8 @@ jobs:
         run: python -m unittest discover -s .agents/tests -p "test_build_test_execution_plan.py" -v
       - name: Test contract fingerprints
         run: python -m unittest discover -s .agents/tests -p "test_contract_fingerprints.py" -v
+      - name: Test result contract acceptance check
+        run: python -m unittest discover -s .agents/tests -p "test_check_result_contract.py" -v
       - name: Validate agent contracts
         run: python .agents/scripts/validate_agent_contracts.py
       - name: Validate workflow contracts
@@ -87,3 +89,5 @@ jobs:
         run: python .agents/scripts/validate_runtime_state.py
       - name: Audit runtime compatibility
         run: python .agents/scripts/audit_runtime_compatibility.py
+      - name: Validate result contract registry
+        run: python .agents/scripts/check_result_contract.py --validate-registry --root .

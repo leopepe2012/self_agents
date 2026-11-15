@@ -71,6 +71,10 @@ cycle_token: <nonempty string, fresh per dispatch>
 - Tester preflight envelopes carry the `cycle_token`; `validate_subagent_dispatch.py` rejects a tester envelope without it.
 - A wait primitive that returns immediately without a result after a dispatch (`Nothing to wait for`) is a dispatch-mechanism failure, not a no-op: record `handle_lost` per the stage-return guard and switch to the checker protocol. Never improvise an in-process or scripted poll of report file mtimes as a completion signal.
 
+### Result contract declaration
+
+A dispatch declares `result-contract/v1` by having a dispatch record; the prompt names the contract, the expected variant and the identity values the child echoes verbatim. Without a record the dispatch is legacy and a declared dispatch never falls back. The rollout rule, record keys, variants, check and persistence are in [`RESULT_CONTRACT.md`](./RESULT_CONTRACT.md); this paragraph adds no second definition.
+
 ### Implementer / tester artifact reference preflight
 
 Before **every** orchestrated `implementer` or `tester` dispatch, including PRE, implementation, remediation, resume and redispatch, construct a JSON envelope from the **current** runtime state with exact paths for `artifacts.spec`, `artifacts.implementation_plan`, `artifacts.tasks`, and `artifacts.verification_plan`. Include assigned stable requirement/task IDs for implementer, or requirement/case IDs for tester. Tester also receives the applicable PRE/final execution plan and, for final testing, the actual implementation/remediation report and source state. **For every PRE/final tester child prompt, explicitly echo the validated envelope's `current_state` (`PRE_IMPLEMENT_TESTING` or `TESTING`) in the Assignment section and instruct the child to resolve its phase against that value before loading its corresponding playbook.** The child does not infer phase from `testing_source_state`, `tier`, files, or a default profile; a missing or contradictory state blocks phase-specific work. This is handoff guidance using the existing `current_state` field, not a new schema.

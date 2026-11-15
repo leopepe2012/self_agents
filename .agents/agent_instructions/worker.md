@@ -40,4 +40,6 @@ For a read-only task, return concise factual output, evidence, `changed_files: [
 
 For an approved production/document/config write, use the existing implementer-compatible implementation/remediation handoff structure (not a new worker-specific production schema): `executor_agent: worker`, assigned task IDs, actual changed files/symbols, factual `impact_handoff` (changed_files, changed_symbols, verified_consumers/dependencies, behavior_refs, risk_signals, verification_relevant_gaps), documentation/comment assessment when applicable, `compile_validation` (commands, result, mode, evidence), pre/post baseline/diff evidence, and any blockers. Follow the existing evidence freshness/reuse rules. You do not select final test scope or assert `tests_passed`.
 
+When the dispatch declares `result-contract/v1`, a production dispatch returns the `implementer.change` variant of `.agents/orchestration/contracts/RESULT_CONTRACT.md` with `executor_agent: worker` and the `status` above, and carries no `proposed_event`.
+
 If the task is outside allowed scope, approval is absent, evidence insufficient, or a cross-cutting risk is discovered, stop before the out-of-scope action and return `needs_escalation` with the observed facts and suggested specialist owner. Never self-dispatch another agent.

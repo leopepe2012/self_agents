@@ -222,7 +222,35 @@ class RuntimeStateSchemaTests(RuntimeSchemaFixtureMixin, unittest.TestCase):
             path.relative_to(root),
         )
 
+    def agent_outputs_state(self, root: Path, entries: list) -> Path:
+        state, path = self.materialize_valid_state(root, "wf_feature_development")
+        state["metadata"]["raw_context"]["agent_outputs"] = entries
+        path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+        return path.relative_to(root)
 
+    @staticmethod
+    def index_entry(**changes) -> dict:
+        entry = {"result_contract": "result-contract/v1", "dispatch_id": "impl-001", "agent": "implementer",
+                 "variant": "implementer.change", "result_ref": "evidence/results/impl-001.result.json",
+                 "acceptance_ref": "evidence/results/impl-001.acceptance.json"}
+        entry.update(changes)
+        return {key: value for key, value in entry.items() if value is not None}
+
+    def test_vp010_agent_outputs_accepts_mixed_string_legacy_and_index_entries(self) -> None:
+        root = self.make_fixture()
+        entries = ["legacy text", {"agent": "x", "ref": "y"}, self.index_entry()]
+        self.assert_passes(root, self.agent_outputs_state(root, entries))
+
+    def test_vp010_agent_outputs_rejects_invalid_marked_and_untyped_entries(self) -> None:
+        cases = {
+            "wrong contract version": [self.index_entry(result_contract="result-contract/v0")],
+            "missing result_ref": [self.index_entry(result_ref=None)],
+            "number entry": [5],
+        }
+        for name, entries in cases.items():
+            with self.subTest(case=name):
+                root = self.make_fixture()
+                self.assert_fails(root, "agent_outputs", self.agent_outputs_state(root, entries))
 
 
 class PreImplementTestingSchemaTests(RuntimeSchemaFixtureMixin, unittest.TestCase):

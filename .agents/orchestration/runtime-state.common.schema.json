@@ -413,7 +413,13 @@
               "type": "array"
             },
             "agent_outputs": {
-              "type": "array"
+              "type": "array",
+              "items": {
+                "type": [
+                  "string",
+                  "object"
+                ]
+              }
             }
           },
           "additionalProperties": true

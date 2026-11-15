@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "result-contract/v1 envelope",
+  "type": "object",
+  "required": [
+    "result_contract",
+    "variant",
+    "invocation_kind",
+    "dispatch_id",
+    "agent",
+    "executor_agent",
+    "context_preflight",
+    "changed_paths",
+    "gaps",
+    "result"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "result_contract": { "const": "result-contract/v1" },
+    "variant": { "type": "string", "minLength": 1 },
+    "invocation_kind": { "enum": ["workflow", "direct", "nested"] },
+    "dispatch_id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$" },
+    "agent": { "type": "string", "minLength": 1 },
+    "executor_agent": { "type": "string", "minLength": 1 },
+    "workflow_id": { "type": "string", "minLength": 1 },
+    "current_state": { "type": "string", "minLength": 1 },
+    "parent": {
+      "type": "object",
+      "required": ["role", "id"],
+      "properties": {
+        "role": { "type": "string", "minLength": 1 },
+        "id": { "type": "string", "minLength": 1 }
+      }
+    },
+    "bundle_sha256": { "type": "string", "minLength": 1 },
+    "prompt_sha256": { "type": "string", "minLength": 1 },
+    "status": { "type": "string", "minLength": 1 },
+    "proposed_event": { "type": "string", "minLength": 1 },
+    "context_preflight": {
+      "type": "object",
+      "required": [
+        "status",
+        "repository_root",
+        "runtime",
+        "resolved_model",
+        "authoritative_gate",
+        "bootstrap_gate_path",
+        "bootstrap_gate_sha256",
+        "role_instruction",
+        "nested_instruction_paths",
+        "skills_loaded"
+      ],
+      "properties": {
+        "status": { "type": "string" },
+        "repository_root": { "type": "string" },
+        "runtime": { "type": "string" },
+        "resolved_model": { "type": ["string", "null"] },
+        "authoritative_gate": { "type": "string" },
+        "bootstrap_gate_path": { "type": "string" },
+        "bootstrap_gate_sha256": { "type": "string" },
+        "role_instruction": { "type": "string" },
+        "nested_instruction_paths": { "type": "array", "items": { "type": "string" } },
+        "skills_loaded": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "changed_paths": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^(?!/)(?![A-Za-z]:)(?!.*\\\\)(?!(.*/)?\\.\\.(/|$)).+$"
+      }
+    },
+    "gaps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["detail", "blocking"],
+        "properties": {
+          "detail": { "type": "string" },
+          "blocking": { "type": "boolean" }
+        }
+      }
+    },
+    "result": { "type": "object" }
+  }
+}
