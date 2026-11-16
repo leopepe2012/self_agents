@@ -1189,5 +1189,104 @@ class ContractValidatorTests(unittest.TestCase):
         )
 
 
+class ContextHubProcedureContractTests(unittest.TestCase):
+    """VP-004 (REQ-020, REQ-021, REQ-008): text obligations of the P1 gap/fallback and reconciliation procedure.
+
+    These assert that the canonical contract states each approved obligation; they do not demonstrate live
+    classification accuracy, which stays a manual procedural replay.
+    """
+
+    CONTRACT = REPO_ROOT / ".agents/orchestration/contracts/RUNTIME_CONTRACT.md"
+
+    def section(self, heading: str) -> str:
+        text = self.CONTRACT.read_text(encoding="utf-8")
+        match = re.search(rf"^## {re.escape(heading)}\n(.*?)(?=^## |\Z)", text, re.S | re.M)
+        self.assertIsNotNone(match, f"RUNTIME_CONTRACT.md has no '## {heading}' section")
+        return match.group(1)
+
+    def test_vp004_metadata_section_defines_gap_and_fallback_lines(self) -> None:
+        metadata = self.section("Metadata Contract")
+        self.assertIn("context-gaps.jsonl", metadata)
+        self.assertIn("<workflow_id>-evidence/", metadata)
+        for token in ("dispatch", "quote", '"a"', '"b"', '"c"', '"fallback"'):
+            self.assertIn(token, metadata)
+        for phrase in ("ordinary uncertainty", "new requirement", "implementation defect"):
+            self.assertRegex(metadata, rf"(?i){phrase}")
+        self.assertRegex(metadata, r"(?is)fallback.{0,240}(never|not|excluded).{0,160}(gap|numerator)")
+        self.assertRegex(metadata, r"(?is)(once|single|one).{0,120}incident|incident.{0,120}(once|single)")
+        self.assertRegex(metadata, r"(?i)retrospective")
+        self.assertRegex(metadata, r"(?is)(unknown|incomplete).{0,200}zero")
+
+    def test_vp004_contract_pins_the_approved_req020_gap_type_definitions(self) -> None:
+        metadata = self.section("Metadata Contract")
+        line = next((l for l in metadata.splitlines() if l.startswith("Gap minimum:")), "")
+        self.assertTrue(line, "Gap minimum line missing")
+        self.assertRegex(line, r'(?i)"a"[^.]{0,40}declared by the child under known gaps')
+        self.assertRegex(line, r'(?i)"b"[^.]{0,40}orchestrator redispatch or clarification of the same assignment')
+        self.assertRegex(line, r'(?i)"c"[^.]{0,40}reviewer or tester finding caused by evidence that existed but was not given to the child')
+        self.assertRegex(line, r"(?i)counts only when attributable to missing context")
+
+    def test_vp004_contract_states_the_measurement_log_has_no_runtime_authority(self) -> None:
+        metadata = self.section("Metadata Contract")
+        self.assertRegex(metadata, r"(?is)context-gaps\.jsonl.{0,600}(no|never|not).{0,160}(guard|validator|transition|verdict|authority)")
+
+    def test_vp004_no_runtime_state_definition_or_decision_script_consumes_the_log(self) -> None:
+        orchestration = REPO_ROOT / ".agents/orchestration"
+        referenced = [path.relative_to(REPO_ROOT).as_posix()
+                      for pattern in ("*/state-model.md", "*/runtime-state.schema.json", "runtime-state.common.schema.json")
+                      for path in orchestration.glob(pattern) if "context-gaps" in path.read_text(encoding="utf-8")]
+        self.assertEqual(referenced, [], "no runtime state definition may reference the measurement log")
+        # Behavioral: the validator's verdict is identical with an absent, valid-looking or malformed measurement log.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copytree(orchestration, root / ".agents" / "orchestration", ignore=shutil.ignore_patterns("runtime"))
+            runtime = root / ".agents" / "orchestration" / "runtime"
+            runtime.mkdir()
+            template = (root / ".agents/orchestration/wf_feature_development/state-model.md").read_text(encoding="utf-8")
+            state = json.loads(re.search(r"## Runtime state template[\s\S]*?```json\n([\s\S]*?)\n```", template).group(1))
+            state["workflow_id"] = "wf_gap_log_fixture"
+            state["metadata"]["updated_at"] = "2026-11-16T10:00:00+07:00"
+            good = runtime / "wf_gap_log_fixture.json"
+            good.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+            bad_state = json.loads(json.dumps(state))
+            bad_state["current_state"] = "NOT_A_REAL_STATE"
+            bad_state["workflow_id"] = "wf_gap_log_bad"
+            bad = runtime / "wf_gap_log_bad.json"
+            bad.write_text(json.dumps(bad_state, indent=2) + "\n", encoding="utf-8")
+
+            def validate(path: Path) -> tuple[int, str]:
+                result = subprocess.run(
+                    [sys.executable, str(SCRIPTS_DIR / "validate_runtime_state.py"), "--root", str(root),
+                     "--state", str(path.relative_to(root))],
+                    cwd=REPO_ROOT, capture_output=True, text=True, encoding="utf-8", check=False)
+                return result.returncode, result.stdout + result.stderr
+
+            baseline = {path.name: validate(path) for path in (good, bad)}
+            self.assertEqual(baseline[good.name][0], 0, baseline[good.name][1])
+            self.assertNotEqual(baseline[bad.name][0], 0, "fixture must exercise a failing verdict too")
+            for wf in ("wf_gap_log_fixture", "wf_gap_log_bad"):
+                log_dir = runtime / f"{wf}-evidence"
+                log_dir.mkdir()
+                (log_dir / "context-gaps.jsonl").write_bytes(b'{"dispatch": "d1", "type": "a", "quote": "q"}\n\xff not json {{{\n')
+            for path in (good, bad):
+                with self.subTest(state=path.name):
+                    self.assertEqual(validate(path), baseline[path.name], "the measurement log must not change the verdict")
+
+    def test_vp004_reconciliation_is_validator_triggered_and_not_proactive(self) -> None:
+        metadata = self.section("Metadata Contract")
+        self.assertRegex(metadata, r"(?is)only (when|after)[^.]{0,120}validator[^.]{0,60}report")
+        self.assertRegex(metadata, r"(?i)withdr[ae]w")
+        self.assertRegex(metadata, r"(?i)legacy string")
+        for sentence in re.split(r"(?<=[.!?])\s+|\n", metadata):
+            if re.search(r"(?i)proactive|every resume|each stage|before each stage|per-stage", sentence):
+                self.assertRegex(sentence, r"(?i)\b(no|not|never|without)\b",
+                                 f"proactive duty must be negated: {sentence!r}")
+
+    def test_vp005_retention_section_names_the_gap_log_exception(self) -> None:
+        retention = self.section("Runtime Artifact Retention")
+        self.assertRegex(retention, r"context-gaps\.jsonl")
+        self.assertIn("dispatch-metrics.jsonl", retention)
+
+
 if __name__ == "__main__":
     unittest.main()

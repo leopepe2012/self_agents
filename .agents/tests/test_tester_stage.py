@@ -248,6 +248,108 @@ class OpenTests(StageFixture):
                 self.write_state()
                 self.assert_refused(expected)
 
+    @staticmethod
+    def hub_record(record_id="exp_001", question_id="q_paths", **changes):
+        """Valid DEC-001 explorer-evidence/v1 record for the fixture workflow wf-test."""
+        record = {
+            "context_hub": "explorer-evidence/v1", "record_id": record_id, "workflow_id": "wf-test",
+            "producer_role": "explorer",
+            "dispatch": {"token": record_id, "question_id": question_id, "origin": "root",
+                         "state": "CODEBASE_EXPLORATION"},
+            "handoff_ref": f".agents/orchestration/runtime/wf-test-evidence/handoffs/{record_id}.md",
+            "handoff_sha256": "a" * 64, "head_commit": "b" * 40,
+            "cited_sources": [{"path": "src/a.py", "sha256": "c" * 64}],
+            "accepted_by": "orchestrator", "supersedes": [], "producer_gaps": [],
+        }
+        record.update(changes)
+        return record
+
+    def set_outputs(self, entries):
+        self.state["metadata"]["raw_context"]["agent_outputs"] = entries
+        self.write_state()
+
+    def validate_state_cli(self):
+        return run_script([sys.executable, str(SCRIPTS / "validate_runtime_state.py"), "--root", str(self.root),
+                           "--state", str(self.path)])
+
+    def withdraw_to_legacy_string(self, index):
+        """Simulated owner response, applied only AFTER the validator reported the entry (DEC-003)."""
+        entries = self.state["metadata"]["raw_context"]["agent_outputs"]
+        original_text = json.dumps(entries[index])
+        entries[index] = original_text
+        self.set_outputs(entries)
+        with (self.evidence / "context-gaps.jsonl").open("a", encoding="utf-8") as log:
+            log.write(json.dumps({"dispatch": "planner-1", "type": "fallback", "quote": f"agent_outputs[{index}]"}) + "\n")
+        return original_text
+
+    def test_vp003_validator_reported_hub_entry_is_withdrawn_then_single_open_succeeds(self):
+        invalid_sets = {
+            "bad handoff hash": ([self.hub_record(handoff_sha256="bad")], 0),
+            "nested origin": ([self.hub_record(dispatch={"token": "exp_001", "question_id": "q", "origin": "nested",
+                                                         "state": "CODEBASE_EXPLORATION"})], 0),
+            "supersedes a different question": ([self.hub_record("exp_001", "q_a"),
+                                                 self.hub_record("exp_002", "q_b", supersedes=["exp_001"])], 1),
+        }
+        for name, (entries, bad_index) in invalid_sets.items():
+            with self.subTest(case=name):
+                self.build()
+                self.set_outputs(entries)
+                # Existing stage validation reports the exact entry and refuses with no side effects.
+                output = self.assert_refused(1)
+                self.assertIn(f"agent_outputs[{bad_index}]", json.dumps(output["errors"]))
+                reported = self.validate_state_cli()
+                self.assertNotEqual(reported.returncode, 0)
+                self.assertIn(f"agent_outputs[{bad_index}]", reported.stdout + reported.stderr)
+                # Owner response after the failure: original JSON text preserved as a legacy string, one fallback.
+                original = json.dumps(entries[bad_index])
+                self.assertEqual(self.withdraw_to_legacy_string(bad_index), original)
+                repaired = self.validate_state_cli()
+                self.assertEqual(repaired.returncode, 0, repaired.stdout + repaired.stderr)
+                lines = (self.evidence / "context-gaps.jsonl").read_text(encoding="utf-8").splitlines()
+                self.assertEqual([json.loads(line)["type"] for line in lines], ["fallback"])
+                # The refused attempt left no open behind: the repaired state opens exactly once.
+                result, opened = self.open()
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertTrue(opened["valid"])
+                state = json.loads(self.path.read_text(encoding="utf-8"))
+                self.assertEqual(state["execution"]["dispatch_return"]["cycle_token"], opened["cycle_token"])
+                self.assertEqual(state["execution"]["dispatch_return"]["status"], "waiting")
+                self.assertEqual(state["metadata"]["raw_context"]["agent_outputs"][bad_index], original)
+                self.assertEqual(len(state["metadata"]["raw_context"]["agent_outputs"]), len(entries))
+
+    def test_vp003_withdrawal_never_hides_dual_key_result_errors(self):
+        dual_key = {**self.hub_record("exp_002"), "result_contract": "result-contract/v0",
+                    "dispatch_id": "impl-001", "agent": "implementer", "variant": "implementer.change",
+                    "result_ref": "evidence/results/impl-001.result.json",
+                    "acceptance_ref": "evidence/results/impl-001.acceptance.json"}
+        self.set_outputs([self.hub_record(handoff_sha256="bad"), dual_key])
+        errors = json.dumps(self.assert_refused(1)["errors"])
+        self.assertIn("agent_outputs[0]", errors)
+        self.assertIn("agent_outputs[1]", errors)
+        self.withdraw_to_legacy_string(0)
+        errors = json.dumps(self.assert_refused(1)["errors"])
+        self.assertIn("agent_outputs[1]", errors)
+        self.assertNotIn("agent_outputs[0]", errors)
+        self.assertEqual(self.state["metadata"]["raw_context"]["agent_outputs"][1], dual_key)
+
+    def test_vp003_hub_state_never_hides_an_unrelated_approval_refusal(self):
+        self.state["approval"]["status"] = "pending"
+        self.set_outputs([self.hub_record()])
+        self.assertIn("approval", json.dumps(self.assert_refused(1)["errors"]))
+
+    def test_vp003_valid_hub_records_and_supersession_chain_keep_single_open_semantics(self):
+        entries = [self.hub_record("exp_001"), self.hub_record("exp_002", supersedes=["exp_001"]),
+                   self.hub_record("exp_003", supersedes=["exp_002"]), self.hub_record("exp_004", "q_other")]
+        self.set_outputs(entries)
+        result, output = self.open()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(output["valid"])
+        state = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(state["metadata"]["raw_context"]["agent_outputs"], entries)
+        self.assertEqual(state["execution"]["dispatch_return"]["cycle_token"], output["cycle_token"])
+        self.assertEqual(state["execution"]["dispatch_return"]["status"], "waiting")
+        self.assertFalse((self.evidence / "context-gaps.jsonl").exists())
+
     def test_vp007_draft_and_unresolved_plans_are_not_dispatchable(self):
         for name, plan, fragment in (
                 ("draft", {"case_ids": ["VP-001"], "draft": True}, "draft"),

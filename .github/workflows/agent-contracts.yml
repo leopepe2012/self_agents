@@ -79,6 +79,10 @@ jobs:
         run: python -m unittest discover -s .agents/tests -p "test_contract_fingerprints.py" -v
       - name: Test result contract acceptance check
         run: python -m unittest discover -s .agents/tests -p "test_check_result_contract.py" -v
+      - name: Test runtime artifact prune retention
+        run: python -m unittest discover -s .agents/tests -p "test_prune_runtime_artifacts.py" -v
+      - name: Test context handoff acceptance helper
+        run: python -m unittest discover -s .agents/tests -p "test_accept_context_handoff.py" -v
       - name: Validate agent contracts
         run: python .agents/scripts/validate_agent_contracts.py
       - name: Validate workflow contracts

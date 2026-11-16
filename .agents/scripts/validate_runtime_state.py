@@ -369,25 +369,142 @@ def validate_definition_policy(state: dict[str, Any], terminal: bool, source_pat
 
 RESULT_CONTRACT_ID = "result-contract/v1"
 INDEX_ENTRY_STRING_KEYS = ("dispatch_id", "agent", "variant", "result_ref", "acceptance_ref")
+CONTEXT_HUB_ID = "explorer-evidence/v1"
+
+
+def context_hub_path_is_safe(value: Any) -> bool:
+    """Lexical check only; acceptance separately inspects filesystem ancestors."""
+    return (
+        isinstance(value, str) and bool(value)
+        and not any(char in value for char in ("\\", ":", "\x00"))
+        and all(part not in {"", ".", ".."} for part in value.split("/"))
+    )
+
+
+def context_hub_dispatch_errors(value: Any) -> list[str]:
+    """Pure checks shared by trusted intake tuples and persisted records."""
+    if not isinstance(value, dict):
+        return ["dispatch tuple must be an object"]
+    issues: list[str] = []
+    if not isinstance(value.get("workflow_id"), str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", value["workflow_id"]):
+        issues.append("workflow_id must be a safe segment")
+    if value.get("producer_role") != "explorer":
+        issues.append("producer_role must be explorer")
+    dispatch = value.get("dispatch")
+    if not isinstance(dispatch, dict):
+        return issues + ["dispatch must be an object"]
+    token = dispatch.get("token")
+    if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", token):
+        issues.append("dispatch.token must be a safe segment")
+    for key in ("question_id", "state"):
+        if not isinstance(dispatch.get(key), str) or not dispatch[key].strip():
+            issues.append(f"dispatch.{key} must be a nonempty string")
+    if dispatch.get("origin") != "root":
+        issues.append("dispatch.origin must be root")
+    return issues
+
+
+def context_hub_record_errors(record: Any, workflow_id: Any) -> list[str]:
+    """Check DEC-001 shape without filesystem access or global validator state."""
+    issues = context_hub_dispatch_errors(record)
+    if not isinstance(record, dict):
+        return issues
+    if record.get("context_hub") != CONTEXT_HUB_ID:
+        issues.append("context_hub must be explorer-evidence/v1")
+    if record.get("workflow_id") != workflow_id:
+        issues.append("workflow_id must match enclosing state")
+    dispatch = record.get("dispatch")
+    record_id = record.get("record_id")
+    if not isinstance(record_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", record_id):
+        issues.append("record_id must be a safe segment")
+    if not isinstance(dispatch, dict) or record_id != dispatch.get("token"):
+        issues.append("record_id must equal dispatch.token")
+    expected_ref = f".agents/orchestration/runtime/{workflow_id}-evidence/handoffs/{record_id}.md"
+    if record.get("handoff_ref") != expected_ref:
+        issues.append("handoff_ref must be the canonical workflow handoff path")
+    for key, pattern in (("handoff_sha256", r"[0-9a-f]{64}"), ("head_commit", r"(?:[0-9a-f]{40}|[0-9a-f]{64})")):
+        if not isinstance(record.get(key), str) or not re.fullmatch(pattern, record[key]):
+            issues.append(f"{key} has invalid digest shape")
+    if record.get("accepted_by") != "orchestrator":
+        issues.append("accepted_by must be orchestrator")
+    sources = record.get("cited_sources")
+    if not isinstance(sources, list):
+        issues.append("cited_sources must be an array")
+    else:
+        seen_paths: set[str] = set()
+        for source in sources:
+            if not isinstance(source, dict):
+                issues.append("cited_sources item must be an object")
+                continue
+            path = source.get("path")
+            if not context_hub_path_is_safe(path):
+                issues.append("cited_sources.path must be a safe workspace-relative POSIX path")
+            elif path in seen_paths:
+                issues.append("cited_sources.path must be unique")
+            else:
+                seen_paths.add(path)
+            digest = source.get("sha256")
+            if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+                issues.append("cited_sources.sha256 has invalid digest shape")
+    gaps = record.get("producer_gaps")
+    if not isinstance(gaps, list) or any(not isinstance(gap, str) for gap in gaps):
+        issues.append("producer_gaps must be an array of strings")
+    supersedes = record.get("supersedes")
+    if not isinstance(supersedes, list):
+        issues.append("supersedes must be an array")
+    else:
+        seen_ids: set[str] = set()
+        for predecessor in supersedes:
+            if not isinstance(predecessor, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", predecessor):
+                issues.append("supersedes entries must be safe record IDs")
+            elif predecessor == record_id or predecessor in seen_ids:
+                issues.append("supersedes forbids self and duplicate references")
+            else:
+                seen_ids.add(predecessor)
+    return issues
 
 
 def validate_agent_output_entries(state: dict[str, Any], source_path: Path) -> None:
-    """Check only entries that carry the `result_contract` marker (RESULT_CONTRACT.md); legacy entries stay unchecked."""
+    """Result keys take precedence; exact Hub markers add shape/relation checks."""
     metadata = state.get("metadata")
     raw_context = metadata.get("raw_context") if isinstance(metadata, dict) else None
     entries = raw_context.get("agent_outputs") if isinstance(raw_context, dict) else None
     if not isinstance(entries, list):
         return
+    accepted: dict[str, dict[str, Any]] = {}
+    seen_ids: set[str] = set()
     for index, entry in enumerate(entries):
-        if not isinstance(entry, dict) or "result_contract" not in entry:
+        if not isinstance(entry, dict):
             continue
         where = f"$.metadata.raw_context.agent_outputs[{index}]"
-        if entry["result_contract"] != RESULT_CONTRACT_ID:
-            fail(source_path, f"{where}.result_contract: must be {RESULT_CONTRACT_ID!r}")
-        for key in INDEX_ENTRY_STRING_KEYS:
-            value = entry.get(key)
-            if not isinstance(value, str) or not value.strip():
-                fail(source_path, f"{where}.{key}: result index entry requires a non-empty string")
+        if "result_contract" in entry:
+            if entry["result_contract"] != RESULT_CONTRACT_ID:
+                fail(source_path, f"{where}.result_contract: must be {RESULT_CONTRACT_ID!r}")
+            for key in INDEX_ENTRY_STRING_KEYS:
+                value = entry.get(key)
+                if not isinstance(value, str) or not value.strip():
+                    fail(source_path, f"{where}.{key}: result index entry requires a non-empty string")
+            continue
+        if entry.get("context_hub") != CONTEXT_HUB_ID:
+            continue
+        issues = context_hub_record_errors(entry, state.get("workflow_id"))
+        record_id = entry.get("record_id")
+        if isinstance(record_id, str):
+            if record_id in seen_ids:
+                issues.append("record_id must be unique within workflow")
+            seen_ids.add(record_id)
+        if not issues:
+            for predecessor_id in entry["supersedes"]:
+                predecessor = accepted.get(predecessor_id)
+                if predecessor is None:
+                    issues.append("supersedes must reference an earlier accepted record")
+                elif (predecessor["dispatch"]["question_id"] != entry["dispatch"]["question_id"]
+                      or predecessor["producer_role"] != entry["producer_role"]):
+                    issues.append("supersedes requires the same question_id and producer_role")
+        for issue in issues:
+            fail(source_path, f"{where}: {issue}")
+        if not issues:
+            accepted[record_id] = entry
 
 
 def validate_semantics(

@@ -97,7 +97,51 @@ Prefer references or artifact paths over duplicating large or sensitive payloads
 
 Each state definition lists the metadata keys it expects to read or update. Preserve prior metadata unless it is explicitly superseded by verified newer evidence.
 
-For a `result-contract/v1` result, append one index entry to `agent_outputs` after the check runs; entries without `result_contract` are legacy. Entry shape and persisted files are in [`RESULT_CONTRACT.md`](./RESULT_CONTRACT.md).
+For a `result-contract/v1` result, append one index entry to `agent_outputs` after the check runs; entry shape and persisted files are in [`RESULT_CONTRACT.md`](./RESULT_CONTRACT.md). Any `result_contract` key takes precedence over Context Hub validation, even if both keys occur. Otherwise only the exact `context_hub: "explorer-evidence/v1"` discriminator selects the following kind; other objects and strings remain legacy unchecked entries. No runtime schema/version, registry or envelope changes.
+
+### Context Hub Lite P1 evidence
+
+P1 persists evidence and measurement only, with no optional prompt delivery. Formal acceptance does not certify truth, authorize access or changes, satisfy an independent child gate, or grant transition authority. Nested explorers and forwarded nested results never establish selectable root evidence.
+
+Before a root explorer call, the orchestrator generates a fresh opaque safe token and stable nonempty question ID, retains its dispatch context, and requests the optional metadata block defined in [`explorer.md`](../../agent_instructions/explorer.md#optional-root-context-hub-metadata). Supply `workflow_id`, `producer_role: explorer`, and `dispatch: {token, question_id, origin: root, state}`. The state is the nonempty dispatched state; token need not be the runtime task ID. Do not reconstruct lost bindings from the returned payload or from task names/timestamps. No new result-contract dispatch record is created.
+
+The accepted object in `metadata.raw_context.agent_outputs` has these required fields:
+
+| Field | Shape |
+|---|---|
+| `context_hub` | Exactly `explorer-evidence/v1`. |
+| `record_id`, `workflow_id` | Safe segments `[A-Za-z0-9_-]{1,80}`; record ID equals dispatch token and is unique within the workflow; workflow ID equals enclosing state. |
+| `producer_role`, `dispatch` | Role `explorer`; dispatch object with `token`, nonempty `question_id`, `origin: root`, nonempty `state`. |
+| `handoff_ref` | Exactly `.agents/orchestration/runtime/<workflow_id>-evidence/handoffs/<record_id>.md`. |
+| `handoff_sha256`, `head_commit` | Lowercase 64-hex SHA-256 of original handoff bytes; lowercase 40- or 64-hex Git HEAD at acceptance. Unavailable HEAD means fallback. |
+| `cited_sources` | Array of unique `{path, sha256}` objects: workspace-relative POSIX regular-file path and lowercase 64-hex digest; empty allowed. |
+| `accepted_by` | `orchestrator`. |
+| `supersedes` | Array of earlier accepted record IDs of the same workflow, question ID and producer role; no self, duplicate or forward references; initially empty. |
+| `producer_gaps` | Array of strings retained verbatim; empty allowed. |
+
+Unknown record keys are ignored, never authoritative. Paths forbid absolute, drive, URI, backslash, empty, `.` or `..` segments; resolved paths must stay inside the root, with no symlink/reparse traversal. The pure `context_hub_record_errors` helper in `validate_runtime_state.py` checks shape without live file reads. Persisted validation additionally checks identity and supersession relations, not source freshness.
+
+Acceptance requires all four formal checks: (1) required receipt present and independently verified under ordinary gate rules, (2) exactly one well-formed metadata block, (3) every cited file safe, inside workspace, readable and regular, (4) exact equality to the tuple retained for this very root call. Actual root-call provenance and check 1 remain orchestrator judgments. Another call's matching-looking or forwarded result is not proof.
+
+Invoke the read-only helper with independently retained trusted values:
+
+```text
+python .agents/scripts/accept_context_handoff.py --root <workspace> --handoff <workspace-relative-file> --dispatch-json <inline-JSON>
+```
+
+The trusted JSON has exactly `workflow_id`, `producer_role: explorer`, and `dispatch` with exactly `token`, `question_id`, `origin: root`, `state`. The helper strictly decodes UTF-8, rejects duplicate JSON keys and malformed/multiple/unbalanced blocks, verifies checks 2–4 and anchors, and reuses the pure record-shape helper. Success exits 0 with one stdout object `{record, handoff_base64}` and no writes. The candidate has `accepted_by: orchestrator` and empty `supersedes`, but helper success is not acceptance: it cannot verify receipt, actual call provenance, truth or approval. Producer-supplied acceptance/anchor/supersession fields cannot override it. Exit 1 means optional intake failure, including missing/unreadable handoff or unavailable HEAD; exit 2 means malformed CLI/trusted tuple. Both have stderr diagnostics, no candidate JSON, and require legacy fallback plus one fallback measurement, never redispatch or a Hub-induced BLOCKED transition.
+
+Save the received handoff verbatim: decode `handoff_base64` and write exactly `record.handoff_ref`, without whitespace/newline normalization. For structured-only transport, use the received serialized representation, never a reformatted reconstruction; unavailable original representation means fallback. Recheck destination ancestors/resolution before writing, verify stored SHA-256, complete the manual judgments, set any valid supersession relations, and validate the staged candidate state before publishing it. The orchestrator alone writes handoff/state. Unsafe destination, failed storage, hash or candidate validation leaves prior state intact and publishes no dangling record; an unreferenced handoff may remain prune-eligible. Successful same-question acceptance alone supersedes predecessors; failed redispatch leaves prior accepted evidence eligible. Keep all originals.
+
+Withdraw an existing invalid Hub-only entry only when the validator reports that specific entry: preserve its original JSON text as a legacy string in `agent_outputs`, append one fallback measurement, validate the repaired candidate, then publish. Never repair dual-key result-contract entries or hide unrelated errors. No proactive scan on resume or before each stage operation is added. Existing stage candidate validation remains unchanged: retain a refusal diagnostic, reconcile the reported entry, then resume the normal operation without a second successful open. Validation refusal is diagnostic, not a Hub-induced workflow BLOCKED transition; unrelated corruption or unavailable state writes remain genuine errors. The later selector may diagnose/skip but never repair.
+
+### Context-gap measurement
+
+Append immediate per-dispatch lines to `.agents/orchestration/runtime/<workflow_id>-evidence/context-gaps.jsonl`; no runtime state reference points to this file. No guard, runtime validator, transition, verdict or authorization reads it; human analysis has no workflow authority. Log write failures affect measurement completeness only, never legacy workflow processing.
+
+Gap minimum: `{dispatch: <planner dispatch label>, type: "a"|"b"|"c", quote: <verbatim string>}`. Type `"a"` is a gap declared by the child under known gaps; `"b"` is an orchestrator redispatch or clarification of the same assignment; `"c"` is a reviewer or tester finding caused by evidence that existed but was not given to the child. Each counts only when attributable to missing context. Ordinary uncertainty, new requirements and implementation defects are not gaps. Count each incident once at its earliest documented a/b/c evidence; separate later incidents remain separate. Assign planner dispatch labels for baseline and pilot alike without a result-contract record. Apply identical classification to both groups. Historical classification is allowed but must be labeled retrospective, not immediate.
+
+Fallback minimum: `{dispatch: <affected dispatch label>, type: "fallback", quote: <exact diagnostic or missing-block observation>}`. `fallback_count` counts those lines and is never included in the gap numerator. Do not add a runtime counter or separate fallback file. Missing, malformed, incomplete or unwritable logs mean unknown/incomplete, never zero. This measurement introduces no workflow gate or transition.
 
 ## Transition Evaluation
 
@@ -245,6 +289,7 @@ Runtime artifacts are working evidence, not permanent storage. Retention is manu
 
 - Keep set (per terminal workflow): the runtime-state JSON; the planning, slot, and final-report artifacts it references (`pre_test_execution_plan`, `base_spec_test_manifest`, `pre_test_report`, `test_report`, final report); runner evidence, logs, and snapshots referenced by the final `test_report`, the final report, or a final review; and dispatch and boundary records of the final cycle that remain referenced.
 - Also keep `<workflow_id>-evidence/dispatch-metrics.jsonl`: per-attempt dispatch telemetry is read after the workflow ends and no runtime state references it, so `prune_runtime_artifacts.py` always keeps it and never lists it as a prune candidate.
+- Also keep `<workflow_id>-evidence/context-gaps.jsonl` even when unreferenced: measurement is read after completion and is never a runtime authority input. Full `handoff_ref` paths retain original handoffs through the existing reference walk; no telemetry state reference is required.
 - Prune-eligible: superseded per-cycle intermediates (old selector logs, boundary audits, dispatch envelopes, report copies already represented in the final report) and environment residue (`.venv`, caches) inside the workflow evidence directory.
 - Never prune: artifacts of a nonterminal workflow, or any file still referenced by a live runtime state, final report, or a cross-workflow reuse chain (check all `runtime/*.json` references before applying).
 - The supported tool is `.agents/scripts/prune_runtime_artifacts.py` (dry-run by default, terminal-only, fail-closed); its summary is printed, not persisted as a new runtime file.

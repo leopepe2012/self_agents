@@ -252,6 +252,124 @@ class RuntimeStateSchemaTests(RuntimeSchemaFixtureMixin, unittest.TestCase):
                 root = self.make_fixture()
                 self.assert_fails(root, "agent_outputs", self.agent_outputs_state(root, entries))
 
+    HUB_WORKFLOW_ID = "fixture-wf_feature_development"
+
+    @classmethod
+    def hub_record(cls, record_id: str = "exp_001", question_id: str = "q_paths", **changes) -> dict:
+        """A valid DEC-001 explorer-evidence/v1 record; a None change deletes that field."""
+        record = {
+            "context_hub": "explorer-evidence/v1", "record_id": record_id, "workflow_id": cls.HUB_WORKFLOW_ID,
+            "producer_role": "explorer",
+            "dispatch": {"token": record_id, "question_id": question_id, "origin": "root",
+                         "state": "CODEBASE_EXPLORATION"},
+            "handoff_ref": f".agents/orchestration/runtime/{cls.HUB_WORKFLOW_ID}-evidence/handoffs/{record_id}.md",
+            "handoff_sha256": "a" * 64, "head_commit": "b" * 40,
+            "cited_sources": [{"path": "src/a.py", "sha256": "c" * 64}],
+            "accepted_by": "orchestrator", "supersedes": [], "producer_gaps": [],
+        }
+        record.update(changes)
+        return {key: value for key, value in record.items() if value is not None}
+
+    def test_vp002_hub_records_and_legacy_markers_validate_together_without_schema_bump(self) -> None:
+        root = self.make_fixture()
+        entries = [
+            "legacy text", {"agent": "x", "ref": "y"}, {"context_hub": "old-value", "note": "legacy"},
+            self.index_entry(), self.hub_record(),
+            self.hub_record("exp_002", cited_sources=[], producer_gaps=["multi\nline | gap \u00e9"],
+                            head_commit="d" * 64, unknown_authority_key={"approved": True}),
+            self.hub_record("exp_003", question_id="q_paths", supersedes=["exp_001", "exp_002"]),
+            self.hub_record("exp_004", question_id="q_other"),
+        ]
+        path = self.agent_outputs_state(root, entries)
+        self.assertEqual(json.loads((root / path).read_text(encoding="utf-8"))["runtime_schema_version"], 1)
+        self.assert_passes(root, path)
+
+    def test_vp002_hub_shape_ignores_live_source_freshness(self) -> None:
+        root = self.make_fixture()
+        # Cited path does not exist in the fixture workspace; shape validation must not read or require it.
+        record = self.hub_record(cited_sources=[{"path": "vanished/file.py", "sha256": "e" * 64}])
+        self.assert_passes(root, self.agent_outputs_state(root, [record]))
+
+    def test_vp002_exact_marker_hub_records_reject_invalid_shape_and_relations(self) -> None:
+        h = self.hub_record
+        wf = self.HUB_WORKFLOW_ID
+        cases = {
+            "wrong type record_id": [h(record_id=7)],
+            "unsafe record_id": [h("bad id!")],
+            "overlong record_id": [h("x" * 81)],
+            "wrong type dispatch": [h(dispatch=["exp_001"])],
+            "empty question_id": [h(dispatch={"token": "exp_001", "question_id": "", "origin": "root",
+                                              "state": "CODEBASE_EXPLORATION"})],
+            "empty dispatch state": [h(dispatch={"token": "exp_001", "question_id": "q", "origin": "root",
+                                                 "state": ""})],
+            "nested origin": [h(dispatch={"token": "exp_001", "question_id": "q", "origin": "nested",
+                                          "state": "CODEBASE_EXPLORATION"})],
+            "dispatch token differs from record_id": [h(dispatch={"token": "exp_999", "question_id": "q",
+                                                                  "origin": "root",
+                                                                  "state": "CODEBASE_EXPLORATION"})],
+            "wrong producer_role": [h(producer_role="planner")],
+            "wrong accepted_by": [h(accepted_by="main")],
+            "workflow_id differs from enclosing state": [h(workflow_id="other-workflow")],
+            "unsafe workflow_id": [h(workflow_id="a/b")],
+            "short handoff hash": [h(handoff_sha256="a" * 63)],
+            "uppercase handoff hash": [h(handoff_sha256="A" * 64)],
+            "non-hex handoff hash": [h(handoff_sha256="g" * 64)],
+            "short head": [h(head_commit="b" * 39)],
+            "uppercase head": [h(head_commit="B" * 40)],
+            "non-hex head": [h(head_commit="z" * 40)],
+            "absolute handoff_ref": [h(handoff_ref="/abs/exp_001.md")],
+            "traversal handoff_ref": [h(handoff_ref=f"../{wf}-evidence/handoffs/exp_001.md")],
+            "backslash handoff_ref": [h(handoff_ref=f".agents\\orchestration\\runtime\\{wf}-evidence\\handoffs\\exp_001.md")],
+            "handoff_ref for another record": [h(handoff_ref=f".agents/orchestration/runtime/{wf}-evidence/handoffs/exp_009.md")],
+            "handoff_ref outside workflow evidence": [h(handoff_ref="docs/exp_001.md")],
+            "cited_sources not a list": [h(cited_sources={"path": "a", "sha256": "c" * 64})],
+            "cited source not an object": [h(cited_sources=["src/a.py"])],
+            "cited source uppercase digest": [h(cited_sources=[{"path": "src/a.py", "sha256": "C" * 64}])],
+            "absolute cited path": [h(cited_sources=[{"path": "/etc/passwd", "sha256": "c" * 64}])],
+            "drive cited path": [h(cited_sources=[{"path": "C:/x.py", "sha256": "c" * 64}])],
+            "uri cited path": [h(cited_sources=[{"path": "file://x.py", "sha256": "c" * 64}])],
+            "backslash cited path": [h(cited_sources=[{"path": "src\\a.py", "sha256": "c" * 64}])],
+            "traversal cited path": [h(cited_sources=[{"path": "src/../a.py", "sha256": "c" * 64}])],
+            "dot cited path": [h(cited_sources=[{"path": "./a.py", "sha256": "c" * 64}])],
+            "duplicate cited source path": [h(cited_sources=[{"path": "src/a.py", "sha256": "c" * 64},
+                                                             {"path": "src/a.py", "sha256": "d" * 64}])],
+            "producer_gaps not a list": [h(producer_gaps="gap")],
+            "producer_gaps with non-string": [h(producer_gaps=[1])],
+            "supersedes not a list": [h("exp_002", supersedes="exp_001")],
+            "supersedes itself": [h(supersedes=["exp_001"])],
+            "supersedes unknown record": [h(supersedes=["exp_404"])],
+            "supersedes later record (forward reference)": [h("exp_001", supersedes=["exp_002"]), h("exp_002")],
+            "supersedes a different question": [h("exp_001", question_id="q_a"),
+                                                h("exp_002", question_id="q_b", supersedes=["exp_001"])],
+            "duplicate record_id": [h(), h()],
+        }
+        for field in ("record_id", "workflow_id", "producer_role", "dispatch", "handoff_ref", "handoff_sha256",
+                      "head_commit", "cited_sources", "accepted_by", "supersedes", "producer_gaps"):
+            cases[f"missing {field}"] = [h(**{field: None})]
+        for name, entries in cases.items():
+            with self.subTest(case=name):
+                root = self.make_fixture()
+                self.assert_fails(root, "agent_outputs", self.agent_outputs_state(root, entries))
+
+    def test_vp002_result_contract_key_takes_precedence_over_hub_marker(self) -> None:
+        # Valid result index entry carrying malformed Hub fields still follows existing result validation.
+        root = self.make_fixture()
+        dual = self.index_entry(context_hub="explorer-evidence/v1", record_id=7, handoff_sha256="bad")
+        self.assert_passes(root, self.agent_outputs_state(root, [dual]))
+        # Invalid result marker or missing result_ref still fails even when the Hub fields are well formed.
+        for name, change in (("wrong marker", {"result_contract": "result-contract/v0"}),
+                             ("missing result_ref", {"result_ref": None})):
+            with self.subTest(case=name):
+                root = self.make_fixture()
+                entry = {**self.hub_record(), **self.index_entry(**change)}
+                self.assert_fails(root, "agent_outputs", self.agent_outputs_state(root, [entry]))
+
+    def test_vp002_nonmatching_marker_values_stay_legacy_unchecked(self) -> None:
+        root = self.make_fixture()
+        entries = [{"context_hub": value, "record_id": 7, "handoff_sha256": "bad"}
+                   for value in ("old-value", "explorer-evidence/v0", "Explorer-Evidence/v1", "", None, 1)]
+        self.assert_passes(root, self.agent_outputs_state(root, entries))
+
 
 class PreImplementTestingSchemaTests(RuntimeSchemaFixtureMixin, unittest.TestCase):
     """VP-001, VP-008, VP-009 contract tests; all expected red pre-implementation."""

@@ -52,3 +52,21 @@ Expected output:
 - Return concise findings that a planner or implementer can directly use.
 
 For verification work, include `existing_checks`: each check reference, the assertion it actually covers, verified command/working directory/prerequisites when available, and coverage gaps or uncertainty. A check name alone is not proof of coverage or a passing run.
+
+### Optional root Context Hub metadata
+
+Only when the root orchestrator explicitly requests Context Hub intake and supplies
+`workflow_id`, `producer_role: explorer`, and `dispatch: {token, question_id, origin: root, state}`,
+append exactly one JSON object between standalone `CONTEXT_HUB_METADATA_BEGIN` and
+`CONTEXT_HUB_METADATA_END` lines. Echo the supplied tuple exactly; add
+`context_hub: "explorer-evidence/v1"`, `cited_paths` (unique workspace-relative POSIX
+file paths), and optional `producer_gaps` (an array of verbatim strings, default empty).
+Paths must not be absolute, drive/URI/backslash paths or contain `.`/`..` segments.
+Do not set acceptance, digests, HEAD or supersession fields.
+
+Keep the ordinary handoff, source-trust labels and independent `context_preflight`
+receipt intact. This block is not a result-contract envelope or proof of truth,
+approval or access authority. Nested explorers, forwarded nested returns, and calls
+without this explicit root request never produce selectable records or append this
+block. Acceptance and safe storage belong to the orchestrator under
+[`RUNTIME_CONTRACT.md`](../orchestration/contracts/RUNTIME_CONTRACT.md#metadata-contract).

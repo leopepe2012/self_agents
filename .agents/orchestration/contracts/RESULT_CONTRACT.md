@@ -141,7 +141,7 @@ Before a declared dispatch the orchestrator writes the dispatch record. After th
   "variant": "<variant>", "result_ref": "<path>", "acceptance_ref": "<path>" }
 ```
 
-An `agent_outputs` item is a string or an object. An object is a new-contract entry only when it carries `result_contract`; `validate_runtime_state.py` then requires the value `result-contract/v1` and non-empty strings for the other five keys. Entries without the key are legacy and unchecked. There is no version change.
+An `agent_outputs` item is a string or an object. An object is a new-contract entry only when it carries `result_contract`; `validate_runtime_state.py` then requires the value `result-contract/v1` and non-empty strings for the other five keys. Entries without the key are legacy and unchecked unless they match another explicitly defined kind in [`RUNTIME_CONTRACT.md`](./RUNTIME_CONTRACT.md#metadata-contract). There is no version change.
 
 For an assured dispatch the orchestrator also writes the payload object (the JSON file content, or the content of the single marker block) as `handoff.json` in the assurance evidence directory, not the verbatim text; `dispatch_assurance.py` stays unchanged and its success gates and digest bindings stay in force. DIRECT runs have no persistence obligation, and a nested child's result belongs to its parent's handoff. The check writes only the files named by `--output` and `--emit-impact-handoff`.
 

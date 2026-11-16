@@ -15,9 +15,9 @@ that point outside the runtime directory but inside the workspace (for
 example a final report under ``.agents/plans/``) are opened read-only so the
 runtime evidence they mention stays in the keep set; those files themselves
 are never kept or deleted. ``<workflow_id>-evidence/dispatch-metrics.jsonl``
-is always kept: no runtime state references that per-attempt telemetry, and
-it is read after the workflow ends. The summary is printed, never persisted
-as a new runtime file.
+and ``<workflow_id>-evidence/context-gaps.jsonl`` are always kept: no runtime
+state references these measurement logs, and they are read after the workflow
+ends. The summary is printed, never persisted as a new runtime file.
 
 Exit codes: 0 success (dry-run listing or completed apply), 1 real errors
 during the run (per-file failures), 2 safety refusal before any deletion.
@@ -38,6 +38,7 @@ RUNTIME_REL = Path(".agents") / "orchestration" / "runtime"
 TEXT_SUFFIXES = {".json", ".md", ".txt", ".log"}
 RUNTIME_PATH_RE = re.compile(r"[\w./\\-]*orchestration[/\\]runtime[/\\][\w./\\-]+")
 METRICS_NAME = "dispatch-metrics.jsonl"
+CONTEXT_GAPS_NAME = "context-gaps.jsonl"
 
 
 class PruneRefusal(RuntimeError):
@@ -210,9 +211,11 @@ def main(argv: list[str] | None = None) -> int:
 
     keep, ignored_outside = collect_keep_set(root, runtime_dir, state_path, warnings, errors)
     scope, evidence_dir = collect_scope(runtime_dir, workflow_id)
-    if evidence_dir is not None and (evidence_dir / METRICS_NAME).is_file():
-        # Unreferenced by design, so the reference walk above cannot find it.
-        keep.add((evidence_dir / METRICS_NAME).resolve())
+    if evidence_dir is not None:
+        # Unreferenced by design, so the reference walk above cannot find them.
+        for name in (METRICS_NAME, CONTEXT_GAPS_NAME):
+            if (evidence_dir / name).is_file():
+                keep.add((evidence_dir / name).resolve())
     residue = collect_residue(scope, evidence_dir)
     candidates: list[tuple[Path, bool, int]] = []
     seen: set[Path] = set()

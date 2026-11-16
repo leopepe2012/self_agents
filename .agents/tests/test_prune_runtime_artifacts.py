@@ -199,6 +199,69 @@ class PruneRuntimeArtifactsTest(unittest.TestCase):
         self.assertEqual(metrics.read_text(encoding="utf-8"), '{"cycle_token": "test-x"}\n')
         self.assertFalse((runtime / f"{workflow_id}-evidence" / "cycle1-selector.log").exists())
 
+    def hub_state_with_handoff(self, runtime: Path, workflow_id: str, current_state: str) -> str:
+        """Reference a saved Hub handoff by its full workspace-relative path; never reference the gap log."""
+        handoff_ref = f".agents/orchestration/runtime/{workflow_id}-evidence/handoffs/exp_001.md"
+        state_path = runtime / f"{workflow_id}.json"
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        state["current_state"] = current_state
+        state["metadata"] = {"raw_context": {"agent_outputs": [{
+            "context_hub": "explorer-evidence/v1", "record_id": "exp_001", "workflow_id": workflow_id,
+            "producer_role": "explorer", "handoff_ref": handoff_ref}]}}
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+        return handoff_ref
+
+    def test_vp005_context_gap_log_and_referenced_handoff_survive_dry_run_and_apply(self) -> None:
+        # REQ-022 / REQ-003: the gap log is unreferenced by any runtime state, yet must be kept like the metrics log.
+        workflow_id = "wf-1"
+        runtime = build_workspace(self.root, workflow_id)
+        evidence = runtime / f"{workflow_id}-evidence"
+        handoff_ref = self.hub_state_with_handoff(runtime, workflow_id, "COMPLETED")
+        handoff = self.root / handoff_ref
+        handoff.parent.mkdir(parents=True)
+        handoff.write_bytes("exact \u00e9\r\nbytes\n".encode("utf-8"))
+        gaps = evidence / "context-gaps.jsonl"
+        gaps.write_text('{"dispatch": "planner-1", "type": "a", "quote": "q"}\n', encoding="utf-8")
+        metrics = evidence / "dispatch-metrics.jsonl"
+        metrics.write_text('{"cycle_token": "test-x"}\n', encoding="utf-8")
+        protected = {path: path.read_bytes() for path in (handoff, gaps, metrics)}
+        relatives = [path.relative_to(self.root).as_posix() for path in protected]
+        obsolete = (evidence / "cycle1-selector.log").relative_to(self.root).as_posix()
+        self.assertNotIn("context-gaps.jsonl", (runtime / f"{workflow_id}.json").read_text(encoding="utf-8"))
+
+        dry = run_prune(self.root, workflow_id, "--json")
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        summary = json.loads(dry.stdout)
+        candidates = [item["path"] for item in summary["prune_candidates"]]
+        for relative in relatives:
+            self.assertNotIn(relative, candidates)
+            self.assertIn(relative, summary["kept"])
+        self.assertIn(obsolete, candidates)
+
+        applied = run_prune(self.root, workflow_id, "--apply", "--json")
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        deleted = json.loads(applied.stdout)["deleted"]
+        for relative in relatives:
+            self.assertNotIn(relative, deleted)
+        for path, content in protected.items():
+            self.assertEqual(path.read_bytes(), content)
+        self.assertFalse((evidence / "cycle1-selector.log").exists())
+
+    def test_vp005_nonterminal_workflow_with_hub_artifacts_is_still_refused(self) -> None:
+        workflow_id = "wf-1"
+        runtime = build_workspace(self.root, workflow_id, current_state="TESTING")
+        evidence = runtime / f"{workflow_id}-evidence"
+        handoff = self.root / self.hub_state_with_handoff(runtime, workflow_id, "TESTING")
+        handoff.parent.mkdir(parents=True)
+        handoff.write_text("handoff\n", encoding="utf-8")
+        gaps = evidence / "context-gaps.jsonl"
+        gaps.write_text("{}\n", encoding="utf-8")
+        result = run_prune(self.root, workflow_id, "--apply")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("not terminal", result.stderr)
+        for path in (handoff, gaps, evidence / "cycle1-selector.log"):
+            self.assertTrue(path.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
