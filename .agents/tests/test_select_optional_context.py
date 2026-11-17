@@ -426,6 +426,23 @@ class SelectorActivationTests(SelectorFixture):
                 result = self.run_selector(state, kind=options.get("kind", "omp"), role=options.get("role", "planner"))
                 self.assert_no_rows(result)
 
+    def test_vp006_a_state_that_claims_omp_does_not_override_a_non_omp_runtime_kind(self) -> None:
+        """VP-006 Revision 3: actual runtime values are caller-supplied, never inferred from runtime-state hints.
+
+        The existing matrix covers a fully eligible state with a non-OMP kind; this adds a state that itself claims
+        an OMP planner dispatch, so only the caller-supplied kind can make the dispatch ineligible.
+        """
+        def claims_omp_planner(state: dict) -> None:
+            state["active_agent"] = "planner"
+            state["metadata"]["correlation"] = {"runtime": "omp", "consumer_role": "planner"}
+
+        state = self.state(self.two(), mutate=claims_omp_planner)
+        control = self.run_selector(state, kind="omp")
+        self.assertEqual(self.ids(control), ["e1", "e2"], "control: the same state is fully eligible for an OMP planner")
+        for kind in ("claude", "codex"):
+            with self.subTest(runtime_kind=kind):
+                self.assert_no_rows(self.run_selector(state, kind=kind))
+
     def test_vp006_unusable_cli_or_state_exits_two_with_no_rows(self) -> None:
         state = self.state(self.two())
         good = ["--root", str(self.root), "--runtime", str(state), "--runtime-kind", "omp", "--consumer-role", "planner"]
@@ -803,6 +820,37 @@ class SelectorFreshnessTests(SelectorFixture):
         self.assertEqual(self.ids(result), [])
         for rid in ("e1", "e2"):
             self.assertIn(rid, self.stderr_text(result))
+
+    def unsafe_successor_entries(self) -> list:
+        """A is valid and accepted; B is a shape- and relation-valid successor of A whose cited source will be unsafe."""
+        return [self.record("pred_ok", cited=("docs/b.md",)),
+                self.record("succ_unsafe", supersedes=["pred_ok"], cited=("src/a.py",))]
+
+    def assert_unsafe_successor_suppresses_nothing(self, state: Path) -> None:
+        """DEC-010 / VP-007 Revision 3: B is excluded with a diagnostic naming B, and A is still emitted."""
+        result = self.run_selector(state)
+        self.assertEqual(self.ids(result), ["pred_ok"], "an unusable successor suppresses nothing")
+        self.assertEqual(result.stdout, expected_rows(self.workflow, ["pred_ok"]))
+        self.assert_skipped_with_diagnostic(result, "succ_unsafe")
+        self.assertNotIn(b"succ_unsafe", result.stdout)
+        self.assertNotIn("pred_ok", self.stderr_text(result), "usable A must not be reported as skipped")
+
+    def test_vp007_a_successor_with_a_symlink_escaping_source_suppresses_nothing(self) -> None:
+        state = self.state(self.unsafe_successor_entries())
+        control = self.run_selector(state)
+        self.assertEqual(self.ids(control), ["succ_unsafe"], "control: while usable, valid B supersedes A")
+        outside = self.escape_a()
+        (self.root / "src" / "a.py").unlink()
+        self.make_symlink(self.root / "src" / "a.py", outside)
+        self.assert_unsafe_successor_suppresses_nothing(state)
+
+    def test_vp007_a_successor_with_a_junction_escaping_source_ancestor_suppresses_nothing_on_windows(self) -> None:
+        state = self.state(self.unsafe_successor_entries())
+        control = self.run_selector(state)
+        self.assertEqual(self.ids(control), ["succ_unsafe"], "control: while usable, valid B supersedes A")
+        shutil.move(str(self.root / "src"), str(self.outside / "src"))
+        self.make_junction(self.root / "src", self.outside / "src")
+        self.assert_unsafe_successor_suppresses_nothing(state)
 
     def test_vp008_unreadable_in_workspace_source_stays_stale_on_posix(self) -> None:
         if os.name == "nt":

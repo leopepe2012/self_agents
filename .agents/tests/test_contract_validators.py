@@ -1543,6 +1543,44 @@ class ContextHubPhase2ContractTests(unittest.TestCase):
         self.assertIsNotNone(match, "the Agent Dispatch section has no 'Context Hub Lite optional planner delivery' subsection")
         return [s for s in self.sentences(match.group(1)) if self.ASSURED_BINDING.search(s)]
 
+    # VP-015 (tightened): each clause below is matched inside the optional planner delivery subsection only, so the
+    # same wording elsewhere in the Agent Dispatch section can never stand in for it.
+    DELIVERY_CLAUSES = {
+        "repeat_ref": re.compile(r"(?is)\brepeated\s+`--mandatory-ref`\s+arguments?\b"),
+        "repeat_flag": re.compile(r"(?is)\brepeat the flag for every actual mandatory path\b"),
+        "base_path": re.compile(r"(?is)\bone base file path per argument\s*\(not section/line selectors\)"),
+        "no_authorization": re.compile(
+            r"(?is)\bselector success or failure\b[^.]{0,30}\b(?:not|never)\b[^.]{0,30}\bauthori[sz]ation\b"),
+    }
+
+    def optional_delivery(self, dispatch: str) -> str:
+        match = re.search(r"^### Context Hub Lite optional planner delivery\n(.*?)(?=^#{2,3} |\Z)", dispatch, re.S | re.M)
+        self.assertIsNotNone(match, "the Agent Dispatch section has no 'Context Hub Lite optional planner delivery' subsection")
+        return match.group(1)
+
+    def missing_delivery_clauses(self, dispatch: str, *names: str) -> list[str]:
+        subsection = self.optional_delivery(dispatch)
+        return [name for name in names if not self.DELIVERY_CLAUSES[name].search(subsection)]
+
+    # VP-014: CI enrollment, parsed as text (standard library only; no YAML dependency).
+    CI_WORKFLOW = REPO_ROOT / ".github/workflows/agent-contracts.yml"
+    CI_ENROLLED = ("test_prune_runtime_artifacts.py", "test_accept_context_handoff.py", "test_select_optional_context.py")
+    CI_DISCOVER_RUN = re.compile(r'\s*run:\s*python -m unittest discover -s \.agents/tests -p "([^"]+)" -v\s*')
+
+    def ci_discover_steps(self, text: str) -> list[str]:
+        """-p file of every step that is exactly one per-file unittest discover run under its own `- name:` line."""
+        lines = text.splitlines()
+        steps = []
+        for index, line in enumerate(lines):
+            match = self.CI_DISCOVER_RUN.fullmatch(line)
+            if match and index and lines[index - 1].lstrip().startswith("- name:"):
+                steps.append(match.group(1))
+        return steps
+
+    def ci_enrollment_gaps(self, text: str) -> list[str]:
+        steps = self.ci_discover_steps(text)
+        return [name for name in self.CI_ENROLLED if steps.count(name) != 1]
+
     # ---- VP-015: canonical DISPATCH_CONTRACT procedure -----------------------------------------------------------
 
     def test_vp015_dispatch_procedure_selects_with_the_final_mandatory_paths_then_appends_conditional_only(self) -> None:
@@ -1552,8 +1590,9 @@ class ContextHubPhase2ContractTests(unittest.TestCase):
         self.assertRegex(text, r"(?is)mandatory[^.]{0,160}first|before[^.]{0,120}select_optional_context")
         self.assertIn("--mandatory-ref", text)
         self.assertRegex(text, r"(?is)(exact|actual|complete)[^.]{0,120}final[^.]{0,240}--mandatory-ref|--mandatory-ref[^.]{0,300}final")
-        self.assertRegex(text, r"(?i)repeat")
-        self.assertRegex(text, r"(?i)base (file )?path")
+        self.assertEqual(self.missing_delivery_clauses(text, "repeat_ref", "repeat_flag", "base_path"), [],
+                         "the optional planner delivery subsection must state repeated --mandatory-ref arguments "
+                         "and base file paths, not section/line selectors")
         self.assertRegex(text, r"(?is)(append\w*|insert\w*)[^.]{0,200}conditional")
         self.assertRegex(text, r"(?is)only[^.]{0,200}conditional")
         self.assertRegex(text, r"(?is)rows contiguous first[^.]{0,40}exactly one empty line[^.]{0,80}gap blocks in record and gap order")
@@ -1585,7 +1624,9 @@ class ContextHubPhase2ContractTests(unittest.TestCase):
         self.assertRegex(text, r"(?is)exit(s|ed)? (code )?2[^.]{0,300}mandatory")
         self.assertRegex(text, r"(?is)(one|single)[^.]{0,100}fallback")
         self.assertRegex(text, r"(?is)(no|not|never)[^.]{0,80}redispatch")
-        self.assertRegex(text, r"(?is)(no|not|never)[^.]{0,160}authoriz")
+        self.assertEqual(self.missing_delivery_clauses(text, "no_authorization"), [],
+                         "the optional planner delivery subsection must state that selector success or failure "
+                         "is not dispatch authorization")
 
     def test_vp015_dispatch_procedure_never_inserts_into_assured_implementer_or_tester_binding(self) -> None:
         statements = self.assured_binding_statements(self.dispatch())
@@ -1619,6 +1660,73 @@ class ContextHubPhase2ContractTests(unittest.TestCase):
         with self.subTest(case="the check itself raises when asserted on the reduced copy"):
             with self.assertRaises(AssertionError):
                 self.assertTrue(self.assured_binding_statements(without))
+
+    def test_vp015_scoped_delivery_clause_checks_fail_when_the_subsection_sentence_is_absent(self) -> None:
+        """T2 negative proof on in-memory copies only; the contract file is never edited."""
+        text = self.dispatch()
+        subsection = self.optional_delivery(text)
+        self.assertEqual(self.missing_delivery_clauses(text, *self.DELIVERY_CLAUSES), [],
+                         "the real subsection states every clause")
+        old_unscoped = {"repeat_ref": r"(?i)repeat", "repeat_flag": r"(?i)repeat",
+                        "no_authorization": r"(?is)(no|not|never)[^.]{0,160}authoriz"}
+        for name, pattern in self.DELIVERY_CLAUSES.items():
+            with self.subTest(clause=name):
+                sentence = next(s for s in self.sentences(subsection) if pattern.search(s))
+                self.assertEqual(text.count(sentence), 1)
+                without = text.replace(sentence, "")
+                self.assertIn(name, self.missing_delivery_clauses(without, name), "the sentence was removed from the copy")
+                if name in old_unscoped:
+                    self.assertRegex(without, old_unscoped[name], "the former unscoped pattern would still have passed")
+                decoy = without + "\n### Unrelated decoy heading\n" + sentence + "\n"
+                self.assertIn(name, self.missing_delivery_clauses(decoy, name),
+                              "the same wording outside the subsection must not satisfy the check")
+                with self.assertRaises(AssertionError):
+                    self.assertEqual(self.missing_delivery_clauses(without, name), [])
+        with self.subTest(clause="base_path", removed="the section/line selector exclusion only"):
+            reduced = text.replace("(not section/line selectors)", "")
+            self.assertNotEqual(reduced, text)
+            self.assertEqual(self.missing_delivery_clauses(reduced, *self.DELIVERY_CLAUSES), ["base_path"])
+
+    # ---- VP-014: explicit CI enrollment of the prune, accept-helper and selector suites -----------------------------
+
+    def test_vp014_ci_runs_prune_accept_and_selector_suites_as_separate_per_file_discover_steps(self) -> None:
+        text = self.CI_WORKFLOW.read_text(encoding="utf-8")
+        steps = self.ci_discover_steps(text)
+        for name in self.CI_ENROLLED:
+            self.assertEqual(steps.count(name), 1, f"{name} needs its own `unittest discover -p \"{name}\"` CI step")
+        self.assertEqual(self.ci_enrollment_gaps(text), [])
+
+    def test_vp014_ci_enrollment_check_fails_when_a_step_is_absent_or_only_implied(self) -> None:
+        """T1 negative proof on in-memory copies only; the workflow file is never edited."""
+        text = self.CI_WORKFLOW.read_text(encoding="utf-8")
+        lines = text.splitlines()
+
+        def index_of(name: str) -> int:
+            return next(i for i, line in enumerate(lines)
+                        if (m := self.CI_DISCOVER_RUN.fullmatch(line)) and m.group(1) == name)
+
+        for name in self.CI_ENROLLED:
+            with self.subTest(removed_step=name):
+                index = index_of(name)
+                self.assertTrue(lines[index - 1].lstrip().startswith("- name:"))
+                without = "\n".join(lines[:index - 1] + lines[index + 1:])
+                self.assertEqual(self.ci_enrollment_gaps(without), [name])
+                with self.assertRaises(AssertionError):
+                    self.assertEqual(self.ci_enrollment_gaps(without), [])
+        selector = index_of("test_select_optional_context.py")
+        original = lines[selector]
+        decoys = {
+            "glob pattern instead of the file": original.replace("test_select_optional_context.py", "test_select_*.py"),
+            "combined with another command": original + " && echo done",
+            "commented out": original.replace("run:", "# run:", 1),
+        }
+        for label, replacement in decoys.items():
+            with self.subTest(decoy=label):
+                copy = lines[:selector] + [replacement] + lines[selector + 1:]
+                self.assertEqual(self.ci_enrollment_gaps("\n".join(copy)), ["test_select_optional_context.py"])
+        with self.subTest(decoy="run line without its own step name line"):
+            copy = lines[:selector - 1] + ["        # step name removed"] + lines[selector:]
+            self.assertEqual(self.ci_enrollment_gaps("\n".join(copy)), ["test_select_optional_context.py"])
 
     def test_vp015_runtime_wording_distinguishes_phase_one_storage_from_phase_two_delivery(self) -> None:
         metadata = self.section(self.RUNTIME, "Metadata Contract")
@@ -1818,6 +1926,15 @@ class ContextHubPhase2ContractTests(unittest.TestCase):
                 lines = ws.fallback_lines()
                 self.assertEqual([line["type"] for line in lines], ["fallback"], "exactly one fallback line")
                 self.assertEqual(ws.calls, [], "a refused intake attempts no selection")
+                prompt = mandatory_prompt()
+                composed, selected = ws.compose(prompt)
+                self.assertEqual(composed, prompt, "after a refused intake the mandatory-only dispatch composes unchanged")
+                self.assertEqual(selected.returncode, 0, selected.stderr.decode("utf-8", "replace"))
+                self.assertEqual(selected.stdout, b"", "a refused intake leaves nothing to append")
+                self.assertEqual(ws.calls, [mandatory_paths(prompt)], "only the composition itself selects, with the mandatory paths")
+                self.assertEqual([line["type"] for line in ws.fallback_lines()], ["fallback"],
+                                 "composition adds no second fallback line")
+                self.assertEqual(ws.state_path.read_bytes(), ws.initial_state, "state must stay byte-identical")
 
     def test_vp016_published_fixture_state_yields_exactly_one_optional_row(self) -> None:
         ws = HubWorkspace(self, self.validator_root)
