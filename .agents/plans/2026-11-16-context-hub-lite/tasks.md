@@ -90,3 +90,49 @@ No changes to `.omp/config.yml`, ORCHESTRATOR.md, result-contract registry/envel
 ## Execution boundary
 
 Only P1 paths and tasks above are executable after revised-plan approval. S1/S2 rejection branches are removed. Option A is selected for later TASK-010/011/012; B/C are rejected alternatives, not execution branches. P2 runs in a later workflow reusing this plan, and P3 baseline collection starts after P1 outside this instance. Do not create the P3 report or claim live token/exit outcomes during P1. Gate/approval decisions, runtime state and measurement writes remain orchestrator-owned.
+
+## Revision 3 — WF-CTXHUB-002 (Phase 2)
+
+Current scope after approval is P2, superseding every earlier “only P1”/“P2 later/not requested” execution statement for this workflow, without changing WF-CTXHUB-001 history. P1 shipped at `55ac407`; no P1 task is reopened. P3 tasks remain excluded.
+
+Literal requirement index: REQ-010, REQ-011, REQ-012, REQ-013, REQ-014, REQ-015, REQ-016, REQ-017, REQ-018, REQ-019.
+Literal task index: TASK-006 (retired), TASK-007, TASK-008, TASK-009, TASK-015, TASK-016.
+Literal case index: VP-006, VP-007, VP-008, VP-009, VP-015, VP-016; POST-only VP-013, VP-014.
+Literal PRE index: PRE-O-006, PRE-O-007, PRE-O-008, PRE-O-009, PRE-O-013, PRE-O-014.
+
+| ID | Owner | Dependencies | Current outcome / changes | Requirements | Cases |
+|---|---|---|---|---|---|
+| TASK-015 | orchestrator + user | four Revision 3 artifacts | Approve P2 scope and explicit S4/S5/S6 choices; recommendations S4-A, S5-B, S6-A. Approval must include any selected conditional paths, not inherit P1 execution approval. | REQ-010, REQ-011, REQ-012, REQ-013, REQ-014, REQ-015, REQ-016, REQ-017, REQ-018, REQ-019 | approval evidence |
+| TASK-006 | implementer; no dispatch | none | Retired: empty preparation declaration; PRE-S-001 historical only; no scaffold, cleanup, manifest or preparation-only compile. | REQ-018 | readiness in TASK-007 |
+| TASK-007 | tester | TASK-015 approval | PRE CHG-010: selector subprocess cases and contract assertions, including approved transport replay; missing selector is readiness-only. | REQ-010, REQ-011, REQ-012, REQ-013, REQ-014, REQ-015, REQ-016, REQ-017, REQ-018, REQ-019 | VP-006, VP-007, VP-008, VP-009, VP-015, VP-016 |
+| TASK-008 | implementer | TASK-007 baseline_ready | CHG-008, CHG-009 and approved CHG-016: selector, dispatch procedure and bounded runtime wording; return compile evidence. Conditional S4-C/S6-B deltas only if approved. | REQ-010, REQ-011, REQ-012, REQ-013, REQ-014, REQ-015, REQ-016, REQ-017, REQ-018, REQ-019 | VP-006, VP-007, VP-008, VP-009, VP-015, VP-016 |
+| TASK-009 | tester, then separate code_reviewer | TASK-008 compile accepted; review follows accepted final testing | CHG-011 enrollment before evidence snapshot; fresh direct tests and selected regressions, then review actual delta. Return findings to correct owner. | REQ-010, REQ-011, REQ-012, REQ-013, REQ-014, REQ-015, REQ-016, REQ-017, REQ-018, REQ-019 | VP-006, VP-007, VP-008, VP-009, VP-015, VP-016, VP-013, VP-014 |
+| TASK-016 | orchestrator | TASK-009 testing/review accepted | Create `.agents/plans/2026-11-16-context-hub-lite/final-report-phase2.md`; reconcile requirements to actual evidence, approved options, platform/CI limitations and operational usability. Preserve Phase 1 final-report.md unchanged. No P3 cohort/token claim. | REQ-010, REQ-011, REQ-012, REQ-013, REQ-014, REQ-015, REQ-016, REQ-017, REQ-018, REQ-019 | accepted phase-specific evidence |
+
+### requested_implementation_scope — Phase 2
+
+These are exact workspace-relative proposed paths, not current write authorization. Baseline-only existing artifacts may be read without becoming mutation targets.
+
+Production (implementer), unconditional P2:
+- create `.agents/scripts/select_optional_context.py` — CHG-008.
+- modify `.agents/orchestration/contracts/DISPATCH_CONTRACT.md` — CHG-009.
+
+Test artifacts (tester), unconditional P2:
+- create `.agents/tests/test_select_optional_context.py` — CHG-010.
+- modify `.agents/tests/test_contract_validators.py` — CHG-010, explicit REQ-019 extend disposition.
+- modify `.github/workflows/agent-contracts.yml` — CHG-011, selector registration only.
+
+Conditional scope, separately approved:
+- S4-A (recommended) or S4-B: no extra paths; selector/test changes stay above.
+- S4-C only: production modify `.agents/scripts/validate_runtime_state.py`; tester modify `.agents/tests/test_runtime_state_schema.py`. Pure relation extraction and unchanged validator semantics only; no new module.
+- S5-B (recommended) only: production modify `.agents/orchestration/contracts/RUNTIME_CONTRACT.md` for phase wording; tester extends the already-listed `.agents/tests/test_contract_validators.py`. S5-A adds no path.
+- S6-A (recommended): production modify `.agents/orchestration/contracts/RUNTIME_CONTRACT.md` for single-string transport decoding; tester extends already-listed `.agents/tests/test_contract_validators.py` with procedure assertions/replay. No accept-helper flag or modification.
+- S6-B only: production modify `.agents/agent_instructions/explorer.md` and `.agents/orchestration/contracts/RUNTIME_CONTRACT.md`; tester extends already-listed `.agents/tests/test_contract_validators.py` for file-bound intake replay. S6-C adds no production path, but requires explicit pilot limitation acceptance.
+
+Thus under the recommendations, RUNTIME_CONTRACT is the only additional production path beyond the original P2 list; it requires S5/S6 approval. Existing accept helper and validator are reused read-only.
+
+Orchestrator operational artifacts are **not** implementer/tester scope: final-report-phase2.md at TASK-016, and separately authorized concrete workflow intake files/state/log writes during procedure use. Planner may modify only these four planning files now. No edit to historical final-report.md.
+
+### Current execution boundary / Not requested
+
+Preserve the earlier forbidden-path list in full. No production/test mutation until TASK-015 approval and ordinary PRE gates. No Phase 3 work: REQ-023, REQ-024, REQ-025 remain open. No Git staging/commit by planner. No new contract, schema, helper module, runtime/provider hook, adapter, token plumbing or guard modification. Alternative choice changes are bounded by spec DEC-010/DEC-012 and must be reflected in the approved task/verification scope before dispatch.

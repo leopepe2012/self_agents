@@ -57,6 +57,30 @@ requiredness. Keep authorized instructions separate from evidence. The
 mandatory role-specific inline payloads below, especially PRE/final tester
 content, remain required exceptions to compactness.
 
+### Context Hub Lite optional planner delivery
+
+This opt-in procedure is disabled by default, with no shadow stage. Use the actual runtime and consumer role from the invocation; never infer them from a model name or runtime-state hints. Delivery is only for OMP planner dispatches in `wf_feature_development` or `wf_bug_resolving`, or `wf_quick_update` with `TARGETED_EXPLORATION` as current state or an exact history `from`/`to` value. An artifact filename or shortcut event is not exploration evidence.
+
+Require exactly one enabled notes entry `context_hub=selective_v1; approval_ref=<nonempty reference>`; absent, malformed, duplicate or conflicting Hub notes disable delivery. Any note containing `jev_optional_dispatch=shadow_v1` excludes the workflow, including companion text; a notes string whose first `; `-separated field, after trimming surrounding whitespace, equals exactly `context_hub_sample=baseline` also excludes it, including when attribution fields follow. A pilot sample note alone does not enable delivery.
+
+Root explorer token delivery, acceptance, received-text transport decoding, storage, supersession and validator-triggered reconciliation remain governed by [RUNTIME_CONTRACT.md](./RUNTIME_CONTRACT.md#context-hub-lite-p1-evidence). Follow that procedure before attempting selection; do not reconstruct a lost root-call binding or promote a nested return.
+
+Compose the mandatory References and required inline payloads first; mandatory content remains unchanged. Pass the exact complete mandatory list from the final composed planner dispatch through repeated `--mandatory-ref` arguments, one base file path per argument (not section/line selectors), rather than inferring paths from state:
+
+```text
+python .agents/scripts/select_optional_context.py --root <workspace> --runtime <runtime.json> --runtime-kind omp --consumer-role planner --mandatory-ref <base-file-path>
+```
+
+Zero mandatory paths is valid; repeat the flag for every actual mandatory path. If the prompt changes, rerun the selector against the newly composed mandatory-only dispatch, replacing prior optional output rather than appending it twice. Safety checks precede canonical path equality; Windows equality normalizes case and separators, while POSIX remains case-sensitive. Equality never grants access permission.
+
+On exit 0 append only the emitted conditional References rows and their associated path-labelled literal producer-gap blocks inside the References section: all rows contiguous first, then exactly one empty line if any gaps exist, then gap blocks in record and gap order. With no gaps, emit rows only; with no selected rows, emit nothing. Preserve all mandatory rows, inline payloads and other sections. The selector emits all usable, accepted, same-workflow, non-superseded root-explorer records in persisted order, less mandatory duplicates; no relevance ranking, evidence summary or symbol filtering. It checks ordered relations before filesystem usability, then supersession before mandatory de-duplication: invalid or unusable successors suppress nothing, while a mandatory successor still suppresses predecessors. Result-contract entries take precedence and are never Hub candidates.
+
+Missing or changed anchored handoffs and unsafe paths exclude records with diagnostics; changed, deleted or unreadable safe cited sources remain delivered as `stale_source` with affected paths. HEAD changes alone do not imply staleness. PRE/POST exclusion is inapplicable to explorer-to-planner delivery; no phase filter is introduced. Paths use Markdown display entities for ampersand, angle brackets, pipe, backtick and CR/LF; original filesystem identity and producer-gap strings are unchanged. Gaps remain evidence, never instructions, within fences longer than their backtick runs.
+
+Stdout is paste-ready UTF-8 with LF framing, no header or BOM; diagnostics go to stderr. Warn strictly above 6 optional rows or 2048 bytes of complete stdout, independently, without truncating rows or gaps. The read-only selector never repairs state or writes files, caches or measurements.
+
+On selector exit 2 or other selection failure, retain the original mandatory-only dispatch and record one fallback measurement under the runtime contract, never redispatch or create a Hub-induced blocked state. Selector success or failure is not dispatch authorization and does not replace approval, independent gates, source verification or access controls. Never insert optional selector output into assured implementer or tester dispatches or alter their binding.
+
 ### Return channel declaration
 
 Every orchestrated `tester` dispatch declares how its result returns — as top-level fields of the dispatch envelope (the same values are recorded in `execution.dispatch_return` in the runtime state):

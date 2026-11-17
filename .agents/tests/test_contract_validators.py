@@ -3,7 +3,10 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -1286,6 +1289,553 @@ class ContextHubProcedureContractTests(unittest.TestCase):
         retention = self.section("Runtime Artifact Retention")
         self.assertRegex(retention, r"context-gaps\.jsonl")
         self.assertIn("dispatch-metrics.jsonl", retention)
+
+
+HUB_NOTE = "context_hub=selective_v1; approval_ref=user-approval-2026-11-16"
+HUB_CATEGORY = "accepted explorer evidence"
+HUB_PURPOSE = "Original explorer handoff; verify cited evidence before relying on it."
+ACCEPT_HELPER = SCRIPTS_DIR / "accept_context_handoff.py"
+SELECTOR = SCRIPTS_DIR / "select_optional_context.py"
+ORCHESTRATION_DIR = REPO_ROOT / ".agents" / "orchestration"
+
+
+def decode_received(kind: str | None, raw: bytes | None) -> bytes | None:
+    """Reference model of the S6-A owner procedure (DEC-012): the bytes handed to the unchanged accept helper.
+
+    Plain received text is used byte-identically. A transport value that is exactly one JSON string is decoded
+    exactly once and strictly UTF-8 encoded without normalization. Everything else has no reconstruction path.
+    """
+    if raw is None:
+        return None
+    if kind == "plain_text":
+        return raw
+    if kind != "json_string":
+        return None
+    try:
+        value = json.loads(raw.decode("utf-8"))
+        return value.encode("utf-8") if isinstance(value, str) else None
+    except (UnicodeError, ValueError):
+        return None
+
+
+def mandatory_prompt(extra_rows: tuple[str, ...] = ()) -> str:
+    rows = ["| .agents/plans/p/spec.md | approved spec | DEC-004 | Approved behavior | required |",
+            "| .agents/plans/p/tasks.md | approved tasks | TASK-007 | Your task and scope | required |", *extra_rows]
+    return "\n".join(["## Assignment", "Role: planner. Draft the plan.", "", "## References",
+                      "| Path | Category | Section/IDs | Purpose | Requiredness |", "|---|---|---|---|---|", *rows, "",
+                      "## Scope and constraints", "- Stay inside the approved scope.", "",
+                      "## Completion and verification", "- Return the plan.", "", "## Handoff",
+                      "- Return a summary.", ""])
+
+
+def references_block(prompt: str) -> tuple[list[str], int, int]:
+    """(lines, index of the last References table row, index of the next section heading).
+
+    The table is the contiguous run of `|` lines that starts at its header after `## References` and ends at the
+    first line that does not start with `|`; a `|` line inside a later fenced gap block is never a row.
+    """
+    lines = prompt.split("\n")
+    start = lines.index("## References")
+    end = next(i for i in range(start + 1, len(lines)) if lines[i].startswith("## "))
+    last_row = next(i for i in range(start + 1, end) if lines[i].startswith("|"))
+    while last_row + 1 < end and lines[last_row + 1].startswith("|"):
+        last_row += 1
+    return lines, last_row, end
+
+
+def mandatory_paths(prompt: str) -> list[str]:
+    lines, last_row, _ = references_block(prompt)
+    header = next(i for i in range(lines.index("## References") + 1, last_row + 1) if lines[i].startswith("|"))
+    rows = lines[header + 2:last_row + 1]  # skip the table header and separator
+    return [row.strip().strip("|").split("|")[0].strip() for row in rows]
+
+
+def insert_conditional(prompt: str, selector_stdout: str) -> str:
+    lines, last_row, _ = references_block(prompt)
+    return "\n".join(lines[:last_row + 1]) + "\n" + selector_stdout + "\n".join(lines[last_row + 1:])
+
+
+class HubWorkspace:
+    """Isolated Git workspace plus the owner side of the S6-A/P1 intake procedure, replayed with the real helper."""
+
+    WORKFLOW = "wf_hub_replay"
+    QUESTION = "q_replay"
+    CITED = {"src/a.py": "print('a')\r\n# caf\u00e9\r\n".encode("utf-8"), "docs/b.md": b"# B\n"}
+
+    def __init__(self, case: unittest.TestCase, validator_root: Path) -> None:
+        self.case = case
+        self.validator_root = validator_root
+        tmp = tempfile.TemporaryDirectory()
+        case.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.git("init", "-q")
+        for relative, data in {**self.CITED, "README.md": b"fixture\n", ".agents/plans/p/spec.md": b"# spec\n",
+                               ".agents/plans/p/tasks.md": b"# tasks\n"}.items():
+            self.write(relative, data)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "fixture")
+        self.evidence = self.root / ".agents" / "orchestration" / "runtime" / f"{self.WORKFLOW}-evidence"
+        self.state_path = self.root / ".agents" / "orchestration" / "runtime" / f"{self.WORKFLOW}.json"
+        template = (ORCHESTRATION_DIR / "wf_feature_development" / "state-model.md").read_text(encoding="utf-8")
+        state = json.loads(re.search(r"## Runtime state template[\s\S]*?```json\n([\s\S]*?)\n```", template).group(1))
+        state["workflow_id"] = self.WORKFLOW
+        state["metadata"]["updated_at"] = "2026-11-16T10:00:00+07:00"
+        state["metadata"]["additional_context"]["notes"] = [HUB_NOTE]
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        self.write_state(state)
+        self.initial_state = self.state_path.read_bytes()
+        self.calls: list[list[str]] = []
+
+    def git(self, *args: str) -> str:
+        return subprocess.run(
+            ["git", "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+             "-C", str(self.root), *args], capture_output=True, text=True, encoding="utf-8", check=True).stdout.strip()
+
+    def write(self, relative: str, data: bytes) -> None:
+        path = self.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+    def write_state(self, state: dict) -> None:
+        self.state_path.write_text(json.dumps(state, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    def handoff_text(self, token: str, gaps: tuple[str, ...] = ()) -> str:
+        meta = {"context_hub": "explorer-evidence/v1", "workflow_id": self.WORKFLOW, "producer_role": "explorer",
+                "dispatch": {"token": token, "question_id": self.QUESTION, "origin": "root", "state": "CODEBASE_EXPLORATION"},
+                "cited_paths": list(self.CITED), "producer_gaps": list(gaps)}
+        return ("# Explorer handoff\r\nFindings: cafe\u0301 \u2028 \u4e2d\u6587 \U0001f600 \u00e9\r\n"
+                "context_preflight:\r\n  status: complete\r\n\r\n"
+                f"CONTEXT_HUB_METADATA_BEGIN\r\n{json.dumps(meta, ensure_ascii=False)}\r\nCONTEXT_HUB_METADATA_END\r\n")
+
+    def trusted(self, token: str, **dispatch_changes: str) -> dict:
+        dispatch = {"token": token, "question_id": self.QUESTION, "origin": "root", "state": "CODEBASE_EXPLORATION"}
+        dispatch.update(dispatch_changes)
+        return {"workflow_id": self.WORKFLOW, "producer_role": "explorer", "dispatch": dispatch}
+
+    @staticmethod
+    def utf8_env() -> dict[str, str]:
+        return {**os.environ, "PYTHONIOENCODING": "utf-8"}
+
+    def fall_back(self, outcome: dict, reason: str) -> dict:
+        """Existing fallback measurement: exactly one `fallback` line; the mandatory dispatch continues unchanged."""
+        self.evidence.mkdir(parents=True, exist_ok=True)
+        with (self.evidence / "context-gaps.jsonl").open("a", encoding="utf-8", newline="\n") as handle:
+            handle.write(json.dumps({"dispatch": "planner-1", "type": "fallback", "quote": reason}) + "\n")
+        outcome["reason"] = reason
+        return outcome
+
+    def owner_intake(self, token: str, kind: str | None, raw: bytes | None, *, trusted: dict | None = None,
+                     receipt: bool = True, root_call: bool = True) -> dict:
+        """Received transport -> intake file -> unchanged helper -> owner judgments -> staged validation -> publish."""
+        outcome: dict = {"published": False, "helper": None, "reason": None, "intake": None}
+        intake_dir = self.evidence / "intake"
+        intake_dir.mkdir(parents=True, exist_ok=True)
+        if raw is not None:
+            (intake_dir / f"{token}.received.txt").write_bytes(raw)  # original serialized transport evidence
+        data = decode_received(kind, raw)
+        if data is None:
+            return self.fall_back(outcome, f"unsupported or unavailable transport representation: {kind}")
+        relative = f".agents/orchestration/runtime/{self.WORKFLOW}-evidence/intake/{token}.intake.md"
+        (self.root / relative).write_bytes(data)
+        outcome["intake"] = relative
+        helper = subprocess.run(
+            [sys.executable, "-B", str(ACCEPT_HELPER), "--root", str(self.root), "--handoff", relative,
+             "--dispatch-json", json.dumps(trusted or self.trusted(token))],
+            cwd=REPO_ROOT, capture_output=True, env=self.utf8_env(), check=False)
+        outcome["helper"] = helper
+        if helper.returncode != 0:
+            line = helper.stderr.decode("utf-8", "replace").strip().splitlines()[-1]
+            return self.fall_back(outcome, line)
+        if not receipt or not root_call:  # manual owner judgments the helper cannot make
+            return self.fall_back(outcome, "owner judgment refused: " + ("missing receipt" if not receipt else "forwarded-call provenance"))
+        accepted = json.loads(helper.stdout.decode("utf-8"))
+        record = accepted["record"]
+        stored = base64.b64decode(accepted["handoff_base64"], validate=True)
+        target = self.root / record["handoff_ref"]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(stored)
+        if hashlib.sha256(target.read_bytes()).hexdigest() != record["handoff_sha256"]:
+            return self.fall_back(outcome, "stored handoff digest mismatch")
+        candidate = json.loads(self.state_path.read_text(encoding="utf-8"))
+        candidate["metadata"]["raw_context"]["agent_outputs"].append(record)
+        staged = self.validator_root / ".agents" / "orchestration" / "runtime" / self.state_path.name
+        staged.write_text(json.dumps(candidate, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        validation = subprocess.run(
+            [sys.executable, "-B", str(SCRIPTS_DIR / "validate_runtime_state.py"), "--root", str(self.validator_root),
+             "--state", str(staged.relative_to(self.validator_root))],
+            cwd=REPO_ROOT, capture_output=True, text=True, encoding="utf-8", check=False)
+        if validation.returncode != 0:
+            return self.fall_back(outcome, "staged candidate failed validation: " + validation.stdout + validation.stderr)
+        self.write_state(candidate)
+        outcome["published"] = True
+        outcome["record"] = record
+        return outcome
+
+    def select(self, mandatory: list[str], *, runtime: Path | None = None) -> subprocess.CompletedProcess:
+        if not SELECTOR.is_file():  # CR-003: a missing production script fails the suite; there is no readiness skip.
+            self.case.fail(f"{SELECTOR.relative_to(REPO_ROOT).as_posix()} does not exist: the replay cannot pass without it")
+        self.calls.append(list(mandatory))
+        argv = [sys.executable, "-B", str(SELECTOR), "--root", str(self.root), "--runtime", str(runtime or self.state_path),
+                "--runtime-kind", "omp", "--consumer-role", "planner"]
+        for path in mandatory:
+            argv += ["--mandatory-ref", path]
+        return subprocess.run(argv, cwd=self.root, capture_output=True, env=self.utf8_env(), check=False)
+
+    def compose(self, prompt: str, *, runtime: Path | None = None) -> tuple[str, subprocess.CompletedProcess]:
+        """Replay of the DISPATCH procedure: mandatory prompt first, select with its final base paths, then append."""
+        result = self.select(mandatory_paths(prompt), runtime=runtime)
+        if result.returncode == 0:
+            return insert_conditional(prompt, result.stdout.decode("utf-8")), result
+        self.fall_back({}, result.stderr.decode("utf-8", "replace").strip())
+        return prompt, result
+
+    def fallback_lines(self) -> list[dict]:
+        path = self.evidence / "context-gaps.jsonl"
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+
+    def row(self, token: str) -> str:
+        ref = f".agents/orchestration/runtime/{self.WORKFLOW}-evidence/handoffs/{token}.md"
+        return f"| {ref} | {HUB_CATEGORY} | {token} | {HUB_PURPOSE} | conditional |\n"
+
+
+class ContextHubPhase2ContractTests(unittest.TestCase):
+    """VP-015 / VP-016 (REQ-019): canonical optional-delivery procedure, S5-B phase wording and S6-A transport.
+
+    Text assertions state what the canonical contracts must say; they do not prove live model compliance. The
+    replays use the real accept helper, runtime validator and selector; a missing selector fails the suite (a skip
+    is never a pass).
+    """
+
+    DISPATCH = REPO_ROOT / ".agents/orchestration/contracts/DISPATCH_CONTRACT.md"
+    RUNTIME = REPO_ROOT / ".agents/orchestration/contracts/RUNTIME_CONTRACT.md"
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.validator_root = Path(tmp.name)
+        target = cls.validator_root / ".agents" / "orchestration"
+        target.parent.mkdir(parents=True)
+        shutil.copytree(ORCHESTRATION_DIR, target, ignore=shutil.ignore_patterns("runtime"))
+        (target / "runtime").mkdir()
+
+    def section(self, path: Path, heading: str) -> str:
+        text = path.read_text(encoding="utf-8")
+        match = re.search(rf"^## {re.escape(heading)}\n(.*?)(?=^## |\Z)", text, re.S | re.M)
+        self.assertIsNotNone(match, f"{path.name} has no '## {heading}' section")
+        return match.group(1)
+
+    def dispatch(self) -> str:
+        return self.section(self.DISPATCH, "Agent Dispatch Contract")
+
+    def sentences(self, text: str) -> list[str]:
+        return re.split(r"(?<=[.!?])\s+|\n", text)
+
+    # B1: the one sentence of the optional-delivery subsection that keeps selector output out of assured dispatches.
+    ASSURED_BINDING = re.compile(
+        r"(?is)\b(?:never|must not|do not|not)\b[^.]{0,60}\binsert\w*\b[^.]{0,80}\b(?:optional|conditional|selector)\b"
+        r"[^.]{0,40}\boutput\b[^.]{0,120}\bassured\b[^.]{0,40}\bimplementer\b[^.]{0,40}\btester\b")
+
+    def assured_binding_statements(self, dispatch: str) -> list[str]:
+        """Sentences of the 'Context Hub Lite optional planner delivery' subsection that forbid inserting optional
+        selector output into assured implementer/tester dispatches. Other negated sentences never qualify."""
+        match = re.search(r"^### Context Hub Lite optional planner delivery\n(.*?)(?=^#{2,3} |\Z)", dispatch, re.S | re.M)
+        self.assertIsNotNone(match, "the Agent Dispatch section has no 'Context Hub Lite optional planner delivery' subsection")
+        return [s for s in self.sentences(match.group(1)) if self.ASSURED_BINDING.search(s)]
+
+    # ---- VP-015: canonical DISPATCH_CONTRACT procedure -----------------------------------------------------------
+
+    def test_vp015_dispatch_procedure_selects_with_the_final_mandatory_paths_then_appends_conditional_only(self) -> None:
+        text = self.dispatch()
+        self.assertIn("select_optional_context.py", text)
+        self.assertRegex(text, r"(?is)mandatory[^.]{0,200}(preserv|retain|untouched|unchanged)")
+        self.assertRegex(text, r"(?is)mandatory[^.]{0,160}first|before[^.]{0,120}select_optional_context")
+        self.assertIn("--mandatory-ref", text)
+        self.assertRegex(text, r"(?is)(exact|actual|complete)[^.]{0,120}final[^.]{0,240}--mandatory-ref|--mandatory-ref[^.]{0,300}final")
+        self.assertRegex(text, r"(?i)repeat")
+        self.assertRegex(text, r"(?i)base (file )?path")
+        self.assertRegex(text, r"(?is)(append\w*|insert\w*)[^.]{0,200}conditional")
+        self.assertRegex(text, r"(?is)only[^.]{0,200}conditional")
+        self.assertRegex(text, r"(?is)rows contiguous first[^.]{0,40}exactly one empty line[^.]{0,80}gap blocks in record and gap order")
+
+    def test_vp015_dispatch_procedure_states_actual_runtime_consumer_and_exact_opt_in_and_jev_rules(self) -> None:
+        text = self.dispatch()
+        self.assertIn("--runtime-kind omp", text)
+        self.assertIn("--consumer-role planner", text)
+        self.assertRegex(text, r"(?is)actual[^.]{0,200}(runtime|consumer)")
+        self.assertRegex(text, r"(?is)(not|never)[^.]{0,120}infer[^.]{0,120}(model|name)")
+        self.assertIn("context_hub=selective_v1; approval_ref=", text)
+        self.assertRegex(text, r"(?is)exactly one[^.]{0,200}(note|entry)")
+        self.assertIn("jev_optional_dispatch=shadow_v1", text)
+        self.assertIn("context_hub_sample=baseline", text)
+        self.assertRegex(text, r"(?is)first[^.]{0,40}separated field[^.]{0,120}equals exactly[^.]{0,5}context_hub_sample=baseline")
+        for workflow in ("wf_feature_development", "wf_bug_resolving", "wf_quick_update"):
+            self.assertIn(workflow, text)
+        self.assertIn("TARGETED_EXPLORATION", text)
+
+    def test_vp015_dispatch_procedure_cross_links_acceptance_instead_of_redefining_it(self) -> None:
+        text = self.dispatch()
+        self.assertRegex(text, r"(?is)accept\w*[^.]{0,240}RUNTIME_CONTRACT\.md|RUNTIME_CONTRACT\.md[^.]{0,240}accept")
+        for redefinition in ("CONTEXT_HUB_METADATA_BEGIN", "handoff_sha256", "accept_context_handoff.py --root"):
+            self.assertNotIn(redefinition, text, "acceptance mechanics are owned by RUNTIME_CONTRACT.md")
+
+    def test_vp015_dispatch_procedure_reruns_on_prompt_edit_and_fails_open_on_exit_two(self) -> None:
+        text = self.dispatch()
+        self.assertRegex(text, r"(?is)(prompt|dispatch)[^.]{0,120}(chang\w*|edit\w*|updat\w*)[^.]{0,200}(rerun|re-run|run(s)? (the )?selector again|select\w* (again|anew))")
+        self.assertRegex(text, r"(?is)exit(s|ed)? (code )?2[^.]{0,300}mandatory")
+        self.assertRegex(text, r"(?is)(one|single)[^.]{0,100}fallback")
+        self.assertRegex(text, r"(?is)(no|not|never)[^.]{0,80}redispatch")
+        self.assertRegex(text, r"(?is)(no|not|never)[^.]{0,160}authoriz")
+
+    def test_vp015_dispatch_procedure_never_inserts_into_assured_implementer_or_tester_binding(self) -> None:
+        statements = self.assured_binding_statements(self.dispatch())
+        self.assertTrue(statements, "the optional planner delivery procedure must state that optional selector output is "
+                                    "never inserted into assured implementer or tester dispatches")
+
+    def test_vp015_assured_binding_check_fails_when_the_procedure_statement_is_absent(self) -> None:
+        """B1 negative proof on in-memory copies only: other negated sentences must not stand in for the statement."""
+        text = self.dispatch()
+        statement = self.assured_binding_statements(text)[0]
+        self.assertEqual(text.count(statement), 1)
+        without = text.replace(statement, "")
+        self.assertNotEqual(without, text)
+        self.assertEqual(self.assured_binding_statements(without), [], "the statement was removed from the copy")
+        self.assertTrue(any(re.search(r"(?i)\b(never|not|no)\b", s) and re.search(r"(?i)selector", s)
+                            for s in self.sentences(without)), "negated selector sentences remain in the copy")
+        decoys = (
+            "Optional selector output is not authority for assured implementer or tester dispatches.",
+            "Never insert optional selector output into assured implementer dispatches.",
+            "Never insert optional selector output into planner dispatches.",
+            "Never insert optional selector output into assured tester dispatches.",
+        )
+        for decoy in decoys:
+            with self.subTest(decoy=decoy):
+                self.assertEqual(self.assured_binding_statements(text.replace(statement, decoy)), [])
+        with self.subTest(case="statement only outside the optional delivery subsection"):
+            self.assertEqual(self.assured_binding_statements(without + "\n" + statement), [])
+        with self.subTest(case="equivalent wording in the subsection still passes"):
+            reworded = "Never insert selector output into assured implementer or tester dispatches."
+            self.assertEqual(self.assured_binding_statements(text.replace(statement, reworded)), [reworded])
+        with self.subTest(case="the check itself raises when asserted on the reduced copy"):
+            with self.assertRaises(AssertionError):
+                self.assertTrue(self.assured_binding_statements(without))
+
+    def test_vp015_runtime_wording_distinguishes_phase_one_storage_from_phase_two_delivery(self) -> None:
+        metadata = self.section(self.RUNTIME, "Metadata Contract")
+        self.assertRegex(metadata, r"(?is)(P2|Phase 2)[^.]{0,240}delivery[^.]{0,240}DISPATCH_CONTRACT\.md|DISPATCH_CONTRACT\.md[^.]{0,240}(P2|Phase 2)[^.]{0,240}delivery")
+        self.assertRegex(metadata, r"(?is)(P1|Phase 1)[^.]{0,160}(storage|persist)")
+        for sentence in self.sentences(metadata):
+            if re.search(r"(?i)no optional prompt delivery", sentence):
+                self.assertRegex(sentence, r"(?i)\b(P1|Phase 1)\b", f"unscoped delivery claim: {sentence!r}")
+
+    def test_vp015_composition_replay_appends_only_conditional_rows_after_the_mandatory_references(self) -> None:
+        ws = HubWorkspace(self, self.validator_root)
+        for token in ("e1", "e2"):
+            self.assertTrue(ws.owner_intake(token, "plain_text", ws.handoff_text(token).encode("utf-8"))["published"])
+        # e1 is also a mandatory reference in the final composed prompt; the selector must not echo it again.
+        mandatory_row = f"| .agents/orchestration/runtime/{ws.WORKFLOW}-evidence/handoffs/e1.md | accepted explorer evidence | e1 | Mandatory inline context | required |"
+        prompt = mandatory_prompt((mandatory_row,))
+        composed, result = ws.compose(prompt)
+        self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", "replace"))
+        self.assertEqual(ws.calls[-1], mandatory_paths(prompt), "the exact final base paths feed --mandatory-ref, in order")
+        self.assertEqual(result.stdout.decode("utf-8"), ws.row("e2"))
+        self.assertEqual(composed.replace(ws.row("e2"), "", 1), prompt, "only conditional output is appended")
+        self.assertEqual(composed.split("\n## ")[0], prompt.split("\n## ")[0])
+        for before, after in zip(prompt.split("\n## ")[2:], composed.split("\n## ")[2:]):
+            self.assertEqual(before, after, "sections other than References are untouched")
+        for path in mandatory_paths(prompt):
+            self.assertEqual(sum(1 for line in composed.split("\n") if line.startswith("| " + path + " |")), 1,
+                             f"{path} must appear exactly once")
+
+    def test_vp015_composition_replay_keeps_conditional_rows_one_contiguous_table_when_gaps_follow(self) -> None:
+        """CR-001: a non-final selected record with producer gaps must not break the composed References table."""
+        ws = HubWorkspace(self, self.validator_root)
+        gap = "gap \u00e9 | `x`\nsecond line"
+        for token, gaps in (("e1", (gap,)), ("e2", ())):
+            self.assertTrue(ws.owner_intake(token, "plain_text", ws.handoff_text(token, gaps).encode("utf-8"))["published"])
+        prompt = mandatory_prompt()
+        composed, result = ws.compose(prompt)
+        self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", "replace"))
+        lines = composed.split("\n")
+        start = lines.index("## References")
+        end = next(i for i in range(start + 1, len(lines)) if lines[i].startswith("## "))
+        section = lines[start + 1:end]
+        table = []
+        for line in section:
+            if not line.startswith("|"):
+                break
+            table.append(line)
+        mandatory_rows = 2 + len(mandatory_paths(prompt))  # header, separator, mandatory rows
+        self.assertEqual(table[mandatory_rows:], [ws.row("e1").rstrip("\n"), ws.row("e2").rstrip("\n")],
+                         "both optional rows continue the one References table, in persisted order")
+        rest = section[len(table):]
+        self.assertEqual(rest[0], "", "exactly one empty line ends the table")
+        self.assertEqual(rest[1], f".agents/orchestration/runtime/{ws.WORKFLOW}-evidence/handoffs/e1.md",
+                         "the gap block is labelled with its record path")
+        self.assertFalse([line for line in rest if line.startswith("| .agents/orchestration/runtime/")],
+                         "no optional row may follow the gap blocks")
+        self.assertIn(gap, "\n".join(rest), "the producer gap is delivered verbatim")
+        self.assertEqual(composed.split("\n## ")[0], prompt.split("\n## ")[0])
+        for before, after in zip(prompt.split("\n## ")[2:], composed.split("\n## ")[2:]):
+            self.assertEqual(before, after, "sections other than References are untouched")
+
+    def test_vp015_references_helpers_ignore_pipe_lines_inside_a_fenced_gap_block(self) -> None:
+        """B2: only the contiguous table run counts as rows; a `|` line in a gap block is neither a row nor an insertion point."""
+        ws = HubWorkspace(self, self.validator_root)
+        gap = "| gap | looks | like | a row |\n| second pipe line |"
+        for token, gaps in (("e1", (gap,)), ("e2", ())):
+            self.assertTrue(ws.owner_intake(token, "plain_text", ws.handoff_text(token, gaps).encode("utf-8"))["published"])
+        prompt = mandatory_prompt()
+        composed, result = ws.compose(prompt)
+        self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", "replace"))
+        lines = composed.split("\n")
+        gap_lines = [index for index, line in enumerate(lines) if line in gap.split("\n")]
+        self.assertEqual(len(gap_lines), 2, "both pipe-led gap lines are delivered inside the composed References section")
+        optional = [f".agents/orchestration/runtime/{ws.WORKFLOW}-evidence/handoffs/{token}.md" for token in ("e1", "e2")]
+        self.assertEqual(mandatory_paths(composed), mandatory_paths(prompt) + optional,
+                         "rows are the mandatory rows plus the optional rows, nothing from the gap block")
+        _, last_row, _ = references_block(composed)
+        self.assertEqual(lines[last_row], ws.row("e2").rstrip("\n"), "the insertion point is the last table row")
+        self.assertLess(last_row, min(gap_lines), "the gap block lies after the table")
+        extra = "| .agents/plans/p/extra.md | approved spec | X | Extra | conditional |\n"
+        inserted = insert_conditional(composed, extra)
+        self.assertEqual(inserted.split("\n")[last_row + 1], extra.rstrip("\n"), "the row lands right after the table")
+        self.assertEqual(inserted.replace(extra, "", 1), composed, "the gap block is untouched")
+
+    def test_vp015_a_prompt_edit_reruns_selection_so_no_row_is_duplicated(self) -> None:
+        ws = HubWorkspace(self, self.validator_root)
+        for token in ("e1", "e2"):
+            ws.owner_intake(token, "plain_text", ws.handoff_text(token).encode("utf-8"))
+        first_prompt = mandatory_prompt()
+        _, first = ws.compose(first_prompt)
+        self.assertEqual(first.stdout.decode("utf-8"), ws.row("e1") + ws.row("e2"))
+        edit = f"| .agents/orchestration/runtime/{ws.WORKFLOW}-evidence/handoffs/e2.md | accepted explorer evidence | e2 | Added by the edit | required |"
+        edited_prompt = mandatory_prompt((edit,))
+        stale_composition = insert_conditional(edited_prompt, first.stdout.decode("utf-8"))
+        self.assertEqual(stale_composition.count("handoffs/e2.md"), 2, "reusing the pre-edit selection would duplicate e2")
+        composed, rerun = ws.compose(edited_prompt)
+        self.assertEqual(len(ws.calls), 2, "the edit triggers a fresh selector run")
+        self.assertEqual(ws.calls[-1], mandatory_paths(edited_prompt))
+        self.assertEqual(composed.count("handoffs/e2.md"), 1)
+        self.assertEqual(rerun.stdout.decode("utf-8"), ws.row("e1"))
+
+    def test_vp015_selector_exit_two_keeps_the_mandatory_only_dispatch_with_one_fallback_and_no_redispatch(self) -> None:
+        ws = HubWorkspace(self, self.validator_root)
+        ws.owner_intake("e1", "plain_text", ws.handoff_text("e1").encode("utf-8"))
+        prompt = mandatory_prompt()
+        composed, result = ws.compose(prompt, runtime=ws.root / "no-such-state.json")
+        self.assertEqual(result.returncode, 2, result.stderr.decode("utf-8", "replace"))
+        self.assertEqual(result.stdout, b"")
+        self.assertEqual(composed, prompt, "the mandatory-only dispatch is unchanged")
+        lines = ws.fallback_lines()
+        self.assertEqual([line["type"] for line in lines], ["fallback"], "exactly one fallback measurement")
+        self.assertTrue(lines[0]["quote"].strip())
+        self.assertEqual(len(ws.calls), 1, "the selector ran once; its failure triggered no second selection attempt")
+
+    # ---- VP-016: single-string transport intake continuity (S6-A, finding F1) --------------------------------------
+
+    def test_vp016_runtime_contract_defines_exactly_once_decoding_of_a_single_json_string_transport(self) -> None:
+        metadata = self.section(self.RUNTIME, "Metadata Contract")
+        self.assertRegex(metadata, r"(?is)exactly one JSON string")
+        self.assertRegex(metadata, r"(?is)decod\w*[^.]{0,160}(exactly )?once")
+        self.assertRegex(metadata, r"(?is)strict(ly)? UTF-8 encod")
+        self.assertRegex(metadata, r"(?is)(without|no)[^.]{0,120}normaliz")
+        self.assertRegex(metadata, r"(?is)serialized transport (evidence|representation)[^.]{0,240}(separate|retain|preserv|byte-identical)")
+        self.assertRegex(metadata, r"(?is)(separate|named)[^.]{0,120}intake[^.]{0,40}file|intake[^.]{0,40}file[^.]{0,120}(separate|named)")
+        self.assertRegex(metadata, r"(?is)(unchanged|existing)[^.]{0,120}(accept|intake)[^.]{0,40}helper|(accept|intake)[^.]{0,40}helper[^.]{0,80}unchanged")
+        self.assertRegex(metadata, r"(?is)(object|array)[^.]{0,240}(fallback|no reconstruction|not reconstruct)")
+        self.assertRegex(metadata, r"(?is)(nested|double)[^.]{0,80}encod")
+
+    def test_vp016_single_string_transport_decodes_once_and_the_unchanged_helper_returns_matching_bytes(self) -> None:
+        for ensure_ascii in (True, False):
+            with self.subTest(ensure_ascii=ensure_ascii):
+                ws = HubWorkspace(self, self.validator_root)
+                text = ws.handoff_text("exp_s6", gaps=("gap \u00e9 | `x`\nsecond line",))
+                raw = json.dumps(text, ensure_ascii=ensure_ascii).encode("utf-8")
+                received = ws.evidence / "intake" / "exp_s6.received.txt"
+                outcome = ws.owner_intake("exp_s6", "json_string", raw)
+                value_bytes = text.encode("utf-8")
+                self.assertEqual(received.read_bytes(), raw, "serialized transport evidence stays byte-identical")
+                self.assertEqual((ws.root / outcome["intake"]).read_bytes(), value_bytes,
+                                 "intake bytes equal the string value's UTF-8 bytes, no normalization")
+                helper = outcome["helper"]
+                self.assertEqual(helper.returncode, 0, helper.stderr.decode("utf-8", "replace"))
+                accepted = json.loads(helper.stdout.decode("utf-8"))
+                self.assertEqual(base64.b64decode(accepted["handoff_base64"]), value_bytes)
+                self.assertEqual(accepted["record"]["handoff_sha256"], hashlib.sha256(value_bytes).hexdigest())
+                self.assertTrue(outcome["published"], outcome["reason"])
+                self.assertEqual((ws.root / accepted["record"]["handoff_ref"]).read_bytes(), value_bytes)
+                self.assertEqual(ws.fallback_lines(), [])
+
+    def test_vp016_plain_received_text_keeps_its_exact_bytes(self) -> None:
+        ws = HubWorkspace(self, self.validator_root)
+        data = ws.handoff_text("exp_plain").encode("utf-8")
+        outcome = ws.owner_intake("exp_plain", "plain_text", data)
+        self.assertEqual((ws.root / outcome["intake"]).read_bytes(), data)
+        self.assertEqual(json.loads(outcome["helper"].stdout.decode("utf-8"))["record"]["handoff_sha256"],
+                         hashlib.sha256(data).hexdigest())
+        self.assertTrue(outcome["published"], outcome["reason"])
+
+    def test_vp016_unsupported_or_unproven_inputs_publish_nothing_and_fall_back_once(self) -> None:
+        def build(label: str, ws: HubWorkspace) -> tuple[dict, int | None]:
+            text = ws.handoff_text("exp_neg")
+            valid = json.dumps(text).encode("utf-8")
+            if label == "json object":
+                return ws.owner_intake("exp_neg", "json_object", json.dumps({"handoff": text}).encode("utf-8")), None
+            if label == "json array":
+                return ws.owner_intake("exp_neg", "json_array", json.dumps([text]).encode("utf-8")), None
+            if label == "invalid unicode escape":
+                return ws.owner_intake("exp_neg", "json_string", b'"lone surrogate \\ud800"'), None
+            if label == "invalid utf-8 bytes":
+                return ws.owner_intake("exp_neg", "json_string", b'"\xff\xfe"'), None
+            if label == "double encoded":
+                return ws.owner_intake("exp_neg", "json_string", json.dumps(json.dumps(text)).encode("utf-8")), 1
+            if label == "missing representation":
+                return ws.owner_intake("exp_neg", "json_string", None), None
+            if label == "mismatched tuple":
+                return ws.owner_intake("exp_neg", "json_string", valid, trusted=ws.trusted("exp_neg", question_id="other")), 1
+            if label == "missing receipt":
+                return ws.owner_intake("exp_neg", "json_string", valid, receipt=False), 0
+            if label == "forwarded-call provenance":
+                return ws.owner_intake("exp_neg", "json_string", valid, root_call=False), 0
+            raise AssertionError(label)
+
+        for label in ("json object", "json array", "invalid unicode escape", "invalid utf-8 bytes", "double encoded",
+                      "missing representation", "mismatched tuple", "missing receipt", "forwarded-call provenance"):
+            with self.subTest(case=label):
+                ws = HubWorkspace(self, self.validator_root)
+                outcome, helper_exit = build(label, ws)
+                self.assertFalse(outcome["published"], "nothing may be published")
+                if helper_exit is None:
+                    self.assertIsNone(outcome["helper"], "no intake is attempted without a decodable representation")
+                else:
+                    self.assertEqual(outcome["helper"].returncode, helper_exit,
+                                     "helper success alone must never be treated as approval" if helper_exit == 0
+                                     else outcome["helper"].stderr.decode("utf-8", "replace"))
+                self.assertEqual(ws.state_path.read_bytes(), ws.initial_state, "state must stay byte-identical")
+                self.assertFalse((ws.root / f".agents/orchestration/runtime/{ws.WORKFLOW}-evidence/handoffs").exists(),
+                                 "no handoff may be stored")
+                lines = ws.fallback_lines()
+                self.assertEqual([line["type"] for line in lines], ["fallback"], "exactly one fallback line")
+                self.assertEqual(ws.calls, [], "a refused intake attempts no selection")
+
+    def test_vp016_published_fixture_state_yields_exactly_one_optional_row(self) -> None:
+        ws = HubWorkspace(self, self.validator_root)
+        text = ws.handoff_text("exp_s6")
+        outcome = ws.owner_intake("exp_s6", "json_string", json.dumps(text).encode("utf-8"))
+        self.assertTrue(outcome["published"], outcome["reason"])
+        result = ws.select([".agents/plans/p/spec.md"])
+        self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", "replace"))
+        self.assertEqual(result.stdout.decode("utf-8"), ws.row("exp_s6"), "one eligible row, no stale label")
+
+    def test_vp016_a_refused_intake_leaves_the_selector_nothing_to_select(self) -> None:
+        ws = HubWorkspace(self, self.validator_root)
+        outcome = ws.owner_intake("exp_s6", "json_string", json.dumps(ws.handoff_text("exp_s6")).encode("utf-8"),
+                                  receipt=False)
+        self.assertFalse(outcome["published"])
+        result = ws.select([".agents/plans/p/spec.md"])
+        self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", "replace"))
+        self.assertEqual(result.stdout, b"")
 
 
 if __name__ == "__main__":

@@ -104,3 +104,44 @@ Preserve every INV in spec. Do not change state-model/schema files, result regis
 - **Review disposition:** S1/S2 approved; S3's exact helper/test design awaits revised-plan approval. Option A selected. Only P1 is executable here; unselected requirements are not claimed completed.
 
 Completion is phase-specific: requirements for each approved phase have accepted owner handoffs, compile evidence for code, tester evidence and review. Live cohort success is separate from implementation success. See the separate verification plan; no test execution has been performed during planning.
+
+## Revision 3 — WF-CTXHUB-002 (Phase 2)
+
+This section is the current implementation plan, pending TASK-015 approval; earlier P1-only/later-P2 statements, stale starting-point claims and preparation declarations are historical for WF-CTXHUB-001, not current routing instructions. P1 shipped at `55ac407`. Active requirements: REQ-010, REQ-011, REQ-012, REQ-013, REQ-014, REQ-015, REQ-016, REQ-017, REQ-018, REQ-019. P3 is excluded. Recommendations S4-A, S5-B, S6-A are executable as specified by spec DEC-010, DEC-011, DEC-012, once explicitly approved.
+
+### Current verified seams
+
+Independently read for this revision: `.agents/scripts/validate_runtime_state.py:372-507` provides `CONTEXT_HUB_ID`, pure `context_hub_path_is_safe`, `context_hub_dispatch_errors`, `context_hub_record_errors`, and the separate global-error relation loop in `validate_agent_output_entries`. The shape helper is not relation validation; no helper computes superseded IDs. Selector uses the constant/record helper (which already calls dispatch/path helpers), with DEC-010 local relation checks. Do not import full-state validation or parse its global errors under S4-A.
+
+`.agents/scripts/accept_context_handoff.py:21-28,50-68,71-96,129-166` establishes bytecode suppression, ancestor safety, standalone marker parsing and original-byte hashing. Reuse `safe_target` from that existing script for filesystem safety without editing it; for sources use `exists=False`, then classify missing/unreadable reads as stale while unsafe paths exclude. Reuse is a script-local stdlib import, not a new utility framework. Handoffs must be readable regular files with matching hashes.
+
+`.agents/orchestration/contracts/DISPATCH_CONTRACT.md:53-60` is the new procedure insertion seam; preserve the assured-role preflight below it. `.agents/orchestration/contracts/RUNTIME_CONTRACT.md:104,134` contains the S5/S6 wording. Intake `accept.stderr` and `exp_be59dc488c33f597.received.txt` corroborate F1 without rerunning failure. `.agents/scripts/validate_subagent_dispatch.py:45-46,145-178` requires literal requirements in both spec and implementation plan, cases in verification plan plus execution JSON, tasks in tasks. Ranges do not supply interior IDs.
+
+`.agents/tests/test_contract_validators.py:1192-1290` is an existing contract-assertion precedent, not existing P2 coverage. `.github/workflows/agent-contracts.yml:38-39,82-85` already registers contract, prune and intake suites; add only the selector step. Explorer-report line 28–29 for the contract test registration was inaccurate; direct inspection locates it at 38–39. No `.codegraph/` exists in the root listing; no index creation is proposed.
+
+### Active change map (supersedes earlier P2 rows)
+
+| Change | Owner / action / target | Intended outcome | Requirements |
+|---|---|---|---|
+| CHG-008 | implementer; create `.agents/scripts/select_optional_context.py` | DEC-004, DEC-005, DEC-010, DEC-011 CLI; complete eligible membership, safe freshness, relation validity, rendering, no writes | REQ-010, REQ-011, REQ-012, REQ-013, REQ-014, REQ-015, REQ-016, REQ-017, REQ-018 |
+| CHG-009 | implementer; modify `.agents/orchestration/contracts/DISPATCH_CONTRACT.md` | Compose mandatory references, pass actual runtime/role and full mandatory list, select then append conditional evidence; rerun after prompt changes; optional failure preserves original dispatch; cross-link acceptance and approved S5/S6 procedure | REQ-010, REQ-011, REQ-012, REQ-013, REQ-014, REQ-015, REQ-016, REQ-017, REQ-018, REQ-019 |
+| CHG-010 | tester; create `.agents/tests/test_select_optional_context.py`; extend `.agents/tests/test_contract_validators.py` | Observable subprocess and canonical procedure coverage; isolated fixtures, no committed runtime tree | REQ-010, REQ-011, REQ-012, REQ-013, REQ-014, REQ-015, REQ-016, REQ-017, REQ-018, REQ-019 |
+| CHG-011 | tester; modify `.github/workflows/agent-contracts.yml` | Explicit per-file selector registration, retaining prior registrations | REQ-018 |
+| CHG-016 | implementer; modify `.agents/orchestration/contracts/RUNTIME_CONTRACT.md` only if S5-B or S6-A/S6-B approved | Bounded phase wording and received-text procedure; no schema, runtime mechanism or helper CLI change under recommendations | REQ-019; finding F1 |
+
+REQ-009 is a completed P1 behavior checked as nested-origin regression inside VP-007, not reopened by CHG-009. Production does not modify tests; tester does not modify canonical contracts. Conditional S4-C adds only validator/helper extraction plus its existing test artifact as listed in tasks; S4-B changes only the selector's relation approach. Conditional S6-B adds producer instruction scope. No alternative silently inherits approval.
+
+### Phase 2 preparation declaration
+
+```yaml
+preparation_targets: []
+no_preparation_rationale: "P2 PRE authors real subprocess tests against the specified selector CLI without importing a missing module or needing a production scaffold. Existing contract and intake surfaces need no preparation. No existing selector scaffold requires retention, cleanup or replacement; no reconciliation remains."
+```
+
+This is the sole current declaration under PLANNING_CONTRACT §Codebase preparation declaration. The earlier P1 declaration is historical. PRE-S-001 is retired as a historical surface label, not a target; TASK-006 is not required, with no dispatch, preparation manifest, stub or compile-only preparation run. TASK-007 depends on TASK-015 approval, not TASK-006. Absent selector execution is readiness-only in PRE, never a successful check or automatically expected-red; existing changed contract boundaries retain baseline/failure evidence. Behavioral implementation/compile and final subprocess verification remain required.
+
+### Ordering and release
+
+Approval of exact scope/choices → sequential PRE → selector and canonical procedure implementation (including approved CHG-016) → implementer compile → fresh final testing and impact-selected regression → separate code review → orchestrator Phase 2 report. No cohort wait. Full verification details remain in verification-plan.md.
+
+Keep all nine invariants and the forbidden paths from spec. No changes to tester_stage.py, dispatch_assurance.py, registry/envelope/schemas, runtime-state version, state models, ORCHESTRATOR.md or adapters; stdlib only; no new contract. S6-A fixes a received-text interpretation, not provenance or approval. Rollout is disabled by default; enable only with an approved per-workflow note. Rollback removes that note for future dispatches while retaining evidence/mandatory references. Contract changes invalidate pre-change cached evidence. P1 CI is not yet confirmed and is disclosed, not invented as a passed dependency.
