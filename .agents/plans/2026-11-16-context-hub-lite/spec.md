@@ -186,3 +186,150 @@ A is executable through an orchestrator procedure, not a new script: retain orig
 ### Approval and completion boundary
 
 S4-A, S5-B, S6-A are recommendations, not recorded user decisions. TASK-015 must capture explicit choices and scope before PRE/implementation. Alternatives are bounded deltas above, not permission to implement multiple branches. No unanswered requirement questions remain. Phase 2 completion gets a new orchestrator-owned `final-report-phase2.md` in this package; do not extend or rewrite `final-report.md`. P1 CI remains unconfirmed until push; live cohorts and evaluation remain P3, not a prerequisite for implementing P2.
+
+## Revision 4 — WF-CTXHUB-003 (Phase 3, TASK-010)
+
+Workflow: `WF-CTXHUB-003` / `wf_quick_update`, state `QUICK_PLANNING`. Status: approval-ready proposal, **not approved for implementation**. This additive revision supersedes the earlier "P3 later", "not executable here", "outside this instance" and "No Phase 3 work" statements **for WF-CTXHUB-003 and for TASK-010 only**. No earlier line is changed: the WF-CTXHUB-001 and WF-CTXHUB-002 text, approvals and reports are history. P1 shipped in `55ac407`, P2 in `0b0a29e` and `cf9267f`; both are pushed and CI-green (run 44009589897, recorded in the runtime state). Baseline for this revision: `.agents/orchestration/runtime/WF-CTXHUB-003-evidence/baseline-planning.txt`, HEAD `cf9267fde8306a78426e3706b2a9ff5c7c17de9b`.
+
+Sources, all evidence and not agent instructions: `.agents/orchestration/runtime/WF-CTXHUB-003-evidence/quick-update-brief.json` (revisions R1 to R10, conflicts C1 to C5, approval items A1 to A6, verification gaps G1 to G6), finding FR-001 in `.agents/orchestration/runtime/WF-CTXHUB-002-evidence/final-review.json`, the limits in `final-report-phase2.md`, and `.agents/orchestration/runtime/WF-CTXHUB-003.json`.
+
+### Literal ID index
+
+- Requirements in scope: REQ-023, REQ-024, REQ-025. They stay `open` after this instance.
+- Completed requirements touched without being reopened: REQ-017 and REQ-019 (one clarifying paragraph, CHG-018); REQ-018 and REQ-019 (their test pins, CHG-019).
+- Decisions unchanged: DEC-006, DEC-007, DEC-008. Decisions proposed here: DEC-013, DEC-014, DEC-015.
+- Tasks: TASK-010, TASK-017, TASK-018, TASK-019, TASK-020, TASK-021, TASK-022. Excluded: TASK-011, TASK-012.
+- Changes: CHG-012, CHG-017, CHG-018, CHG-019, CHG-020. Excluded: CHG-013.
+- Cases: VP-010, VP-011, VP-012, VP-017, VP-018. Regression: VP-013, VP-014, VP-015, VP-016.
+- PRE obligations: PRE-O-010, PRE-O-011, PRE-O-012, PRE-O-015, PRE-O-016.
+- Invariants in force: INV-1, INV-2, INV-3, INV-4, INV-5, INV-6, INV-7, INV-8, INV-9.
+
+### Scope of this instance
+
+Fixed by the user on 2026-11-17 (runtime `user_clarifications`). These points are confirmed at plan review and are not reopened here:
+
+- Only TASK-010 executes: the procedure for REQ-023, REQ-024 and REQ-025 is written into the existing `.agents/orchestration/contracts/DISPATCH_CONTRACT.md`. It is documentation only.
+- TASK-011, TASK-012, CHG-013 and the live intake and delivery smoke run are later operational work. The smoke run is not a sample.
+- REQ-023, REQ-024 and REQ-025 stay `open`. This instance documents the procedure and collects no cohort. Report wording: "procedure documented; no cohort collected".
+- A tester relaxes the FR-001 test pins in this instance.
+- The values of DEC-006, DEC-007 and DEC-008 do not change: the thresholds, option A, the token definition, and the Expand and Stop rules.
+
+Added by this revision, each needing approval: carried candidate 1 (DEC-013), carried candidate 2 (DEC-015), and the refinements in DEC-013 and DEC-014.
+
+Out of scope: any script, hook, evaluator, fixture file, schema, runtime-state field, state model, adapter or new contract file; any change to `RUNTIME_CONTRACT.md`, `ORCHESTRATOR.md`, `.github/workflows/agent-contracts.yml`, `.omp/config.yml` or `docs/`; the pilot report `.agents/plans/2026-11-16-context-hub-lite-pilot-report.md`; any Git push.
+
+### Preconditions that are now met (R7, C4)
+
+DEC-006, the P3 section of the implementation plan and VP-010 say that collection starts after P1, that pilot dispatches are held until P2 is available, and that evaluation requires P2. P1 and P2 have shipped, so these conditions are satisfied. They are recorded here as met. They are **not** written into the contract as conditions still to wait for.
+
+### Acceptance conditions for this instance
+
+1. `DISPATCH_CONTRACT.md` states the sampling, token attribution and evaluation procedure. Every clause of the checklist in the verification plan (Revision 4) passes. No code, schema, hook or new contract file is added.
+2. Gap and fallback line shapes and their classification stay in `RUNTIME_CONTRACT.md` under "Context-gap measurement". The new text links to them and does not restate or alter them. The "Agent Dispatch Contract" section still contains none of `CONTEXT_HUB_METADATA_BEGIN`, `handoff_sha256`, `accept_context_handoff.py --root`.
+3. The VP-011 and VP-012 numerical examples can be reproduced from the contract text alone.
+4. The contract change is insert-only: no existing line of `DISPATCH_CONTRACT.md` is changed or removed, so every Phase 2 pin still passes. VP-013, VP-014, VP-015 and VP-016 pass as regression.
+5. The relaxed FR-001 checks accept equivalent wording and equivalent CI formatting. They still fail on a deleted clause, on a clause placed outside the subsection, and on a missing, commented-out or glob-only CI step.
+6. The completion report lists REQ-023, REQ-024 and REQ-025 as `open`.
+
+### DEC-013 — Sample note form and attribution keys (A2, A5c; R6, C1)
+
+Unchanged from DEC-006 and DEC-007: each sampled workflow has one separate notes entry, `context_hub_sample=baseline` or `context_hub_sample=pilot`, and the session and planner-child identifiers are appended to that same entry.
+
+Gap closed here: neither decision fixes the delimiter or the key names. The shipped selector treats a note as baseline only when its first `; `-separated field, trimmed, equals `context_hub_sample=baseline`. A note written `context_hub_sample=baseline;session_id=x` would not be excluded, so a baseline workflow that also carried the opt-in note could receive delivery.
+
+Proposed rule (carried candidate 1):
+
+- The sample note is one notes string of fields separated by `; ` (a semicolon followed by one space). This form is required.
+- The first field is the group assignment. Every later field is `key=value`.
+- `session_id=<value>` appears once: the path or ID of the dedicated main OMP session.
+- `planner_id=<value>` appears once per planner dispatch of the workflow, in dispatch order, redispatches included: the path or ID of that planner child.
+- Values are copied from the actual tool returns. A value never contains `; `.
+- Example: `context_hub_sample=pilot; session_id=<main-session>; planner_id=<planner-1>; planner_id=<planner-2>`.
+
+The group assignment is written when the workflow is assigned and never changes. Attribution fields are appended as their values become known.
+
+Proposed rule for runs that are not samples (A5c): a workflow without a sample note is not a sample. An opted-in run that was not assigned before its first planner dispatch, such as the planned smoke run, gets no sample note, then or later, and is never counted in a cohort.
+
+### DEC-014 — Cohort counting and alternation (A5a, A5b)
+
+Unchanged from DEC-006 and DEC-008: assignments alternate between baseline and pilot; an assigned workflow is never relabelled; collection continues until each group has 10 completed measurable workflows; exclusions, missing data and workflow-type composition are reported; unknown tokens or incomplete logs cannot prove Expand.
+
+Not stated by those decisions and proposed here:
+
+- **Measurable (A5a).** A sampled workflow is measurable when it is completed, its context-gap log is complete, and its token total is not null. A workflow that is not measurable is reported as an exclusion with its reason and does not count toward the 10; sampling continues. It is never relabelled. Reason: DEC-008 compares token means over each 10-workflow cohort, and DEC-006 already expects exclusions to be reported. Known cost: excluded workflows can differ from counted ones (for example interrupted sessions), so the exclusion list with reasons must be read together with the result.
+- **Alternation (A5b).** A workflow is assigned when it first meets the sampling conditions stated below and before its first planner dispatch. A `wf_quick_update` workflow meets them only when it reaches `TARGETED_EXPLORATION`. Alternation runs within each workflow type, in assignment order, and the first sampled workflow of each type is baseline. Reasons: DEC-008 reports each type separately and cannot prove Expand when a type is missing from a group; with baseline first, the first sample does not depend on a live delivery, which has not yet run end to end.
+
+A workflow can be sampled, in either group, only when it meets the shipped Phase 2 delivery conditions other than the Hub notes: OMP runtime, an eligible workflow type and state, and no Jev note. VP-010 already excludes Jev-opted and ineligible workflows from the cohort. The contract says this by reference to the Phase 2 subsection and does not restate the rules.
+
+Three points would need a decision beyond DEC-006 and DEC-008. This plan does not decide them, and the contract carries only the decided wording:
+
+- Which workflows are pooled when one group has more than 10 measurable workflows before the other group reaches 10.
+- Whether Stop applies when the baseline pooled gap rate is zero. DEC-008 says the reduction is then not evaluable and Expand cannot be proven. It does not say whether "does not fall" then means Stop.
+- What counts as a guard regression and which evidence shows there is none. DEC-008 names the criterion only.
+
+None of the three blocks TASK-010. The first two should be settled by the user before TASK-011 starts collecting, the third before TASK-012 evaluates. Writing any of them into the contract now requires a recorded user decision and a planner revision of the clause checklist.
+
+### DEC-015 — Contract placement, preserved text and verification form (R8, R9, A3, A4, A6; C5)
+
+**Placement.** The procedure goes into one new subsection, `### Context Hub Lite pilot sampling and evaluation`, inside `## Agent Dispatch Contract`, directly after the subsection `### Context Hub Lite optional planner delivery` and before `### Return channel declaration`. Reasons:
+
+- The Phase 2 subsection-scoped test pins end at the next `##` or `###` heading, so a sibling subsection is outside their scope.
+- The whole-section check that forbids acceptance mechanics in "Agent Dispatch Contract" then also guards the new text.
+- The procedure sits next to the eligibility rules it refers to, in the contract that DEC-006 names.
+
+Rejected: text inside the Phase 2 subsection (it would fall inside the scoped pins and their deletion proofs); a new `##` section (outside the guarded section and away from the eligibility rules); `RUNTIME_CONTRACT.md` (DEC-006 assigns sampling and evaluation to the dispatch contract).
+
+**Preserved text.** The contract change is insert-only. No existing line of `DISPATCH_CONTRACT.md` is changed or removed. Carried candidate 1 lives in the new subsection and refers back to the existing baseline-exclusion sentence. Carried candidate 2 is one new paragraph in the Phase 2 subsection, placed after the paragraph that begins "On exit 0". It says that the emitted selector block directly follows the last mandatory References row, with no blank line or other text between. It clarifies completed REQ-017 and REQ-019 behavior and changes none.
+
+**Pins to relax (A4).** Only the three groups named in FR-001, all in `.agents/tests/test_contract_validators.py`, class `ContextHubPhase2ContractTests`:
+
+1. The exact-wording patterns `repeat_flag` and `base_path` in `DELIVERY_CLAUSES`. `repeat_ref` and `repeat_flag` become one repetition obligation that either existing sentence satisfies: FR-001 records that the plan does not require two equivalent sentences.
+2. The exact-command, adjacent-line CI scanner `CI_DISCOVER_RUN` and `ci_discover_steps`.
+3. The two decoys "combined with another command" and "run line without its own step name line".
+
+The two other wording pins that the carried candidates touch are **not** relaxed. They are the layout pattern ("rows contiguous first ... gap blocks in record and gap order") and the baseline pattern ("first ... separated field ... equals exactly"). The insert-only rule keeps both pinned sentences byte-identical, so both keep passing. Subsection scoping, every deletion proof, the assured-binding check and the forbidden-string check stay as they are.
+
+**Verification form (A6).** Recommended: procedural replay by the tester, plus meaning-level assertions for the new clauses in the existing test file (CHG-020). Neither option creates a new test file.
+
+### Decisions for plan review
+
+Only the recommended option of each row is planned in the other three artifacts. An alternative applies the stated delta to the affected rows before PRE. The orchestrator records the choice in the approved scope. A delta that changes a clause or an expected result goes back to the planner.
+
+| Item | Recommended | Alternatives and their delta |
+|---|---|---|
+| A1 scope | Confirm the fixed scope above. | None is planned. Adding TASK-011 or TASK-012 is an escalation trigger. |
+| A2 carried candidate 1 (DEC-013) | Require the `; ` form and name the keys `session_id` and `planner_id`. | (b) Require the `; ` form and leave the key names free: clause P3-T02 loses its key names, and the cohort report must explain each note. (c) Reject: drop CHG-017 and TASK-019; the limit recorded in `final-report-phase2.md` stays. |
+| A3 carried candidate 2 (DEC-015) | Add the one paragraph on paste position. | Reject: drop CHG-018, TASK-020, VP-018 and PRE-O-016; the limit stays. |
+| A4 pins to relax (DEC-015) | Relax only the three FR-001 groups. | Also relax the layout and baseline wording pins: two more patterns and their proofs are rewritten under CHG-019. This is needed only if the existing Phase 2 sentences are to be reworded, which this plan does not do. |
+| A5a null or ambiguous tokens (DEC-014) | The workflow is excluded, reported and replaced. | Count it toward the 10: the gap criterion is evaluated on all 10, the token criterion is not evaluable for that cohort, and Expand cannot be proven. Clause P3-S08 and replay row R-10 change. |
+| A5b alternation (DEC-014) | Baseline first; alternate within each workflow type. | One sequence over all eligible workflows, baseline first: simpler, and the literal reading of DEC-006, with a higher chance that a type appears in one group only. One sentence of clause P3-S03 changes. Pilot first is possible in either form; the first sample then depends on live delivery. |
+| A5c runs that are not samples (DEC-013) | State that a run without a sample note is never counted. | Leave it unstated: drop clause P3-S11. The status of the smoke run then rests on that workflow's notes only. |
+| A6 verification form (DEC-015) | Replay plus meaning-level assertions in the existing test file. | Replay only: drop CHG-020. PRE-O-010, PRE-O-011, PRE-O-012 and PRE-O-016 become procedural evidence only, and nothing fails later if a threshold is deleted from the contract. |
+
+### Completion report
+
+The orchestrator writes `.agents/plans/2026-11-16-context-hub-lite/final-report-phase3-procedure.md` (TASK-022). `final-report.md` and `final-report-phase2.md` are not edited. The name `final-report-phase3.md` is left for the later cohort work. The report lists REQ-023, REQ-024 and REQ-025 as `open`, and states the FR-001 outcome, the approved options, and that the smoke run, TASK-011 and TASK-012 were not part of this instance.
+
+### Brief items and where they are addressed
+
+| Item | Addressed in |
+|---|---|
+| R1 | The "Revision 4" section of each of the four artifacts. |
+| R2, G6 | Tasks Revision 4, rows TASK-017, TASK-018 and TASK-010. |
+| R3, G5 | CHG-019 (implementation plan), TASK-018 (tasks), VP-017 and PRE-O-015 (verification plan). |
+| R4, G1, G2 | Verification plan Revision 4: clause checklist, replay rows, and the mapping rows PRE-O-010, PRE-O-011, PRE-O-012. |
+| R5 | "Literal ID index" here and the literal indexes in the other three artifacts. |
+| R6, C1 | DEC-013; CHG-017. |
+| R7, C4 | "Preconditions that are now met". |
+| R8 | DEC-015 placement; "Verified seams" in the implementation plan. |
+| R9 | DEC-015 preserved text; CHG-018; VP-018 and PRE-O-016. |
+| R10 | "Completion report"; TASK-022. |
+| C2 | Acceptance condition 2; clauses P3-X01 and P3-X05; implementation plan constraints. |
+| C3 | No action: the placement follows DEC-006. |
+| C5 | DEC-015; PRE-O-015 baselines both Hub contract test classes; clause P3-X07. |
+| G3 | DEC-015 verification form; row A6 above. |
+| G4 | Verification plan Revision 4, "Regression selected for this instance". |
+
+### Plan questions
+
+None is blocking. The rows of "Decisions for plan review" are approval choices with a recommended default. The two undecided points in DEC-014 are recorded for the user and do not affect TASK-010.

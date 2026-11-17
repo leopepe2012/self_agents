@@ -136,3 +136,49 @@ Orchestrator operational artifacts are **not** implementer/tester scope: final-r
 ### Current execution boundary / Not requested
 
 Preserve the earlier forbidden-path list in full. No production/test mutation until TASK-015 approval and ordinary PRE gates. No Phase 3 work: REQ-023, REQ-024, REQ-025 remain open. No Git staging/commit by planner. No new contract, schema, helper module, runtime/provider hook, adapter, token plumbing or guard modification. Alternative choice changes are bounded by spec DEC-010/DEC-012 and must be reflected in the approved task/verification scope before dispatch.
+
+## Revision 4 — WF-CTXHUB-003 (Phase 3, TASK-010)
+
+Current scope after approval is TASK-010 together with the tasks below. For WF-CTXHUB-003 only, this supersedes the earlier "TASK-006–012 ... not executable here", "P3 later", "not requested in this instance" and "No Phase 3 work" statements. WF-CTXHUB-001 and WF-CTXHUB-002 history is unchanged. No P1 or P2 task is reopened. TASK-011 and TASK-012 stay excluded.
+
+Literal requirement index: REQ-023, REQ-024, REQ-025. Completed requirements clarified without being reopened: REQ-017, REQ-018, REQ-019.
+Literal task index: TASK-010, TASK-017, TASK-018, TASK-019, TASK-020, TASK-021, TASK-022. Excluded: TASK-011, TASK-012.
+Literal change index: CHG-012, CHG-017, CHG-018, CHG-019, CHG-020. Excluded: CHG-013.
+Literal case index: VP-010, VP-011, VP-012, VP-017, VP-018. Regression: VP-013, VP-014, VP-015, VP-016.
+Literal PRE index: PRE-O-010, PRE-O-011, PRE-O-012, PRE-O-015, PRE-O-016.
+
+| ID | Owner | Dependencies | Current outcome / changes | Requirements | Cases |
+|---|---|---|---|---|---|
+| TASK-017 | orchestrator + user | four Revision 4 artifacts | PLAN_REVIEW. Approve the scope (A1) and the choices A2, A3, A4, A5a, A5b, A5c and A6 of spec Revision 4. Record the production scope and the verification scope below. This approval does not inherit the WF-CTXHUB-001 or WF-CTXHUB-002 approvals. | REQ-023, REQ-024, REQ-025 | approval evidence |
+| TASK-018 | tester | TASK-017 approved | PRE. CHG-019: relax the FR-001 pins. CHG-020, when A6 is approved as recommended: add the meaning-level clause assertions. Run both Hub contract test classes before and after the change. The contract text does not exist yet, so the new clause assertions are expected to fail by assertion. | REQ-023, REQ-024, REQ-025; finding FR-001 | VP-010, VP-011, VP-012, VP-017, VP-018 |
+| TASK-010 | implementer | TASK-018 `baseline_ready` | CHG-012: insert the subsection `### Context Hub Lite pilot sampling and evaluation` into `DISPATCH_CONTRACT.md`. Return the changed path and validation evidence. This row replaces the dependencies of the original TASK-010 row: the later approval is TASK-017, and TASK-008 shipped in `0b0a29e`, so no sequencing with it remains. | REQ-023, REQ-024, REQ-025 | VP-010, VP-011, VP-012 |
+| TASK-019 | implementer, same dispatch as TASK-010 | TASK-018 `baseline_ready`; A2 approved | CHG-017: the sample-note form and the attribution keys, inside the new subsection. Dropped when A2 is rejected. | REQ-023, REQ-025 | VP-010, VP-012 |
+| TASK-020 | implementer, same dispatch as TASK-010 | TASK-018 `baseline_ready`; A3 approved | CHG-018: one new paragraph on paste position in the Phase 2 subsection. No existing sentence changes. Dropped when A3 is rejected. | REQ-017, REQ-019 | VP-018 |
+| TASK-021 | tester, then separate code_reviewer | TASK-010, TASK-019 and TASK-020 accepted with validation evidence; review follows accepted final testing | TESTING: fresh run of the direct cases and the regression cases; clause checklist and replay evidence. CODE_REVIEW: the actual delta of the two files. Findings go back to the correct owner. | REQ-023, REQ-024, REQ-025 | VP-010, VP-011, VP-012, VP-017, VP-018, VP-013, VP-014, VP-015, VP-016 |
+| TASK-022 | orchestrator | TASK-021 testing and review accepted | Create `.agents/plans/2026-11-16-context-hub-lite/final-report-phase3-procedure.md`. List REQ-023, REQ-024 and REQ-025 as `open` ("procedure documented; no cohort collected"). State the FR-001 outcome, the approved options, and the excluded follow-ups. Leave `final-report.md` and `final-report-phase2.md` unchanged. | REQ-023, REQ-024, REQ-025 | accepted evidence |
+
+TASK-010, TASK-019 and TASK-020 edit one file and run as one implementer dispatch. No nested delegation is needed. No preparation task exists: `preparation_targets` is empty (implementation plan Revision 4).
+
+### requested_scope — production (implementer)
+
+Exact workspace-relative paths. This is a proposal, not write authorization.
+
+- modify `.agents/orchestration/contracts/DISPATCH_CONTRACT.md` — CHG-012, CHG-017, CHG-018. Insert-only.
+
+No other production path. `RUNTIME_CONTRACT.md` is read-only context.
+
+### requested_verification_scope — test artifacts (tester)
+
+- modify `.agents/tests/test_contract_validators.py` — CHG-019, and CHG-020 when A6 is approved as recommended. Class `ContextHubPhase2ContractTests` only.
+
+No new test file, fixture file or CI change. `.github/workflows/agent-contracts.yml`, `DISPATCH_CONTRACT.md` and `RUNTIME_CONTRACT.md` are read as text and never edited by a test or by the tester. Tester reports and replay worksheets go to the workflow evidence directory `.agents/orchestration/runtime/WF-CTXHUB-003-evidence/` as ordinary evidence; they are not test source.
+
+### Orchestrator-owned artifacts
+
+- create `.agents/plans/2026-11-16-context-hub-lite/final-report-phase3-procedure.md` at TASK-022.
+
+This is not implementer or tester scope. The planner modifies only the four planning files of this package.
+
+### Not requested / execution boundary
+
+The earlier forbidden-path list stays in full. In this instance there is no change to `RUNTIME_CONTRACT.md`, `ORCHESTRATOR.md`, `.github/workflows/agent-contracts.yml`, any script under `.agents/scripts/`, any schema or state model, any adapter, `.omp/config.yml` or `docs/`. No new contract file, test file, script, hook or fixture. No sample assignment, no `context-gaps.jsonl` write for a cohort, no pilot report, no smoke run. This workflow is not a Hub sample and carries no opt-in note. No production or test mutation before TASK-017 approval and PRE. No Git staging, commit or push by the planner.

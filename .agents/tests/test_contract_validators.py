@@ -1543,14 +1543,25 @@ class ContextHubPhase2ContractTests(unittest.TestCase):
         self.assertIsNotNone(match, "the Agent Dispatch section has no 'Context Hub Lite optional planner delivery' subsection")
         return [s for s in self.sentences(match.group(1)) if self.ASSURED_BINDING.search(s)]
 
-    # VP-015 (tightened): each clause below is matched inside the optional planner delivery subsection only, so the
-    # same wording elsewhere in the Agent Dispatch section can never stand in for it.
-    DELIVERY_CLAUSES = {
-        "repeat_ref": re.compile(r"(?is)\brepeated\s+`--mandatory-ref`\s+arguments?\b"),
-        "repeat_flag": re.compile(r"(?is)\brepeat the flag for every actual mandatory path\b"),
-        "base_path": re.compile(r"(?is)\bone base file path per argument\s*\(not section/line selectors\)"),
-        "no_authorization": re.compile(
-            r"(?is)\bselector success or failure\b[^.]{0,30}\b(?:not|never)\b[^.]{0,30}\bauthori[sz]ation\b"),
+    # VP-015 / VP-017 (FR-001): each delivery obligation is judged by meaning inside the optional planner delivery
+    # subsection only, so the same wording elsewhere in the Agent Dispatch section can never stand in for it. An
+    # obligation holds when one of its statement groups has every anchor in the subsection. Anchors bind key terms, not
+    # whole sentences; no_authorization stays sentence-local through its [^.] spans.
+    DELIVERY_OBLIGATIONS = {
+        # the --mandatory-ref flag is given once per mandatory path; either existing sentence satisfies it
+        "repetition": (
+            (re.compile(r"(?is)\brepeated\s+`--mandatory-ref`\s+arguments?\b"),),
+            (re.compile(r"(?is)(?:\brepeat\w*\b.{0,30}\bflag\b|\bflag\b.{0,30}\b(?:repeat\w*|once)\b)"
+                        r".{0,40}\b(?:every|each)\b.{0,30}\bmandatory path\b"),),
+        ),
+        # each argument is a base file path and section/line selectors are not passed
+        "base_path": (
+            (re.compile(r"(?is)\bbase file paths?\b"),
+             re.compile(r"(?is)\b(?:not|never|no|without|exclud\w+)\b.{0,40}\bsection/line selectors?\b")),
+        ),
+        "no_authorization": (
+            (re.compile(r"(?is)\bselector success or failure\b[^.]{0,30}\b(?:not|never)\b[^.]{0,30}\bauthori[sz]ation\b"),),
+        ),
     }
 
     def optional_delivery(self, dispatch: str) -> str:
@@ -1560,26 +1571,178 @@ class ContextHubPhase2ContractTests(unittest.TestCase):
 
     def missing_delivery_clauses(self, dispatch: str, *names: str) -> list[str]:
         subsection = self.optional_delivery(dispatch)
-        return [name for name in names if not self.DELIVERY_CLAUSES[name].search(subsection)]
+        return [name for name in names
+                if not any(all(pattern.search(subsection) for pattern in group)
+                           for group in self.DELIVERY_OBLIGATIONS[name])]
 
-    # VP-014: CI enrollment, parsed as text (standard library only; no YAML dependency).
+    def delivery_statements(self, subsection: str, name: str) -> list[str]:
+        """Every sentence of the subsection that carries an anchor of the obligation."""
+        patterns = [pattern for group in self.DELIVERY_OBLIGATIONS[name] for pattern in group]
+        return [s for s in self.sentences(subsection) if any(pattern.search(s) for pattern in patterns)]
+
+    def swap(self, text: str, old: str, new: str) -> str:
+        """Replace the one occurrence of `old` in an in-memory copy; the copy must differ from the original."""
+        self.assertEqual(text.count(old), 1, f"{old!r} must occur exactly once in the section")
+        copy = text.replace(old, new)
+        self.assertNotEqual(copy, text)
+        return copy
+
+    # VP-014 / VP-017: CI enrollment, parsed as text (standard library only; no YAML dependency). A suite is enrolled
+    # when a step that is not commented out runs unittest with the exact file name and no glob.
     CI_WORKFLOW = REPO_ROOT / ".github/workflows/agent-contracts.yml"
     CI_ENROLLED = ("test_prune_runtime_artifacts.py", "test_accept_context_handoff.py", "test_select_optional_context.py")
-    CI_DISCOVER_RUN = re.compile(r'\s*run:\s*python -m unittest discover -s \.agents/tests -p "([^"]+)" -v\s*')
+    CI_STEP_ITEM = re.compile(r"\s*-\s+\S")
+
+    def ci_step_spans(self, lines: list[str]) -> list[tuple[int, int]]:
+        """(first, end) line indexes of every `- ...` list item (a step) with the deeper-indented lines that belong to it."""
+        spans: list[tuple[int, int]] = []
+        current = -1
+        indent = 0
+        for number, line in enumerate(lines):
+            stripped = line.strip()
+            if not stripped:
+                continue
+            width = len(line) - len(line.lstrip())
+            if current >= 0 and width > indent:
+                spans[current] = (spans[current][0], number + 1)
+            elif stripped.startswith("#"):
+                continue
+            elif self.CI_STEP_ITEM.match(line):
+                current, indent = len(spans), width
+                spans.append((number, number + 1))
+            else:
+                current = -1
+        return spans
+
+    def ci_step_blocks(self, text: str) -> list[list[str]]:
+        lines = text.splitlines()
+        return [lines[first:end] for first, end in self.ci_step_spans(lines)]
+
+    def ci_split_commands(self, script: str) -> list[list[str]]:
+        """Tokens of each shell command of `script`. `&&`, `||`, `;` and a newline end a command only outside quotes; a
+        `#` that starts a word comments out the rest of its line. Bounded: no escapes, expansion or other shell syntax."""
+        commands: list[list[str]] = []
+        tokens: list[str] = []
+        word: list[str] = []
+        quote = ""
+        started = False
+
+        def end_word() -> None:
+            nonlocal started
+            if started:
+                tokens.append("".join(word))
+                word.clear()
+                started = False
+
+        def end_command() -> None:
+            end_word()
+            if tokens:
+                commands.append(tokens[:])
+                tokens.clear()
+
+        index = 0
+        while index < len(script):
+            char = script[index]
+            if quote:
+                if char == quote:
+                    quote = ""
+                else:
+                    word.append(char)
+            elif char in "\"'":
+                quote, started = char, True
+            elif char == "#" and not started:
+                newline = script.find("\n", index)
+                if newline < 0:
+                    break
+                index = newline
+                continue
+            elif char in "\n;" or script[index:index + 2] in ("&&", "||"):
+                end_command()
+                index += 2 if char in "&|" else 1
+                continue
+            elif char.isspace():
+                end_word()
+            else:
+                word.append(char)
+                started = True
+            index += 1
+        end_command()
+        return commands
+
+    def ci_scalar_text(self, style: str, body: list[str]) -> str:
+        """Text of a YAML block scalar: `|` keeps its lines, `>` joins consecutive lines of one indentation with spaces."""
+        content = [line for line in body if line.strip()]
+        if not content:
+            return ""
+        base = min(len(line) - len(line.lstrip()) for line in content)
+        lines = [line[base:].rstrip() for line in body]
+        if style == "|":
+            return "\n".join(lines)
+        folded: list[str] = []
+        for text in lines:
+            if folded and text and not text[0].isspace() and folded[-1] and not folded[-1][0].isspace():
+                folded[-1] += " " + text
+            else:
+                folded.append(text)
+        return "\n".join(folded)
+
+    def ci_flow_scalar(self, value: str) -> str:
+        """Content of a one-line YAML `run:` value, which is what the shell then reads. A quoted scalar is decoded (`''`
+        in single quotes; `\\"`, `\\\\`, `\\/`, `\\n` and `\\t` in double quotes) and may be followed by a YAML comment; an
+        unquoted scalar ends at a ` #` YAML comment. Bounded: one-line scalars and those escapes only."""
+        single = re.fullmatch(r"'((?:[^']|'')*)'(?:\s+#.*)?", value)
+        if single:
+            return single.group(1).replace("''", "'")
+        double = re.fullmatch(r'"((?:[^"\\]|\\.)*)"(?:\s+#.*)?', value)
+        if double:
+            escapes = {"n": "\n", "t": "\t"}
+            return re.sub(r'\\(["\\/nt])', lambda found: escapes.get(found.group(1), found.group(1)), double.group(1))
+        return re.sub(r"(?:^|\s)#.*", "", value)
+
+    def ci_block_commands(self, block: list[str]) -> list[list[str]]:
+        """Tokenized shell commands of the block's `run:` value. A line that starts with `#` is a YAML comment only
+        outside the scalar. Inside a `|` or `>` body it is script content: it stays through folding and the shell
+        tokenizer reads it as a shell comment. A quoted one-line value is decoded before tokenizing. A block scalar ends
+        at the first line that is not indented deeper than the `run:` key."""
+        for position, line in enumerate(block):
+            match = re.match(r"(\s*(?:-\s+)?)run:\s*(.*)", line)
+            if not match:
+                continue
+            value = match.group(2).strip()
+            style = re.fullmatch(r"([|>])[+-]?\d*\s*(?:#.*)?", value)
+            if not style:
+                return self.ci_split_commands(self.ci_flow_scalar(value))
+            body: list[str] = []
+            for follower in block[position + 1:]:
+                if follower.strip() and len(follower) - len(follower.lstrip()) <= len(match.group(1)):
+                    break
+                body.append(follower)
+            return self.ci_split_commands(self.ci_scalar_text(style.group(1), body))
+        return []
+
+    def ci_block_files(self, block: list[str]) -> list[str]:
+        """-p value of every `python -m unittest ... -p <value>` command that the block runs."""
+        values = []
+        for tokens in self.ci_block_commands(block):
+            runs_unittest = re.fullmatch(r"python(?:3(?:\.\d+)?)?", tokens[0]) and "-m" in tokens \
+                and tokens[tokens.index("-m") + 1:][:1] == ["unittest"]
+            if runs_unittest and "-p" in tokens and tokens.index("-p") + 1 < len(tokens):
+                values.append(tokens[tokens.index("-p") + 1])
+        return values
 
     def ci_discover_steps(self, text: str) -> list[str]:
-        """-p file of every step that is exactly one per-file unittest discover run under its own `- name:` line."""
-        lines = text.splitlines()
-        steps = []
-        for index, line in enumerate(lines):
-            match = self.CI_DISCOVER_RUN.fullmatch(line)
-            if match and index and lines[index - 1].lstrip().startswith("- name:"):
-                steps.append(match.group(1))
-        return steps
+        """-p value of every `python -m unittest ... -p <value>` command that an active step runs."""
+        return [value for block in self.ci_step_blocks(text) for value in self.ci_block_files(block)]
 
     def ci_enrollment_gaps(self, text: str) -> list[str]:
         steps = self.ci_discover_steps(text)
-        return [name for name in self.CI_ENROLLED if steps.count(name) != 1]
+        return [name for name in self.CI_ENROLLED if name not in steps]
+
+    def ci_step_span(self, lines: list[str], name: str) -> tuple[int, int]:
+        """Line range of the first step block that enrolls `name`, found with the representation enrollment uses."""
+        span = next((span for span in self.ci_step_spans(lines) if name in self.ci_block_files(lines[span[0]:span[1]])), None)
+        self.assertIsNotNone(span, f"no step of the workflow enrolls {name}")
+        return span
 
     # ---- VP-015: canonical DISPATCH_CONTRACT procedure -----------------------------------------------------------
 
@@ -1590,7 +1753,7 @@ class ContextHubPhase2ContractTests(unittest.TestCase):
         self.assertRegex(text, r"(?is)mandatory[^.]{0,160}first|before[^.]{0,120}select_optional_context")
         self.assertIn("--mandatory-ref", text)
         self.assertRegex(text, r"(?is)(exact|actual|complete)[^.]{0,120}final[^.]{0,240}--mandatory-ref|--mandatory-ref[^.]{0,300}final")
-        self.assertEqual(self.missing_delivery_clauses(text, "repeat_ref", "repeat_flag", "base_path"), [],
+        self.assertEqual(self.missing_delivery_clauses(text, "repetition", "base_path"), [],
                          "the optional planner delivery subsection must state repeated --mandatory-ref arguments "
                          "and base file paths, not section/line selectors")
         self.assertRegex(text, r"(?is)(append\w*|insert\w*)[^.]{0,200}conditional")
@@ -1662,22 +1825,25 @@ class ContextHubPhase2ContractTests(unittest.TestCase):
                 self.assertTrue(self.assured_binding_statements(without))
 
     def test_vp015_scoped_delivery_clause_checks_fail_when_the_subsection_sentence_is_absent(self) -> None:
-        """T2 negative proof on in-memory copies only; the contract file is never edited."""
+        """T2 negative proof on in-memory copies only; the contract file is never edited. F-07 holds per obligation."""
         text = self.dispatch()
         subsection = self.optional_delivery(text)
-        self.assertEqual(self.missing_delivery_clauses(text, *self.DELIVERY_CLAUSES), [],
-                         "the real subsection states every clause")
-        old_unscoped = {"repeat_ref": r"(?i)repeat", "repeat_flag": r"(?i)repeat",
-                        "no_authorization": r"(?is)(no|not|never)[^.]{0,160}authoriz"}
-        for name, pattern in self.DELIVERY_CLAUSES.items():
-            with self.subTest(clause=name):
-                sentence = next(s for s in self.sentences(subsection) if pattern.search(s))
-                self.assertEqual(text.count(sentence), 1)
-                without = text.replace(sentence, "")
-                self.assertIn(name, self.missing_delivery_clauses(without, name), "the sentence was removed from the copy")
+        self.assertEqual(self.missing_delivery_clauses(text, *self.DELIVERY_OBLIGATIONS), [],
+                         "the real subsection states every obligation")
+        old_unscoped = {"repetition": r"(?i)repeat", "no_authorization": r"(?is)(no|not|never)[^.]{0,160}authoriz"}
+        for name in self.DELIVERY_OBLIGATIONS:
+            with self.subTest(clause=name, case="F-07"):
+                statements = self.delivery_statements(subsection, name)
+                self.assertTrue(statements, "the real subsection carries the obligation")
+                without = text
+                for statement in statements:
+                    self.assertEqual(text.count(statement), 1)
+                    without = without.replace(statement, "")
+                self.assertNotEqual(without, text)
+                self.assertIn(name, self.missing_delivery_clauses(without, name), "every statement was removed from the copy")
                 if name in old_unscoped:
                     self.assertRegex(without, old_unscoped[name], "the former unscoped pattern would still have passed")
-                decoy = without + "\n### Unrelated decoy heading\n" + sentence + "\n"
+                decoy = without + "\n### Unrelated decoy heading\n" + "\n".join(statements) + "\n"
                 self.assertIn(name, self.missing_delivery_clauses(decoy, name),
                               "the same wording outside the subsection must not satisfy the check")
                 with self.assertRaises(AssertionError):
@@ -1685,7 +1851,50 @@ class ContextHubPhase2ContractTests(unittest.TestCase):
         with self.subTest(clause="base_path", removed="the section/line selector exclusion only"):
             reduced = text.replace("(not section/line selectors)", "")
             self.assertNotEqual(reduced, text)
-            self.assertEqual(self.missing_delivery_clauses(reduced, *self.DELIVERY_CLAUSES), ["base_path"])
+            self.assertEqual(self.missing_delivery_clauses(reduced, *self.DELIVERY_OBLIGATIONS), ["base_path"])
+
+    def test_vp017_delivery_clause_checks_accept_equivalent_wording(self) -> None:
+        """F-01 to F-04 on in-memory copies: harmless rewording, and one surviving repetition statement, still pass."""
+        text = self.dispatch()
+        names = tuple(self.DELIVERY_OBLIGATIONS)
+        flag = "repeat the flag for every actual mandatory path"
+        repeated = "repeated `--mandatory-ref` arguments"
+        with self.subTest(case="F-01"):
+            self.assertEqual(self.missing_delivery_clauses(text, *names), [])
+        with self.subTest(case="F-02"):
+            reworded = self.swap(text, flag, "give the flag once for each actual mandatory path")
+            self.assertEqual(self.missing_delivery_clauses(reworded, *names), [])
+            flag_only = self.swap(reworded, repeated, "`--mandatory-ref` arguments")
+            self.assertEqual(self.missing_delivery_clauses(flag_only, *names), [],
+                             "the reworded flag sentence alone satisfies the repetition obligation")
+        with self.subTest(case="F-03"):
+            reworded = self.swap(text, " (not section/line selectors)", "; do not pass section/line selectors")
+            self.assertEqual(self.missing_delivery_clauses(reworded, *names), [])
+        with self.subTest(case="F-04", removed="the flag sentence"):
+            sentence = next(s for s in self.sentences(self.optional_delivery(text)) if flag in s)
+            self.assertEqual(self.missing_delivery_clauses(self.swap(text, sentence, ""), *names), [])
+        with self.subTest(case="F-04", removed="the word 'repeated'"):
+            self.assertEqual(self.missing_delivery_clauses(self.swap(text, repeated, "`--mandatory-ref` arguments"), *names), [])
+
+    def test_vp017_relaxed_delivery_clause_checks_still_report_a_lost_obligation(self) -> None:
+        """F-05, F-06 and F-08 on in-memory copies: the relaxation keeps every detection that matters."""
+        text = self.dispatch()
+        names = tuple(self.DELIVERY_OBLIGATIONS)
+        with self.subTest(case="F-05"):
+            copy = self.swap(text, "repeated `--mandatory-ref` arguments, one base file path per argument",
+                             "a `--mandatory-ref` argument holding a base file path")
+            copy = self.swap(copy, "repeat the flag for every actual mandatory path", "")
+            self.assertEqual(self.missing_delivery_clauses(copy, *names), ["repetition"])
+        with self.subTest(case="F-06"):
+            copy = self.swap(text, "(not section/line selectors)", "")
+            self.assertEqual(self.missing_delivery_clauses(copy, *names), ["base_path"])
+        with self.subTest(case="F-08"):
+            sentence = next(s for s in self.sentences(self.optional_delivery(text))
+                            if self.DELIVERY_OBLIGATIONS["no_authorization"][0][0].search(s))
+            self.assertEqual(self.missing_delivery_clauses(self.swap(text, sentence, ""), *names), ["no_authorization"])
+        with self.subTest(case="F-08", split="the same words across two sentences"):
+            split = "Selector success or failure is recorded. It is not authorization."
+            self.assertEqual(self.missing_delivery_clauses(self.swap(text, sentence, split), *names), ["no_authorization"])
 
     # ---- VP-014: explicit CI enrollment of the prune, accept-helper and selector suites -----------------------------
 
@@ -1694,39 +1903,647 @@ class ContextHubPhase2ContractTests(unittest.TestCase):
         steps = self.ci_discover_steps(text)
         for name in self.CI_ENROLLED:
             self.assertEqual(steps.count(name), 1, f"{name} needs its own `unittest discover -p \"{name}\"` CI step")
-        self.assertEqual(self.ci_enrollment_gaps(text), [])
+        self.assertEqual(self.ci_enrollment_gaps(text), [], "F-09")
 
     def test_vp014_ci_enrollment_check_fails_when_a_step_is_absent_or_only_implied(self) -> None:
         """T1 negative proof on in-memory copies only; the workflow file is never edited."""
         text = self.CI_WORKFLOW.read_text(encoding="utf-8")
         lines = text.splitlines()
-
-        def index_of(name: str) -> int:
-            return next(i for i, line in enumerate(lines)
-                        if (m := self.CI_DISCOVER_RUN.fullmatch(line)) and m.group(1) == name)
-
         for name in self.CI_ENROLLED:
             with self.subTest(removed_step=name):
-                index = index_of(name)
-                self.assertTrue(lines[index - 1].lstrip().startswith("- name:"))
-                without = "\n".join(lines[:index - 1] + lines[index + 1:])
+                first, end = self.ci_step_span(lines, name)
+                self.assertTrue(lines[first].lstrip().startswith("-"))
+                without = "\n".join(lines[:first] + lines[end:])
                 self.assertEqual(self.ci_enrollment_gaps(without), [name])
                 with self.assertRaises(AssertionError):
                     self.assertEqual(self.ci_enrollment_gaps(without), [])
-        selector = index_of("test_select_optional_context.py")
-        original = lines[selector]
+        selector = "test_select_optional_context.py"
+        first, end = self.ci_step_span(lines, selector)
+        step = lines[first:end]
         decoys = {
-            "glob pattern instead of the file": original.replace("test_select_optional_context.py", "test_select_*.py"),
-            "combined with another command": original + " && echo done",
-            "commented out": original.replace("run:", "# run:", 1),
+            "glob pattern instead of the file": [line.replace(selector, "test_select_*.py") for line in step],
+            "commented out": [re.sub(r"\brun:", "# run:", line, count=1) if re.match(r"\s*(?:-\s+)?run:", line) else line
+                              for line in step],
         }
         for label, replacement in decoys.items():
             with self.subTest(decoy=label):
-                copy = lines[:selector] + [replacement] + lines[selector + 1:]
-                self.assertEqual(self.ci_enrollment_gaps("\n".join(copy)), ["test_select_optional_context.py"])
-        with self.subTest(decoy="run line without its own step name line"):
-            copy = lines[:selector - 1] + ["        # step name removed"] + lines[selector:]
-            self.assertEqual(self.ci_enrollment_gaps("\n".join(copy)), ["test_select_optional_context.py"])
+                self.assertNotEqual(replacement, step)
+                copy = lines[:first] + replacement + lines[end:]
+                self.assertEqual(self.ci_enrollment_gaps("\n".join(copy)), [selector])
+
+    CI_ENROLLED_FORMS = ("single-quoted pattern", "comment line between the name and the run line", "step without a name",
+                         "followed by && echo done", "-p before -s", "python3 -B interpreter", "only line of a run block",
+                         "multi-line folded command", "YAML single-quoted run value", "YAML double-quoted run value",
+                         "literal block with a shell comment between two commands")
+    CI_REJECTED_FORMS = ("step deleted", "run line commented out", "glob instead of the file name", "echo of the file name",
+                         "echo of a quoted unittest command", "folded block whose shell comment swallows the -p argument")
+
+    def ci_step_lines(self, indent: str, name: str, label: str) -> list[str]:
+        """Lines of one explicit per-file unittest step of `name` in the stated form; `indent` precedes its `- `."""
+        key = indent + "  "
+        pattern = f'"{name}"'
+        command = f"python -m unittest discover -s .agents/tests -p {pattern} -v"
+        glob = "test_" + name[len("test_"):].split("_")[0] + "_*.py"
+        header = [f"{indent}- name: Test {name}"]
+        forms = {
+            "single-quoted pattern": [*header, f"{key}run: " + command.replace(pattern, f"'{name}'")],
+            "comment line between the name and the run line": [*header, f"{key}# note", f"{key}run: {command}"],
+            "step without a name": [f"{indent}- run: {command}"],
+            "followed by && echo done": [*header, f"{key}run: {command} && echo done"],
+            "-p before -s": [*header, f"{key}run: python -m unittest discover -p {pattern} -s .agents/tests -v"],
+            "python3 -B interpreter": [*header, f"{key}run: " + command.replace("python -m", "python3 -B -m")],
+            "only line of a run block": [*header, f"{key}run: |", f"{key}  {command}"],
+            "multi-line folded command": [*header, f"{key}run: >", f"{key}  python -m unittest discover -s .agents/tests",
+                                          f"{key}  -p {pattern} -v"],
+            "YAML single-quoted run value": [*header, f"{key}run: '{command}'"],
+            "YAML double-quoted run value": [*header, f'{key}run: "' + command.replace('"', '\\"') + '"'],
+            "literal block with a shell comment between two commands": [*header, f"{key}run: |", f"{key}  echo before",
+                                                                        f"{key}  # explain the next command",
+                                                                        f"{key}  {command}"],
+            "step deleted": [],
+            "run line commented out": [*header, f"{key}# run: {command}"],
+            "glob instead of the file name": [*header, f"{key}run: " + command.replace(name, glob)],
+            "echo of the file name": [*header, f'{key}run: echo "{name}"'],
+            "echo of a quoted unittest command": [*header, f"{key}run: echo 'example; {command}'"],
+            "folded block whose shell comment swallows the -p argument": [
+                *header, f"{key}run: >", f"{key}  python -m unittest discover -s .agents/tests", f"{key}  # explain the pattern",
+                f"{key}  -p {pattern} -v"],
+        }
+        return forms[label]
+
+    def ci_step_variants(self, text: str, name: str) -> tuple[dict[str, str], dict[str, str]]:
+        """In-memory copies of the workflow in which the whole step block of `name` is replaced by a generated step:
+        (still enrolled, not enrolled). The block is located like enrollment reads it, whatever its own formatting."""
+        lines = text.splitlines()
+        first, end = self.ci_step_span(lines, name)
+        indent = lines[first][:len(lines[first]) - len(lines[first].lstrip())]
+
+        def build(label: str) -> str:
+            return "\n".join(lines[:first] + self.ci_step_lines(indent, name, label) + lines[end:])
+
+        enrolled = {label: build(label) for label in self.CI_ENROLLED_FORMS}
+        rejected = {label: build(label) for label in self.CI_REJECTED_FORMS}
+        for copy in rejected.values():
+            self.assertNotEqual(copy, "\n".join(lines))
+        return enrolled, rejected
+
+    def test_vp017_ci_enrollment_accepts_equivalent_explicit_per_file_steps(self) -> None:
+        """F-10: harmless formatting of an explicit per-file unittest step does not read as a missing suite."""
+        text = self.CI_WORKFLOW.read_text(encoding="utf-8")
+        for name in self.CI_ENROLLED:
+            enrolled, _ = self.ci_step_variants(text, name)
+            for label, copy in enrolled.items():
+                with self.subTest(case="F-10", suite=name, variant=label):
+                    self.assertEqual(self.ci_enrollment_gaps(copy), [])
+
+    def test_vp017_ci_enrollment_reports_exactly_the_suite_whose_step_is_missing_or_not_a_run(self) -> None:
+        """F-11: a deleted, commented-out, glob-only or non-unittest step reports exactly that suite."""
+        text = self.CI_WORKFLOW.read_text(encoding="utf-8")
+        for name in self.CI_ENROLLED:
+            _, rejected = self.ci_step_variants(text, name)
+            for label, copy in rejected.items():
+                with self.subTest(case="F-11", suite=name, variant=label):
+                    self.assertEqual(self.ci_enrollment_gaps(copy), [name])
+
+    def test_vp017_ci_mutation_harness_works_when_the_workflow_itself_is_reformatted(self) -> None:
+        """CR-002: the step is located, deleted and replaced as a block, so the deletion proof and every variant still
+        work when the workflow writes the step with single quotes, a comment after its name, or no name."""
+        text = self.CI_WORKFLOW.read_text(encoding="utf-8")
+        for name in self.CI_ENROLLED:
+            written, _ = self.ci_step_variants(text, name)
+            for form in ("single-quoted pattern", "comment line between the name and the run line", "step without a name",
+                         "YAML single-quoted run value", "YAML double-quoted run value",
+                         "literal block with a shell comment between two commands"):
+                reformatted = written[form]
+                lines = reformatted.splitlines()
+                with self.subTest(suite=name, workflow_written_as=form):
+                    self.assertEqual(self.ci_enrollment_gaps(reformatted), [])
+                    first, end = self.ci_step_span(lines, name)
+                    self.assertEqual(self.ci_enrollment_gaps("\n".join(lines[:first] + lines[end:])), [name])
+                    enrolled, rejected = self.ci_step_variants(reformatted, name)
+                    for label, copy in enrolled.items():
+                        self.assertEqual(self.ci_enrollment_gaps(copy), [], label)
+                    for label, copy in rejected.items():
+                        self.assertEqual(self.ci_enrollment_gaps(copy), [name], label)
+
+    def test_vp017_ci_enrollment_respects_scalar_and_shell_boundaries(self) -> None:
+        """CR-004 on in-memory text: folded and literal scalars, quoted separators and the end of a run block."""
+        name = "test_select_optional_context.py"
+        command = f'python -m unittest discover -s .agents/tests -p "{name}" -v'
+
+        def enrolled(*run_lines: str) -> list[str]:
+            return self.ci_discover_steps("steps:\n  - name: step\n" + "\n".join(run_lines) + "\n")
+
+        with self.subTest(case="a folded scalar joins its continuation lines with spaces"):
+            self.assertEqual(enrolled("    run: >", "      python -m unittest discover -s .agents/tests", f'      -p "{name}" -v'), [name])
+        with self.subTest(case="a literal scalar keeps its lines"):
+            self.assertEqual(enrolled("    run: |", "      python -m unittest discover -s .agents/tests", f'      -p "{name}" -v'), [])
+        with self.subTest(case="a quoted ';' does not start a command"):
+            self.assertEqual(enrolled(f"    run: echo 'example; {command}'"), [])
+        with self.subTest(case="a double-quoted '&&' does not start a command"):
+            self.assertEqual(enrolled(f'    run: echo "example && {command}"'), [])
+        with self.subTest(case="a separator outside quotes still starts a command"):
+            self.assertEqual(enrolled(f"    run: echo start; {command}"), [name])
+        with self.subTest(case="a run block ends at its indentation boundary"):
+            block = ["- name: step", "  run: |", "    echo hi", "  env:", f"    {command}"]
+            self.assertEqual(self.ci_block_commands(block), [["echo", "hi"]])
+        with self.subTest(case="a single-quoted YAML scalar is decoded before the shell reads it"):
+            self.assertEqual(enrolled(f"    run: '{command}'"), [name])
+        with self.subTest(case="a double-quoted YAML scalar is decoded, escaped quotes included"):
+            self.assertEqual(enrolled('    run: "' + command.replace('"', '\\"') + '"'), [name])
+        with self.subTest(case="a doubled single quote inside a single-quoted YAML scalar"):
+            self.assertEqual(enrolled(f"    run: 'echo ''hi''; {command}'"), [name])
+        with self.subTest(case="a YAML comment after a quoted scalar"):
+            self.assertEqual(enrolled(f"    run: '{command}' # note"), [name])
+        with self.subTest(case="a YAML comment after an unquoted scalar"):
+            self.assertEqual(enrolled(f"    run: {command} # note"), [name])
+        with self.subTest(case="a folded scalar keeps a # line as content, which comments out the next folded line"):
+            self.assertEqual(enrolled("    run: >", "      python -m unittest discover -s .agents/tests",
+                                      "      # explain the pattern", f'      -p "{name}" -v'), [])
+        with self.subTest(case="a literal scalar keeps a full-line shell comment between two commands"):
+            self.assertEqual(enrolled("    run: |", "      echo before", "      # explain the next command",
+                                      f"      {command}"), [name])
+        with self.subTest(case="a shell comment hides the rest of its line in a literal scalar"):
+            self.assertEqual(enrolled("    run: |", f'      python -m unittest discover -s .agents/tests # -p "{name}" -v'), [])
+
+    # ---- VP-010 / VP-011 / VP-012 / VP-018 (CHG-020): meaning-level anchors for the clauses marked "auto" ----------
+    # An anchor is an exact backticked literal, a decided number, or key terms close together. The values whose direction
+    # decides a rule are bound to their predicate inside one clause: the negation of "guard regression", the lower bound
+    # of `30%`, the upper bound of `15%` and the non-null token value. The anchors accept the two in-memory wordings
+    # below and reject the inversions tested on the real subsection; that does not show every equivalent wording passes.
+    # Each bound is also bound to the absence of a negation: "not at least `30%`" and "not at most `15%`" (and a negation
+    # in front of any accepted bound wording) never satisfy it; only a negation directly before the bound is seen.
+    # No anchor pins a whole sentence (FR-001 is the mistake to avoid). Scope: the pilot subsection (heading to the
+    # next `##` or `###` heading), or the Phase 2 subsection for P2-D01. A clause holds when every required anchor
+    # matches and no forbidden anchor does. Replay clauses and rows R-01..R-10 are judged by the tester, not here.
+    PILOT_HEADING = "### Context Hub Lite pilot sampling and evaluation"
+    PHASE2_HEADING = "### Context Hub Lite optional planner delivery"
+    RETURN_HEADING = "### Return channel declaration"
+
+    def _anchor(*alternatives: str) -> re.Pattern:
+        return re.compile("|".join(alternatives), re.I | re.S)
+
+    def _word(text: str) -> str:
+        """Case-sensitive literal inside an otherwise case-insensitive anchor."""
+        return "(?-i:" + re.escape(text) + ")"
+
+    def _near(first: str, second: str, span: int = 160) -> str:
+        return "(?:(?:%s).{0,%d}(?:%s)|(?:%s).{0,%d}(?:%s))" % (first, span, second, second, span, first)
+
+    class _Bound:
+        """Anchor for a bound predicate: an occurrence that a negation word directly precedes ("not", "never", "n't",
+        optionally followed by "be", "a" or "an") does not count. Bounded to that adjacency; no parser."""
+        NEGATED = re.compile(r"(?:\bnot|\bnever|n't)\s+(?:(?:be|an?)\s+)*$", re.I)
+
+        def __init__(self, *alternatives: str) -> None:
+            self.pattern = re.compile("|".join(alternatives), re.I | re.S)
+
+        def search(self, text: str):
+            return next((found for found in self.pattern.finditer(text) if not self.NEGATED.search(text[:found.start()])), None)
+
+    # The decided predicates, each named once so that the clause check and the inversion proofs use one representation.
+    PILOT_LOWER_BOUND = _Bound(
+        r"(?:\bat\s+least\b|\bno\s+less\s+than\b|\bnot\s+less\s+than\b|\bminimum(?:\s+of)?\b)[\s`]*(?:(?:a|an)\s+)?"
+        r"(?<![\d.])30%", r"`?(?<![\d.])30%`?\s+or\s+(?:more|higher|greater)\b")
+    PILOT_UPPER_BOUND = _Bound(
+        r"(?:\bat\s+most\b|\bno\s+more\s+than\b|\bnot\s+more\s+than\b|\bmaximum(?:\s+of)?\b)[\s`]*(?:(?:a|an)\s+)?"
+        r"(?<![\d.])15%", r"`?(?<![\d.])15%`?\s+or\s+(?:less|lower|fewer)\b")
+    PILOT_NO_GUARD_REGRESSION = _anchor(r"\b(?:no|without|absence\s+of|free\s+of)\b[^.;,]{0,20}\bguard\s+regress\w*",
+                                        r"\bguard\s+regress\w*[^.;,]{0,20}\b(?:absent|none|not\s+present)\b")
+    PILOT_NON_NULL_TOKEN = _anchor(r"\bnon-null\b(?:\s+\w+){0,2}\s+token\b",
+                                   r"\btoken\b[^.;,]{0,30}\b(?:is|are|being)\s+not\s+null\b")
+
+    PILOT_CLAUSES = {
+        "P3-S01": ("pilot", (
+            _anchor(_near(r"\bhistorical\b", r"\bbaseline\b", 160)),
+            _anchor(_near(r"\bprospective\w*\b", r"\b(?:usable|unusable|available|unavailable)\b", 200)),
+            _anchor(r"\btranscripts?\b"),
+        ), (
+            _anchor(_near(r"\bfall(?:s|ing)?\s+back\b|\bfallback\b", r"\bprospective\w*\b", 100)),
+        )),
+        "P3-S03": ("pilot", (
+            _anchor(_near(r"\b(?:before|prior to|ahead of)\b", r"\bfirst\s+planner\s+dispatch\b", 40)),
+            _anchor(_near(r"\balternat\w*\b", r"\bbaseline\b", 120)),
+            _anchor(_near(r"\balternat\w*\b", r"\bpilot\b", 120)),
+            _anchor(_near(r"\balternat\w*\b", r"\b(?:each|every|per|within)\b.{0,30}\btypes?\b", 160)),
+            _anchor(_near(r"\bfirst\s+(?:sampled\s+|assigned\s+)?workflows?\b", r"\bbaseline\b", 100),
+                    r"\b(?:start|begin)\w*\b.{0,30}\b(?:each|every)\s+(?:workflow\s+)?types?\b.{0,30}\bbaseline\b"),
+            _anchor(_near(r"\b(?:meets?|satisf\w+|eligib\w+)\b", r"\b(?:conditions?|criteria|assign\w*)\b", 100)),
+        ), ()),
+        "P3-S04": ("pilot", (
+            re.compile(re.escape("context_hub_sample=baseline")),
+            re.compile(re.escape("context_hub_sample=pilot")),
+            _anchor(_near(r"\b(?:one|single)\b", r"\bnotes?\s+entr(?:y|ies)\b", 40)),
+            _anchor(_near(r"\bseparate\b", r"\bnotes?\s+entr(?:y|ies)\b", 40)),
+        ), ()),
+        "P3-S05": ("pilot", (
+            re.compile(re.escape("`; `")),
+            _anchor(_near(r"\bfirst\s+field\b", r"\b(?:group|assign\w*)\b", 100),
+                    r"\bfirst\b.{0,20}" + re.escape("context_hub_sample=") + r"(?:baseline|pilot)"),
+            _anchor(r"\bkey=value\b"),
+            _anchor(_near(r"\b(?:required?|must|mandatory)\b", r"\b(?:form|format|separat\w+)\b", 100)),
+        ), ()),
+        "P3-S08": ("pilot", (
+            _anchor(_near(r"(?<![\d.])10(?![\d.%])", r"\bmeasurable\b", 100)),
+            _anchor(_near(r"\b(?:completed|finished|done)\b", r"\bmeasurable\b", 60)),
+            _anchor(r"\bgap\b.{0,30}\blog\b.{0,40}\bcomplete\b", r"\bcomplete\b.{0,30}\bgap\b.{0,20}\blog\b"),
+            PILOT_NON_NULL_TOKEN,
+            _anchor(_near(r"\bnot\s+measurable\b|\bunmeasurable\b|\bnon-measurable\b", r"\bexclu\w+\b", 80)),
+            _anchor(r"\b(?:not|never)\s+(?:be\s+)?count(?:s|ed)?\b"),
+            _anchor(_near(r"\bcontinu\w+\b", r"\buntil\b", 60)),
+        ), ()),
+        "P3-T02": ("pilot", (
+            re.compile(re.escape("session_id=")),
+            re.compile(re.escape("planner_id=")),
+            _anchor(_near(r"\bplanner_id\b", r"\bredispatch\w*\b", 300)),
+            _anchor(r"\b(?:each|every)\b.{0,30}\bplanner\b.{0,30}\bdispatch\b"),
+            _anchor(r"\bactual(?:ly)?\b.{0,40}\b(?:returns?|returned|results?|outputs?)\b"),
+            _anchor(r"\bsame\b.{0,30}\b(?:notes?|entry)\b"),
+        ), ()),
+        "P3-T03": ("pilot", (
+            re.compile(r"\binput\b"),
+            re.compile(r"\bcacheRead\b"),
+            re.compile(r"\bcacheWrite\b"),
+            _anchor(r"\busage-bearing\b"),
+            _anchor(_near(r"\bmessage\b", r"\brecords?\b", 40)),
+            _anchor(_near(r"\brecords?\b", r"\bonce\b", 40)),
+            _anchor(_near(_word("cacheWrite"), r"\+|\bsum(?:s|med)?\b|\bplus\b", 80)),
+        ), ()),
+        "P3-T04": ("pilot", (
+            _anchor(_near(r"\b(?:not|never|exclud\w+|ignor\w+|neither|nor)\b", _word("totalTokens"), 120)),
+            _anchor(_near(r"\b(?:not|never|exclud\w+|ignor\w+|neither|nor)\b", r"\boutput\s+tokens?\b", 120)),
+            _anchor(_near(r"\b(?:not|never|exclud\w+|ignor\w+|neither|nor)\b", _word("model_usage"), 120)),
+        ), ()),
+        "P3-T07": ("pilot", (
+            _anchor(_near(r"\bnull\b", r"\bambigu\w+\b|\bunclear\b", 250)),
+            _anchor(_near(r"\bnull\b", r"\b(?:never|not|rather than|instead of)\b.{0,20}\bzero\b", 200)),
+            _anchor(r"\bestimat\w+\b"),
+            _anchor(r"\b(?:missing|absent|lacking)\b.{0,40}\bcomponents?\b", r"\bcomponents?\b.{0,40}\b(?:missing|absent|lacking)\b"),
+            _anchor(_near(r"\bprovider\b", r"\bzero\b", 100)),
+            _anchor(r"\bboundar\w+\b"),
+        ), ()),
+        "P3-E03": ("pilot", (
+            re.compile(r"\bExpand\b"),
+            re.compile(r"(?<![\d.])30%"),
+            re.compile(r"(?<![\d.])15%"),
+            _anchor(_near(r"(?<![\d.])30%", r"\b(?:gap|reduc\w+)\b", 160)),
+            _anchor(_near(r"(?<![\d.])15%", r"\b(?:token|increase)\b", 160)),
+            # direction-bearing: each bound word is bound to its decided value, "guard regression" to a negation
+            PILOT_LOWER_BOUND,
+            PILOT_UPPER_BOUND,
+            PILOT_NO_GUARD_REGRESSION,
+            _anchor(r"\b(?:no|any)\b.{0,60}\btypes?\b.{0,80}\bhigher\b"),
+            _anchor(_near(_word("Expand"), r"\b(?:all|every|only)\b", 120)),
+            _anchor(r"\bpooled\b"),
+        ), ()),
+        "P3-E04": ("pilot", (
+            _anchor(_near(_word("Stop"), r"\bpooled\b", 160)),
+            _anchor(_near(_word("Stop"),
+                          r"\bnot\s+(?:fall|fell|decrease|drop|decline|reduc\w+)\b|\bno\s+(?:fall|reduction|decrease|drop)\b"
+                          r"|\bfails?\s+to\s+(?:fall|drop|decrease|reduce)\b", 160)),
+        ), ()),
+        "P3-E06": ("pilot", (
+            _anchor(r"\bnot\s+evaluable\b"),
+            _anchor(r"\btypes?\b.{0,60}\b(?:coverage|missing|absent|one group)\b", r"\b(?:missing|absent)\b.{0,30}\btype\b", r"\bcoverage\b"),
+            _anchor(_near(r"\bzero\b", r"\bbaseline\b", 60)),
+            _anchor(r"\bdenominator\b"),
+            _anchor(r"\bincomplete\b"),
+            _anchor(r"\bunknown\b"),
+            _anchor(r"\b(?:never|not)\b.{0,60}\bzero\b"),
+            _anchor(_near(r"\bnot\s+evaluable\b", _word("Expand"), 300)),
+        ), ()),
+        "P3-X01": ("pilot", (
+            re.compile(re.escape("RUNTIME_CONTRACT.md#context-gap-measurement")),
+        ), (
+            _anchor(r"\{dispatch:"),
+            _anchor(r"[\"']a[\"']\s*\|\s*[\"']b[\"']"),
+            _anchor(r"\btype:\s*[\"'](?:a|b|c|fallback)[\"']"),
+            _anchor(r"\btype\s+[\"'`]?(?:a|b|c)[\"'`]?\s+is\b"),
+        )),
+        "P3-X02": ("pilot", (
+            _anchor(r"\b(?:no|not|never|neither|nor|without|none)\b.{0,100}\bgate\b"),
+            _anchor(_near(r"\bgate\b", r"\btransition\b", 80)),
+            _anchor(_near(r"\bgate\b", r"\bapproval\b", 120)),
+            _anchor(r"\bauthori[sz]\w*\b"),
+            _anchor(r"\brecommend\w*\b"),
+        ), ()),
+        # P3-X07: literals that the Phase 2 text tests look for anywhere in the section must not come from this text
+        "P3-X07": ("pilot", (), tuple(map(re.compile, map(re.escape, (
+            "select_optional_context.py", "--mandatory-ref", "--runtime-kind omp", "--consumer-role planner",
+            "context_hub=selective_v1; approval_ref=", "jev_optional_dispatch=shadow_v1", "wf_feature_development",
+            "wf_bug_resolving", "wf_quick_update", "TARGETED_EXPLORATION"))))),
+        "P2-D01": ("phase2", (
+            _anchor(_near(r"\bselector\b", r"\b(?:block|output|rows?)\b", 80)),
+            _anchor(_near(r"\b(?:directly|immediately)\b", r"\blast\b.{0,40}\bmandatory\b", 100)),
+            _anchor(r"\blast\b.{0,40}\bmandatory\b.{0,40}\brows?\b"),
+            _anchor(r"\b(?:no|without)\b.{0,20}\b(?:blank|empty)\s+line\b"),
+            _anchor(r"\b(?:other|any)\s+text\b"),
+        ), ()),
+    }
+    PILOT_AUTO_CLAUSES = tuple(PILOT_CLAUSES) + ("P3-X04",)
+
+    def pilot_subsection(self, dispatch: str) -> str:
+        match = re.search(rf"^{re.escape(self.PILOT_HEADING)}\n(.*?)(?=^#{{2,3}} |\Z)", dispatch, re.S | re.M)
+        self.assertIsNotNone(match, f"the Agent Dispatch section has no '{self.PILOT_HEADING[4:]}' subsection")
+        return match.group(1)
+
+    def pilot_placement_problems(self, dispatch: str) -> list[str]:
+        """P3-X04: the heading occurs once, after the Phase 2 subsection and directly before the return channel one."""
+        headings = re.findall(r"^### .*$", dispatch, re.M)
+        if headings.count(self.PILOT_HEADING) != 1:
+            return [f"the heading occurs {headings.count(self.PILOT_HEADING)} times"]
+        position = headings.index(self.PILOT_HEADING)
+        problems = []
+        if position == 0 or headings[position - 1] != self.PHASE2_HEADING:
+            problems.append("it does not directly follow the optional planner delivery subsection")
+        if position + 1 >= len(headings) or headings[position + 1] != self.RETURN_HEADING:
+            problems.append("it is not directly followed by the return channel declaration")
+        return problems
+
+    def pilot_clause_gaps(self, dispatch: str, *ids: str) -> list[str]:
+        gaps = []
+        for clause in ids:
+            if clause == "P3-X04":
+                if self.pilot_placement_problems(dispatch):
+                    gaps.append(clause)
+                continue
+            scope, required, forbidden = self.PILOT_CLAUSES[clause]
+            text = self.optional_delivery(dispatch) if scope == "phase2" else self.pilot_subsection(dispatch)
+            if not all(pattern.search(text) for pattern in required) or any(pattern.search(text) for pattern in forbidden):
+                gaps.append(clause)
+        return gaps
+
+    def assert_clauses_stated(self, *ids: str) -> None:
+        dispatch = self.dispatch()
+        for clause in ids:
+            with self.subTest(clause=clause):
+                self.assertEqual(self.pilot_clause_gaps(dispatch, clause), [], f"clause {clause} is not stated in its subsection")
+
+    def test_vp010_sampling_clauses_are_stated_in_the_pilot_subsection(self) -> None:
+        """P3-S01, P3-S03, P3-S04, P3-S05, P3-S08 (REQ-023)."""
+        self.assert_clauses_stated("P3-S01", "P3-S03", "P3-S04", "P3-S05", "P3-S08")
+
+    def test_vp010_cross_cutting_clauses_hold_for_the_pilot_subsection(self) -> None:
+        """P3-X01, P3-X02, P3-X04, P3-X07 (REQ-023). P3-X03 is the existing acceptance cross-link test."""
+        with self.subTest(clause="P3-X01", part="the linked runtime heading exists"):
+            self.assertRegex(self.RUNTIME.read_text(encoding="utf-8"), r"(?m)^#{2,4} Context-gap measurement[ \t]*$")
+        self.assert_clauses_stated("P3-X01", "P3-X02", "P3-X04", "P3-X07")
+
+    def test_vp011_evaluation_clauses_are_stated_in_the_pilot_subsection(self) -> None:
+        """P3-E03, P3-E04, P3-E06 (REQ-024)."""
+        self.assert_clauses_stated("P3-E03", "P3-E04", "P3-E06")
+
+    def test_vp012_token_attribution_clauses_are_stated_in_the_pilot_subsection(self) -> None:
+        """P3-T02, P3-T03, P3-T04, P3-T07 (REQ-025)."""
+        self.assert_clauses_stated("P3-T02", "P3-T03", "P3-T04", "P3-T07")
+
+    def test_vp018_optional_delivery_subsection_states_the_selector_block_paste_position(self) -> None:
+        """P2-D01 (REQ-017, REQ-019): scoped to the Phase 2 subsection."""
+        self.assert_clauses_stated("P2-D01")
+
+    # Model text for the proofs below: in-memory stand-ins that state each clause once, in two different wordings. They
+    # show what the anchors accept and reject; they are not the contract and make no claim about its wording.
+    PILOT_MODEL = (
+        ("P3-S01", "Use usable historical transcripts first, as the baseline group; when no usable historical transcript "
+                   "exists, assign workflows prospectively."),
+        ("P3-S03", "A workflow is assigned when it first meets the sampling conditions and before its first planner "
+                   "dispatch. Assignments alternate between baseline and pilot within each workflow type, and the first "
+                   "sampled workflow of each type is baseline."),
+        ("P3-S04", "Each sampled workflow has one separate notes entry whose group field is `context_hub_sample=baseline` "
+                   "or `context_hub_sample=pilot`."),
+        ("P3-S05", "The entry is one string of fields separated by `; `: the first field is the group assignment, every "
+                   "later field is key=value, and this form is required."),
+        ("P3-S08", "Collection continues until each group has 10 completed measurable workflows. A workflow is measurable "
+                   "when it is completed, its context-gap log is complete and its token value is not null; a workflow "
+                   "that is not measurable is excluded, reported as an exclusion and does not count."),
+        ("P3-T02", "The main session is recorded as `session_id=<value>` and every planner dispatch, redispatches "
+                   "included, as `planner_id=<value>`; values are copied from the actual tool returns and appended to "
+                   "the same sample note."),
+        ("P3-T03", "The token value of a workflow is `input` + `cacheRead` + `cacheWrite` of each usage-bearing message "
+                   "record, counted once and summed over the workflow."),
+        ("P3-T04", "`totalTokens`, output tokens and `model_usage` records are not added."),
+        ("P3-T07", "When a role or session boundary is ambiguous, or a component is missing and the provider does not "
+                   "state it is zero, the token value is null, never zero or an estimate."),
+        ("P3-E03", "Expand needs all four: a relative reduction of the pooled gap rate of at least 30%, a token mean "
+                   "increase of at most 15%, no guard regression and no represented workflow type with a higher gap rate "
+                   "in the pilot; both bounds are inclusive."),
+        ("P3-E04", "Stop applies when the pooled gap rate does not fall."),
+        ("P3-E06", "Missing type coverage, a zero baseline rate, a zero token denominator, an incomplete log or an "
+                   "unknown token value cannot establish Expand; that criterion is reported as not evaluable, and "
+                   "missing data is never treated as zero."),
+        ("P3-X01", "Gap and fallback lines are recorded and classified under "
+                   "[Context-gap measurement](./RUNTIME_CONTRACT.md#context-gap-measurement)."),
+        ("P3-X02", "This procedure and its result create no gate, transition, approval or dispatch authorization; the "
+                   "result is a recommendation to the user."),
+    )
+    PILOT_MODEL_REWORDED = (
+        ("P3-S01", "Where a usable historical transcript exists, it serves as baseline evidence and is taken first; with "
+                   "none available, sampling is prospective."),
+        ("P3-S03", "Before the first planner dispatch of a workflow, once it meets the conditions, it receives a group. "
+                   "Within each workflow type the groups alternate, pilot after baseline, and baseline goes to the first "
+                   "sampled workflow of that type."),
+        ("P3-S04", "One separate notes entry per sampled workflow carries the group: `context_hub_sample=pilot` or "
+                   "`context_hub_sample=baseline`."),
+        ("P3-S05", "Write the fields of that entry separated by `; ` (required form). The group assignment is the first "
+                   "field; further fields are key=value pairs."),
+        ("P3-S08", "Each group is complete at 10 measurable workflows that have finished; sampling continues until then. "
+                   "Measurable means: finished, a complete gap log, and a token total that is not null. A workflow that "
+                   "is not measurable is reported as an exclusion with its reason and is not counted."),
+        ("P3-T02", "Attribution fields go into the same sample note: `session_id=<value>` for the dedicated main "
+                   "session, and one `planner_id=<value>` for each planner dispatch (a redispatch is a new dispatch). "
+                   "Copy the values from what the tools actually returned."),
+        ("P3-T03", "Count `input`, `cacheRead` and `cacheWrite` from every usage-bearing message record, each record "
+                   "once, and sum them for the workflow."),
+        ("P3-T04", "Do not add `totalTokens`, output tokens or any `model_usage` record."),
+        ("P3-T07", "The token value is null, not zero and not an estimate, whenever the role or session boundary is "
+                   "unclear or a component is absent unless the provider states that the component is zero."),
+        ("P3-E03", "Expand requires all of these: the pooled gap rate falls by 30% or more relative to baseline; the mean "
+                   "token count rises by 15% or less; there is no guard regression; no workflow type represented in both "
+                   "groups has a higher pilot gap rate."),
+        ("P3-E04", "Stop applies if the pooled gap rate does not decrease."),
+        ("P3-E06", "Expand cannot be established, and the criterion is reported as not evaluable, when a workflow type "
+                   "is missing from one group, the baseline rate is zero, the token denominator is zero, a log is "
+                   "incomplete or a token value is unknown; missing data is never counted as zero."),
+        ("P3-X01", "Recording and classification of gaps and fallback stay in "
+                   "[the runtime contract](./RUNTIME_CONTRACT.md#context-gap-measurement)."),
+        ("P3-X02", "Neither the procedure nor its outcome is a gate, creates a transition, grants an approval or "
+                   "authorizes a dispatch; the outcome is only a recommendation to the user."),
+    )
+    PASTE_MODEL = ("Place the emitted selector block directly after the last mandatory References row, with no blank "
+                   "line or other text between.")
+    PASTE_MODEL_REWORDED = ("The emitted selector rows are pasted immediately after the last mandatory References row; "
+                            "no empty line and no other text may lie between.")
+
+    def assemble(self, paste: str, pilot: str, order=("phase2", "pilot", "return"), tail: str = "") -> str:
+        """An in-memory Agent Dispatch section: Phase 2 subsection, pilot subsection and the following heading."""
+        parts = {
+            "phase2": f"{self.PHASE2_HEADING}\n\nOpt-in model text. {paste}\n",
+            "pilot": f"{self.PILOT_HEADING}\n\n{pilot}\n",
+            "return": f"{self.RETURN_HEADING}\n\nModel tail text.\n{tail}",
+        }
+        return "Model intro.\n\n" + "\n".join(parts[key] for key in order)
+
+    def models(self):
+        return (("plan wording", self.PILOT_MODEL, self.PASTE_MODEL),
+                ("reworded", self.PILOT_MODEL_REWORDED, self.PASTE_MODEL_REWORDED))
+
+    def test_chg020_clause_anchors_accept_the_clauses_in_equivalent_wording(self) -> None:
+        """Rewording proof: both in-memory wordings of every clause pass. This shows these two wordings are accepted,
+        not that every equivalent wording is."""
+        for label, model, paste in self.models():
+            with self.subTest(wording=label):
+                dispatch = self.assemble(paste, "\n\n".join(text for _, text in model))
+                self.assertEqual(self.pilot_clause_gaps(dispatch, *self.PILOT_AUTO_CLAUSES), [])
+
+    def test_chg020_clause_anchors_fail_when_a_clause_is_deleted(self) -> None:
+        """Deletion proof: removing the text of one clause reports exactly that clause, in either wording."""
+        for label, model, paste in self.models():
+            for clause, _ in model:
+                with self.subTest(wording=label, deleted=clause):
+                    pilot = "\n\n".join(text for other, text in model if other != clause)
+                    dispatch = self.assemble(paste, pilot)
+                    self.assertEqual(self.pilot_clause_gaps(dispatch, *self.PILOT_AUTO_CLAUSES), [clause])
+            with self.subTest(wording=label, deleted="P2-D01"):
+                dispatch = self.assemble("", "\n\n".join(text for _, text in model))
+                self.assertEqual(self.pilot_clause_gaps(dispatch, *self.PILOT_AUTO_CLAUSES), ["P2-D01"])
+
+    def test_chg020_clause_anchors_ignore_text_outside_their_subsection(self) -> None:
+        """Scoping proof: the same text under another heading, or in the other subsection, does not satisfy a clause."""
+        for label, model, paste in self.models():
+            for clause, sentence in model:
+                with self.subTest(wording=label, moved=clause):
+                    pilot = "\n\n".join(text for other, text in model if other != clause)
+                    dispatch = self.assemble(paste, pilot, tail="\n### Unrelated decoy heading\n" + sentence + "\n")
+                    self.assertEqual(self.pilot_clause_gaps(dispatch, *self.PILOT_AUTO_CLAUSES), [clause])
+            pilot = "\n\n".join(text for _, text in model)
+            with self.subTest(wording=label, moved="P2-D01 into the pilot subsection"):
+                dispatch = self.assemble("", pilot + "\n\n" + paste)
+                self.assertEqual(self.pilot_clause_gaps(dispatch, *self.PILOT_AUTO_CLAUSES), ["P2-D01"])
+            with self.subTest(wording=label, moved="P2-D01 under an unrelated heading"):
+                dispatch = self.assemble("", pilot, tail="\n### Unrelated decoy heading\n" + paste + "\n")
+                self.assertEqual(self.pilot_clause_gaps(dispatch, *self.PILOT_AUTO_CLAUSES), ["P2-D01"])
+
+    # The words that turn a decided bound around, used to build inversions of whatever wording the contract has.
+    BOUND_FLIPS = {
+        "lower": ((re.compile(r"\bat\s+least\b|\bno\s+less\s+than\b|\bnot\s+less\s+than\b|\bminimum(?:\s+of)?\b", re.I),
+                   "at most"), (re.compile(r"\bor\s+(?:more|higher|greater)\b", re.I), "or less")),
+        "upper": ((re.compile(r"\bat\s+most\b|\bno\s+more\s+than\b|\bnot\s+more\s+than\b|\bmaximum(?:\s+of)?\b", re.I),
+                   "at least"), (re.compile(r"\bor\s+(?:less|lower|fewer)\b", re.I), "or more")),
+    }
+    BOUND_WORDINGS = {
+        "lower": ("at least `30%`", "no less than `30%`", "not less than `30%`", "a minimum of `30%`", "minimum `30%`",
+                  "`30%` or more", "`30%` or higher", "`30%` or greater"),
+        "upper": ("at most `15%`", "no more than `15%`", "not more than `15%`", "a maximum of `15%`", "maximum `15%`",
+                  "`15%` or less", "`15%` or lower", "`15%` or fewer"),
+    }
+    # Stand-in rewordings of the four decided predicates; each is a wording that the anchors accept. The contract text is
+    # not required to read like them.
+    SYNONYM_REWORDINGS = (
+        ("no less than / no more than", "no less than `30%`", "no more than `15%`", "guard regression: none",
+         "token that is not null"),
+        ("minimum of / maximum of", "a minimum of `30%`", "a maximum of `15%`", "absence of guard regression",
+         "token being not null"),
+        ("or more / or less", "`30%` or more", "`15%` or less", "without guard regression", "token that is not null"),
+    )
+
+    def rewrite_predicate(self, text: str, predicate, change) -> str:
+        """In-memory copy of `text` in which the text that `predicate` matches in the pilot subsection is replaced by
+        change(matched). The predicate is the representation the clause assertion uses, so no exact phrase is required."""
+        subsection = self.pilot_subsection(text)
+        self.assertEqual(text.count(subsection), 1)
+        found = predicate.search(subsection)
+        self.assertIsNotNone(found, "the pilot subsection has no text that the predicate accepts")
+        offset = text.index(subsection)
+        return text[:offset + found.start()] + change(found.group(0)) + text[offset + found.end():]
+
+    def flipped_bound(self, matched: str, side: str) -> str:
+        flipped = matched
+        for words, opposite in self.BOUND_FLIPS[side]:
+            flipped = words.sub(opposite, flipped)
+        self.assertNotEqual(flipped, matched)
+        return flipped
+
+    def assert_inversions_reported(self, text: str, wording: str) -> None:
+        """Each decided predicate of `text` is reversed or negated in turn; exactly the clause that decides it is reported."""
+        ids = self.PILOT_AUTO_CLAUSES
+        self.assertEqual(self.pilot_clause_gaps(text, *ids), [], "the contract text must pass before it is inverted")
+        inversions = (
+            ("P3-E03", "the guard-regression negation is removed", self.PILOT_NO_GUARD_REGRESSION, lambda matched: "a guard regression"),
+            ("P3-E03", "the lower bound is turned into an upper bound", self.PILOT_LOWER_BOUND,
+             lambda matched: self.flipped_bound(matched, "lower")),
+            ("P3-E03", "the upper bound is turned into a lower bound", self.PILOT_UPPER_BOUND,
+             lambda matched: self.flipped_bound(matched, "upper")),
+            ("P3-E03", "the lower bound is negated", self.PILOT_LOWER_BOUND, lambda matched: "not " + matched),
+            ("P3-E03", "the upper bound is negated", self.PILOT_UPPER_BOUND, lambda matched: "not " + matched),
+            ("P3-S08", "the token value is null instead of non-null", self.PILOT_NON_NULL_TOKEN,
+             lambda matched: re.sub(r"\bnon-null\b|\bnot\s+null\b", "null", matched, flags=re.I)),
+        )
+        for clause, label, predicate, change in inversions:
+            with self.subTest(wording=wording, clause=clause, inversion=label):
+                inverted = self.rewrite_predicate(text, predicate, change)
+                self.assertNotEqual(inverted, text)
+                self.assertEqual(self.pilot_clause_gaps(inverted, *ids), [clause])
+
+    def test_chg020_inverting_a_decided_value_in_the_real_subsection_reports_exactly_that_clause(self) -> None:
+        """CR-003 on in-memory copies of the real contract: the negation, a bound or the non-null predicate is reversed,
+        and each bound is negated. Each predicate is located with the representation the clause assertion uses."""
+        self.assert_inversions_reported(self.dispatch(), "the real contract")
+
+    def test_chg020_inversion_proof_still_runs_when_the_contract_uses_a_supported_synonym(self) -> None:
+        """CR-006: starting from the real subsection reworded to wordings that the anchors accept, the inversions are
+        still located, applied and reported as exactly the clause. No exact phrase of the current contract is required."""
+        text = self.dispatch()
+        for label, lower, upper, guard, token in self.SYNONYM_REWORDINGS:
+            reworded = text
+            for predicate, wording in ((self.PILOT_LOWER_BOUND, lower), (self.PILOT_UPPER_BOUND, upper),
+                                       (self.PILOT_NO_GUARD_REGRESSION, guard), (self.PILOT_NON_NULL_TOKEN, token)):
+                reworded = self.rewrite_predicate(reworded, predicate, lambda matched, wording=wording: wording)
+            self.assertNotEqual(reworded, text)
+            self.assert_inversions_reported(reworded, label)
+
+    def test_chg020_a_negation_before_any_accepted_bound_wording_reports_exactly_the_threshold_clause(self) -> None:
+        """CR-003: each accepted wording of each bound passes, and the same wording behind a direct negation does not."""
+        text = self.dispatch()
+        ids = self.PILOT_AUTO_CLAUSES
+        for side, predicate in (("lower", self.PILOT_LOWER_BOUND), ("upper", self.PILOT_UPPER_BOUND)):
+            for wording in self.BOUND_WORDINGS[side]:
+                with self.subTest(bound=side, wording=wording, negation="none"):
+                    accepted = self.rewrite_predicate(text, predicate, lambda matched, wording=wording: wording)
+                    self.assertEqual(self.pilot_clause_gaps(accepted, *ids), [])
+                for negation in ("not ", "never ", "not be ", "not  ", "not\n"):
+                    with self.subTest(bound=side, wording=wording, negation=negation):
+                        negated = self.rewrite_predicate(text, predicate, lambda matched, wording=wording, negation=negation: negation + wording)
+                        self.assertNotEqual(negated, text)
+                        self.assertEqual(self.pilot_clause_gaps(negated, *ids), ["P3-E03"])
+
+    def test_chg020_forbidden_text_and_misplacement_are_reported(self) -> None:
+        """Negative proof for P3-S01, P3-X01, P3-X04 and P3-X07 on in-memory copies."""
+        pilot = "\n\n".join(text for _, text in self.PILOT_MODEL)
+        ids = self.PILOT_AUTO_CLAUSES
+        with self.subTest(clause="P3-S01", text="the move to prospective sampling called a fallback"):
+            copy = self.assemble(self.PASTE_MODEL, pilot + "\n\nIt then falls back to prospective sampling.")
+            self.assertEqual(self.pilot_clause_gaps(copy, *ids), ["P3-S01"])
+        for forbidden in ('{dispatch: "d1", type: "a", quote: "q"}', 'type "a" is a gap declared by the child',
+                          'the gap types are "a"|"b"|"c"'):
+            with self.subTest(clause="P3-X01", text=forbidden):
+                copy = self.assemble(self.PASTE_MODEL, pilot + "\n\n" + forbidden)
+                self.assertEqual(self.pilot_clause_gaps(copy, *ids), ["P3-X01"])
+        for literal in ("select_optional_context.py", "--mandatory-ref", "--runtime-kind omp", "--consumer-role planner",
+                        "context_hub=selective_v1; approval_ref=", "jev_optional_dispatch=shadow_v1",
+                        "wf_feature_development", "wf_bug_resolving", "wf_quick_update", "TARGETED_EXPLORATION"):
+            with self.subTest(clause="P3-X07", literal=literal):
+                copy = self.assemble(self.PASTE_MODEL, pilot + "\n\nMentions " + literal + ".")
+                self.assertEqual(self.pilot_clause_gaps(copy, *ids), ["P3-X07"])
+        placements = {
+            "after the return channel declaration": self.assemble(self.PASTE_MODEL, pilot, ("phase2", "return", "pilot")),
+            "before the optional planner delivery": self.assemble(self.PASTE_MODEL, pilot, ("pilot", "phase2", "return")),
+            "heading occurs twice": self.assemble(self.PASTE_MODEL, pilot) + "\n" + f"{self.PILOT_HEADING}\n\nSecond copy.\n",
+        }
+        for label, copy in placements.items():
+            with self.subTest(clause="P3-X04", placement=label):
+                self.assertEqual(self.pilot_clause_gaps(copy, "P3-X04"), ["P3-X04"])
+        with self.subTest(clause="P3-X04", placement="correct position"):
+            self.assertEqual(self.pilot_clause_gaps(self.assemble(self.PASTE_MODEL, pilot), "P3-X04"), [])
 
     def test_vp015_runtime_wording_distinguishes_phase_one_storage_from_phase_two_delivery(self) -> None:
         metadata = self.section(self.RUNTIME, "Metadata Contract")

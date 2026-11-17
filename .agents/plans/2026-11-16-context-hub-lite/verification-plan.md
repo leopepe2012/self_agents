@@ -261,3 +261,205 @@ python -B -m unittest discover -s .agents/tests -p "test_contract_validators.py"
 WSL uses the same discover arguments with `python3 -B` in the isolated Linux copy; native Windows executes its assigned subcases. Test subprocess for bytecode suppression deliberately omits `-B` as specified above. POST impact selection may use the existing P1 runtime/stage test files read-only, and the existing four static-check commands listed above, with `-B`. If S4-C is approved, tester may extend test_runtime_state_schema.py within its conditional scope. No broad unrelated suite or new registry check is required.
 
 Implementer compile: `python -B -m py_compile .agents/scripts/select_optional_context.py` after implementation (py_compile explicitly writes its cache; this is not selector runtime behavior). Conditional S4-C also compiles the modified validator. Final selected tests require exit 0, actual selected assertions and unittest OK; readiness/skips are not final passes. CI evidence remains unavailable until push. Planner runs only the specified `python -B .agents/scripts/validate_planning_artifacts.py` four-path command and confirms literal ID presence; no product execution.
+
+## Revision 4 — WF-CTXHUB-003 (Phase 3, TASK-010)
+
+Current verification scope for WF-CTXHUB-003. For this workflow only, it supersedes the statements that the P3 cases and mappings are "later operation only", "historical/inactive" or "not selected here". The original VP-010, VP-011 and VP-012 text stays valid for the later live cohort work (TASK-011, TASK-012). This revision adds what a documentation-only TASK-010 can be checked against: the contract text.
+
+Literal direct case index: VP-010, VP-011, VP-012, VP-017, VP-018. Regression: VP-013, VP-014, VP-015, VP-016. Literal active PRE index: PRE-O-010, PRE-O-011, PRE-O-012, PRE-O-015, PRE-O-016. Requirements: REQ-023, REQ-024, REQ-025. Completed requirements clarified without being reopened: REQ-017, REQ-018, REQ-019. The planner executed no product test.
+
+Objective: show that `DISPATCH_CONTRACT.md` states the approved procedure of DEC-006, DEC-007 and DEC-008 with the refinements of spec DEC-013 and DEC-014, that the worked examples follow from that text alone, that no Phase 2 check is weakened or broken, and that the FR-001 checks now test meaning and not incidental syntax.
+
+Not verifiable in this instance, and not claimed: a live cohort (real assignment, real gap tallies, a real evaluation), live token capture from OMP session records, and whether a live orchestrator follows the procedure. The usage-record shape was last verified in WF-CTXHUB-001 and is not re-verified here. CI execution of the changed test file is unconfirmed until a push. REQ-023, REQ-024 and REQ-025 therefore stay `open`.
+
+### Environment and ownership
+
+- Run from the repository root with `python -B`. Native Windows is sufficient; there is no platform subcase. Keep the test source compatible with CI Python 3.12 and WSL Python 3.10.
+- Every mutation case runs on an in-memory copy. No test and no tester action edits `DISPATCH_CONTRACT.md`, `RUNTIME_CONTRACT.md` or `.github/workflows/agent-contracts.yml`. The tester writes only `.agents/tests/test_contract_validators.py` and keeps its CRLF line endings.
+- The tester owns PRE and final testing. The implementer owns the contract edit and its validation evidence. The code reviewer reviews after accepted final testing.
+- Defaults for VP-010, VP-011, VP-012, VP-017 and VP-018: `mandatory: true`, `selection_policy: always`, `freshness_policy: fresh_required`, `triggers: []`. VP-010, VP-011 and VP-012 keep `risk_tags: [optional-context-boundary]`; VP-017 and VP-018 have `risk_tags: []`.
+
+### How a clause is judged
+
+- Scope: the text of the subsection `### Context Hub Lite pilot sampling and evaluation`, from its heading to the next `##` or `###` heading. Clause P2-D01 is judged on the Phase 2 subsection instead.
+- A clause passes when the text states the meaning, in any wording, order or punctuation. A string shown in backticks is an interface value or a decided number and must appear exactly.
+- A clause may be satisfied by an explicit reference to the Phase 2 subsection or by the link to the runtime contract only where its row says so.
+- A clause fails when the meaning is absent, is contradicted, or is stated only outside the scope.
+- Evidence for every clause: its ID, the verdict, and the contract sentence quoted with its line number.
+- "auto" means: also asserted by a test method under CHG-020 (when A6 is approved as recommended). "replay" means: judged by the tester from the text only. Under the A6 alternative every clause is "replay".
+- An "auto" assertion matches anchors: the literals, the numbers, and key terms close together. It never matches a whole sentence, punctuation or word order. FR-001 is the mistake to avoid.
+
+### Clause checklist — sampling (REQ-023; VP-010)
+
+| ID | The text must state | Passes when | Check |
+|---|---|---|---|
+| P3-S01 | Historical transcripts first, otherwise prospective sampling | It says usable historical transcripts are used first, as baseline, and that prospective assignment applies when none is usable. The retrospective label may come from the runtime-contract link. It fails if the change of path is called a fallback. | auto |
+| P3-S02 | Who can be sampled | It says a workflow is sampled, in either group, only when it meets the Phase 2 delivery conditions other than the Hub notes: OMP runtime, an eligible workflow type and state, and no Jev note. A reference to the Phase 2 subsection is enough; the rules are not restated. | replay |
+| P3-S03 | When and how a workflow is assigned | It says a workflow is assigned when it first meets the conditions of P3-S02 and before its first planner dispatch, that assignments alternate between baseline and pilot within each workflow type, and that the first of each type is baseline. | auto |
+| P3-S04 | One group note | It says each sampled workflow has one separate notes entry whose group field is `context_hub_sample=baseline` or `context_hub_sample=pilot`. | auto |
+| P3-S05 | Form of the note | It says the fields are separated by `; `, the group assignment is the first field, later fields are `key=value` in the same entry, and this form is required. | auto |
+| P3-S06 | Opt-in and delivery | It says a pilot workflow also carries the Phase 2 opt-in note, and a baseline workflow carries none and receives no optional rows. A reference to the Phase 2 subsection is enough. | replay |
+| P3-S07 | No relabelling | It says the assigned group never changes after assignment. | replay |
+| P3-S08 | Cohort size | It says collection continues until each group has `10` completed measurable workflows, and that a workflow is measurable when it is completed, its gap log is complete and its token value is not null; a workflow that is not measurable is excluded, reported and does not count. | auto |
+| P3-S09 | Reporting | It says exclusions with their reason, missing data and the workflow-type composition are reported. | replay |
+| P3-S10 | Independence | It says sampling never blocks, gates or delays a workflow or implementation work. | replay |
+| P3-S11 | Runs that are not samples | It says a workflow without a sample note is not a sample, and an opted-in run that was not assigned before its first planner dispatch gets no sample note and is never counted. | replay |
+
+### Clause checklist — token attribution (REQ-025; VP-012)
+
+| ID | The text must state | Passes when | Check |
+|---|---|---|---|
+| P3-T01 | Dedicated session, manual attribution | It says one workflow runs in one dedicated main OMP session and that attribution is read manually from the session records, with no capture script or hook. | replay |
+| P3-T02 | Attribution fields | It says the main session is recorded as `session_id=<value>` and each planner dispatch, redispatches included, as `planner_id=<value>`, with values from the actual tool returns, appended to the same sample note. | auto |
+| P3-T03 | Token definition | It says the value is `input` + `cacheRead` + `cacheWrite` per usage-bearing message record, each record counted once, summed for the workflow. | auto |
+| P3-T04 | What is not counted | It says `totalTokens`, output tokens and `model_usage` records are not added. | auto |
+| P3-T05 | Roles | It says only orchestrator messages of the main session and planner messages count, and that explorer, nested explorer, tester and reviewer usage does not. | replay |
+| P3-T06 | Interval | It says messages outside the documented workflow interval are excluded. | replay |
+| P3-T07 | Null rule | It says an ambiguous role or session boundary, or a missing component, makes the workflow's token value null, never zero or an estimate; a missing component counts as zero only when the provider says it is zero. | auto |
+| P3-T08 | Audit trail | It says component totals, provider and model, and the exact record ranges go into the cohort report, and the raw records stay in the OMP session store. | replay |
+
+### Clause checklist — evaluation (REQ-024; VP-011)
+
+| ID | The text must state | Passes when | Check |
+|---|---|---|---|
+| P3-E01 | Gap rate | It says the gap rate is gaps per planner dispatch, reported pooled and per workflow type, with the raw gap and dispatch counts shown. | replay |
+| P3-E02 | Token comparison | It says the mean orchestrator plus planner input tokens per workflow is compared between the cohorts, with per-type means. | replay |
+| P3-E03 | Expand | It says Expand needs all four: a relative reduction of the pooled gap rate of at least `30%`, a token mean increase of at most `15%`, no guard regression, and no represented workflow type with a higher gap rate in the pilot. Both bounds are inclusive. | auto |
+| P3-E04 | Stop | It says Stop applies when the pooled gap rate does not fall. | auto |
+| P3-E05 | No third verdict | It says every other outcome is the user's decision when the data is available, and it names no further verdict. | replay |
+| P3-E06 | Not evaluable | It says missing type coverage, a zero baseline rate, a zero token denominator, an incomplete log or an unknown token value cannot establish Expand, that the criterion is reported as not evaluable, and that missing data is never treated as zero. | auto |
+| P3-E07 | Review | It says the owner reviews the tally and may spot-check quoted incidents. | replay |
+
+### Clause checklist — cross-cutting
+
+| ID | Condition | Passes when | Check |
+|---|---|---|---|
+| P3-X01 | Link, not copy | The subsection links to `RUNTIME_CONTRACT.md#context-gap-measurement`, that heading exists in the runtime contract, and the subsection contains no `{dispatch:` line shape and no definition of the gap types. | auto |
+| P3-X02 | No authority | It says the procedure and its result create no gate, transition, approval or dispatch authorization, and that the result is a recommendation to the user. | auto |
+| P3-X03 | No acceptance mechanics | The "Agent Dispatch Contract" section contains none of `CONTEXT_HUB_METADATA_BEGIN`, `handoff_sha256`, `accept_context_handoff.py --root`. | existing test `test_vp015_dispatch_procedure_cross_links_acceptance_instead_of_redefining_it` |
+| P3-X04 | Placement | The heading occurs exactly once, inside `## Agent Dispatch Contract`, after `### Context Hub Lite optional planner delivery` and directly before `### Return channel declaration`. | auto |
+| P3-X05 | Terms | The subsection uses "fallback" only for the measurement line of the runtime contract and contains no instruction to wait for P1 or P2. | replay |
+| P3-X06 | Insert-only | `git diff --numstat cf9267f -- .agents/orchestration/contracts/DISPATCH_CONTRACT.md` shows 0 deleted lines. | git output |
+| P3-X07 | No masking of Phase 2 literal checks | The new subsection contains none of these literals, which the Phase 2 text tests look for anywhere in the section: `select_optional_context.py`, `--mandatory-ref`, `--runtime-kind omp`, `--consumer-role planner`, `context_hub=selective_v1; approval_ref=`, `jev_optional_dispatch=shadow_v1`, `wf_feature_development`, `wf_bug_resolving`, `wf_quick_update`, `TARGETED_EXPLORATION`. `context_hub_sample=baseline` is allowed: its Phase 2 sentence is pinned separately at line 1610 of the test file. The loose regular-expression patterns of those tests are not part of this clause. | auto |
+| P2-D01 | Paste position (CHG-018; VP-018) | The Phase 2 subsection says the emitted selector block is placed directly after the last mandatory References row, with no blank line or other text between. It fails if this is stated only outside the Phase 2 subsection. | auto |
+
+### VP-010, VP-011, VP-012 — projection onto the contract text
+
+- **VP-010 (REQ-023).** Given the revised `DISPATCH_CONTRACT.md`, when the tester judges the new subsection, then P3-S01, P3-S02, P3-S03, P3-S04, P3-S05, P3-S06, P3-S07, P3-S08, P3-S09, P3-S10, P3-S11 and P3-X01, P3-X02, P3-X03, P3-X04, P3-X05, P3-X06, P3-X07 pass. Level: contract. Impact targets: cohort membership rules, sample note form.
+- **VP-011 (REQ-024).** Given the same text, then P3-E01, P3-E02, P3-E03, P3-E04, P3-E05, P3-E06, P3-E07 pass and replay rows R-01, R-02, R-03, R-04, R-05, R-06 give the expected results. Level: contract plus manual arithmetic. Impact targets: evaluation rules.
+- **VP-012 (REQ-025).** Given the same text, then P3-T01, P3-T02, P3-T03, P3-T04, P3-T05, P3-T06, P3-T07, P3-T08 pass and replay rows R-07, R-08, R-09, R-10 give the expected results. Level: contract plus manual arithmetic. Impact targets: token definition, role and session attribution.
+
+Evidence for all three: the clause table, the replay worksheet, and under A6 the unittest result of the CHG-020 methods. The synthetic numbers below are inputs for the replay. They are not a cohort and complete no requirement.
+
+### Replay of the numerical examples
+
+For each row the tester derives the result using only sentences of the new subsection and, for what counts as a gap, the linked runtime-contract section. The tester cites the sentence used for each step. A row passes when the derived result equals the expected result. A row fails when the result differs, or when a step needs a rule the text does not contain. A missing rule is reported as a `production_code` failure against the contract text; the tester does not fill it in. In every row each group has 10 measurable workflows unless the row says otherwise.
+
+| Row | Given | Expected result |
+|---|---|---|
+| R-01 | Baseline: 20 gaps in 20 planner dispatches. Pilot: 14 gaps in 20. | Rates 1.00 and 0.70. Relative reduction (1.00 − 0.70) / 1.00 = 30%. The reduction criterion is met; the bound is inclusive. |
+| R-02 | R-01, token means 1000 (baseline) and 1150 (pilot), every type present in both groups, no type with a higher pilot rate, no guard regression. | Token increase 15%. The token criterion is met; the bound is inclusive. Expand is satisfied. |
+| R-03 | R-02 with a pilot token mean of 1151. | Increase 15.1%. The token criterion is not met. Expand is not satisfied. Stop does not apply, because the pooled rate fell. The user decides. |
+| R-04 | Baseline 20 in 20. Pilot 20 in 20, and separately pilot 22 in 20. | The pooled rate does not fall in either case. Stop. |
+| R-05 | Baseline 20 in 20. Pilot 16 in 20. Other criteria met. | Reduction 20%. Neither Expand nor Stop. The text names no third verdict; the unmet criterion is shown and the user decides. |
+| R-06 | R-01 with one of: (a) one represented type has a higher pilot rate; (b) a guard regression; (c) a type is present in one group only; (d) a gap log is incomplete. | (a), (b): Expand is not satisfied; the user decides. (c), (d): the affected criterion is not evaluable, Expand cannot be established, and no percentage is produced for it. |
+| R-07 | One usage-bearing message record with `input=4`, `cacheRead=33067`, `cacheWrite=10` and a `totalTokens` value. | It contributes 33081. Not 4, and not the `totalTokens` value. |
+| R-08 | Dedicated main session: message A (4, 33067, 10), message B (10, 100, 0), one `model_usage` record. Planner child 1: one message (5, 200, 20). Planner child 2, a redispatch: one message (1, 50, 0). Explorer child: one message (1000, 1000, 1000). Tester child: one message (7, 7, 7). Triples are input, cacheRead, cacheWrite. | Workflow value = 33081 + 110 + 225 + 51 = 33467. The `model_usage` record, the explorer message and the tester message add nothing. Each message is counted once. |
+| R-09 | R-08, but (a) the message of planner child 2 has no `cacheWrite` value and the provider does not say it is zero; or (b) the main session also contains a second workflow and the boundary is unclear. | The workflow's token value is null in both cases. Not 33467 and not a partial sum. |
+| R-10 | A pilot group with 10 completed workflows, one of which has a null token value. | That workflow is not measurable. It is reported as an exclusion with its reason and does not count. The group has 9 measurable workflows and sampling continues. The workflow is not relabelled. |
+
+Not replayed, because spec DEC-014 leaves both undecided: whether Stop applies with a zero baseline rate, and which workflows are pooled when a group exceeds 10. The tester asserts nothing about either.
+
+### VP-017 — FR-001 relaxation
+
+Level: contract test artifact. Source: finding FR-001; verification of REQ-018 (VP-014) and REQ-019 (VP-015). Impact targets: Phase 2 clause checks, CI enrollment check. The cases below are executable subtests in `ContextHubPhase2ContractTests`, each on an in-memory copy. "Missing" means the check reports that obligation or that suite as missing.
+
+Delivery clauses. The three obligations are: repetition (the `--mandatory-ref` flag is given once per mandatory path), base path (each argument is a base file path, and section or line selectors are not passed), and no authorization (selector success or failure is not dispatch authorization).
+
+- F-01. Given the real "Agent Dispatch Contract" section, when the clause check runs, then nothing is missing.
+- F-02. Given a copy in which `repeat the flag for every actual mandatory path` reads `give the flag once for each actual mandatory path`, then nothing is missing.
+- F-03. Given a copy in which ` (not section/line selectors)` reads `; do not pass section/line selectors`, then nothing is missing.
+- F-04. Given a copy without the sentence that contains `repeat the flag for every actual mandatory path`, then nothing is missing: the other repetition statement remains. Given instead a copy in which only the word `repeated` before `--mandatory-ref` is removed, then nothing is missing either.
+- F-05. Given a copy in which ``repeated `--mandatory-ref` arguments, one base file path per argument`` reads ``a `--mandatory-ref` argument holding a base file path`` and the clause `repeat the flag for every actual mandatory path` is removed, then repetition is missing and nothing else.
+- F-06. Given a copy in which `(not section/line selectors)` is removed and nothing replaces it, then base path is missing and nothing else.
+- F-07. Given a copy in which every statement of one obligation is removed from the Phase 2 subsection and the same text is added under an unrelated `###` heading at the end of the section, then that obligation is missing. This holds for each of the three obligations.
+- F-08. Given a copy without the sentence that says selector success or failure is not dispatch authorization, then no authorization is missing.
+
+CI enrollment. The three suites are `test_prune_runtime_artifacts.py`, `test_accept_context_handoff.py` and `test_select_optional_context.py`. A suite is enrolled when at least one step that is not commented out runs unittest with that exact file name and no glob.
+
+- F-09. Given the real workflow file, then no suite is missing.
+- F-10. Given a copy in which the step of one suite is changed in one of these ways, then no suite is missing:
+  - the pattern is in single quotes;
+  - a comment line stands between the `- name:` line and the `run:` line;
+  - the step has no name and starts with `- run:`;
+  - ` && echo done` follows the command;
+  - `-p` and its value come before `-s .agents/tests`;
+  - the interpreter is `python3 -B`;
+  - the command is the only line of a `run: |` block.
+- F-11. Given a copy in which the step of one suite is changed in one of these ways, then exactly that suite is missing. This holds for each of the three suites:
+  - the step, name line and run line, is deleted;
+  - the run line is commented out;
+  - the file name is replaced by a glob such as `test_select_*.py`;
+  - the run command becomes `echo "<file name>"`, so the name is present and unittest is not run.
+- F-12. Not asserted either way; the tester adds no case for these: a direct file-path invocation without `discover`, step or job `if:` conditions, and malformed YAML. The existing exactly-once assertion on the real workflow file may stay; no duplicate-step case is added. The existing decoy that replaces a name line with a comment leaves a second `run:` key in the previous step, which is malformed; it is removed, not converted.
+
+Expected result: F-01 to F-11 pass as executable subtests. The existing deletion proofs remain and pass. The assured-binding tests, the forbidden-string test, lines 1598 and 1610, and every replay test are unchanged. `git status` shows that the tester changed only the test file.
+
+Evidence: unittest output for the class with the subtest names, the diff of the test file, and the reviewer's static check that no deletion proof was removed.
+
+### VP-018 — Paste position clause (carried candidate 2)
+
+Level: contract. Requirements clarified: REQ-017, REQ-019. Impact target: composition of the planner References section.
+
+Given the revised contract, when the tester judges the Phase 2 subsection, then P2-D01 passes, the sentence that begins "On exit 0" is unchanged, and P3-X06 passes. The existing composition replays already insert after the last table row and pass unchanged: `test_vp015_composition_replay_keeps_conditional_rows_one_contiguous_table_when_gaps_follow` and `test_vp015_references_helpers_ignore_pipe_lines_inside_a_fenced_gap_block`. The new paragraph matches neither the assured-binding pattern nor a delivery-clause pattern, so both deletion proofs still find each sentence once. Evidence: clause row, unittest output, git numstat.
+
+### Regression selected for this instance
+
+- **VP-013** is selected: `DISPATCH_CONTRACT.md` is in its `impact_paths`. Policy and expected results are unchanged: `impact_based`, `fresh_required`. Relevant targets for this delta: the mandatory dispatch preflight wording and the static readers of the dispatch contract.
+- **VP-014** is selected: `DISPATCH_CONTRACT.md` is in its `impact_paths`. For this instance the expected result is: existing markers and pointers remain valid; the three P1 and P2 suites stay enrolled; no new test file exists, so no CI step is added; `.github/workflows/agent-contracts.yml` is unchanged. The Revision 3 sentence about selector enrollment describes WF-CTXHUB-002.
+- **VP-015 and VP-016** are re-run as regression: CHG-019 and CHG-020 change their test class, and CHG-018 inserts a paragraph into the subsection VP-015 reads. Expected result: every existing method of `ContextHubPhase2ContractTests` passes, apart from the methods CHG-019 rewrites, which pass in their new form.
+
+The orchestrator derives the execution groups from the actual delta. `ContextHubProcedureContractTests` (runtime contract) must also stay green; `RUNTIME_CONTRACT.md` is not changed.
+
+### verification_mapping — projection for WF-CTXHUB-003
+
+Each row is one indivisible PRE obligation. The rows PRE-O-010, PRE-O-011 and PRE-O-012 supersede the earlier rows with the same IDs for this workflow only. Zero-obligation rationale: null. No partition proposal; one tester, sequential. `artifact_action` refers to artifacts, never to evidence reuse. VP-013, VP-014, VP-015 and VP-016 are POST-only here and are outside this mapping.
+
+| pre_obligation_id | requirement_or_case_ids | observable_surface | expected_result | existing_check | coverage_gap | artifact_action | source_ref |
+|---|---|---|---|---|---|---|---|
+| PRE-O-010 | REQ-023; VP-010 | Sampling text of the new subsection | Clauses P3-S01 to P3-S11 and the cross-cutting clauses pass as defined above | Only the baseline-exclusion sentence is checked, in `test_vp015_dispatch_procedure_states_actual_runtime_consumer_and_exact_opt_in_and_jev_rules` | No check of any sampling clause | extend `test_contract_validators.py` (auto clauses); replay evidence for the rest | spec DEC-006, DEC-013, DEC-014 |
+| PRE-O-011 | REQ-024; VP-011 | Evaluation text of the new subsection | Clauses P3-E01 to P3-E07 pass; rows R-01 to R-06 give the expected results | null | No check of thresholds or verdict rules in the contract | extend (auto clauses); replay evidence | spec DEC-008, DEC-014 |
+| PRE-O-012 | REQ-025; VP-012 | Token attribution text of the new subsection | Clauses P3-T01 to P3-T08 pass; rows R-07 to R-10 give the expected results | null; `test_tester_stage.py:test_vp005_usage_json_records_only_supplied_values` is a precedent only | No check of the token definition or the null rule in the contract | extend (auto clauses); replay evidence | spec DEC-007, DEC-013 |
+| PRE-O-015 | Finding FR-001; VP-017 | Phase 2 clause checks and CI enrollment check in the test file | F-01 to F-11 hold; both Hub contract test classes are green before and after the change | `test_vp015_dispatch_procedure_selects_with_the_final_mandatory_paths_then_appends_conditional_only`, `test_vp015_scoped_delivery_clause_checks_fail_when_the_subsection_sentence_is_absent`, `test_vp014_ci_runs_prune_accept_and_selector_suites_as_separate_per_file_discover_steps`, `test_vp014_ci_enrollment_check_fails_when_a_step_is_absent_or_only_implied` | These fail on F-02, F-03 and F-10 and treat two harmless CI forms as a missing suite | extend (modify the existing methods and helpers) | final-review.json FR-001; spec DEC-015 |
+| PRE-O-016 | REQ-017, REQ-019; VP-018 | Paste position text in the Phase 2 subsection | P2-D01 passes; the "On exit 0" sentence is unchanged | The layout sentence is checked at line 1598; the composition replays model the position but no check requires the contract to state it | The contract does not state the position | extend (auto clause); replay evidence | spec DEC-015; final-report-phase2.md limits |
+
+The literal clause IDs behind "P3-S01 to P3-S11", "P3-E01 to P3-E07", "P3-T01 to P3-T08", "F-01 to F-11" and the replay rows are listed in the tables and lists above. Under the A6 alternative the `artifact_action` of PRE-O-010, PRE-O-011, PRE-O-012 and PRE-O-016 becomes procedural evidence only, with no test source change.
+
+### What PRE can observe before the contract text exists
+
+- Both Hub contract test classes run green on the unchanged contract. This is the baseline for C5.
+- After CHG-019, F-01 to F-11 run and pass. They do not depend on the new contract text, so `passed` is the expected PRE observation. It is readiness data, not final evidence.
+- The CHG-020 assertions for the new subsection and for P2-D01 fail by assertion, because the subsection and the paragraph are absent: `expected_red`. An error other than an assertion failure, or a skip, is a test artifact defect.
+- P3-X03 passes before the change and must keep passing.
+- The clause table and the replay rows cannot be judged: there is no text. PRE records their inputs and expected results as `not_executed`.
+- P3-X06 and P3-X07 can only be checked after implementation.
+
+### Commands and evidence
+
+Owner instructions, not planner results:
+
+```text
+python -B -m unittest discover -s .agents/tests -p "test_contract_validators.py" -v
+python -B .agents/scripts/validate_agent_contracts.py
+python -B .agents/scripts/validate_workflow_contracts.py
+python -B .agents/scripts/validate_test_scope_selector.py
+python -B .agents/scripts/validate_runtime_state.py
+git diff --numstat cf9267f -- .agents/orchestration/contracts/DISPATCH_CONTRACT.md
+git status --short
+```
+
+For VP-013 the orchestrator may also select the existing runtime-state, tester-stage and dispatch-preflight suites, read-only. Final results need exit 0, unittest OK with the selected assertions executed, and no skip counted as a pass. PRE results are not final evidence. Evidence from before the contract change is not fresh after it. Implementer validation evidence is described in the implementation plan; there is no compile step.
+
+Estimated tester design effort: about 45 minutes in one file and one class (FR-001 relaxation about 25, clause assertions about 20). The replay worksheet is execution, not design.
+
+Non-goals: executing TASK-011 or TASK-012, a live smoke run, any token capture tool, a YAML parser dependency, a Markdown renderer, proving CI execution, tests for helpers that exist only to support these checks, and any change to the pins not named in spec DEC-015.
