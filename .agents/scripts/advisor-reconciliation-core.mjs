@@ -4,6 +4,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 
 export const CONTRACT = 'advisor-reconciliation/v1';
+const ledgerVersions = new WeakMap(); // optimistic write token, not serialized
 const hash = data => createHash('sha256').update(data).digest('hex');
 const safeId = id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(id);
 const isObj = x => x !== null && typeof x === 'object' && !Array.isArray(x);
@@ -39,12 +40,28 @@ export function newLedger(workflowId) {
 }
 export function loadLedger(root, workflowId) {
   const filename = ledgerPath(root, workflowId);
-  if (!fs.existsSync(filename)) return newLedger(workflowId);
+  if (!fs.existsSync(filename)) { const fresh = newLedger(workflowId); ledgerVersions.set(fresh, null); return fresh; }
   const ledger = JSON.parse(fs.readFileSync(filename, 'utf8'));
   if (ledger.contract !== CONTRACT || ledger.workflow_id !== workflowId || ledger.mode !== 'observe' || !isObj(ledger.inventory) || !isObj(ledger.scan) || !Array.isArray(ledger.concerns)) throw new Error('invalid ledger');
+  ledgerVersions.set(ledger, hash(fs.readFileSync(filename)));
   return ledger;
 }
-export function saveLedger(root, ledger) { writeAtomic(ledgerPath(root, ledger.workflow_id), ledger); }
+export function saveLedger(root, ledger) {
+  const filename = ledgerPath(root, ledger.workflow_id);
+  fs.mkdirSync(path.dirname(filename), { recursive: true });
+  // Lock covers compare-and-replace: concurrent CLI and session_stop cannot silently overwrite one another.
+  // Refuse a stale writer. The next checkpoint/collect can reload and retry; never fabricate a clean result.
+  const lock = `${filename}.lock`;
+  const fd = fs.openSync(lock, 'wx', 0o600);
+  try {
+    const current = fs.existsSync(filename) ? hash(fs.readFileSync(filename)) : null;
+    const expected = ledgerVersions.get(ledger);
+    if (expected !== undefined && expected !== current || expected === undefined && current !== null)
+      throw new Error('concurrent_ledger_update: reload and retry');
+    writeAtomic(filename, ledger);
+    ledgerVersions.set(ledger, hash(fs.readFileSync(filename)));
+  } finally { fs.closeSync(fd); fs.unlinkSync(lock); }
+}
 
 /** Manual import cannot attest real task lineage or advisor settlement. */
 export function registerInventory(ledger, manifest) {
@@ -96,7 +113,10 @@ function mergeNote(ledger, note) {
     ledger.concerns.push({ id: note.id, fingerprint: note.fingerprint, severity: note.severity, note: note.note, target: note.target, issue: note.issue, evidence: note.evidence, impact: note.impact, action: note.action, source_refs: [note.source], status: 'open', resolution: null });
     return;
   }
-  if (!concern.source_refs.some(x => x.record_key === note.source.record_key)) concern.source_refs.push(note.source);
+  if (!concern.source_refs.some(x => x.record_key === note.source.record_key)) {
+    concern.source_refs.push(note.source);
+    if (concern.resolution) { concern.resolution.needs_revalidation = true; concern.status = 'needs_evidence'; }
+  }
   const order = { nit: 1, concern: 2, blocker: 3 };
   if (order[note.severity] > order[concern.severity]) { concern.severity = note.severity; concern.status = 'open'; concern.resolution = null; }
 }
@@ -178,4 +198,182 @@ export function findBoundLedger(root, mainSessionFile) {
     } catch { /* invalid ledger is not a valid session binding */ }
   }
   return null;
+}
+
+/** Batch B: review-bound, conservative checkpoint support. No attestation or transition permission. */
+function checkedRef(root, relative) {
+  if (typeof relative !== 'string' || !relative.startsWith('.agents/orchestration/runtime/') || relative.includes('\\')) throw new Error('expected workflow-local artifact reference');
+  const abs = safeFile(path.resolve(root), relative);
+  regular(abs, path.resolve(root));
+  return abs;
+}
+function sameEvidenceRoot(workflowId, relative) {
+  return typeof relative === 'string' && relative.startsWith(`.agents/orchestration/runtime/${workflowId}-evidence/`);
+}
+export function loadWorkflowRuntime(root, workflowId) {
+  if (!safeId(workflowId)) throw new Error('invalid workflow_id');
+  const filename = path.join(path.resolve(root), '.agents', 'orchestration', 'runtime', `${workflowId}.json`);
+  regular(filename, path.resolve(root));
+  const runtime = JSON.parse(fs.readFileSync(filename, 'utf8'));
+  if (!isObj(runtime) || runtime.workflow_id !== workflowId || typeof runtime.workflow_name !== 'string') throw new Error('workflow runtime identity mismatch');
+  return runtime;
+}
+function reviewSlot(state) {
+  switch (state) {
+    case 'CODE_REVIEW': case 'DIFF_REVIEW': return 'review_report';
+    case 'RE_REVIEW': return 're_review_report';
+    default: throw new Error('runtime is not in a review state');
+  }
+}
+function evidenceIdentity(root, workflowId, reference) {
+  if (reference === null || reference === undefined) return null;
+  if (typeof reference !== 'string') return { inline_sha256: hash(JSON.stringify(reference)) };
+  if (!sameEvidenceRoot(workflowId, reference)) return { reference, identity: 'unverified' };
+  try { return { reference, sha256: hash(fs.readFileSync(checkedRef(root, reference))) }; }
+  catch { return { reference, identity: 'missing_or_unsafe' }; }
+}
+function reviewInputs(root, runtime, slot, state) {
+  const artifacts = runtime.artifacts || {};
+  const reviewRef = artifacts[slot];
+  if (!sameEvidenceRoot(runtime.workflow_id, reviewRef)) throw new Error(`artifacts.${slot} must be a workflow-local evidence path`);
+  const reviewSha256 = hash(fs.readFileSync(checkedRef(root, reviewRef)));
+  const evidence = ['implementation_report', 'remediation_report', 'test_report', 'test_execution_plan', 'compile_validation'].map(k => [k, evidenceIdentity(root, runtime.workflow_id, artifacts[k])]);
+  return {
+    review_state: state,
+    review_cycle: runtime.execution?.review_cycle,
+    review_ref: reviewRef,
+    review_sha256: reviewSha256,
+    approval_digest: hash(JSON.stringify(runtime.approval || {})),
+    testing_digest: hash(JSON.stringify(runtime.testing || {})),
+    evidence_digest: hash(JSON.stringify(evidence)),
+    // No working-tree fingerprint / reliable OMP settlement yet: these are not a certified completion receipt.
+    source_attestation: 'unverified'
+  };
+}
+export function markAcceptedReview(root, ledger, runtime) {
+  if (runtime.workflow_id !== ledger.workflow_id || runtime.status !== 'running') throw new Error('review must belong to active workflow');
+  const slot = reviewSlot(runtime.current_state);
+  const bound = reviewInputs(root, runtime, slot, runtime.current_state);
+  const prior = ledger.checkpoint || {};
+  const changed = prior.review_sha256 !== bound.review_sha256 || prior.review_cycle !== bound.review_cycle || prior.review_ref !== bound.review_ref || prior.evidence_digest !== bound.evidence_digest;
+  ledger.checkpoint = { ...bound, status: 'pending', decision_digest: null };
+  if (changed) for (const c of ledger.concerns) {
+    // Keep historical dispositions and their evidence; do not automatically reuse them for a new review.
+    if (c.resolution) c.resolution.needs_revalidation = true;
+  }
+  return { status: 'review_checkpoint_recorded', changed, ...bound };
+}
+export function reviewCheckpointIssues(root, ledger, runtime) {
+  const cp = ledger.checkpoint;
+  if (!cp?.review_ref || !cp?.review_sha256) return ['review_checkpoint_missing'];
+  if (ledger.workflow_id !== runtime.workflow_id) return ['workflow_id_mismatch'];
+  const expectedSlot = reviewSlot(cp.review_state);
+  if (runtime.artifacts?.[expectedSlot] !== cp.review_ref) return ['review_artifact_ref_changed'];
+  let current;
+  try { current = reviewInputs(root, runtime, expectedSlot, cp.review_state); }
+  catch (e) { return [`review_evidence_unavailable:${e.message}`]; }
+  const fields = ['review_cycle', 'review_sha256', 'approval_digest', 'testing_digest', 'evidence_digest'];
+  const issues = fields.filter(f => current[f] !== cp[f]).map(f => `checkpoint_stale:${f}`);
+  for (const concern of ledger.concerns) {
+    for (const ref of concern.resolution?.evidence_refs || []) {
+      try {
+        if (!sameEvidenceRoot(ledger.workflow_id, ref.path) || hash(fs.readFileSync(checkedRef(root, ref.path))) !== ref.sha256)
+          issues.push(`resolution_evidence_stale:${concern.id}`);
+      } catch { issues.push(`resolution_evidence_unavailable:${concern.id}`); }
+    }
+  }
+  return issues;
+}
+
+/** Registered dispatch/result records are *hints*, never complete root/child OMP ancestry. */
+export function syncAcceptedDispatchHints(root, ledger, runtime) {
+  if (runtime.workflow_id !== ledger.workflow_id) throw new Error('workflow identity mismatch');
+  const items = runtime.metadata?.raw_context?.agent_outputs;
+  if (!Array.isArray(items)) throw new Error('runtime agent_outputs inventory unavailable');
+  const expected = new Set(ledger.inventory.expected_dispatch_ids || []);
+  const gaps = [];
+  let discovered = 0;
+  for (const item of items) {
+    if (!isObj(item) || item.result_contract !== 'result-contract/v1') continue;
+    if (!safeId(item.dispatch_id) || typeof item.acceptance_ref !== 'string' || typeof item.result_ref !== 'string' ||
+        !sameEvidenceRoot(ledger.workflow_id, item.acceptance_ref) || !sameEvidenceRoot(ledger.workflow_id, item.result_ref)) {
+      gaps.push('invalid_result_index'); continue;
+    }
+    try {
+      const acceptance = JSON.parse(fs.readFileSync(checkedRef(root, item.acceptance_ref), 'utf8'));
+      const result = JSON.parse(fs.readFileSync(checkedRef(root, item.result_ref), 'utf8'));
+      if (result.dispatch_id !== item.dispatch_id || result.workflow_id !== ledger.workflow_id ||
+          acceptance.schema?.outcome !== 'valid' || acceptance.dispatch_boundary?.outcome !== 'verified') {
+        gaps.push(`invalid_accepted_dispatch:${item.dispatch_id}`); continue;
+      }
+      if (!expected.has(item.dispatch_id)) discovered++;
+      expected.add(item.dispatch_id);
+    } catch { gaps.push(`unreadable_dispatch_evidence:${item.dispatch_id}`); }
+  }
+  ledger.inventory.expected_dispatch_ids = [...expected];
+  ledger.inventory.dispatch_index = { origin: 'accepted_result_contract_records_only', exhaustive: false, gaps };
+  ledger.checkpoint.status = 'pending';
+  return { new_dispatches: discovered, expected_count: expected.size, gaps, exhaustive: false };
+}
+
+/** Decision files must be persisted evidence, not trust in model claims. */
+export function applyConcernDisposition(root, ledger, decision) {
+  if (!isObj(decision) || !safeId(decision.concern_id) || typeof decision.reason !== 'string' || decision.reason.trim().length < 12) throw new Error('invalid concern decision');
+  const concern = ledger.concerns.find(x => x.id === decision.concern_id);
+  if (!concern) throw new Error('unknown concern ID');
+  if (!ledger.checkpoint?.review_sha256) throw new Error('accepted review checkpoint required before disposition');
+  const status = decision.status;
+  if (!['open', 'needs_evidence', 'resolved', 'invalid', 'superseded', 'deferred', 'informational'].includes(status)) throw new Error('invalid concern status');
+  if (status === 'informational' && concern.severity !== 'nit') throw new Error('only nit may be informational');
+  if (status === 'superseded') {
+    if (decision.superseded_by === concern.id || !ledger.concerns.some(x => x.id === decision.superseded_by)) throw new Error('invalid supersession target');
+    const visited = new Set([concern.id]);
+    let target = decision.superseded_by;
+    while (target) {
+      if (visited.has(target)) throw new Error('supersession cycle');
+      visited.add(target);
+      const next = ledger.concerns.find(x => x.id === target);
+      target = next?.status === 'superseded' ? next.resolution?.superseded_by : null;
+    }
+  }
+  if (status === 'deferred' && (!decision.owner || !decision.approval_ref)) throw new Error('deferral needs owner and approval evidence');
+  const refs = decision.evidence_refs || [];
+  if (!Array.isArray(refs) || refs.length > 12) throw new Error('invalid evidence_refs');
+  if (['resolved', 'invalid', 'deferred'].includes(status) && !refs.length) throw new Error('evidence required');
+  const evidence = refs.map(ref => {
+    if (!isObj(ref) || !sameEvidenceRoot(ledger.workflow_id, ref.path)) throw new Error('evidence must be workflow-local');
+    const sha256 = hash(fs.readFileSync(checkedRef(root, ref.path)));
+    if (ref.sha256 && ref.sha256 !== sha256) throw new Error('evidence sha256 mismatch');
+    return { path: ref.path, sha256 };
+  });
+  if (status === 'deferred' && !evidence.some(x => x.path === decision.approval_ref)) throw new Error('approval_ref must be included in evidence_refs');
+  concern.status = status;
+  concern.resolution = ['open','needs_evidence'].includes(status) ? null : {
+    reason: decision.reason.trim(),
+    owner: decision.owner || 'main',
+    evidence_refs: evidence,
+    review_sha256: ledger.checkpoint?.review_sha256 || null,
+    related_finding_id: decision.related_finding_id || null,
+    superseded_by: status === 'superseded' ? decision.superseded_by : null,
+    approval_ref: status === 'deferred' ? decision.approval_ref : null,
+    needs_revalidation: false,
+    // No automated semantic confirmation and no self-asserted user approval.
+    verification: 'orchestrator_decision_recorded'
+  };
+  ledger.checkpoint.status = 'pending';
+  return { id: concern.id, status, evidence_count: evidence.length, verification: concern.resolution?.verification || null };
+}
+export function unresolvedConcerns(ledger) {
+  const verifiedDisposition = (c, seen = new Set()) => {
+    if (seen.has(c.id)) return false;
+    seen.add(c.id);
+    if (['open', 'needs_evidence'].includes(c.status) || !c.resolution) return false;
+    if (c.resolution.needs_revalidation || c.resolution.review_sha256 !== ledger.checkpoint?.review_sha256) return false;
+    if (c.status === 'superseded') {
+      const target = ledger.concerns.find(x => x.id === c.resolution.superseded_by);
+      return Boolean(target && verifiedDisposition(target, seen));
+    }
+    return ['resolved', 'invalid', 'deferred', 'informational'].includes(c.status);
+  };
+  return ledger.concerns.filter(c => ['concern', 'blocker'].includes(c.severity) && !verifiedDisposition(c));
 }

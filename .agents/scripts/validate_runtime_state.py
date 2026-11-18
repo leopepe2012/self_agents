@@ -10,6 +10,12 @@ import sys
 from pathlib import Path
 from typing import Any
 
+# The runtime structural adapter is intentionally subprocess-free (Windows-safe).
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+from advisor_reconciliation_runtime import advisor_reconciliation_errors
+
 DEFAULT_ROOT = Path(__file__).resolve().parents[2]
 ROOT = DEFAULT_ROOT
 ORCHESTRATION_DIR = ROOT / ".agents" / "orchestration"
@@ -567,6 +573,8 @@ def validate_semantics(
             )
 
         validate_agent_output_entries(state, source_path)
+        for issue in advisor_reconciliation_errors(ROOT, state):
+            fail(source_path, f"$.execution.advisor_reconciliation: {issue}")
 
     if state.get("workflow_name") != workflow_name:
         fail(

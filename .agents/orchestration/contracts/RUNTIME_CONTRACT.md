@@ -67,6 +67,12 @@ Subagents may propose a transition event, but the orchestrator must validate tha
 
 `runtime_schema_version` versions persisted runtime-state instances independently from the Markdown workflow definition's `schema_version`. Never silently rewrite or coerce a persisted instance from one runtime schema version to another. When a future schema version is introduced, migration must be explicit and preserve workflow history, approvals, artifact references, and unresolved blockers.
 
+## Advisor Reconciliation Checkpoint (Batch B — Observe Only)
+
+The shared [ADVISOR_RECONCILIATION.md](./ADVISOR_RECONCILIATION.md) contract governs the post-review evidence checkpoint. This is not a new workflow state. After an accepted code-review result, the orchestrator invokes the shared Node.js CLI to sync supported accepted dispatch hints, pin the persisted review artifact, collect advisor transcripts, and record evidence-backed dispositions. The existing `session_stop` extension independently warns about missing or stale review checkpoints for a verified bound main session.
+
+New workflow instances may opt into the additive `execution.advisor_reconciliation: {mode: observe, ledger_ref: <canonical workflow evidence path>}` structure. Runtime schema version and definition version remain unchanged. Historical/in-flight instances are not implicitly opted in. The persisted-state validator checks supplied path/mode shape and **rejects `enforce` until OMP runtime attribution, settlement and receipt freshness are certified in Batch C**; `observe` is non-blocking and cannot satisfy completion gates by itself. Source inventory derived from `result-contract/v1` is a partial hint, not proof of exhaustive child-session coverage. See the dedicated contract for CLI and failure policy.
+
 ## Metadata Contract
 
 Every runtime state contains:
