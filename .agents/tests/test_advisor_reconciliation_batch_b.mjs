@@ -103,7 +103,7 @@ test('CLI exposes review/check/decide; never certifies clean completion',t=>{
   const f=fixture(t);saveLedger(f.root,f.ledger);
   const args=['--root',f.root,'--workflow-id',f.id];
   const review=run(['review',...args]);
-  assert.equal(review.status,'review_checkpoint_recorded');
+  assert.equal(review.status,'reconciled');
   const check=run(['check',...args]);
   assert.equal(check.status,'incomplete');
   assert(check.problems.includes('session_lineage_unverified'));

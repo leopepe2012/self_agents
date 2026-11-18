@@ -250,6 +250,21 @@ function reviewInputs(root, runtime, slot, state) {
     source_attestation: 'unverified'
   };
 }
+/** One persisted event per accepted reviewer result. The owner must advance review_cycle
+ * on every separate code_reviewer completion, even if the report bytes are identical. */
+export function reviewEventId(workflowId, bound) {
+  if (!safeId(workflowId) || !Number.isSafeInteger(bound.review_cycle) || bound.review_cycle < 0 ||
+      !['CODE_REVIEW', 'DIFF_REVIEW', 'RE_REVIEW'].includes(bound.review_state) ||
+      typeof bound.review_ref !== 'string' || !/^[a-f0-9]{64}$/.test(bound.review_sha256)) {
+    throw new Error('review event requires a valid workflow, cycle, state and report digest');
+  }
+  return hash(JSON.stringify([workflowId, bound.review_state, bound.review_cycle, bound.review_ref, bound.review_sha256]));
+}
+export function currentReviewEvent(root, runtime) {
+  if (runtime?.status !== 'running') throw new Error('review must belong to active workflow');
+  const bound = reviewInputs(root, runtime, reviewSlot(runtime.current_state), runtime.current_state);
+  return { event_id: reviewEventId(runtime.workflow_id, bound), ...bound };
+}
 export function markAcceptedReview(root, ledger, runtime) {
   if (runtime.workflow_id !== ledger.workflow_id || runtime.status !== 'running') throw new Error('review must belong to active workflow');
   const slot = reviewSlot(runtime.current_state);

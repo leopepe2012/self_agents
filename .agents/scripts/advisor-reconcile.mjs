@@ -1,15 +1,16 @@
 #!/usr/bin/env node
-/** Batch B: workflow-bound CLI over the single OMP observer/collector engine. */
+/** One-shot, review-event-bound CLI. No background/session-stop collection. */
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { completionVerdict, workspaceFingerprint } from './advisor-reconciliation-enforcement.mjs';
 import {
   assess, collect, loadLedger, registerInventory, saveLedger,
-  loadWorkflowRuntime, markAcceptedReview, reviewCheckpointIssues,
+  loadWorkflowRuntime, currentReviewEvent, markAcceptedReview, reviewCheckpointIssues,
   syncAcceptedDispatchHints, applyConcernDisposition, unresolvedConcerns
 } from './advisor-reconciliation-core.mjs';
 
-const commands = ['register', 'sync-dispatches', 'review', 'decide', 'collect', 'check', 'summary'];
+const commands = ['register', 'sync-dispatches', 'reconcile', 'review', 'decide', 'collect', 'check', 'summary'];
 export function run(argv) {
   const [command, ...args] = argv;
   const flags = {};
@@ -34,23 +35,54 @@ export function run(argv) {
   if (command === 'sync-dispatches') {
     result = syncAcceptedDispatchHints(root, ledger, loadWorkflowRuntime(root, ledger.workflow_id));
     changed = true;
-  } else if (command === 'review') {
+  } else if (command === 'reconcile' || command === 'review') {
+    // Only the accepted/persisted code_reviewer result triggers this command.
+    // No task/session lifecycle callback is allowed to scan advisor transcripts.
     const runtime = loadWorkflowRuntime(root, ledger.workflow_id);
-    result = markAcceptedReview(root, ledger, runtime);
-    // New artifacts are checkpoint triggers, but collection still needs independent coverage.
+    const event = currentReviewEvent(root, runtime);
+    const previous = ledger.checkpoint?.reconciliation;
+    if (previous?.event_id === event.event_id && previous.completed && !previous.invalidated) {
+      return { workflow_id: ledger.workflow_id, status: 'already_reconciled', event_id: event.event_id,
+        outstanding: unresolvedConcerns(ledger).map(c => c.id), scan_issues: [...(ledger.scan?.issues || [])] };
+    }
+    let dispatchSync;
+    try { dispatchSync = syncAcceptedDispatchHints(root, ledger, runtime); }
+    catch (error) {
+      // Legacy/partial dispatch evidence must not prevent one-shot note collection.
+      dispatchSync = { exhaustive: false, gaps: [`dispatch_inventory_unavailable:${error.message}`] };
+      ledger.inventory.dispatch_index = { origin: 'unavailable', exhaustive: false, gaps: dispatchSync.gaps };
+    }
+    const captured = markAcceptedReview(root, ledger, runtime);
     collect(ledger);
+    try { ledger.checkpoint.workspace_fingerprint = workspaceFingerprint(root); delete ledger.checkpoint.workspace_fingerprint_error; }
+    catch (error) { ledger.checkpoint.workspace_fingerprint = null; ledger.checkpoint.workspace_fingerprint_error = error.message; }
+    // A completed *run* is not a coverage/settlement attestation. The event
+    // receipt is immutable until the next review event or explicit recovery.
+    ledger.checkpoint.reconciliation = {
+      event_id: event.event_id, completed: true, completed_at: new Date().toISOString(),
+      scan_issue_count: ledger.scan.issues.length, dispatch_gap_count: dispatchSync.gaps?.length || 0
+    };
+    result = { status: 'reconciled', event_id: event.event_id, scan_issues: [...ledger.scan.issues],
+      dispatch_gaps: dispatchSync.gaps || [], outstanding: unresolvedConcerns(ledger).map(c => c.id),
+      review_ref: captured.review_ref, review_cycle: captured.review_cycle };
     changed = true;
   } else if (command === 'decide') {
     if (!flags.decision) throw new Error('--decision required for decide');
     result = applyConcernDisposition(root, ledger, JSON.parse(fs.readFileSync(path.resolve(flags.decision), 'utf8')));
     changed = true;
   } else if (command === 'collect') {
+    // Manual diagnostic/recovery only; never called from session_stop.
     collect(ledger);
+    if (ledger.checkpoint?.reconciliation) ledger.checkpoint.reconciliation.invalidated = 'manual_collect';
     changed = true;
   }
   if (changed) saveLedger(root, ledger);
   if (result) return { workflow_id: ledger.workflow_id, ...result };
 
+  const currentRuntime = (() => { try { return loadWorkflowRuntime(root, ledger.workflow_id); } catch { return null; } })();
+  if (command === 'check' && currentRuntime?.execution?.advisor_reconciliation?.mode === 'enforce') {
+    return { workflow_id: ledger.workflow_id, ...completionVerdict(root, ledger, currentRuntime), concern_count: ledger.concerns.length };
+  }
   const assessment = assess(ledger);
   let review_issues = [];
   try { review_issues = reviewCheckpointIssues(root, ledger, loadWorkflowRuntime(root, ledger.workflow_id)); }

@@ -1,22 +1,21 @@
-# Post-Review Advisor Reconciliation Checkpoint (Batch B — Observe Only)
+# Post-Review Advisor Reconciliation Checkpoint (Batch C — Guarded Enforcement)
 
 **Scope:** all four workflow variants, after an accepted `code_reviewer` result (`CODE_REVIEW`, `DIFF_REVIEW`, `RE_REVIEW`). This is an additive persisted checkpoint, **not** a new workflow state and **not** a completion permission. Existing ownership, approval, testing, review and remediation transitions remain authoritative.
 
 ## Minimal procedure
 
-1. Orchestrator accepts/persists the review report under `.agents/orchestration/runtime/<workflow_id>-evidence/`, then calls:
+1. **One shot per completed `code_reviewer` result:** After the orchestrator accepts and persists the reviewer report (regardless of whether the verdict is `review_accepted` or has actionable findings), and **before** routing the review event to `COMPLETED`/remediation/testing, run exactly one command:
    ```bash
-   node .agents/scripts/advisor-reconcile.mjs sync-dispatches --root . --workflow-id <id>
-   node .agents/scripts/advisor-reconcile.mjs review --root . --workflow-id <id>
-   node .agents/scripts/advisor-reconcile.mjs summary --root . --workflow-id <id>
+   node .agents/scripts/advisor-reconcile.mjs reconcile --root . --workflow-id <id>
    ```
+   The command performs the accepted-dispatch hint sync, one bounded advisor transcript collection, review artifact binding and workspace fingerprint in one persisted checkpoint. Its event key is SHA-256 of `(workflow_id, review_state, execution.review_cycle, report_ref, report_sha256)`. The orchestrator **must advance `execution.review_cycle` for every new reviewer completion**, even if two reports have identical contents. A repeated invocation for the same event returns `already_reconciled` **without scanning or writing**. Reconciliation is not a background/polling task and is never triggered by `session_stop`. The legacy `review` CLI spelling is an idempotent alias, not a second pass.
 2. Inspect **only** material `outstanding` concerns and `problems` (from prior main/child sessions). Compare each concern to approved production/test/review evidence, not agent assurances. Record a decision only with a workflow-local evidence reference:
    ```bash
    node .agents/scripts/advisor-reconcile.mjs decide --root . --workflow-id <id> --decision <decision.json>
    ```
    Decision JSON: `{"concern_id":"AC-...","status":"resolved","reason":"Evidence-backed explanation","evidence_refs":[{"path":".agents/orchestration/runtime/<id>-evidence/test-report.json"}]}`. Supported statuses: `open`, `needs_evidence`, `resolved`, `invalid`, `superseded`, `deferred`, `informational`. `resolved`/`invalid` require real evidence; `deferred` additionally requires `owner`, `approval_ref` and that approval artifact in `evidence_refs`; `informational` is only for `nit`. No script-created approval or semantic verification.
-3. Route outstanding material concerns through **existing** remediation/testing/approval or evidence-verification paths. After code/test changes and re-review, run the checkpoint again; old dispositions requiring revalidation are not silently accepted.
-4. Before final completion, run `check` and report its non-pass verdict as an explicit gap. In Batch B, `observe` never authorizes or blocks existing completion; the independent `session_stop` hook only reports gaps.
+3. Route outstanding material concerns through **existing** remediation/testing/approval or evidence-verification paths. After remediation, only a **new completed code-review/re-review cycle** triggers another one-shot checkpoint. Existing dispositions requiring revalidation are not silently accepted.
+4. Before final completion, run the **read-only** `check` and report its non-pass verdict as an explicit gap. It verifies the existing receipt; it does not collect notes or rerun reconciliation. `observe` never authorizes or blocks existing completion. An explicitly opted-in `enforce` terminal candidate is checked independently and denied unless all required evidence is verified; activation is not recommended until real OMP runtime certification (below).
 
 ## Runtime fields and provenance
 
@@ -29,14 +28,14 @@ execution:
     ledger_ref: .agents/orchestration/runtime/<workflow_id>-evidence/advisor-concerns.json
 ```
 
-`runtime_schema_version: 1` and workflow definition version remain unchanged. Existing instances are not migrated automatically. `validate_runtime_state.py` checks the shape of opted-in records and explicitly rejects unsupported `enforce` mode; legacy or `observe` runtime completion is unaffected. The ledger stores source transcript watermarks, expected dispatch IDs, review report SHA-256, review cycle, approval/testing/reference digests, raw note provenance and evidence-pinned dispositions. The CLI `review` requires an artifact reference present in the persisted runtime state; invoking it **does not prove** that the code review was accepted—the orchestrator performs that check under its existing contract.
+`runtime_schema_version: 1` and workflow definition version remain unchanged. Existing instances are not migrated automatically. `validate_runtime_state.py` checks opted-in shape, invokes the same JS `check` engine for terminal `enforce` records, and rejects a non-pass receipt. Legacy or `observe` runtime completion is unaffected. The ledger stores source transcript watermarks, expected dispatch IDs, review report SHA-256, review cycle, approval/testing/reference digests, raw note provenance and evidence-pinned dispositions. The CLI `reconcile` requires an artifact reference present in the persisted runtime state while the review state is active; invoking it **does not prove** the code review was accepted—the orchestrator performs that check under its existing contract. Only the completed reviewer-result event authorizes one automatic invocation; manual `collect` is diagnostic/recovery and invalidates the receipt until explicitly reconciled again.
 
 ## Coverage boundary and no-false-green rule
 
 - Batch A's manual inventory registration remains `unverified`; `sync-dispatches` supplements expected IDs using only validated `result-contract/v1` acceptance records and is **not** an exhaustive task/session inventory. It never manufactures child session paths or delivery evidence.
 - Native OMP delivery disposition, nested session ancestry, late-note settlement and working-tree snapshot certification are **not** available in this batch. The collector deliberately returns `incomplete`/`stale` rather than a terminal `pass`.
-- A new source of the same note reopens a previously dispositioned concern; a changed review report/review cycle/approval/verification artifact or resolution evidence makes the checkpoint stale. Keep original source refs and historical resolution evidence.
-- The hook does not act on `DIRECT` or an unbound main session. It does not spawn agents, mutate code/test artifacts, or block the runtime. Do not toggle `enforce` until Batch C's real OMP probe and end-to-end validation.
+- A new source of the same note found in a subsequent one-shot run reopens a previously dispositioned concern; a changed review report/review cycle/approval/verification artifact or resolution evidence makes the checkpoint stale. Keep original source refs and historical resolution evidence.
+- The hook does not act on `DIRECT` or an unbound main session. It does not spawn agents, mutate code/test artifacts, or block the runtime. Do not enable production `enforce` until a real installed OMP probe and end-to-end certification are available. This repository patch intentionally cannot manufacture a runtime-certified `pass`.
 
 ## Validation
 
@@ -46,4 +45,34 @@ python -m unittest discover -s .agents/tests -p 'test_advisor_reconciliation_run
 python .agents/scripts/validate_runtime_state.py
 python .agents/scripts/validate_workflow_contracts.py
 python .agents/scripts/validate_agent_contracts.py
+```
+
+## Batch C: Independent terminal enforcement (activation gated)
+
+**Observe remains default.** An opted-in workflow may declare `execution.advisor_reconciliation.mode: enforce` with the exact canonical `ledger_ref`; this causes final `COMPLETED` persistence to be checked by `validate_runtime_state.py`, which invokes the **same** JS `check` engine (no shell, Windows subprocess hidden, timeout). For a bound main OMP session, `session_stop` performs **no collection or persistence**; it returns `{decision: "block", reason}` only if an opted-in terminal enforce receipt check fails; it does not block `DIRECT`, unrelated, legacy, or nonterminal sessions. There is no ledger write on session stop. Neither path edits code/test artifacts, applies approvals, or grants a transition.
+
+The pure read-only terminal preflight verifies current workflow binding, bounded transcript-file watermarks (detecting append, truncation, rewrites, new/missing files), review/report/test evidence freshness, source snapshot change, material outstanding concerns, expected dispatch mapping, and collector gaps. `reconcile` records a Git working-tree fingerprint (via bounded, shell-free Git subprocess calls): HEAD, tracked diff/index and bounded untracked file bytes. Internal generated workflow runtime evidence is excluded to avoid self-invalidating receipts. A missing/oversized/unavailable snapshot is **unknown**, not clean. `check` and `session_stop` never write the ledger. Late notes invalidate the snapshot at terminal verification instead of initiating an automatic rescan. An explicit, operator-controlled recovery may use `collect` and rerun `reconcile`; this is not periodic reconciliation and must not silently bypass unresolved evidence.
+
+**Deployment gate remains CLOSED:** The current OMP extension API and available persisted transcripts do not independently certify every advisor's *delivered* advice, complete ancestry across nested/redispatched sessions, or fully settled asynchronous work. Because of that, no user-authored ledger flag can make `check` return a certified `pass` in this release; it always reports `omp_runtime_certification_not_implemented`. This is an intentional fail-closed safety boundary, **not** a production-ready enforce switch. Use `observe` until an installed OMP runtime probe confirms the required native signals and a follow-up reviewed patch implements a trusted proof writer. Do not advise a user to toggle the field merely to test normal workflows; completion will be denied.
+
+### Recovery and verification
+
+```bash
+# Run ONCE after each completed/persisted code-review result, before state transition:
+node .agents/scripts/advisor-reconcile.mjs reconcile --root . --workflow-id <id>
+# Optional read-only report, only when action is required:
+node .agents/scripts/advisor-reconcile.mjs summary --root . --workflow-id <id>
+
+# Read-only terminal check; exit 3 means not verified, exit 2 means tooling error:
+node .agents/scripts/advisor-reconcile.mjs check --root . --workflow-id <id>
+python .agents/scripts/validate_runtime_state.py --state .agents/orchestration/runtime/<id>.json
+```
+
+**Required real-runtime acceptance before production activation:** install/run the project OMP release; capture sanitized main, implementer, tester, repeated dispatch and nested transcripts; independently reconcile dispatch ancestry and advisor enablement; verify `advise` emitted vs accepted/delivered semantics and absence of outstanding async advisor work; exercise session stop/COMPLETE persistence, DIRECT exclusion and Windows process spawning; then remove the explicit certification blocker only after a trusted runtime proof contract and negative tests exist. The source `docs/extensions.md` states main-only `session_stop` can explicitly block; `docs/advisor-watchdog.md` states `syncBacklog` is capped and accepted advice can be suppressed. Tests with mocked hook contexts establish contract behavior, **not an installed OMP guarantee**.
+
+### Batch C unit tests
+
+```bash
+node --test .agents/tests/test_advisor_reconciliation*.mjs
+python -m unittest discover -s .agents/tests -p test_advisor_reconciliation_runtime.py -v
 ```

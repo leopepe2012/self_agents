@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+import subprocess
+import json
 
 
 def advisor_reconciliation_errors(root: Path, state: dict[str, Any]) -> list[str]:
@@ -29,8 +31,36 @@ def advisor_reconciliation_errors(root: Path, state: dict[str, Any]) -> list[str
     if ledger_ref is not None and ledger_ref != expected:
         return ['execution.advisor_reconciliation.ledger_ref must equal the canonical workflow evidence path']
     if mode == 'enforce':
-        # No caller is allowed to assert attestation=verified until an installed OMP probe
-        # demonstrates trusted main/child inventory, native delivery and async drain.
-        return ['enforce mode not certified in Batch B; remain observe until runtime probes pass']
+        if ledger_ref != expected:
+            return ['enforce requires an explicit canonical ledger_ref']
+        if state.get('status') != 'completed' and state.get('current_state') != 'COMPLETED':
+            return []  # Nonterminal records may opt in without creating a false-green.
+        # Run the shared JS engine only for an enforce-mode terminal candidate.
+        # No shell, Windows child window hidden; no duplicate JSONL parser in Python.
+        script = root / '.agents' / 'scripts' / 'advisor-reconcile.mjs'
+        if not script.is_file():
+            return ['shared enforcement CLI unavailable']
+        try:
+            result = subprocess.run(
+                ['node', str(script), 'check', '--root', str(root), '--workflow-id', workflow_id],
+                cwd=root, shell=False, capture_output=True, text=True, timeout=20,
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0), check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return [f'shared enforcement check unavailable: {type(exc).__name__}']
+        if result.returncode != 0:
+            try:
+                report = json.loads(result.stdout)
+                reasons = (report.get('problems') or []) + (report.get('outstanding') or [])
+                return ['terminal reconciliation denied: ' + ', '.join(map(str, reasons[:8]))]
+            except (ValueError, AttributeError, TypeError):
+                return [f'terminal reconciliation check failed with exit {result.returncode}']
+        try:
+            report = json.loads(result.stdout)
+        except ValueError:
+            return ['terminal reconciliation produced invalid verdict']
+        if report.get('status') != 'pass' or report.get('workflow_id') != workflow_id:
+            return ['terminal reconciliation did not return a verified pass']
+        return []
     # Observe records are optional and advisory. Do not gate unrelated completion.
     return []
