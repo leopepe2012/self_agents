@@ -12,6 +12,7 @@
 # the bootstrap reminder uses ctx.agent.kind to scope first-turn routing guidance
 # to the top-level session.
 extensions:
+  - ./.omp/extensions/advisor-reconciliation-gate.mjs
   - ./.omp/extensions/enforce-agent-boundaries.mjs
   - ./.omp/extensions/nested-delegation-guard.mjs
   - ./.omp/extensions/workflow-bootstrap-reminder.mjs
