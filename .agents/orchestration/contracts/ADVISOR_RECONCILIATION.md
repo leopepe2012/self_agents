@@ -47,6 +47,12 @@ python .agents/scripts/validate_workflow_contracts.py
 python .agents/scripts/validate_agent_contracts.py
 ```
 
+## V3.1 Stage 1 — native reviewer event marker (observe-only)
+
+The existing OMP extension now tracks verified main-session `task` calls that explicitly spawn `code_reviewer` and correlates `task:subagent:lifecycle` terminal events using the native `parentToolCallId`. For a uniquely bound workflow ledger it persists one small `pending_review: { invocation_key, review_state, state }` marker. A duplicate completion is a no-op; a second distinct unacknowledged completion is marked `conflict`, not silently replaced. Failed/aborted reviewers are marked `failed`, never treated as completed. Missing or ambiguous session binding and incomplete native identity produce diagnostics, not a fabricated clean receipt. This does not scan transcripts or mark advice as delivered.
+
+**Stage 1 is intentionally observe-only.** It requires a previously registered main-session-to-workflow ledger binding. It does not yet acknowledge `pending_review` in the CLI, introduce `checkpoint` mode, or block downstream dispatch. These are Stage 2/3 changes and require installed OMP smoke validation. To probe: start a workflow with its main session explicitly registered in the advisor ledger, dispatch `code_reviewer` via native `task` (batch and flat separately), inspect `pending_review` under `.agents/orchestration/runtime/<workflow_id>-evidence/advisor-concerns.json`, then repeat completion/redispatch and test unbound sessions. Do not interpret a missing marker as zero advisor concerns.
+
 ## Batch C: Independent terminal enforcement (activation gated)
 
 **Observe remains default.** An opted-in workflow may declare `execution.advisor_reconciliation.mode: enforce` with the exact canonical `ledger_ref`; this causes final `COMPLETED` persistence to be checked by `validate_runtime_state.py`, which invokes the **same** JS `check` engine (no shell, Windows subprocess hidden, timeout). For a bound main OMP session, `session_stop` performs **no collection or persistence**; it returns `{decision: "block", reason}` only if an opted-in terminal enforce receipt check fails; it does not block `DIRECT`, unrelated, legacy, or nonterminal sessions. There is no ledger write on session stop. Neither path edits code/test artifacts, applies approvals, or grants a transition.

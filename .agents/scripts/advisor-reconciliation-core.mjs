@@ -184,6 +184,7 @@ export function findBoundLedger(root, mainSessionFile) {
   if (!mainSessionFile) return null;
   const runtimeDir = path.join(root, '.agents', 'orchestration', 'runtime');
   if (!fs.existsSync(runtimeDir)) return null;
+  const matches = [];
   for (const name of fs.readdirSync(runtimeDir)) {
     if (!/^[A-Za-z0-9_-]+-evidence$/.test(name)) continue;
     const workflowId = name.slice(0, -'-evidence'.length);
@@ -194,10 +195,11 @@ export function findBoundLedger(root, mainSessionFile) {
       const main = ledger.inventory.sessions.find(s => s.kind === 'main');
       if (!main) continue;
       const abs = path.resolve(ledger.inventory.sessions_root, main.session_file);
-      if (abs === path.resolve(mainSessionFile)) return ledger;
+      if (abs === path.resolve(mainSessionFile)) matches.push(ledger);
     } catch { /* invalid ledger is not a valid session binding */ }
   }
-  return null;
+  if (matches.length > 1) throw new Error('ambiguous_main_session_binding');
+  return matches[0] ?? null;
 }
 
 /** Batch B: review-bound, conservative checkpoint support. No attestation or transition permission. */
@@ -391,4 +393,39 @@ export function unresolvedConcerns(ledger) {
     return ['resolved', 'invalid', 'deferred', 'informational'].includes(c.status);
   };
   return ledger.concerns.filter(c => ['concern', 'blocker'].includes(c.severity) && !verifiedDisposition(c));
+}
+
+/** V3.1 Stage 1: compact reviewer-event marker, not an advisor-coverage certificate. */
+const REVIEW_STATES = new Set(['CODE_REVIEW', 'DIFF_REVIEW', 'RE_REVIEW']);
+export function reviewerInvocationKey(workflowId, event) {
+  if (!safeId(workflowId) || !isObj(event) || event.agent !== 'code_reviewer' ||
+      !['completed', 'failed', 'aborted'].includes(event.status) ||
+      typeof event.id !== 'string' || !event.id.trim() || event.id.length > 256 ||
+      typeof event.parentToolCallId !== 'string' || !event.parentToolCallId.trim() || event.parentToolCallId.length > 256 ||
+      !Number.isSafeInteger(event.index) || event.index < 0 ||
+      typeof event.sessionFile !== 'string' || !event.sessionFile.trim() || event.sessionFile.length > 4096) {
+    throw new Error('reviewer_invocation_identity_unknown');
+  }
+  return hash(JSON.stringify([workflowId, event.parentToolCallId, event.id, event.index, event.sessionFile]));
+}
+
+export function recordReviewerLifecycle(ledger, reviewState, event) {
+  if (!REVIEW_STATES.has(reviewState)) throw new Error('review_state_unknown');
+  const invocationKey = reviewerInvocationKey(ledger.workflow_id, event);
+  const previous = ledger.pending_review;
+  if (previous?.invocation_key === invocationKey) return { status: 'already_recorded', changed: false, invocation_key: invocationKey };
+  if (previous?.state === 'pending' || previous?.state === 'conflict') {
+    // Two distinct unacknowledged reviews cannot be represented safely by one latest marker.
+    // Preserve the first invocation and make the ambiguity explicit instead of silently overwriting it.
+    ledger.pending_review = { ...previous, state: 'conflict' };
+    if (ledger.checkpoint?.reconciliation) ledger.checkpoint.reconciliation.invalidated = 'ambiguous_reviewer_completion';
+    return { status: 'conflict', changed: previous.state !== 'conflict', invocation_key: invocationKey };
+  }
+  ledger.pending_review = {
+    invocation_key: invocationKey,
+    review_state: reviewState,
+    state: event.status === 'completed' ? 'pending' : 'failed'
+  };
+  if (ledger.checkpoint?.reconciliation) ledger.checkpoint.reconciliation.invalidated = 'new_reviewer_completion';
+  return { status: ledger.pending_review.state, changed: true, invocation_key: invocationKey };
 }
