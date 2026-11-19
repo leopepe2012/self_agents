@@ -48,6 +48,24 @@ class RuntimeIntegrationTests(unittest.TestCase):
             self.assertTrue(problems)
             self.assertIn('terminal reconciliation denied', ' '.join(problems))
 
+    def test_checkpoint_requires_explicit_canonical_ledger(self):
+        state = {'workflow_id': 'WF_A', 'execution': {'advisor_reconciliation': {'mode': 'checkpoint'}}}
+        self.assertIn('explicit canonical', ' '.join(advisor_reconciliation_errors(Path('.'), state)))
+
+    def test_nonterminal_checkpoint_remains_nonblocking(self):
+        ref = '.agents/orchestration/runtime/WF_A-evidence/advisor-concerns.json'
+        state = {'workflow_id': 'WF_A', 'status': 'running', 'current_state': 'CODE_REVIEW',
+                 'execution': {'advisor_reconciliation': {'mode': 'checkpoint', 'ledger_ref': ref}}}
+        self.assertEqual(advisor_reconciliation_errors(Path('.'), state), [])
+
+    def test_terminal_checkpoint_missing_receipt_fails_closed(self):
+        ref = '.agents/orchestration/runtime/WF_A-evidence/advisor-concerns.json'
+        state = {'workflow_id': 'WF_A', 'status': 'completed', 'current_state': 'COMPLETED',
+                 'execution': {'advisor_reconciliation': {'mode': 'checkpoint', 'ledger_ref': ref}}}
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.assertIn('shared enforcement CLI unavailable', ' '.join(advisor_reconciliation_errors(root, state)))
+
     def test_no_unsafe_workflow_id(self):
         state = {'workflow_id': '../escape', 'execution': {'advisor_reconciliation': {'mode': 'observe'}}}
         self.assertIn('safe ledger identity', ' '.join(advisor_reconciliation_errors(Path('.'), state)))

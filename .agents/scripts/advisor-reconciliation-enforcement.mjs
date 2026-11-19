@@ -135,3 +135,58 @@ export function completionVerdict(root, ledger, runtime) {
   problems.push('omp_runtime_certification_not_implemented');
   return { status: problems.length ? 'incomplete' : outstanding.length ? 'needs_resolution' : 'pass', problems: [...new Set(problems)], outstanding };
 }
+
+/** Lean V3.1: validate the native review obligation without claiming full OMP delivery/settlement. */
+export function checkpointVerdict(root, ledger, runtime) {
+  const problems = [];
+  const coverage_warnings = ['native_advisor_delivery_and_settlement_not_certified'];
+  if (!isObject(runtime) || runtime.workflow_id !== ledger.workflow_id)
+    return { status: 'incomplete', problems: ['workflow_identity_mismatch'], outstanding: [], coverage_warnings };
+  if (runtime.execution?.advisor_reconciliation?.mode !== 'checkpoint') problems.push('checkpoint_mode_not_selected');
+  if (runtime.execution?.advisor_reconciliation?.ledger_ref !==
+      `.agents/orchestration/runtime/${ledger.workflow_id}-evidence/advisor-concerns.json`)
+    problems.push('canonical_ledger_binding_missing');
+  const marker = ledger.pending_review;
+  const checkpoint = ledger.checkpoint || {};
+  const receipt = checkpoint.reconciliation;
+  if (!marker) problems.push('reviewer_completion_marker_missing');
+  else if (marker.state !== 'acknowledged') problems.push(`reviewer_completion_not_acknowledged:${marker.state}`);
+  if (!receipt?.completed || receipt?.invalidated) problems.push('post_review_reconciliation_receipt_missing_or_invalid');
+  try {
+    const eventId = reviewEventId(ledger.workflow_id, checkpoint);
+    if (receipt?.event_id !== eventId || marker?.event_id !== eventId ||
+        receipt?.invocation_key !== marker?.invocation_key ||
+        marker?.review_state !== checkpoint.review_state ||
+        marker?.review_cycle !== checkpoint.review_cycle ||
+        marker?.review_ref !== checkpoint.review_ref ||
+        marker?.review_sha256 !== checkpoint.review_sha256 ||
+        !Number.isSafeInteger(marker?.dispatch_cycle) ||
+        marker?.review_cycle !== marker.dispatch_cycle + 1)
+      problems.push('reviewer_receipt_binding_mismatch');
+  } catch { problems.push('reviewer_receipt_binding_mismatch'); }
+  const inventory = ledger.inventory || {};
+  if (!Array.isArray(inventory.sessions) || !inventory.sessions.some(s => s.kind === 'main'))
+    problems.push('main_session_inventory_missing');
+  if (inventory.attestation !== 'verified') coverage_warnings.push('session_lineage_unverified');
+  if (inventory.dispatch_index?.exhaustive !== true) coverage_warnings.push('dispatch_inventory_not_exhaustive');
+  if (inventory.dispatch_index?.gaps?.length) problems.push('known_dispatch_inventory_gaps');
+  for (const session of inventory.sessions || []) {
+    if (session.advisor_state === 'enabled' && session.settlement !== 'verified')
+      coverage_warnings.push(`advisor_settlement_unverified:${session.session_id}`);
+  }
+  for (const concern of ledger.concerns || []) {
+    if ((concern.source_refs || []).some(s => s.delivery !== 'verified'))
+      coverage_warnings.push(`advice_delivery_unverified:${concern.id}`);
+  }
+  problems.push(...(ledger.scan?.issues || []), ...transcriptDriftIssues(ledger));
+  try { problems.push(...reviewCheckpointIssues(root, ledger, runtime)); }
+  catch (error) { problems.push(`review_checkpoint_unavailable:${error.message}`); }
+  if (!checkpoint.workspace_fingerprint) problems.push('workspace_fingerprint_unavailable');
+  else {
+    try { if (workspaceFingerprint(root) !== checkpoint.workspace_fingerprint) problems.push('workspace_changed_since_review'); }
+    catch (error) { problems.push(`workspace_snapshot_unavailable:${error.message}`); }
+  }
+  const outstanding = unresolvedConcerns(ledger).map(c => c.id);
+  return { status: problems.length ? 'incomplete' : outstanding.length ? 'needs_resolution' : 'pass',
+    problems: [...new Set(problems)], outstanding, coverage_warnings: [...new Set(coverage_warnings)] };
+}

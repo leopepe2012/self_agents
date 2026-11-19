@@ -33,6 +33,8 @@ jobs:
         run: node --test .omp/extensions/nested-delegation-guard.test.mjs
       - name: Test advisor reconciliation reviewer lifecycle and regressions
         run: node --test .agents/tests/test_advisor_reconciliation*.mjs .agents/tests/test_advisor_review_lifecycle.mjs
+      - name: Test advisor reconciliation runtime checkpoint validation
+        run: python -m unittest discover -s .agents/tests -p test_advisor_reconciliation_runtime.py -v
       - name: Test project-gate bootstrap adapters
         run: node --test .agents/tests/project-gate-bootstrap.test.mjs .omp/extensions/project-gate-bootstrap.test.mjs
       - name: Test OMP Advisor Finding v1 content contract

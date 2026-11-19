@@ -409,7 +409,7 @@ export function reviewerInvocationKey(workflowId, event) {
   return hash(JSON.stringify([workflowId, event.parentToolCallId, event.id, event.index, event.sessionFile]));
 }
 
-export function recordReviewerLifecycle(ledger, reviewState, event) {
+export function recordReviewerLifecycle(ledger, reviewState, event, dispatchCycle = null) {
   if (!REVIEW_STATES.has(reviewState)) throw new Error('review_state_unknown');
   const invocationKey = reviewerInvocationKey(ledger.workflow_id, event);
   const previous = ledger.pending_review;
@@ -424,6 +424,7 @@ export function recordReviewerLifecycle(ledger, reviewState, event) {
   ledger.pending_review = {
     invocation_key: invocationKey,
     review_state: reviewState,
+    dispatch_cycle: Number.isSafeInteger(dispatchCycle) && dispatchCycle >= 0 ? dispatchCycle : null,
     state: event.status === 'completed' ? 'pending' : 'failed'
   };
   if (ledger.checkpoint?.reconciliation) ledger.checkpoint.reconciliation.invalidated = 'new_reviewer_completion';

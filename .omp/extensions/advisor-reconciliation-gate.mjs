@@ -31,7 +31,7 @@ export default function advisorReconciliationGate(pi) {
       if (runtime.status !== 'running' || !REVIEW_STATES.has(runtime.current_state))
         throw new Error('review_state_not_active');
       // Bounded to reviewer task calls; no transcript scans or persistent writes here.
-      reviewerCalls.set(event.toolCallId, { root: ctx.cwd, workflowId: ledger.workflow_id, mainFile, reviewState: runtime.current_state });
+      reviewerCalls.set(event.toolCallId, { root: ctx.cwd, workflowId: ledger.workflow_id, mainFile, reviewState: runtime.current_state, reviewCycle: runtime.execution?.review_cycle });
       if (reviewerCalls.size > 64) reviewerCalls.delete(reviewerCalls.keys().next().value);
     } catch (error) {
       console.warn(`advisor-reconciliation: reviewer_workflow_binding_unknown: ${error.message}`);
@@ -51,7 +51,7 @@ export default function advisorReconciliationGate(pi) {
       const ledger = findBoundLedger(binding.root, binding.mainFile);
       if (!ledger || ledger.workflow_id !== binding.workflowId) throw new Error('workflow_binding_changed');
       // A reviewer may finish after the orchestrator changes state. Keep its original dispatch state.
-      const result = recordReviewerLifecycle(ledger, binding.reviewState, event);
+      const result = recordReviewerLifecycle(ledger, binding.reviewState, event, binding.reviewCycle);
       if (result.changed) saveLedger(binding.root, ledger);
       if (result.status === 'conflict' || result.status === 'failed')
         console.warn(`advisor-reconciliation: reviewer_${result.status} workflow=${binding.workflowId}`);

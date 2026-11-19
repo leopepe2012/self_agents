@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { completionVerdict, workspaceFingerprint } from './advisor-reconciliation-enforcement.mjs';
+import { completionVerdict, checkpointVerdict, workspaceFingerprint } from './advisor-reconciliation-enforcement.mjs';
 import {
   assess, collect, loadLedger, registerInventory, saveLedger,
   loadWorkflowRuntime, currentReviewEvent, markAcceptedReview, reviewCheckpointIssues,
@@ -40,11 +40,32 @@ export function run(argv) {
     // No task/session lifecycle callback is allowed to scan advisor transcripts.
     const runtime = loadWorkflowRuntime(root, ledger.workflow_id);
     const event = currentReviewEvent(root, runtime);
+    const checkpointMode = runtime.execution?.advisor_reconciliation?.mode === 'checkpoint';
+    const pending = ledger.pending_review;
+    if (checkpointMode) {
+      if (!pending) throw new Error('pending_review_missing: reviewer completion must be observed first');
+      if (!['pending', 'acknowledged'].includes(pending.state))
+        throw new Error('reviewer_completion_not_pending: ' + pending.state);
+      if (!/^[a-f0-9]{64}$/.test(pending.invocation_key || '') ||
+          pending.review_state !== runtime.current_state) throw new Error('reviewer_invocation_or_state_mismatch');
+      if (!Number.isSafeInteger(pending.dispatch_cycle) || pending.dispatch_cycle < 0)
+        throw new Error('reviewer_dispatch_cycle_unknown: trusted native dispatch snapshot required');
+      if (event.review_cycle !== pending.dispatch_cycle + 1)
+        throw new Error('review_cycle_not_advanced_or_skipped: expected exactly one cycle increment');
+      if (pending.state === 'acknowledged' &&
+          (pending.review_cycle !== event.review_cycle || pending.review_ref !== event.review_ref ||
+           pending.review_sha256 !== event.review_sha256 || pending.event_id !== event.event_id))
+        throw new Error('acknowledged_review_artifact_mismatch');
+    }
     const previous = ledger.checkpoint?.reconciliation;
-    if (previous?.event_id === event.event_id && previous.completed && !previous.invalidated) {
+    if (previous?.event_id === event.event_id && previous.completed && !previous.invalidated &&
+        (!checkpointMode || (pending?.state === 'acknowledged' &&
+          previous.invocation_key === pending.invocation_key))) {
       return { workflow_id: ledger.workflow_id, status: 'already_reconciled', event_id: event.event_id,
         outstanding: unresolvedConcerns(ledger).map(c => c.id), scan_issues: [...(ledger.scan?.issues || [])] };
     }
+    if (checkpointMode && pending.state !== 'pending')
+      throw new Error('acknowledged_review_receipt_missing_or_invalid');
     let dispatchSync;
     try { dispatchSync = syncAcceptedDispatchHints(root, ledger, runtime); }
     catch (error) {
@@ -59,8 +80,15 @@ export function run(argv) {
     // A completed *run* is not a coverage/settlement attestation. The event
     // receipt is immutable until the next review event or explicit recovery.
     ledger.checkpoint.reconciliation = {
-      event_id: event.event_id, completed: true, completed_at: new Date().toISOString(),
+      event_id: event.event_id, invocation_key: checkpointMode ? pending.invocation_key : null,
+      completed: true, completed_at: new Date().toISOString(),
       scan_issue_count: ledger.scan.issues.length, dispatch_gap_count: dispatchSync.gaps?.length || 0
+    };
+    // Marker and receipt share the same optimistic-lock/atomic ledger write.
+    // A failed save leaves the native obligation pending and retryable.
+    if (checkpointMode) ledger.pending_review = {
+      ...pending, state: 'acknowledged', review_cycle: event.review_cycle,
+      event_id: event.event_id, review_ref: event.review_ref, review_sha256: event.review_sha256
     };
     result = { status: 'reconciled', event_id: event.event_id, scan_issues: [...ledger.scan.issues],
       dispatch_gaps: dispatchSync.gaps || [], outstanding: unresolvedConcerns(ledger).map(c => c.id),
@@ -82,6 +110,9 @@ export function run(argv) {
   const currentRuntime = (() => { try { return loadWorkflowRuntime(root, ledger.workflow_id); } catch { return null; } })();
   if (command === 'check' && currentRuntime?.execution?.advisor_reconciliation?.mode === 'enforce') {
     return { workflow_id: ledger.workflow_id, ...completionVerdict(root, ledger, currentRuntime), concern_count: ledger.concerns.length };
+  }
+  if (command === 'check' && currentRuntime?.execution?.advisor_reconciliation?.mode === 'checkpoint') {
+    return { workflow_id: ledger.workflow_id, ...checkpointVerdict(root, ledger, currentRuntime), concern_count: ledger.concerns.length };
   }
   const assessment = assess(ledger);
   let review_issues = [];

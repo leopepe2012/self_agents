@@ -53,6 +53,29 @@ The existing OMP extension now tracks verified main-session `task` calls that ex
 
 **Stage 1 is intentionally observe-only.** It requires a previously registered main-session-to-workflow ledger binding. It does not yet acknowledge `pending_review` in the CLI, introduce `checkpoint` mode, or block downstream dispatch. These are Stage 2/3 changes and require installed OMP smoke validation. To probe: start a workflow with its main session explicitly registered in the advisor ledger, dispatch `code_reviewer` via native `task` (batch and flat separately), inspect `pending_review` under `.agents/orchestration/runtime/<workflow_id>-evidence/advisor-concerns.json`, then repeat completion/redispatch and test unbound sessions. Do not interpret a missing marker as zero advisor concerns.
 
+## V3.1 Stage 2 — Review-bound checkpoint (guard not enabled yet)
+
+The existing `reconcile` command now requires a verified `pending_review.state: pending` when the workflow opts into `execution.advisor_reconciliation.mode: checkpoint`. Its native reviewer invocation key and original dispatch `execution.review_cycle` are recorded by the existing OMP hook. The orchestrator must persist the accepted reviewer report and advance the cycle **exactly once** before invoking `reconcile`. In `checkpoint` mode, missing/failed/conflicting events, missing dispatch-cycle provenance, skipped review cycles or mismatched review states **refuse reconciliation without collecting or writing**. The report SHA and review-event identity are pinned to the marker in the **same atomic ledger write** as the existing receipt. A same-event retry returns `already_reconciled` without rescanning. A genuinely new reviewer invocation, even with unchanged report content, requires a new native marker and review-cycle increment.
+
+The new `check` branch for `checkpoint` is read-only: it validates marker/receipt identity, current review evidence, transcript watermarks, workspace fingerprint and material concern dispositions. **Known** missing or malformed advisor transcripts/dispatch records are blocking defects; **unknown complete OMP session ancestry, advisor delivery and async settlement** are returned as `coverage_warnings`, never described as certified coverage. An unresolved material concern returns `needs_resolution` (route to existing remediation/testing in the workflow); `pass` means only *known one-shot review checkpoint and triage passed*. Native OMP attestation remains outside this mode. Existing `enforce` behavior and its no-false-green certification blocker remain unchanged.
+
+The persisted runtime validator permits `checkpoint` only with the canonical ledger reference. It invokes the same shared `check` CLI for terminal `COMPLETED` candidates, refusing missing/stale receipts; nonterminal and legacy/`observe` workflows are unchanged. **The dispatch and `session_stop` checkpoint guards are not enabled in Stage 2**: they belong to Stage 3, after trusted binding and installed OMP smoke tests. Do not activate production `checkpoint` solely from unit tests; currently native main-session binding still needs explicit registration.
+
+Example opt-in for a **new verified-bound** workflow instance only:
+```yaml
+execution:
+  advisor_reconciliation:
+    mode: checkpoint
+    ledger_ref: .agents/orchestration/runtime/<workflow_id>-evidence/advisor-concerns.json
+```
+
+Validation:
+```bash
+node --test .agents/tests/test_advisor_reconciliation*.mjs .agents/tests/test_advisor_review_lifecycle.mjs
+python -m unittest discover -s .agents/tests -p test_advisor_reconciliation_runtime.py -v
+python .agents/scripts/validate_runtime_state.py
+```
+
 ## Batch C: Independent terminal enforcement (activation gated)
 
 **Observe remains default.** An opted-in workflow may declare `execution.advisor_reconciliation.mode: enforce` with the exact canonical `ledger_ref`; this causes final `COMPLETED` persistence to be checked by `validate_runtime_state.py`, which invokes the **same** JS `check` engine (no shell, Windows subprocess hidden, timeout). For a bound main OMP session, `session_stop` performs **no collection or persistence**; it returns `{decision: "block", reason}` only if an opted-in terminal enforce receipt check fails; it does not block `DIRECT`, unrelated, legacy, or nonterminal sessions. There is no ledger write on session stop. Neither path edits code/test artifacts, applies approvals, or grants a transition.

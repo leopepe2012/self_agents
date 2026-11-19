@@ -20,8 +20,8 @@ def advisor_reconciliation_errors(root: Path, state: dict[str, Any]) -> list[str
     if not isinstance(checkpoint, dict):
         return ['execution.advisor_reconciliation must be an object']
     mode = checkpoint.get('mode')
-    if mode not in ('observe', 'enforce'):
-        return ['execution.advisor_reconciliation.mode must be observe or enforce']
+    if mode not in ('observe', 'checkpoint', 'enforce'):
+        return ['execution.advisor_reconciliation.mode must be observe, checkpoint or enforce']
     workflow_id = state.get('workflow_id')
     if not isinstance(workflow_id, str) or not workflow_id.isascii() or not workflow_id or \
        any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-' for c in workflow_id) or len(workflow_id) > 80:
@@ -30,12 +30,12 @@ def advisor_reconciliation_errors(root: Path, state: dict[str, Any]) -> list[str
     ledger_ref = checkpoint.get('ledger_ref')
     if ledger_ref is not None and ledger_ref != expected:
         return ['execution.advisor_reconciliation.ledger_ref must equal the canonical workflow evidence path']
-    if mode == 'enforce':
+    if mode in ('checkpoint', 'enforce'):
         if ledger_ref != expected:
-            return ['enforce requires an explicit canonical ledger_ref']
+            return [f'{mode} requires an explicit canonical ledger_ref']
         if state.get('status') != 'completed' and state.get('current_state') != 'COMPLETED':
             return []  # Nonterminal records may opt in without creating a false-green.
-        # Run the shared JS engine only for an enforce-mode terminal candidate.
+        # Run the shared JS engine only for an opted-in terminal candidate.
         # No shell, Windows child window hidden; no duplicate JSONL parser in Python.
         script = root / '.agents' / 'scripts' / 'advisor-reconcile.mjs'
         if not script.is_file():
