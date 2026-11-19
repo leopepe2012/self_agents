@@ -195,7 +195,7 @@ export function findBoundLedger(root, mainSessionFile) {
       const main = ledger.inventory.sessions.find(s => s.kind === 'main');
       if (!main) continue;
       const abs = path.resolve(ledger.inventory.sessions_root, main.session_file);
-      if (abs === path.resolve(mainSessionFile)) matches.push(ledger);
+      if (fs.realpathSync(abs) === fs.realpathSync(mainSessionFile)) matches.push(ledger);
     } catch { /* invalid ledger is not a valid session binding */ }
   }
   if (matches.length > 1) throw new Error('ambiguous_main_session_binding');
@@ -429,4 +429,45 @@ export function recordReviewerLifecycle(ledger, reviewState, event, dispatchCycl
   };
   if (ledger.checkpoint?.reconciliation) ledger.checkpoint.reconciliation.invalidated = 'new_reviewer_completion';
   return { status: ledger.pending_review.state, changed: true, invocation_key: invocationKey };
+}
+
+/** V3.1 Stage 3: bind from a successful main-session write of the exact workflow runtime.
+ * Never infer the workflow from timestamps, active-state counts, or a task prompt.
+ * This binds the main only; child ancestry/advisor settlement remain unverified. */
+export function bindCheckpointMainSession(root, workflowId, mainSessionFile) {
+  const runtime = loadWorkflowRuntime(root, workflowId);
+  const config = runtime.execution?.advisor_reconciliation;
+  if (config?.mode !== 'checkpoint') return { status: 'not_checkpoint' };
+  if (runtime.status !== 'running') throw new Error('checkpoint_binding_requires_running_workflow');
+  if (config.ledger_ref !== `.agents/orchestration/runtime/${workflowId}-evidence/advisor-concerns.json`)
+    throw new Error('invalid_checkpoint_ledger_reference');
+  if (typeof mainSessionFile !== 'string' || !path.isAbsolute(mainSessionFile) ||
+      !mainSessionFile.endsWith('.jsonl')) throw new Error('main_session_file_unavailable');
+  const sessionFile = fs.realpathSync(mainSessionFile);
+  if (!fs.lstatSync(mainSessionFile).isFile()) throw new Error('unsafe_main_session_file');
+  const prior = findBoundLedger(root, sessionFile);
+  if (prior && prior.workflow_id !== workflowId) throw new Error('session_bound_to_other_workflow');
+  if (prior) return { status: 'already_bound', workflow_id: workflowId };
+  const ledger = loadLedger(root, workflowId);
+  if (ledger.inventory?.sessions?.length || ledger.pending_review)
+    throw new Error('existing_inventory_requires_explicit_binding_review');
+  const sessionsRoot = path.dirname(sessionFile);
+  const sessionBase = path.basename(sessionFile);
+  const transcriptDir = sessionFile.slice(0, -'.jsonl'.length);
+  let advisorState = 'unknown';
+  if (fs.existsSync(transcriptDir)) {
+    if (!fs.lstatSync(transcriptDir).isDirectory() ||
+        !within(sessionsRoot, fs.realpathSync(transcriptDir)))
+      throw new Error('unsafe_advisor_directory');
+    if (fs.readdirSync(transcriptDir).some(adviceName)) advisorState = 'enabled';
+  }
+  registerInventory(ledger, {
+    sessions_root: sessionsRoot, expected_dispatch_ids: [],
+    sessions: [{
+      session_id: `main_${hash(sessionFile).slice(0, 16)}`, kind: 'main',
+      role: 'main', session_file: sessionBase, advisor_state: advisorState
+    }]
+  });
+  saveLedger(root, ledger);
+  return { status: 'bound', workflow_id: workflowId, advisor_state: advisorState };
 }

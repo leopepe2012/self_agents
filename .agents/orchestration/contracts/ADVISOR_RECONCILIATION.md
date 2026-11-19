@@ -51,7 +51,7 @@ python .agents/scripts/validate_agent_contracts.py
 
 The existing OMP extension now tracks verified main-session `task` calls that explicitly spawn `code_reviewer` and correlates `task:subagent:lifecycle` terminal events using the native `parentToolCallId`. For a uniquely bound workflow ledger it persists one small `pending_review: { invocation_key, review_state, state }` marker. A duplicate completion is a no-op; a second distinct unacknowledged completion is marked `conflict`, not silently replaced. Failed/aborted reviewers are marked `failed`, never treated as completed. Missing or ambiguous session binding and incomplete native identity produce diagnostics, not a fabricated clean receipt. This does not scan transcripts or mark advice as delivered.
 
-**Stage 1 is intentionally observe-only.** It requires a previously registered main-session-to-workflow ledger binding. It does not yet acknowledge `pending_review` in the CLI, introduce `checkpoint` mode, or block downstream dispatch. These are Stage 2/3 changes and require installed OMP smoke validation. To probe: start a workflow with its main session explicitly registered in the advisor ledger, dispatch `code_reviewer` via native `task` (batch and flat separately), inspect `pending_review` under `.agents/orchestration/runtime/<workflow_id>-evidence/advisor-concerns.json`, then repeat completion/redispatch and test unbound sessions. Do not interpret a missing marker as zero advisor concerns.
+**Stage 1 was observe-only when introduced.** Stage 2/3 subsequently added receipt acknowledgement, checkpoint validation, and narrow guards; the original milestone behavior is retained here for historical traceability. To probe: start a workflow with its main session explicitly registered in the advisor ledger, dispatch `code_reviewer` via native `task` (batch and flat separately), inspect `pending_review` under `.agents/orchestration/runtime/<workflow_id>-evidence/advisor-concerns.json`, then repeat completion/redispatch and test unbound sessions. Do not interpret a missing marker as zero advisor concerns.
 
 ## V3.1 Stage 2 — Review-bound checkpoint (guard not enabled yet)
 
@@ -59,7 +59,7 @@ The existing `reconcile` command now requires a verified `pending_review.state: 
 
 The new `check` branch for `checkpoint` is read-only: it validates marker/receipt identity, current review evidence, transcript watermarks, workspace fingerprint and material concern dispositions. **Known** missing or malformed advisor transcripts/dispatch records are blocking defects; **unknown complete OMP session ancestry, advisor delivery and async settlement** are returned as `coverage_warnings`, never described as certified coverage. An unresolved material concern returns `needs_resolution` (route to existing remediation/testing in the workflow); `pass` means only *known one-shot review checkpoint and triage passed*. Native OMP attestation remains outside this mode. Existing `enforce` behavior and its no-false-green certification blocker remain unchanged.
 
-The persisted runtime validator permits `checkpoint` only with the canonical ledger reference. It invokes the same shared `check` CLI for terminal `COMPLETED` candidates, refusing missing/stale receipts; nonterminal and legacy/`observe` workflows are unchanged. **The dispatch and `session_stop` checkpoint guards are not enabled in Stage 2**: they belong to Stage 3, after trusted binding and installed OMP smoke tests. Do not activate production `checkpoint` solely from unit tests; currently native main-session binding still needs explicit registration.
+The persisted runtime validator permits `checkpoint` only with the canonical ledger reference. It invokes the same shared `check` CLI for terminal `COMPLETED` candidates, refusing missing/stale receipts; nonterminal and legacy/`observe` workflows are unchanged. **Stage 2 delivered the read-only checkpoint verdict only.** Stage 3 adds opt-in dispatch and terminal hooks (see below). Do not declare production readiness solely from synthetic tests; native OMP hook identity and actual workflow initialization still require installed-runtime smoke verification.
 
 Example opt-in for a **new verified-bound** workflow instance only:
 ```yaml
@@ -74,6 +74,24 @@ Validation:
 node --test .agents/tests/test_advisor_reconciliation*.mjs .agents/tests/test_advisor_review_lifecycle.mjs
 python -m unittest discover -s .agents/tests -p test_advisor_reconciliation_runtime.py -v
 python .agents/scripts/validate_runtime_state.py
+```
+
+## V3.1 Stage 3 — Narrow dispatch + terminal guards
+
+**Main-session binding (no guessing):** The existing extension listens for a successful top-level native `write`/`edit` result to the exact `.agents/orchestration/runtime/<id>.json` file. If that persisted runtime is active, opted into `checkpoint`, and has the canonical ledger reference, it binds the current actual OMP session file in the existing `advisor-concerns.json` ledger. Duplicate writes do not rebind or reset receipts; a session already bound to another workflow is rejected. The main advisor is marked `enabled` only when an actual advisor transcript file is discoverable, otherwise `unknown` (never silently `disabled`). This is **main-session provenance only**, not proof of complete descendant inventory, note delivery or advisor settlement. Existing explicit `register` remains the supported fallback if the workflow JSON was created by shell/Python/MCP rather than native `write`/`edit`.
+
+**Narrow pre-dispatch gate:** On a verified bound main session in `checkpoint` mode, `tool_call(task)` refuses a downstream task while the latest native reviewer marker is `pending`, `failed` or `conflict`, or if its acknowledged one-shot receipt does not match review invocation, cycle or current report digest. Mixed `code_reviewer` + other-agent task batches are refused. A failed reviewer may be redispatched; a completed but unaccepted reviewer must be addressed explicitly before another run. The first pre-review tasks are unaffected. An acknowledged checkpoint with unresolved material concerns permits tasks **only in an existing remediation/testing/triage/verification state**; the normal workflow approval and mutation gates still apply. This dispatcher performs only bounded ledger/report reads—**no transcript collect, Git status, polling, ledger writes or background job**.
+
+**Terminal gate:** Main-only `session_stop` now uses the existing `checkpointVerdict` on a bound `COMPLETED` checkpoint workflow and returns an explicit block on `incomplete` or `needs_resolution`. Existing `enforce` remains the stricter, uncertified full coverage mode. The Python persisted-state validator independently rejects opted-in terminal checkpoint records with a non-pass result. The stop hook is read-only and does **not** run reconciliation a second time; no legacy `observe` or DIRECT session is blocked.
+
+**Scope/activation boundary:** Native successful `write`/`edit` is a positively observed binding surface, not a general interception of runtime mutations. A workflow created entirely through bash/Python/MCP needs explicit binding. An unbound DIRECT or unrelated session is never guessed from an active workflow; in particular the OMP stop hook cannot block a workflow it cannot bind. Manual state edits/forced exit are outside the narrow guard; the opt-in persisted-state validator is a separate check, but does not transform manual writes into a transactional engine. `checkpoint pass` certifies **known receipt + triage**, not exhaustive advisor coverage. `enforce` remains activation-gated. **Real installed-OMP smoke on Windows and Linux is required before enabling checkpoint for production workflows.**
+
+Focused verification:
+```bash
+node --test .agents/tests/test_advisor_reconciliation*.mjs .agents/tests/test_advisor_review_lifecycle.mjs
+python -m unittest discover -s .agents/tests -p test_advisor_reconciliation_runtime.py -v
+python .agents/scripts/validate_runtime_state.py
+python .agents/scripts/validate_workflow_contracts.py
 ```
 
 ## Batch C: Independent terminal enforcement (activation gated)

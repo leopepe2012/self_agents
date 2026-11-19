@@ -190,3 +190,59 @@ export function checkpointVerdict(root, ledger, runtime) {
   return { status: problems.length ? 'incomplete' : outstanding.length ? 'needs_resolution' : 'pass',
     problems: [...new Set(problems)], outstanding, coverage_warnings: [...new Set(coverage_warnings)] };
 }
+
+/** Bounded, read-only task-dispatch preflight; never scans transcripts or Git.
+ * A remediating workflow may proceed with routed material concerns; only
+ * the terminal checkpoint check can authorize completion. */
+export function dispatchCheckpointVerdict(root, ledger, runtime) {
+  const problems = [];
+  if (!isObject(runtime) || runtime.workflow_id !== ledger.workflow_id)
+    return { status: 'blocked', problems: ['workflow_identity_mismatch'] };
+  if (runtime.execution?.advisor_reconciliation?.mode !== 'checkpoint') return { status: 'allow', problems: [] };
+  const marker = ledger.pending_review;
+  // Prior to the first reviewer completion ordinary implementation/testing is unaffected.
+  if (!marker && runtime.execution?.review_cycle === 0) return { status: 'allow', problems: [] };
+  if (!marker) return { status: 'blocked', problems: ['reviewer_completion_marker_missing'] };
+  if (marker.state !== 'acknowledged') return {
+    status: 'blocked', problems: [`reviewer_completion_not_acknowledged:${marker.state}`]
+  };
+  const cp = ledger.checkpoint || {};
+  const receipt = cp.reconciliation;
+  try {
+    const expected = reviewEventId(ledger.workflow_id, cp);
+    if (receipt?.event_id !== expected || receipt?.invocation_key !== marker.invocation_key ||
+        receipt.completed !== true || receipt.invalidated || marker.event_id !== expected ||
+        marker.review_state !== cp.review_state || marker.review_cycle !== cp.review_cycle ||
+        marker.review_ref !== cp.review_ref || marker.review_sha256 !== cp.review_sha256 ||
+        !Number.isSafeInteger(marker.dispatch_cycle) ||
+        marker.review_cycle !== marker.dispatch_cycle + 1 ||
+        runtime.execution?.review_cycle !== marker.review_cycle)
+      problems.push('reviewer_receipt_binding_mismatch');
+  } catch { problems.push('reviewer_receipt_binding_mismatch'); }
+
+  // A cheap report-digest check detects source replacement without Git subprocesses.
+  const ref = cp.review_ref;
+  const base = fs.realpathSync(root);
+  const prefix = `.agents/orchestration/runtime/${ledger.workflow_id}-evidence/`;
+  try {
+    if (typeof ref !== 'string' || !ref.startsWith(prefix) || ref.includes('\\') ||
+        ref.split('/').some(x => x === '.' || x === '..')) throw Error('unsafe_review_ref');
+    const abs = path.resolve(base, ref);
+    regularSafe(base, abs);
+    const data = fs.readFileSync(abs);
+    if (data.length > 8 * 1024 * 1024 || sha(data) !== cp.review_sha256 ||
+        runtime.artifacts?.[cp.review_state === 'RE_REVIEW' ? 're_review_report' : 'review_report'] !== ref)
+      problems.push('review_report_stale');
+  } catch { problems.push('review_report_missing_or_unsafe'); }
+
+  const material = unresolvedConcerns(ledger);
+  // The existing workflow transition contract owns remediation/approval checks.
+  // Allow work in an established remediation/verification state, not completion.
+  const remediationStates = new Set([
+    'REMEDIATION', 'REMEDIATION_PLANNING', 'REMEDIATION_APPROVAL',
+    'TESTING', 'TEST_REMEDIATION', 'REVIEW_TRIAGE', 'EVIDENCE_VERIFICATION'
+  ]);
+  if (material.length && !remediationStates.has(runtime.current_state))
+    problems.push(`untriaged_material_concerns:${material.map(c => c.id).slice(0, 4).join(',')}`);
+  return { status: problems.length ? 'blocked' : 'allow', problems, outstanding: material.map(c => c.id) };
+}
