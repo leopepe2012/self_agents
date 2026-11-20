@@ -27,6 +27,45 @@ export default function advisorReconciliationGate(pi) {
   // Only correlate reviewer completion with a verified main-session task dispatch.
   const reviewerCalls = new Map();
 
+  // F1: explicit, session-authenticated bootstrap for workflow JSON persisted via
+  // bash/Python/MCP. An LLM supplies only workflow_id, never a session file/path.
+  // This lives in the existing extension and reuses its native write/edit binder.
+  if (typeof pi.registerTool === 'function' && pi.zod) {
+    pi.registerTool({
+      name: 'advisor_checkpoint_bind',
+      label: 'Bind Advisor Checkpoint',
+      description: 'Bind this main OMP session to an existing checkpoint-enabled managed workflow. Call after persisting its runtime JSON and before the first child dispatch. Idempotent; does not scan transcripts.',
+      loadMode: 'essential',
+      approval: 'exec',
+      parameters: pi.zod.object({
+        workflow_id: pi.zod.string().regex(/^[A-Za-z0-9_-]{1,80}$/)
+      }),
+      async execute(_id, params, signal, _onUpdate, ctx) {
+        const fail = message => ({
+          isError: true,
+          content: [{ type: 'text', text: `advisor_checkpoint_bind: ${message}` }]
+        });
+        if (signal?.aborted) return fail('cancelled');
+        if (ctx?.agent?.kind !== 'main' || !ctx.cwd)
+          return fail('main OMP session context required');
+        const sessionFile = ctx.sessionManager?.getSessionFile?.();
+        if (!sessionFile) return fail('native_main_session_file_unavailable');
+        try {
+          const result = bindCheckpointMainSession(ctx.cwd, params?.workflow_id, sessionFile);
+          if (!['bound', 'already_bound'].includes(result.status))
+            return fail('workflow_not_checkpoint_enabled: opt in in the persisted runtime before binding');
+          const value = { status: result.status, workflow_id: result.workflow_id };
+          return {
+            content: [{ type: 'text', text: JSON.stringify(value) }],
+            details: value
+          };
+        } catch (error) {
+          return fail(error?.message || 'binding_unavailable');
+        }
+      }
+    });
+  }
+
   // Bind main session immediately after the native write/edit of a workflow runtime succeeded.
   // Other transports must use existing explicit inventory registration; no guessed workflow.
   pi.on('tool_result', (event, ctx) => {

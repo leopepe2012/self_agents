@@ -78,7 +78,7 @@ python .agents/scripts/validate_runtime_state.py
 
 ## V3.1 Stage 3 — Narrow dispatch + terminal guards
 
-**Main-session binding (no guessing):** The existing extension listens for a successful top-level native `write`/`edit` result to the exact `.agents/orchestration/runtime/<id>.json` file. If that persisted runtime is active, opted into `checkpoint`, and has the canonical ledger reference, it binds the current actual OMP session file in the existing `advisor-concerns.json` ledger. Duplicate writes do not rebind or reset receipts; a session already bound to another workflow is rejected. The main advisor is marked `enabled` only when an actual advisor transcript file is discoverable, otherwise `unknown` (never silently `disabled`). This is **main-session provenance only**, not proof of complete descendant inventory, note delivery or advisor settlement. Existing explicit `register` remains the supported fallback if the workflow JSON was created by shell/Python/MCP rather than native `write`/`edit`.
+**Main-session binding (no guessing):** The existing extension listens for a successful top-level native `write`/`edit` result to the exact `.agents/orchestration/runtime/<id>.json` file. If that persisted runtime is active, opted into `checkpoint`, and has the canonical ledger reference, it binds the current actual OMP session file in the existing `advisor-concerns.json` ledger. Duplicate writes do not rebind or reset receipts; a session already bound to another workflow is rejected. The main advisor is marked `enabled` only when an actual advisor transcript file is discoverable, otherwise `unknown` (never silently `disabled`). This is **main-session provenance only**, not proof of complete descendant inventory, note delivery or advisor settlement. F1 adds an explicit OMP `advisor_checkpoint_bind` tool for Bash/Python/MCP workflow JSON; the old manual `register --inventory` is now a diagnostic/recovery path, not the preferred bootstrap.
 
 **Narrow pre-dispatch gate:** On a verified bound main session in `checkpoint` mode, `tool_call(task)` refuses a downstream task while the latest native reviewer marker is `pending`, `failed` or `conflict`, or if its acknowledged one-shot receipt does not match review invocation, cycle or current report digest. Mixed `code_reviewer` + other-agent task batches are refused. A failed reviewer may be redispatched; a completed but unaccepted reviewer must be addressed explicitly before another run. The first pre-review tasks are unaffected. An acknowledged checkpoint with unresolved material concerns permits tasks **only in an existing remediation/testing/triage/verification state**; the normal workflow approval and mutation gates still apply. This dispatcher performs only bounded ledger/report reads—**no transcript collect, Git status, polling, ledger writes or background job**.
 
@@ -93,6 +93,23 @@ python -m unittest discover -s .agents/tests -p test_advisor_reconciliation_runt
 python .agents/scripts/validate_runtime_state.py
 python .agents/scripts/validate_workflow_contracts.py
 ```
+
+## V3.1.1 Hotfix F1 — Reliable main-session bootstrap (opt-in)
+
+**Action:** after a *new* managed workflow runtime has been persisted with explicit
+`execution.advisor_reconciliation: {mode: checkpoint, ledger_ref: .agents/orchestration/runtime/<workflow_id>-evidence/advisor-concerns.json}`, the main orchestrator invokes the existing extension tool:
+
+```text
+advisor_checkpoint_bind({ "workflow_id": "<workflow_id>" })
+```
+
+This is an **OMP tool invocation**, not a command to paste into a shell. The tool's sole model-supplied input is `workflow_id`; its execution context provides `cwd`, `agent.kind: main` and the *actual* main session file via `sessionManager.getSessionFile()`. It uses the existing `bindCheckpointMainSession()` validator, registers exactly one main session in the existing ledger, and returns `bound` or `already_bound`. Repeating it for the same workflow/session does not rewrite the ledger or reset evidence. The tool rejects missing/malformed/cross-workflow state, non-running or non-checkpoint workflows, subagents, missing session identity and reuse of one session by a different workflow. A failure **must prevent further managed workflow dispatch** until corrected (contract-level setup requirement; an unbound session cannot be distinguished safely from DIRECT by a generic task hook).
+
+Native `write`/`edit` still auto-binds the main session. Calling the tool afterwards confirms the binding and is idempotent. The explicit invocation works after runtime JSON created through Bash, Python or MCP, without a model-authored `register --inventory` manifest. `loadMode: essential` makes this one bootstrap tool available to the orchestrator without a separate discovery step. It does not change workflow state or execution mode; **new instances must opt into checkpoint before binding**, while DIRECT/legacy/`observe` remain unchanged.
+
+**F1 is main-session bootstrap only.** Child-session inventory remains incomplete until F2; F3 will make failed collection non-acknowledgeable. Neither this tool nor native `write`/`edit` scans transcripts, certifies delivery/settlement, or makes `enforce` pass. Do not enable checkpoint by default until F2/F3 and installed OMP runtime acceptance pass.
+
+Focused tests are picked up by the existing reconciliation Node CI glob: `.agents/tests/test_advisor_reconciliation_f1.mjs`. Real-runtime acceptance must confirm `pi.registerTool`, main `ToolContext`, Windows session paths, explicit tool availability and cleanup under the installed OMP version.
 
 ## Batch C: Independent terminal enforcement (activation gated)
 
