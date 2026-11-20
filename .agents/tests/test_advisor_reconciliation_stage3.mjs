@@ -19,6 +19,11 @@ function fixture(t, { mode = 'checkpoint', advisor = true, git = true, workflowI
   fs.mkdirSync(advisorDir, { recursive: true });
   fs.writeFileSync(mainFile, '{"type":"session"}\n');
   if (advisor) fs.writeFileSync(path.join(advisorDir, '__advisor.jsonl'), '{"type":"session"}\n');
+  // F2: reviewer is a real, materialized child session in a separate artifact.
+  // A synthetic completed event with no actual source must no longer look clean.
+  fs.writeFileSync(path.join(sessions, 'reviewer-1.jsonl'), '{"type":"session"}\n');
+  fs.mkdirSync(path.join(sessions, 'reviewer-1'), { recursive: true });
+  fs.writeFileSync(path.join(sessions, 'reviewer-1', '__advisor.jsonl'), '{"type":"session"}\n');
   const runtimeDir = path.join(root, '.agents', 'orchestration', 'runtime');
   const evidenceDir = path.join(runtimeDir, `${workflowId}-evidence`);
   fs.mkdirSync(evidenceDir, { recursive: true });

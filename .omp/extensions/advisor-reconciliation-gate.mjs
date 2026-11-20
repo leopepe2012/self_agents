@@ -2,8 +2,8 @@
  * No periodic transcript collection, independent workflow engine or broad shell parsing. */
 import path from 'node:path';
 import {
-  bindCheckpointMainSession, findBoundLedger, loadWorkflowRuntime,
-  recordReviewerLifecycle, saveLedger
+  bindCheckpointMainSession, findBoundLedger, findBoundChildLedger, loadWorkflowRuntime,
+  recordNativeDispatches, recordNativeChildLifecycle, recordReviewerLifecycle, saveLedger
 } from '../../.agents/scripts/advisor-reconciliation-core.mjs';
 import {
   checkpointVerdict, completionVerdict, dispatchCheckpointVerdict
@@ -24,8 +24,8 @@ function savedRuntimeId(root, rawPath) {
 }
 
 export default function advisorReconciliationGate(pi) {
-  // Only correlate reviewer completion with a verified main-session task dispatch.
-  const reviewerCalls = new Map();
+  // Main and verified nested child tool calls share one bounded correlation map.
+  const taskCalls = new Map();
 
   // F1: explicit, session-authenticated bootstrap for workflow JSON persisted via
   // bash/Python/MCP. An LLM supplies only workflow_id, never a session file/path.
@@ -88,29 +88,48 @@ export default function advisorReconciliationGate(pi) {
   });
 
   pi.on('tool_call', (event, ctx) => {
-    if (ctx?.agent?.kind !== 'main' || event?.toolName !== 'task') return undefined;
-    const mainFile = ctx.sessionManager?.getSessionFile?.();
-    if (!mainFile || !ctx.cwd) return undefined; // DIRECT/unbound: do not guess.
+    if (!['main', 'sub'].includes(ctx?.agent?.kind) || event?.toolName !== 'task') return undefined;
+    const sessionFile = ctx.sessionManager?.getSessionFile?.();
+    if (!sessionFile || !ctx.cwd) return undefined; // DIRECT/unbound: do not infer.
     let ledger, runtime;
     try {
-      ledger = findBoundLedger(ctx.cwd, mainFile);
+      ledger = ctx.agent.kind === 'main'
+        ? findBoundLedger(ctx.cwd, sessionFile)
+        : findBoundChildLedger(ctx.cwd, ctx.agent.id, sessionFile);
       if (!ledger) {
-        if (targetsReviewer(event.input)) console.warn('advisor-reconciliation: reviewer_workflow_binding_unknown');
+        if (ctx.agent.kind === 'main' && targetsReviewer(event.input))
+          console.warn('advisor-reconciliation: reviewer_workflow_binding_unknown');
         return undefined;
       }
       runtime = loadWorkflowRuntime(ctx.cwd, ledger.workflow_id);
     } catch (error) {
-      console.warn(`advisor-reconciliation: reviewer_workflow_binding_unknown: ${error.message}`);
-      // A corrupt known workflow or two contenders for the same main session are
-      // not equivalent to a DIRECT/unbound session.
-      if (ledger || error.message === 'ambiguous_main_session_binding') return {
+      console.warn(`advisor-reconciliation: native_workflow_binding_unknown: ${error.message}`);
+      if (ledger || error.message === 'ambiguous_main_session_binding' ||
+          error.message === 'ambiguous_native_child_binding') return {
         block: true, reason: `Advisor checkpoint: workflow binding cannot be verified: ${error.message}`
       };
       return undefined;
     }
-    const isReviewer = targetsReviewer(event.input);
-    const mode = runtime.execution?.advisor_reconciliation?.mode;
-    if (mode === 'checkpoint') {
+    const isMain = ctx.agent.kind === 'main';
+    const isReviewer = isMain && targetsReviewer(event.input);
+    if (runtime.execution?.advisor_reconciliation?.mode !== 'checkpoint') {
+      // Preserve the original Stage 1 observe-only reviewer marker semantics.
+      // F2 native inventory is exclusively for explicitly opted-in checkpoint workflows.
+      if (!isReviewer || runtime.status !== 'running' || !REVIEW_STATES.has(runtime.current_state))
+        return undefined;
+      if (typeof event.toolCallId !== 'string' || !event.toolCallId.trim()) {
+        console.warn('advisor-reconciliation: reviewer_dispatch_identity_unknown');
+        return undefined;
+      }
+      taskCalls.set(event.toolCallId, {
+        root: ctx.cwd, workflowId: ledger.workflow_id, sessionFile,
+        parentKind: 'main', tasks: [], legacyReviewer: true,
+        reviewState: runtime.current_state, reviewCycle: runtime.execution?.review_cycle
+      });
+      if (taskCalls.size > 128) taskCalls.delete(taskCalls.keys().next().value);
+      return undefined;
+    }
+    if (isMain) {
       if (isReviewer && !onlyReviewer(event.input)) return {
         block: true, reason: 'Advisor checkpoint: do not batch code_reviewer with downstream agents.'
       };
@@ -122,46 +141,93 @@ export default function advisorReconciliationGate(pi) {
           block: true, reason: 'Advisor checkpoint: previous reviewer completion is still pending/conflicted. Accept and reconcile it before redispatch.'
         };
       } else {
-        // Cheap proof check only. Never collect, fingerprint Git, or mutate the ledger.
         const verdict = dispatchCheckpointVerdict(ctx.cwd, ledger, runtime);
         if (verdict.status === 'blocked') return {
           block: true, reason: `Advisor checkpoint: ${verdict.problems.slice(0, 4).join(', ')}. Run advisor-reconcile reconcile/decide or repair the review evidence.`
         };
       }
     }
-    if (!isReviewer) return undefined;
-    if (typeof event.toolCallId !== 'string' || !event.toolCallId.trim()) {
-      console.warn('advisor-reconciliation: reviewer_dispatch_identity_unknown');
-      return undefined;
+    const items = Array.isArray(event.input?.tasks)
+      ? event.input.tasks : [event.input];
+    const tasks = items.map(item => ({
+      agent: typeof item?.agent === 'string' && item.agent.trim() ? item.agent : 'task'
+    }));
+    if (typeof event.toolCallId !== 'string' || !event.toolCallId.trim() ||
+        runtime.status !== 'running') return {
+      block: true, reason: 'Advisor inventory: native task identity or active workflow unavailable.'
+    };
+    try {
+      const registered = recordNativeDispatches(ledger, event.toolCallId, tasks);
+      if (registered.changed) saveLedger(ctx.cwd, ledger);
+    } catch (error) {
+      return { block: true, reason: `Advisor inventory: cannot persist expected task dispatch: ${error.message}` };
     }
-    if (runtime.status !== 'running' || !REVIEW_STATES.has(runtime.current_state)) {
-      console.warn('advisor-reconciliation: reviewer_workflow_binding_unknown: review_state_not_active');
-      return undefined;
-    }
-    reviewerCalls.set(event.toolCallId, {
-      root: ctx.cwd, workflowId: ledger.workflow_id, mainFile,
-      reviewState: runtime.current_state, reviewCycle: runtime.execution?.review_cycle
+    taskCalls.set(event.toolCallId, {
+      root: ctx.cwd, workflowId: ledger.workflow_id, sessionFile,
+      parentKind: ctx.agent.kind, parentAgentId: ctx.agent.id,
+      tasks, reviewState: runtime.current_state, reviewCycle: runtime.execution?.review_cycle
     });
-    if (reviewerCalls.size > 64) reviewerCalls.delete(reviewerCalls.keys().next().value);
+    if (taskCalls.size > 128) taskCalls.delete(taskCalls.keys().next().value);
     return undefined;
   });
 
   pi.events?.on?.('task:subagent:lifecycle', event => {
-    if (event?.agent !== 'code_reviewer' || !['completed', 'failed', 'aborted'].includes(event.status)) return;
-    const binding = reviewerCalls.get(event.parentToolCallId);
+    if (!['started', 'completed', 'failed', 'aborted'].includes(event?.status)) return;
+    const binding = taskCalls.get(event.parentToolCallId);
     if (!binding) {
-      console.warn('advisor-reconciliation: reviewer_completion_unmatched_parent_call');
+      console.warn('advisor-reconciliation: native_child_lifecycle_unmatched_parent_call');
+      return;
+    }
+    if (binding.legacyReviewer) {
+      if (event.agent !== 'code_reviewer' ||
+          !['completed', 'failed', 'aborted'].includes(event.status)) return;
+      try {
+        const ledger = findBoundLedger(binding.root, binding.sessionFile);
+        if (!ledger || ledger.workflow_id !== binding.workflowId)
+          throw new Error('workflow_binding_changed');
+        const review = recordReviewerLifecycle(ledger, binding.reviewState, event, binding.reviewCycle);
+        if (review.changed) saveLedger(binding.root, ledger);
+      } catch (error) {
+        console.warn(`advisor-reconciliation: reviewer_marker_not_saved: ${error.message}`);
+      }
+      return;
+    }
+    const expected = binding.tasks[event.index];
+    if (!expected || expected.agent !== event.agent) {
+      // Expected dispatch remains in ledger and will report missing_dispatch.
+      console.warn('advisor-reconciliation: native_child_identity_mismatch');
       return;
     }
     try {
-      const ledger = findBoundLedger(binding.root, binding.mainFile);
-      if (!ledger || ledger.workflow_id !== binding.workflowId) throw new Error('workflow_binding_changed');
-      const result = recordReviewerLifecycle(ledger, binding.reviewState, event, binding.reviewCycle);
-      if (result.changed) saveLedger(binding.root, ledger);
-      if (result.status === 'conflict' || result.status === 'failed')
-        console.warn(`advisor-reconciliation: reviewer_${result.status} workflow=${binding.workflowId}`);
+      const owner = binding.parentKind === 'main'
+        ? findBoundLedger(binding.root, binding.sessionFile)
+        : findBoundChildLedger(binding.root, binding.parentAgentId, binding.sessionFile);
+      if (!owner || owner.workflow_id !== binding.workflowId) throw new Error('workflow_binding_changed');
+      const ledger = owner;
+      let changed = false;
+      const native = recordNativeChildLifecycle(ledger, event);
+      changed = native.changed;
+      if (binding.parentKind === 'main' && event.agent === 'code_reviewer' &&
+          ['completed', 'failed', 'aborted'].includes(event.status)) {
+        try {
+          const review = recordReviewerLifecycle(ledger, binding.reviewState, event, binding.reviewCycle);
+          changed ||= review.changed;
+          if (review.status === 'conflict' || review.status === 'failed')
+            console.warn(`advisor-reconciliation: reviewer_${review.status} workflow=${binding.workflowId}`);
+        } catch (error) {
+          // Even without a valid reviewer marker, preserve the known native gap.
+          const gap = `native_reviewer_marker_unavailable:${native.dispatch_id}:${error.message}`;
+          ledger.inventory.native_gaps ||= [];
+          if (!ledger.inventory.native_gaps.includes(gap)) {
+            ledger.inventory.native_gaps.push(gap);
+            changed = true;
+          }
+          console.warn(`advisor-reconciliation: reviewer_marker_not_saved: ${error.message}`);
+        }
+      }
+      if (changed) saveLedger(binding.root, ledger);
     } catch (error) {
-      console.warn(`advisor-reconciliation: reviewer_marker_not_saved: ${error.message}`);
+      console.warn(`advisor-reconciliation: native_child_not_recorded: ${error.message}`);
     }
   });
 

@@ -147,22 +147,29 @@ function scanFile(ledger, root, file, key, problems) {
   } catch (e) { problems.push(`${key}: ${e.code || e.message}`); }
 }
 export function collect(ledger) {
-  const inv = ledger.inventory; const problems = [];
+  const inv = ledger.inventory; const problems = [...(inv.native_gaps || [])];
   if (!inv.sessions_root || !Array.isArray(inv.sessions) || !Array.isArray(inv.expected_dispatch_ids)) { problems.push('inventory_not_registered'); ledger.scan.issues = problems; return ledger; }
   let root;
   try { root = fs.realpathSync(inv.sessions_root); } catch { problems.push('sessions_root_missing'); ledger.scan.issues = problems; return ledger; }
-  const dispatched = new Set(inv.sessions.filter(x => x.kind === 'sub').map(x => x.dispatch_id));
+  const dispatched = new Set(inv.sessions.filter(x => x.kind === 'sub')
+    .flatMap(x => Array.isArray(x.dispatch_ids) ? x.dispatch_ids : [x.dispatch_id]));
   for (const id of inv.expected_dispatch_ids) if (!dispatched.has(id)) problems.push(`missing_dispatch:${id}`);
   for (const session of inv.sessions) {
     if (session.advisor_state === 'disabled') continue;
     if (session.advisor_state !== 'enabled') { problems.push(`advisor_state_unknown:${session.session_id}`); continue; }
     try {
-      const file = safeFile(root, session.session_file); regular(file, root);
+      // Native child artifacts can be outside the main OMP sessions directory.
+      // Each source_root came from a correlated native lifecycle event, not an LLM manifest.
+      const sourceRoot = session.source_root ? fs.realpathSync(session.source_root) : root;
+      if (session.source_root && (!path.isAbsolute(session.source_root) ||
+          !fs.lstatSync(session.source_root).isDirectory()))
+        throw new Error('unsafe_native_session_root');
+      const file = safeFile(sourceRoot, session.session_file); regular(file, sourceRoot);
       const dir = file.slice(0, -'.jsonl'.length);
-      if (!within(root, fs.realpathSync(dir))) throw new Error('unsafe session directory');
+      if (!within(sourceRoot, fs.realpathSync(dir))) throw new Error('unsafe session directory');
       const candidates = fs.readdirSync(dir).filter(adviceName).sort();
       if (!candidates.length) { problems.push(`missing_advisor_transcript:${session.session_id}`); continue; }
-      for (const name of candidates) scanFile(ledger, root, path.join(dir, name), `${session.session_id}/${name}`, problems);
+      for (const name of candidates) scanFile(ledger, sourceRoot, path.join(dir, name), `${session.session_id}/${name}`, problems);
     } catch (e) { problems.push(`${session.session_id}: ${e.code || e.message}`); }
   }
   ledger.scan.issues = problems;
@@ -470,4 +477,156 @@ export function bindCheckpointMainSession(root, workflowId, mainSessionFile) {
   });
   saveLedger(root, ledger);
   return { status: 'bound', workflow_id: workflowId, advisor_state: advisorState };
+}
+
+/** F2: native task intent is a bounded, non-attested expectation until a matching
+ * OMP lifecycle event supplies the actual child identity. Never guess child paths. */
+export function nativeDispatchId(workflowId, parentToolCallId, index, agent) {
+  if (!safeId(workflowId) || typeof parentToolCallId !== 'string' ||
+      !parentToolCallId.trim() || parentToolCallId.length > 256 ||
+      !Number.isSafeInteger(index) || index < 0 ||
+      !safeId(agent)) throw new Error('native_dispatch_identity_unknown');
+  return `native_${hash(JSON.stringify([workflowId, parentToolCallId, index, agent])).slice(0, 32)}`;
+}
+
+export function recordNativeDispatches(ledger, parentToolCallId, tasks) {
+  if (!Array.isArray(tasks) || tasks.length === 0 || tasks.length > 64)
+    throw new Error('native_task_shape_unknown');
+  const ids = tasks.map((item, index) =>
+    nativeDispatchId(ledger.workflow_id, parentToolCallId, index, item.agent));
+  const expected = ledger.inventory.expected_dispatch_ids;
+  if (!Array.isArray(expected) || !Array.isArray(ledger.inventory.sessions) ||
+      !ledger.inventory.sessions.some(item => item.kind === 'main'))
+    throw new Error('native_main_inventory_unavailable');
+  let changed = false;
+  for (const id of ids) if (!expected.includes(id)) { expected.push(id); changed = true; }
+  return { changed, dispatch_ids: ids };
+}
+
+function nativeSource(event) {
+  if (typeof event.sessionFile !== 'string' || !path.isAbsolute(event.sessionFile) ||
+      !event.sessionFile.endsWith('.jsonl') || event.sessionFile.length > 4096)
+    throw new Error('native_session_file_unknown');
+  const dir = path.dirname(event.sessionFile);
+  if (!fs.lstatSync(dir).isDirectory()) throw new Error('native_source_not_directory');
+  const root = fs.realpathSync(dir);
+  const name = path.basename(event.sessionFile);
+  if (!/^[A-Za-z0-9_.-]+\.jsonl$/.test(name) || name === '..jsonl')
+    throw new Error('unsafe_native_session_filename');
+  if (!fs.existsSync(event.sessionFile) &&
+      ['completed', 'failed', 'aborted'].includes(event.status))
+    throw new Error('native_session_file_missing');
+  if (fs.existsSync(event.sessionFile)) {
+    if (!fs.lstatSync(event.sessionFile).isFile() ||
+        !within(root, fs.realpathSync(event.sessionFile)))
+      throw new Error('unsafe_native_session_file');
+  }
+  const transcriptDir = path.join(root, name.slice(0, -'.jsonl'.length));
+  let advisorState = 'unknown';
+  if (fs.existsSync(transcriptDir)) {
+    if (!fs.lstatSync(transcriptDir).isDirectory() ||
+        !within(root, fs.realpathSync(transcriptDir)))
+      throw new Error('unsafe_native_advisor_directory');
+    if (fs.readdirSync(transcriptDir).some(adviceName)) advisorState = 'enabled';
+  }
+  return { source_root: root, session_file: name, advisor_state: advisorState };
+}
+
+/** Correlated native lifecycle evidence extends the existing inventory in place.
+ * Missing/unsafe session paths remain durable gaps; no false advisor=disabled. */
+export function recordNativeChildLifecycle(ledger, event) {
+  if (!isObj(event) || !['started', 'completed', 'failed', 'aborted'].includes(event.status) ||
+      typeof event.id !== 'string' || !event.id.trim() || event.id.length > 256)
+    throw new Error('native_child_identity_unknown');
+  const dispatchId = nativeDispatchId(ledger.workflow_id, event.parentToolCallId, event.index, event.agent);
+  if (!ledger.inventory.expected_dispatch_ids?.includes(dispatchId))
+    throw new Error('native_child_dispatch_not_observed');
+  const inv = ledger.inventory;
+  inv.native_gaps ||= [];
+  const gapPrefix = `native_source_unavailable:${dispatchId}:`;
+  let source;
+  try { source = nativeSource(event); }
+  catch (error) {
+    // A started event may precede file materialization. Retain its expected
+    // dispatch; terminal failures become durable diagnostics until recovered.
+    if (event.status === 'started') return { changed: false, dispatch_id: dispatchId, status: 'awaiting_source' };
+    const gap = `${gapPrefix}${error.message}`;
+    if (inv.native_gaps.includes(gap)) return { changed: false, dispatch_id: dispatchId, status: 'source_gap' };
+    inv.native_gaps = inv.native_gaps.filter(x => !x.startsWith(gapPrefix)).concat(gap);
+    return { changed: true, dispatch_id: dispatchId, status: 'source_gap' };
+  }
+  let changed = false;
+  const oldGaps = inv.native_gaps.length;
+  inv.native_gaps = inv.native_gaps.filter(x => !x.startsWith(gapPrefix));
+  if (inv.native_gaps.length !== oldGaps) changed = true;
+  const sameAgent = inv.sessions.find(x => x.kind === 'sub' && x.agent_id === event.id);
+  if (sameAgent && (sameAgent.source_root !== source.source_root ||
+      sameAgent.session_file !== source.session_file || sameAgent.role !== event.agent)) {
+    const gap = `native_agent_session_conflict:${dispatchId}`;
+    if (!inv.native_gaps.includes(gap)) { inv.native_gaps.push(gap); changed = true; }
+    return { changed, dispatch_id: dispatchId, status: 'conflict' };
+  }
+  // Warm/revived subagents may emit multiple invocations on the same session
+  // file. Represent one physical transcript with multiple dispatch_ids.
+  const child = sameAgent || inv.sessions.find(x => x.kind === 'sub' &&
+    x.source_root === source.source_root && x.session_file === source.session_file);
+  if (child) {
+    if (child.agent_id !== event.id || child.role !== event.agent) {
+      const gap = `native_session_identity_conflict:${dispatchId}`;
+      if (!inv.native_gaps.includes(gap)) { inv.native_gaps.push(gap); changed = true; }
+      return { changed, dispatch_id: dispatchId, status: 'conflict' };
+    }
+    const ids = child.dispatch_ids || [child.dispatch_id];
+    if (!ids.includes(dispatchId)) { child.dispatch_ids = [...ids, dispatchId]; changed = true; }
+    if (source.advisor_state === 'enabled' && child.advisor_state !== 'enabled') {
+      child.advisor_state = 'enabled'; changed = true;
+    }
+    if (child.lifecycle_status !== event.status &&
+        !(child.lifecycle_status !== 'started' && event.status === 'started')) {
+      if (child.lifecycle_status && child.lifecycle_status !== 'started' && event.status !== 'started') {
+        const gap = `native_terminal_status_conflict:${dispatchId}`;
+        if (!inv.native_gaps.includes(gap)) { inv.native_gaps.push(gap); changed = true; }
+      } else { child.lifecycle_status = event.status; changed = true; }
+    }
+  } else {
+    inv.sessions.push({
+      session_id: `native_${hash(JSON.stringify([ledger.workflow_id, event.id, source.source_root, source.session_file])).slice(0, 24)}`,
+      kind: 'sub', role: event.agent, agent_id: event.id,
+      dispatch_id: dispatchId, dispatch_ids: [dispatchId],
+      session_file: source.session_file, source_root: source.source_root,
+      advisor_state: source.advisor_state, settlement: 'unknown',
+      lifecycle_status: event.status
+    });
+    changed = true;
+  }
+  return { changed, dispatch_id: dispatchId, status: 'registered' };
+}
+
+/** A child extension can register nested task calls only when its native id and
+ * actual session path match a previously observed, persisted parent child. */
+export function findBoundChildLedger(root, childId, childSessionFile) {
+  if (typeof childId !== 'string' || !childId.trim() ||
+      typeof childSessionFile !== 'string' || !path.isAbsolute(childSessionFile)) return null;
+  const directory = path.join(root, '.agents', 'orchestration', 'runtime');
+  if (!fs.existsSync(directory)) return null;
+  let normalized;
+  try { normalized = path.join(fs.realpathSync(path.dirname(childSessionFile)), path.basename(childSessionFile)); }
+  catch { return null; }
+  const matches = [];
+  for (const name of fs.readdirSync(directory)) {
+    if (!/^[A-Za-z0-9_-]+-evidence$/.test(name)) continue;
+    const workflowId = name.slice(0, -'-evidence'.length);
+    if (!fs.existsSync(ledgerPath(root, workflowId))) continue;
+    try {
+      const ledger = loadLedger(root, workflowId);
+      for (const child of ledger.inventory.sessions || []) {
+        if (child.kind !== 'sub' || child.agent_id !== childId) continue;
+        const base = child.source_root || ledger.inventory.sessions_root;
+        const file = path.join(fs.realpathSync(base), child.session_file);
+        if (file === normalized) matches.push(ledger);
+      }
+    } catch { /* invalid sources do not authorize nested access */ }
+  }
+  if (matches.length > 1) throw new Error('ambiguous_native_child_binding');
+  return matches[0] || null;
 }

@@ -40,11 +40,16 @@ export function transcriptDriftIssues(ledger) {
   const expected = new Set(inv.expected_dispatch_ids || []);
   const seen = new Set();
   for (const item of inv.sessions || []) {
-    if (item.kind === 'sub') seen.add(item.dispatch_id);
+    if (item.kind === 'sub') for (const id of (item.dispatch_ids || [item.dispatch_id])) seen.add(id);
     if (item.advisor_state === 'disabled') continue;
     if (item.advisor_state !== 'enabled') { issues.push(`advisor_state_unknown:${item.session_id}`); continue; }
     try {
-      const dir = sessionDir(root, item.session_file);
+      // Native child session artifacts may live outside the main sessions_root.
+      const sourceRoot = item.source_root ? fs.realpathSync(item.source_root) : root;
+      if (item.source_root && (!path.isAbsolute(item.source_root) ||
+          !fs.lstatSync(item.source_root).isDirectory()))
+        throw Error('unsafe_native_session_root');
+      const dir = sessionDir(sourceRoot, item.session_file);
       const candidates = fs.readdirSync(dir).filter(advisorFile).sort();
       if (!candidates.length) { issues.push(`advisor_transcript_missing:${item.session_id}`); continue; }
       for (const name of candidates) {
@@ -53,7 +58,7 @@ export function transcriptDriftIssues(ledger) {
         const watermark = ledger.scan?.watermarks?.[key];
         if (!isObject(watermark) || !Number.isSafeInteger(watermark.offset)) { issues.push(`unscanned_advisor_file:${key}`); continue; }
         const p = path.join(dir, name);
-        regularSafe(root, p);
+        regularSafe(sourceRoot, p);
         const bytes = fs.readFileSync(p);
         if (bytes.length !== watermark.offset || sha(bytes) !== watermark.prefix_sha256) issues.push(`advisor_transcript_changed:${key}`);
         else if (bytes.length && bytes.at(-1) !== 10) issues.push(`advisor_transcript_incomplete_tail:${key}`);
@@ -170,6 +175,7 @@ export function checkpointVerdict(root, ledger, runtime) {
   if (inventory.attestation !== 'verified') coverage_warnings.push('session_lineage_unverified');
   if (inventory.dispatch_index?.exhaustive !== true) coverage_warnings.push('dispatch_inventory_not_exhaustive');
   if (inventory.dispatch_index?.gaps?.length) problems.push('known_dispatch_inventory_gaps');
+  problems.push(...(inventory.native_gaps || []));
   for (const session of inventory.sessions || []) {
     if (session.advisor_state === 'enabled' && session.settlement !== 'verified')
       coverage_warnings.push(`advisor_settlement_unverified:${session.session_id}`);
