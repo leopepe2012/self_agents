@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { completionVerdict, checkpointVerdict, workspaceFingerprint } from './advisor-reconciliation-enforcement.mjs';
+import { completionVerdict, checkpointVerdict, transcriptDriftIssues, workspaceFingerprint } from './advisor-reconciliation-enforcement.mjs';
 import {
   assess, collect, loadLedger, registerInventory, saveLedger,
   loadWorkflowRuntime, currentReviewEvent, markAcceptedReview, reviewCheckpointIssues,
@@ -60,8 +60,14 @@ export function run(argv) {
     const previous = ledger.checkpoint?.reconciliation;
     if (previous?.event_id === event.event_id && previous.completed && !previous.invalidated &&
         (!checkpointMode || (pending?.state === 'acknowledged' &&
-          previous.invocation_key === pending.invocation_key))) {
+          previous.invocation_key === pending.invocation_key &&
+          previous.collection_status === 'complete' &&
+          previous.scan_issue_count === 0 && previous.dispatch_gap_count === 0))) {
       return { workflow_id: ledger.workflow_id, status: 'already_reconciled', event_id: event.event_id,
+        mode: runtime.execution?.advisor_reconciliation?.mode || 'observe',
+        collection: { status: previous.collection_status || 'unverified',
+          sessions_scanned: previous.sessions_scanned ?? 0, known_gaps: [] },
+        coverage_certified: false,
         outstanding: unresolvedConcerns(ledger).map(c => c.id), scan_issues: [...(ledger.scan?.issues || [])] };
     }
     if (checkpointMode && pending.state !== 'pending')
@@ -74,45 +80,97 @@ export function run(argv) {
       ledger.inventory.dispatch_index = { origin: 'unavailable', exhaustive: false, gaps: dispatchSync.gaps };
     }
     const captured = markAcceptedReview(root, ledger, runtime);
-    collect(ledger);
+    // Refresh unknown advisor state only once at the accepted review boundary.
+    collect(ledger, { refreshAdvisorState: true });
     try { ledger.checkpoint.workspace_fingerprint = workspaceFingerprint(root); delete ledger.checkpoint.workspace_fingerprint_error; }
     catch (error) { ledger.checkpoint.workspace_fingerprint = null; ledger.checkpoint.workspace_fingerprint_error = error.message; }
-    // A completed *run* is not a coverage/settlement attestation. The event
-    // receipt is immutable until the next review event or explicit recovery.
-    ledger.checkpoint.reconciliation = {
-      event_id: event.event_id, invocation_key: checkpointMode ? pending.invocation_key : null,
-      completed: true, completed_at: new Date().toISOString(),
-      scan_issue_count: ledger.scan.issues.length, dispatch_gap_count: dispatchSync.gaps?.length || 0
+
+    // A missing optional result-contract index is not a gap. A malformed
+    // submitted index, known native gap, drift or failed snapshot is.
+    const scanIssues = [...(ledger.scan?.issues || [])];
+    const hintIssues = dispatchSync.gaps || [];
+    const driftIssues = checkpointMode ? transcriptDriftIssues(ledger) : [];
+    const fingerprintIssues = checkpointMode && !ledger.checkpoint.workspace_fingerprint
+      ? ['workspace_fingerprint_unavailable'] : [];
+    const knownGaps = [...new Set([...scanIssues, ...hintIssues, ...driftIssues, ...fingerprintIssues])];
+    const sessionsScanned = (ledger.inventory.sessions || []).filter(item =>
+      item.advisor_state === 'enabled' && !scanIssues.some(problem =>
+        problem === `missing_advisor_transcript:${item.session_id}` ||
+        problem.startsWith(`${item.session_id}:`) ||
+        problem.includes(`${item.session_id}/`))).length;
+    ledger.checkpoint.collection = {
+      status: knownGaps.length ? 'incomplete' : 'complete',
+      sessions_scanned: sessionsScanned, known_gaps: knownGaps,
+      attempted_at: new Date().toISOString()
     };
-    // Marker and receipt share the same optimistic-lock/atomic ledger write.
-    // A failed save leaves the native obligation pending and retryable.
-    if (checkpointMode) ledger.pending_review = {
-      ...pending, state: 'acknowledged', review_cycle: event.review_cycle,
-      event_id: event.event_id, review_ref: event.review_ref, review_sha256: event.review_sha256
-    };
-    result = { status: 'reconciled', event_id: event.event_id, scan_issues: [...ledger.scan.issues],
-      dispatch_gaps: dispatchSync.gaps || [], outstanding: unresolvedConcerns(ledger).map(c => c.id),
-      review_ref: captured.review_ref, review_cycle: captured.review_cycle };
-    changed = true;
+    if (knownGaps.length) {
+      // This is a recorded diagnostic *attempt*, not a review receipt.
+      // Keep the same native reviewer obligation pending so explicit retry
+      // after fixing the known gaps can collect and acknowledge exactly once.
+      delete ledger.checkpoint.reconciliation;
+      result = { status: 'collection_incomplete', mode: runtime.execution?.advisor_reconciliation?.mode || 'observe',
+        event_id: event.event_id, collection: ledger.checkpoint.collection,
+        scan_issues: scanIssues, dispatch_gaps: hintIssues, coverage_certified: false,
+        outstanding: unresolvedConcerns(ledger).map(item => item.id),
+        review_ref: captured.review_ref, review_cycle: captured.review_cycle };
+      changed = true;
+    } else {
+      // The atomic receipt is exclusively a successful known-source collection.
+      ledger.checkpoint.reconciliation = {
+        event_id: event.event_id, invocation_key: checkpointMode ? pending.invocation_key : null,
+        completed: true, collection_status: 'complete', sessions_scanned: sessionsScanned,
+        completed_at: new Date().toISOString(), scan_issue_count: 0, dispatch_gap_count: 0
+      };
+      if (checkpointMode) ledger.pending_review = {
+        ...pending, state: 'acknowledged', review_cycle: event.review_cycle,
+        event_id: event.event_id, review_ref: event.review_ref, review_sha256: event.review_sha256
+      };
+      result = { status: 'reconciled', mode: runtime.execution?.advisor_reconciliation?.mode || 'observe',
+        event_id: event.event_id, collection: ledger.checkpoint.collection,
+        coverage_certified: false, scan_issues: [], dispatch_gaps: [],
+        outstanding: unresolvedConcerns(ledger).map(item => item.id),
+        review_ref: captured.review_ref, review_cycle: captured.review_cycle };
+      changed = true;
+    }
   } else if (command === 'decide') {
     if (!flags.decision) throw new Error('--decision required for decide');
     result = applyConcernDisposition(root, ledger, JSON.parse(fs.readFileSync(path.resolve(flags.decision), 'utf8')));
     changed = true;
   } else if (command === 'collect') {
-    // Manual diagnostic/recovery only; never called from session_stop.
-    collect(ledger);
-    if (ledger.checkpoint?.reconciliation) ledger.checkpoint.reconciliation.invalidated = 'manual_collect';
+    // Explicit operator recovery only; never called from session_stop.
+    collect(ledger, { refreshAdvisorState: true });
+    const receipt = ledger.checkpoint?.reconciliation;
+    if (receipt) receipt.invalidated = 'manual_collect';
+    const runtime = (() => { try { return loadWorkflowRuntime(root, ledger.workflow_id); } catch { return null; } })();
+    if (runtime?.execution?.advisor_reconciliation?.mode === 'checkpoint' &&
+        ledger.pending_review?.state === 'acknowledged' &&
+        receipt?.event_id === ledger.pending_review.event_id &&
+        receipt?.invocation_key === ledger.pending_review.invocation_key) {
+      // The explicit recovery command reopens exactly the current known review.
+      // No new invocation or receipt is fabricated by this diagnostic scan.
+      ledger.pending_review.state = 'pending';
+    }
+    result = { status: 'collection_diagnostic', mode: runtime?.execution?.advisor_reconciliation?.mode || 'observe',
+      collection: { status: ledger.scan.issues.length ? 'incomplete' : 'not_reconciled',
+        known_gaps: [...ledger.scan.issues] }, coverage_certified: false,
+      scan_issues: [...ledger.scan.issues] };
     changed = true;
   }
   if (changed) saveLedger(root, ledger);
   if (result) return { workflow_id: ledger.workflow_id, ...result };
 
   const currentRuntime = (() => { try { return loadWorkflowRuntime(root, ledger.workflow_id); } catch { return null; } })();
-  if (command === 'check' && currentRuntime?.execution?.advisor_reconciliation?.mode === 'enforce') {
-    return { workflow_id: ledger.workflow_id, ...completionVerdict(root, ledger, currentRuntime), concern_count: ledger.concerns.length };
+  const mode = currentRuntime?.execution?.advisor_reconciliation?.mode || 'observe';
+  const collection = ledger.checkpoint?.collection
+    ? { ...ledger.checkpoint.collection }
+    : { status: 'unverified', known_gaps: [...(ledger.scan?.issues || [])] };
+  if (command === 'check' && mode === 'enforce') {
+    return { workflow_id: ledger.workflow_id, mode, collection, coverage_certified: false,
+      ...completionVerdict(root, ledger, currentRuntime), concern_count: ledger.concerns.length };
   }
-  if (command === 'check' && currentRuntime?.execution?.advisor_reconciliation?.mode === 'checkpoint') {
-    return { workflow_id: ledger.workflow_id, ...checkpointVerdict(root, ledger, currentRuntime), concern_count: ledger.concerns.length };
+  if (command === 'check' && mode === 'checkpoint') {
+    return { workflow_id: ledger.workflow_id, mode, collection, coverage_certified: false,
+      ...checkpointVerdict(root, ledger, currentRuntime), concern_count: ledger.concerns.length };
   }
   const assessment = assess(ledger);
   let review_issues = [];
@@ -121,7 +179,9 @@ export function run(argv) {
   const remaining = unresolvedConcerns(ledger);
   // Batch B still cannot certify live OMP lineage/settlement, even with a current review.
   const status = review_issues.length ? 'stale' : assessment.status;
-  const base = { workflow_id: ledger.workflow_id, status, problems: [...assessment.problems, ...review_issues], outstanding: remaining.map(x => x.id), concern_count: ledger.concerns.length };
+  const base = { workflow_id: ledger.workflow_id, mode, collection, coverage_certified: false,
+    status, problems: [...assessment.problems, ...review_issues], outstanding: remaining.map(x => x.id),
+    concern_count: ledger.concerns.length };
   if (command === 'summary') base.concerns = ledger.concerns.map(c => ({ id: c.id, severity: c.severity, target: c.target, issue: c.issue, status: c.status, sources: c.source_refs.length, revalidation_needed: Boolean(c.resolution?.needs_revalidation) }));
   return base;
 }
@@ -129,6 +189,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   try {
     const value = run(process.argv.slice(2));
     process.stdout.write(JSON.stringify(value, null, 2) + '\n');
-    if (process.argv[2] === 'check' && value.status !== 'pass') process.exitCode = 3;
+    if ((process.argv[2] === 'check' && value.status !== 'pass') ||
+        (['reconcile', 'review'].includes(process.argv[2]) &&
+          value.status === 'collection_incomplete')) process.exitCode = 3;
   } catch (error) { console.error(`advisor-reconcile: ${error.message}`); process.exitCode = 2; }
 }

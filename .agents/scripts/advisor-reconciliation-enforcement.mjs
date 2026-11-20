@@ -157,6 +157,13 @@ export function checkpointVerdict(root, ledger, runtime) {
   if (!marker) problems.push('reviewer_completion_marker_missing');
   else if (marker.state !== 'acknowledged') problems.push(`reviewer_completion_not_acknowledged:${marker.state}`);
   if (!receipt?.completed || receipt?.invalidated) problems.push('post_review_reconciliation_receipt_missing_or_invalid');
+  // F3: a completed attempt from pre-F3 never proves successful collection.
+  // Only an explicit complete-known-sources receipt can authorize checkpoint.
+  if (receipt?.collection_status !== 'complete' ||
+      receipt?.scan_issue_count !== 0 || receipt?.dispatch_gap_count !== 0)
+    problems.push('collection_receipt_unverified');
+  if (checkpoint.collection?.status !== 'complete')
+    problems.push('collection_incomplete_or_unverified');
   try {
     const eventId = reviewEventId(ledger.workflow_id, checkpoint);
     if (receipt?.event_id !== eventId || marker?.event_id !== eventId ||
@@ -217,7 +224,10 @@ export function dispatchCheckpointVerdict(root, ledger, runtime) {
   try {
     const expected = reviewEventId(ledger.workflow_id, cp);
     if (receipt?.event_id !== expected || receipt?.invocation_key !== marker.invocation_key ||
-        receipt.completed !== true || receipt.invalidated || marker.event_id !== expected ||
+        receipt.completed !== true || receipt.invalidated ||
+        receipt.collection_status !== 'complete' || receipt.scan_issue_count !== 0 ||
+        receipt.dispatch_gap_count !== 0 || cp.collection?.status !== 'complete' ||
+        marker.event_id !== expected ||
         marker.review_state !== cp.review_state || marker.review_cycle !== cp.review_cycle ||
         marker.review_ref !== cp.review_ref || marker.review_sha256 !== cp.review_sha256 ||
         !Number.isSafeInteger(marker.dispatch_cycle) ||

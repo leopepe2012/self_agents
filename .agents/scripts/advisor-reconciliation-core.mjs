@@ -146,7 +146,36 @@ function scanFile(ledger, root, file, key, problems) {
     if (consumed !== bytes.length) problems.push(`${key}: incomplete_tail`);
   } catch (e) { problems.push(`${key}: ${e.code || e.message}`); }
 }
-export function collect(ledger) {
+/** F3: refresh only an UNKNOWN session when a real advisor transcript has
+ * materialized since bootstrap/lifecycle. Absence never means disabled.
+ * Regular canonical source checks continue to happen in collect(). */
+export function refreshObservedAdvisorStates(ledger) {
+  const inv = ledger.inventory;
+  if (!inv?.sessions_root || !Array.isArray(inv.sessions)) return 0;
+  let refreshed = 0;
+  for (const session of inv.sessions) {
+    if (session.advisor_state !== 'unknown') continue;
+    try {
+      const base = fs.realpathSync(session.source_root || inv.sessions_root);
+      if (session.source_root && (!path.isAbsolute(session.source_root) ||
+          !fs.lstatSync(session.source_root).isDirectory())) continue;
+      const file = safeFile(base, session.session_file);
+      regular(file, base);
+      if (!file.endsWith('.jsonl')) continue;
+      const dir = file.slice(0, -'.jsonl'.length);
+      if (!fs.existsSync(dir) || !fs.lstatSync(dir).isDirectory() ||
+          !within(base, fs.realpathSync(dir))) continue;
+      if (fs.readdirSync(dir).some(adviceName)) {
+        session.advisor_state = 'enabled';
+        refreshed++;
+      }
+    } catch { /* collect() retains unknown and reports a source problem. */ }
+  }
+  return refreshed;
+}
+
+export function collect(ledger, { refreshAdvisorState = false } = {}) {
+  if (refreshAdvisorState) refreshObservedAdvisorStates(ledger);
   const inv = ledger.inventory; const problems = [...(inv.native_gaps || [])];
   if (!inv.sessions_root || !Array.isArray(inv.sessions) || !Array.isArray(inv.expected_dispatch_ids)) { problems.push('inventory_not_registered'); ledger.scan.issues = problems; return ledger; }
   let root;
@@ -312,8 +341,18 @@ export function reviewCheckpointIssues(root, ledger, runtime) {
 /** Registered dispatch/result records are *hints*, never complete root/child OMP ancestry. */
 export function syncAcceptedDispatchHints(root, ledger, runtime) {
   if (runtime.workflow_id !== ledger.workflow_id) throw new Error('workflow identity mismatch');
-  const items = runtime.metadata?.raw_context?.agent_outputs;
-  if (!Array.isArray(items)) throw new Error('runtime agent_outputs inventory unavailable');
+  const rawItems = runtime.metadata?.raw_context?.agent_outputs;
+  // result-contract/v1 is an optional hint. Native F2 inventory is not
+  // made incomplete merely because a workflow has no accepted-result index.
+  if (rawItems === undefined) {
+    const expected = ledger.inventory.expected_dispatch_ids || [];
+    ledger.inventory.dispatch_index = {
+      origin: 'native_inventory_no_accepted_hints', exhaustive: false, gaps: []
+    };
+    return { new_dispatches: 0, expected_count: expected.length, gaps: [], exhaustive: false };
+  }
+  if (!Array.isArray(rawItems)) throw new Error('invalid runtime agent_outputs inventory');
+  const items = rawItems;
   const expected = new Set(ledger.inventory.expected_dispatch_ids || []);
   const gaps = [];
   let discovered = 0;
