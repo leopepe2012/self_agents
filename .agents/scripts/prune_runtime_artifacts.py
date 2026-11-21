@@ -39,6 +39,7 @@ TEXT_SUFFIXES = {".json", ".md", ".txt", ".log"}
 RUNTIME_PATH_RE = re.compile(r"[\w./\\-]*orchestration[/\\]runtime[/\\][\w./\\-]+")
 METRICS_NAME = "dispatch-metrics.jsonl"
 CONTEXT_GAPS_NAME = "context-gaps.jsonl"
+ADVISOR_HTML_NAME = "advisor-reconciliation-report.html"
 
 
 class PruneRefusal(RuntimeError):
@@ -213,7 +214,7 @@ def main(argv: list[str] | None = None) -> int:
     scope, evidence_dir = collect_scope(runtime_dir, workflow_id)
     if evidence_dir is not None:
         # Unreferenced by design, so the reference walk above cannot find them.
-        for name in (METRICS_NAME, CONTEXT_GAPS_NAME):
+        for name in (METRICS_NAME, CONTEXT_GAPS_NAME, ADVISOR_HTML_NAME):
             if (evidence_dir / name).is_file():
                 keep.add((evidence_dir / name).resolve())
     residue = collect_residue(scope, evidence_dir)

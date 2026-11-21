@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Advisor reconciliation — diagnostic snapshot</title>
+<style>
+:root{color-scheme:light dark;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;--bg:#f6f8fb;--surface:#fff;--text:#182233;--muted:#526174;--line:#d9e0ea;--accent:#2056aa;--warn:#754500;--warn-bg:#fff4d8;--chip:#e9eff8}
+@media(prefers-color-scheme:dark){:root{--bg:#101722;--surface:#1b2635;--text:#edf2f9;--muted:#b2c1d4;--line:#39485c;--accent:#9cc4ff;--warn:#ffe3a5;--warn-bg:#43341e;--chip:#28374a}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);line-height:1.55}main{max-width:1360px;margin:0 auto;padding:28px 24px 70px}
+header{margin-bottom:22px}h1{font-size:clamp(1.6rem,3vw,2.2rem);line-height:1.2;margin:0 0 12px}h2{font-size:1.2rem;margin:0 0 14px}h3{font-size:1rem;margin:18px 0 7px}p{margin:8px 0}.eyebrow{text-transform:uppercase;letter-spacing:.11em;font-size:.73rem;font-weight:700;color:var(--muted)}.subtle{color:var(--muted);font-size:.92rem}.mono,code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;overflow-wrap:anywhere}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:18px;margin-top:18px}
+.warn{background:var(--warn-bg);border-left:4px solid var(--warn);padding:12px 16px;border-radius:6px;margin:14px 0}.warn strong{color:var(--warn)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:12px}.metric{padding:14px;border:1px solid var(--line);border-radius:9px;background:var(--surface)}.metric .value{font-size:1.65rem;font-weight:750;display:block;font-variant-numeric:tabular-nums}.metric .label{font-size:.86rem;color:var(--muted)}
+.info{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}.info>div{padding:8px 0}.info b{display:block;font-size:.8rem;color:var(--muted);font-weight:600}.info span{overflow-wrap:anywhere}
+.controls{display:flex;flex-wrap:wrap;gap:12px;align-items:end;margin:12px 0}.field{display:flex;flex-direction:column;gap:4px;flex:1 1 150px}.field.search{flex:3 1 260px}label{font-size:.82rem;font-weight:650}
+input,select,button{font:inherit;color:var(--text);background:var(--surface);border:1px solid var(--line);border-radius:7px;padding:9px 10px;min-height:40px}button{cursor:pointer;color:var(--accent);font-weight:650}button:hover,a:hover{text-decoration:underline}button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+.table-wrap{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:.92rem}th{text-align:left;color:var(--muted);font-size:.8rem}th,td{padding:12px 10px;border-bottom:1px solid var(--line);vertical-align:top}td:nth-child(4){min-width:220px;max-width:470px;overflow-wrap:anywhere}
+.pill{display:inline-block;background:var(--chip);border:1px solid var(--line);border-radius:999px;padding:2px 9px;font-size:.75rem;font-weight:650;white-space:nowrap}.critical{color:var(--warn)}.pager{display:flex;align-items:center;gap:12px;justify-content:flex-end;margin-top:14px}
+pre{white-space:pre-wrap;word-break:break-word;background:var(--bg);padding:14px;border:1px solid var(--line);border-radius:7px;max-height:320px;overflow:auto}
+.kv{display:grid;grid-template-columns:150px minmax(0,1fr);column-gap:16px;row-gap:9px}.kv dt{color:var(--muted);font-weight:650}.kv dd{margin:0;overflow-wrap:anywhere}.small-list{margin:6px 0;padding-left:22px}.small-list li{margin:5px 0;overflow-wrap:anywhere}
+#details[hidden],#error[hidden]{display:none}#details{border-left:4px solid var(--accent)}#details a{color:var(--accent)}.rawline{display:flex;align-items:center;flex-wrap:wrap;gap:10px}.footer{margin-top:25px;font-size:.84rem;color:var(--muted)}
+@media(max-width:650px){main{padding:18px 12px}th,td{padding:9px 7px}.kv{grid-template-columns:1fr;gap:2px}.kv dd{margin-bottom:9px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<p class="eyebrow">Offline · read-only · derived snapshot</p>
+<h1>Advisor reconciliation</h1>
+<p class="subtle" id="identity">Loading embedded report data…</p>
+</header>
+<div class="warn" id="safety"><strong>Not a checkpoint verdict.</strong> This file summarizes registered known sources only. Coverage is not certified. Run the CLI <code>check</code> for current authorization; opening this report cannot approve any decision.</div>
+<div class="warn" id="error" hidden role="alert"></div>
+<section class="panel" aria-labelledby="collection-title">
+<h2 id="collection-title">Collection &amp; workflow context</h2>
+<div id="collection-warning" class="warn"></div>
+<div class="info" id="metadata"></div>
+<div id="gaps"></div>
+</section>
+<section class="panel" aria-labelledby="summary-title"><h2 id="summary-title">Recorded disposition summary</h2><div id="metrics" class="grid"></div></section>
+<section class="panel" aria-labelledby="concerns-title">
+<h2 id="concerns-title">Advisor concerns</h2>
+<div class="controls">
+<div class="field search"><label for="search">Search ID, target, issue or original note</label><input id="search" type="search" autocomplete="off" placeholder="Search recorded concerns"></div>
+<div class="field"><label for="status">Disposition</label><select id="status"><option value="">All statuses</option></select></div>
+<div class="field"><label for="severity">Severity</label><select id="severity"><option value="">All severities</option><option value="blocker">Blocker</option><option value="concern">Concern</option><option value="nit">Nit</option></select></div>
+<div class="field"><label for="material">Material outstanding</label><select id="material"><option value="">All</option><option value="yes">Outstanding only</option><option value="no">Not outstanding</option></select></div>
+</div>
+<p class="subtle" id="matches" aria-live="polite"></p>
+<div class="table-wrap"><table><thead><tr><th scope="col">ID</th><th scope="col">Severity</th><th scope="col">Target</th><th scope="col">Issue</th><th scope="col">Status</th><th scope="col">Sources</th><th scope="col">Details</th></tr></thead><tbody id="rows"></tbody></table></div>
+<div class="pager"><button id="prev" type="button">Previous</button><span id="page" aria-live="polite"></span><button id="next" type="button">Next</button></div>
+</section>
+<section id="details" class="panel" aria-labelledby="details-title" tabindex="-1" hidden>
+<h2 id="details-title">Concern details</h2><button id="close" type="button">Close details</button><div id="detail-content"></div>
+</section>
+<section class="panel" aria-labelledby="raw-title">
+<h2 id="raw-title">Optional raw file preview</h2>
+<p class="subtle">Provenance record keys are identifiers, not verified file paths. This report does not load JSONL or Markdown automatically. Select a local file yourself to preview its first 128 KiB as plain text. This does not change any decision.</p>
+<div class="rawline"><label for="raw-file">Choose local file</label><input id="raw-file" type="file" accept=".jsonl,.json,.md,.txt,.log,text/plain,application/json"></div>
+<p id="raw-info" class="subtle" role="status"></p><pre id="raw-preview" hidden></pre>
+</section>
+<p class="footer">A browser refresh only reloads the embedded snapshot. Regenerate with <code>node .agents/scripts/advisor-reconcile.mjs report --root . --workflow-id ID</code>. This file is not trusted evidence for checkpoint authorization.</p>
+</main>
+<script type="application/json" id="advisor-report-data">__ADVISOR_REPORT_JSON_SNAPSHOT__</script>
+<script>
+(function(){
+'use strict';
+var SCHEMA='advisor-reconciliation-report/v1', PAGE_SIZE=20, MAX_RAW=128*1024;
+var STATUS=['UNRESOLVED','NEEDS_EVIDENCE','NEEDS_REVALIDATION','RESOLVED','SUPPRESSED','DEFERRED','INVALID','SUPERSEDED','INFORMATIONAL'];
+var doc=document, data=null, filtered=[], page=0;
+function el(tag,text,cls){var n=doc.createElement(tag);if(text!==undefined&&text!==null)n.textContent=String(text);if(cls)n.className=cls;return n}
+function get(id){return doc.getElementById(id)}
+function clear(n){n.replaceChildren()}
+function display(v){return v===null||v===undefined||v===''?'—':String(v)}
+function list(items){var ul=el('ul',null,'small-list');(items||[]).forEach(function(v){ul.appendChild(el('li',v))});return ul}
+function info(parent,label,value){var block=el('div');block.appendChild(el('b',label));block.appendChild(el('span',display(value)));parent.appendChild(block)}
+function datum(parent,label,value){parent.appendChild(el('dt',label));parent.appendChild(el('dd',display(value)))}
+function metric(label,value){var n=el('div',null,'metric');n.appendChild(el('span',String(value),'value'));n.appendChild(el('span',label,'label'));get('metrics').appendChild(n)}
+function fail(err){get('error').hidden=false;get('error').textContent='Report could not be rendered: '+String(err&&err.message||err);get('collection-warning').textContent='Report data invalid or unsupported. Do not infer a clean result.'}
+function renderHeader(){
+ var w=data.workflow,c=data.collection,k=data.checkpoint;
+ get('identity').textContent=w.id+' · '+w.name+' · '+display(w.review_state)+' / cycle '+display(w.review_cycle)+' · Generated '+data.generated_at;
+ get('collection-warning').textContent=c.status!=='complete'
+  ?'Collection '+display(c.status)+': recorded concerns may be incomplete. Zero discovered concerns is NOT a clean result.'
+  :'Collection recorded complete for known sources only; exhaustive OMP coverage is NOT certified.';
+ var m=get('metadata');clear(m);
+ info(m,'Workflow mode',w.mode);info(m,'Current state',w.current_state);info(m,'Review report reference',w.review_report_ref);
+ info(m,'Known-source sessions scanned',c.sessions_scanned);
+ info(m,'Registered main / children',c.registered_main+' / '+c.registered_children);
+ info(m,'Reviewer obligation',k.pending_review_state);
+ info(m,'Successful receipt recorded',k.receipt_recorded?'yes (not independently certified)':'no');
+ info(m,'Receipt invalidated',k.receipt_invalidated?'yes':'no');
+ info(m,'Coverage certified','false');
+ info(m,'Ledger SHA-256',data.source.ledger_sha256);
+ var gaps=get('gaps');clear(gaps);gaps.appendChild(el('h3','Known collection gaps'));
+ gaps.appendChild(data.collection.known_gaps.length?list(data.collection.known_gaps):el('p','No known gaps recorded; this is not proof of complete coverage.','subtle'));
+}
+function renderMetrics(){clear(get('metrics'));metric('Total recorded',data.summary.total);metric('Outstanding material',data.summary.outstanding_material);
+ ['UNRESOLVED','NEEDS_EVIDENCE','NEEDS_REVALIDATION','RESOLVED','SUPPRESSED','DEFERRED'].forEach(function(s){metric(s.replaceAll('_',' '),data.summary.by_display_status[s]||0)})}
+function applyFilters(){
+ var term=get('search').value.trim().toLocaleLowerCase(),status=get('status').value,sev=get('severity').value,mat=get('material').value;
+ filtered=data.concerns.filter(function(c){
+  return (!term||[c.id,c.target,c.issue,c.note].some(function(v){return String(v||'').toLocaleLowerCase().includes(term)}))&&
+  (!status||c.display_status===status)&&(!sev||c.severity===sev)&&
+  (!mat||(mat==='yes')===c.material_outstanding);
+ });
+ page=0;renderPage();
+}
+function renderPage(){
+ var tbody=get('rows');clear(tbody);var totalPages=Math.max(1,Math.ceil(filtered.length/PAGE_SIZE));
+ page=Math.max(0,Math.min(page,totalPages-1));
+ filtered.slice(page*PAGE_SIZE,(page+1)*PAGE_SIZE).forEach(function(c){
+  var tr=el('tr');[c.id,c.severity,c.target,c.issue,c.display_status,String(c.sources.length)].forEach(function(value,i){
+   var td=el('td');td.appendChild(i===4?el('span',display(value),'pill'+(c.material_outstanding?' critical':'')):el('span',display(value),i===0?'mono':''));tr.appendChild(td)
+  });
+  var td=el('td'),btn=el('button','View','');btn.type='button';btn.setAttribute('aria-label','View details for '+c.id);
+  btn.addEventListener('click',function(){openDetails(c)});td.appendChild(btn);tr.appendChild(td);tbody.appendChild(tr)
+ });
+ get('matches').textContent=filtered.length+' of '+data.concerns.length+' recorded concerns matched'+(filtered.length===0?'. No matching records.':'.');
+ get('page').textContent='Page '+(page+1)+' of '+totalPages;
+ get('prev').disabled=page===0;get('next').disabled=page>=totalPages-1;
+}
+function openDetails(c){
+ var content=get('detail-content');clear(content);
+ if(c.material_outstanding||c.anomaly){content.appendChild(el('p','Material concern remains outstanding; recorded dispositions are not automatically authoritative.','warn'))}
+ if(c.display_status==='SUPPRESSED'){content.appendChild(el('p','SUPPRESSED is an explicit recorded waiver, NOT a verified fix.','warn'))}
+ if(c.display_status==='NEEDS_REVALIDATION'){content.appendChild(el('p','The previous disposition needs revalidation for the current review.','warn'))}
+ var dl=el('dl',null,'kv');
+ [['ID',c.id],['Severity',c.severity],['Ledger disposition',c.ledger_status],['Display status',c.display_status],
+ ['Target',c.target],['Issue',c.issue],['Impact',c.impact],['Recommended action',c.action]].forEach(function(p){datum(dl,p[0],p[1])});
+ content.appendChild(dl);
+ content.appendChild(el('h3','Original advisor note'));content.appendChild(el('pre',display(c.note)));
+ content.appendChild(el('h3','Provenance record keys (not file paths)'));
+ var sources=el('ul',null,'small-list');c.sources.forEach(function(s){sources.appendChild(el('li',display(s.record_key)+' · delivery: '+display(s.delivery)));});
+ content.appendChild(sources);
+ if(c.resolution){
+  content.appendChild(el('h3','Recorded decision / evidence'));
+  var rd=el('dl',null,'kv');
+  [['Reason',c.resolution.reason],['Owner',c.resolution.owner],['Approval reference',c.resolution.approval_ref],
+   ['Review SHA-256',c.resolution.review_sha256],['Related finding',c.resolution.related_finding_id],
+   ['Superseded by',c.resolution.superseded_by],['Needs revalidation',c.resolution.needs_revalidation?'yes':'no'],
+   ['Verification',c.resolution.verification+' (recorded, not independently certified)']].forEach(function(p){datum(rd,p[0],p[1])});
+  content.appendChild(rd);
+  var refs=el('ul',null,'small-list');
+  c.resolution.evidence_refs.forEach(function(ref){
+   var li=el('li');li.appendChild(el('span',display(ref.path)+' · SHA-256 '+display(ref.sha256)+' '));
+   if(ref.local_href && /^[A-Za-z0-9_.%\-]+$/.test(ref.local_href)){
+    var a=el('a','Open verified local evidence');a.setAttribute('href',ref.local_href);a.setAttribute('rel','noopener noreferrer');a.setAttribute('target','_blank');li.appendChild(a)
+   }else{li.appendChild(el('span','(local link unavailable)'))}
+   refs.appendChild(li)
+  });
+  content.appendChild(refs);
+ }
+ get('details').hidden=false;get('details').focus();
+}
+function boot(){
+ var node=get('advisor-report-data');
+ data=JSON.parse(node.textContent);
+ if(!data||data.schema!==SCHEMA||!data.workflow||!data.collection||!data.checkpoint||
+ !data.source||data.source.coverage_certified!==false||data.checkpoint.authorization!=='not_evaluated_in_report'||
+ !data.summary||!Array.isArray(data.concerns)||!Array.isArray(data.collection.known_gaps))
+ throw new Error('unsupported or malformed snapshot schema');
+ renderHeader();renderMetrics();
+ STATUS.forEach(function(s){var o=el('option',s);o.value=s;get('status').appendChild(o)});
+ ['search','status','severity','material'].forEach(function(id){get(id).addEventListener(id==='search'?'input':'change',applyFilters)});
+ get('prev').addEventListener('click',function(){page--;renderPage()});
+ get('next').addEventListener('click',function(){page++;renderPage()});
+ get('close').addEventListener('click',function(){get('details').hidden=true;get('search').focus()});
+ get('raw-file').addEventListener('change',async function(ev){
+  var file=ev.target.files&&ev.target.files[0];get('raw-preview').hidden=true;get('raw-info').textContent='';
+  if(!file)return;
+  try{var text=await file.slice(0,MAX_RAW).text();get('raw-preview').textContent=text;get('raw-preview').hidden=false;
+   get('raw-info').textContent='Selected '+file.name+' ('+file.size+' bytes). Showing '+Math.min(file.size,MAX_RAW)+' bytes'+(file.size>MAX_RAW?' — truncated.':'.');
+  }catch(error){get('raw-info').textContent='Unable to preview selected file: '+String(error.message||error)}
+ });
+ applyFilters();
+}
+try{boot()}catch(error){fail(error)}
+})();
+</script>
+</body>
+</html>

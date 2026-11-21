@@ -42,7 +42,8 @@ class RuntimeIntegrationTests(unittest.TestCase):
             scripts.mkdir(parents=True)
             source = Path(__file__).resolve().parents[1] / 'scripts'
             for name in ('advisor-reconcile.mjs', 'advisor-reconciliation-core.mjs',
-                         'advisor-reconciliation-enforcement.mjs'):
+                         'advisor-reconciliation-enforcement.mjs',
+                         'advisor-reconciliation-report.mjs'):
                 shutil.copyfile(source / name, scripts / name)
             problems = advisor_reconciliation_errors(root, state)
             self.assertTrue(problems)

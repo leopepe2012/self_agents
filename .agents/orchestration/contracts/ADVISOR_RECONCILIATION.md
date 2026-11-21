@@ -13,7 +13,7 @@
    ```bash
    node .agents/scripts/advisor-reconcile.mjs decide --root . --workflow-id <id> --decision <decision.json>
    ```
-   Decision JSON: `{"concern_id":"AC-...","status":"resolved","reason":"Evidence-backed explanation","evidence_refs":[{"path":".agents/orchestration/runtime/<id>-evidence/test-report.json"}]}`. Supported statuses: `open`, `needs_evidence`, `resolved`, `invalid`, `superseded`, `deferred`, `informational`. `resolved`/`invalid` require real evidence; `deferred` additionally requires `owner`, `approval_ref` and that approval artifact in `evidence_refs`; `informational` is only for `nit`. No script-created approval or semantic verification.
+   Decision JSON: `{"concern_id":"AC-...","status":"resolved","reason":"Evidence-backed explanation","evidence_refs":[{"path":".agents/orchestration/runtime/<id>-evidence/test-report.json"}]}`. Supported statuses: `open`, `needs_evidence`, `resolved`, `invalid`, `superseded`, `deferred`, `suppressed`, `informational`. `resolved`/`invalid` require real evidence; both `deferred` and `suppressed` require explicit `owner`, `approval_ref`, and that approval artifact in `evidence_refs`. An approved suppression is **not** a fix and is never silently inferred from no notes. The approval reference is checked for workflow-local existence and pinned SHA-256; the semantic legitimacy of that approval remains the orchestration approval contract's responsibility, not a fabricated claim by this CLI. `informational` is only for `nit`. No script-created approval or semantic verification.
 3. Route outstanding material concerns through **existing** remediation/testing/approval or evidence-verification paths. After remediation, only a **new completed code-review/re-review cycle** triggers another one-shot checkpoint. Existing dispositions requiring revalidation are not silently accepted.
 4. Before final completion, run the **read-only** `check` and report its non-pass verdict as an explicit gap. It verifies the existing receipt; it does not collect notes or rerun reconciliation. `observe` never authorizes or blocks existing completion. An explicitly opted-in `enforce` terminal candidate is checked independently and denied unless all required evidence is verified; activation is not recommended until real OMP runtime certification (below).
 
@@ -143,6 +143,36 @@ At the accepted-review boundary, the collector upgrades `advisor_state: unknown`
 - `enforce`: still refuses a certified `pass` with `omp_runtime_certification_not_implemented`.
 
 CI covers negative and recovery paths as well as existing regression suites. **Runtime smoke on the user's installed OMP version is still required** to certify hook delivery/timing and advise emission/settlement. No historical workflow is silently migrated to checkpoint, and checkpoint is not automatically enabled by this patch.
+
+## Advisor Reconciliation Report — standalone HTML snapshot (human-readable, non-authoritative)
+
+The one-shot CLI writes a **single latest offline HTML report** in the workflow evidence directory:
+
+```text
+.agents/orchestration/runtime/<workflow_id>-evidence/advisor-reconciliation-report.html
+```
+
+This is a deterministic, versioned `advisor-reconciliation-report/v1` **presentation projection** derived from persisted `advisor-concerns.json` and workflow runtime. It uses a checked-in vanilla HTML/CSS/JavaScript template with embedded, safely escaped JSON. It opens via Chrome/Edge `file://` without a local server, CDN, network fetch, bundler, or LLM generation. The browser cannot write ledger/runtime data or change a disposition.
+
+After ledger persistence, the CLI automatically generates the latest HTML on completed/incomplete `reconcile`/`review`, accepted `decide`, or explicit diagnostic `collect`. Each response preserves `report_ref` and `report_status`. Same-event `already_reconciled` never rescans or rewrites either artifact. Explicit exports do not trigger collection:
+
+```bash
+node .agents/scripts/advisor-reconcile.mjs report --root . --workflow-id <id>
+node .agents/scripts/advisor-reconcile.mjs report --root . --workflow-id <id> --format html
+node .agents/scripts/advisor-reconcile.mjs report --root . --workflow-id <id> --format md
+```
+
+`--format md` is only valid with `report`; it produces legacy `advisor-reconciliation-report.md` on demand and does not modify the latest HTML. Existing Markdown artifacts from earlier runs need not be deleted.
+
+**View contents.** Workflow identity/state/review cycle; generation timestamp and persisted-ledger SHA-256; registered/scanned known sources; collection gaps; reviewer obligation; receipt **recorded/invalidated** flags; status totals; material outstanding count; every concern with original advisor note, source `record_key`, severity, target, impact, proposed action, decision reason/owner, approval reference, evidence path/hash, and revalidation state. Status labels `RESOLVED`, `SUPPRESSED`, `NEEDS_REVALIDATION`, `DEFERRED`, etc. are derived using the existing ledger disposition/outstanding rules. `SUPPRESSED` is a recorded waiver, **not a fix or independently certified approval**.
+
+**Coverage and authority boundary.** The projection always has `coverage_certified: false`, scope `registered_known_sources_only`, and `authorization: not_evaluated_in_report`. Incomplete/unverified collection with zero concerns is explicitly **not a clean result**; a recorded receipt does not prove current checkpoint eligibility. Only the authoritative ledger and read-only `check`/guard verify current completion rules. The report is not a checkpoint input and changes no workflow state, approval rules, OMP lifecycle, schema, or dispatch routing.
+
+**Raw source policy.** Snapshot embeds extracted plain-text notes and references, never complete JSONL/Markdown transcripts or unrestricted runtime fields. A source `record_key` is a provenance identifier, not a filesystem path. Verified top-level workflow evidence may have a safe local link; other sources require explicit user-selected File Picker input and viewer previews only first 128 KiB as inert text. If HTML is copied, source links may not remain available. There is no background refresh; re-run `report` to see newer persisted ledger data.
+
+**Failure and retention.** A renderer/template/permission failure **after successful ledger persistence** returns `report_status: failed` with a diagnostic without changing reconciliation/decision result or exit code. An explicit `report` exporter failure exits nonzero and can be retried without rescanning. HTML replacement uses a workflow-local lock, persisted-ledger refresh, bounded stale-input retries, temp-file cleanup, and atomic rename; latest canonical HTML is explicitly retained by terminal manual prune, while unrelated HTML and temporary files remain prune-eligible. A `check` or `summary` command never loads the template or writes the report.
+
+Browser `file://` behavior and local security restrictions should be smoke-tested on the installed Chrome/Edge version; Node contract tests alone cannot certify installed-browser acceptance.
 
 ## Batch C: Independent terminal enforcement (activation gated)
 

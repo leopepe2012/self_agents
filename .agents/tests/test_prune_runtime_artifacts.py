@@ -263,5 +263,28 @@ class PruneRuntimeArtifactsTest(unittest.TestCase):
             self.assertTrue(path.exists())
 
 
+    def test_latest_advisor_html_is_kept_but_unrelated_html_is_prune_eligible(self) -> None:
+        workflow_id = "wf-1"
+        runtime = build_workspace(self.root, workflow_id)
+        evidence = runtime / f"{workflow_id}-evidence"
+        latest = evidence / "advisor-reconciliation-report.html"
+        other = evidence / "old-report.html"
+        latest.write_text("<html>latest</html>", encoding="utf-8")
+        other.write_text("<html>old</html>", encoding="utf-8")
+        relative_latest = latest.relative_to(self.root).as_posix()
+        relative_other = other.relative_to(self.root).as_posix()
+        dry = run_prune(self.root, workflow_id, "--json")
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        result = json.loads(dry.stdout)
+        self.assertIn(relative_latest, result["kept"])
+        self.assertNotIn(relative_latest, [item["path"] for item in result["prune_candidates"]])
+        self.assertIn(relative_other, [item["path"] for item in result["prune_candidates"]])
+        applied = run_prune(self.root, workflow_id, "--apply", "--json")
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        self.assertEqual(latest.read_text(encoding="utf-8"), "<html>latest</html>")
+        self.assertFalse(other.exists())
+
+
+
 if __name__ == "__main__":
     unittest.main()

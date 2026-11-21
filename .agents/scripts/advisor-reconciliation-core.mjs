@@ -386,7 +386,7 @@ export function applyConcernDisposition(root, ledger, decision) {
   if (!concern) throw new Error('unknown concern ID');
   if (!ledger.checkpoint?.review_sha256) throw new Error('accepted review checkpoint required before disposition');
   const status = decision.status;
-  if (!['open', 'needs_evidence', 'resolved', 'invalid', 'superseded', 'deferred', 'informational'].includes(status)) throw new Error('invalid concern status');
+  if (!['open', 'needs_evidence', 'resolved', 'invalid', 'superseded', 'deferred', 'suppressed', 'informational'].includes(status)) throw new Error('invalid concern status');
   if (status === 'informational' && concern.severity !== 'nit') throw new Error('only nit may be informational');
   if (status === 'superseded') {
     if (decision.superseded_by === concern.id || !ledger.concerns.some(x => x.id === decision.superseded_by)) throw new Error('invalid supersession target');
@@ -399,17 +399,22 @@ export function applyConcernDisposition(root, ledger, decision) {
       target = next?.status === 'superseded' ? next.resolution?.superseded_by : null;
     }
   }
-  if (status === 'deferred' && (!decision.owner || !decision.approval_ref)) throw new Error('deferral needs owner and approval evidence');
+  if (['deferred', 'suppressed'].includes(status) &&
+      (typeof decision.owner !== 'string' || !decision.owner.trim() ||
+       typeof decision.approval_ref !== 'string' || !decision.approval_ref.trim()))
+    throw new Error(`${status} needs owner and approval evidence`);
   const refs = decision.evidence_refs || [];
   if (!Array.isArray(refs) || refs.length > 12) throw new Error('invalid evidence_refs');
-  if (['resolved', 'invalid', 'deferred'].includes(status) && !refs.length) throw new Error('evidence required');
+  if (['resolved', 'invalid', 'deferred', 'suppressed'].includes(status) && !refs.length) throw new Error('evidence required');
   const evidence = refs.map(ref => {
     if (!isObj(ref) || !sameEvidenceRoot(ledger.workflow_id, ref.path)) throw new Error('evidence must be workflow-local');
     const sha256 = hash(fs.readFileSync(checkedRef(root, ref.path)));
     if (ref.sha256 && ref.sha256 !== sha256) throw new Error('evidence sha256 mismatch');
     return { path: ref.path, sha256 };
   });
-  if (status === 'deferred' && !evidence.some(x => x.path === decision.approval_ref)) throw new Error('approval_ref must be included in evidence_refs');
+  if (['deferred', 'suppressed'].includes(status) &&
+      !evidence.some(x => x.path === decision.approval_ref))
+    throw new Error('approval_ref must be included in evidence_refs');
   concern.status = status;
   concern.resolution = ['open','needs_evidence'].includes(status) ? null : {
     reason: decision.reason.trim(),
@@ -418,7 +423,7 @@ export function applyConcernDisposition(root, ledger, decision) {
     review_sha256: ledger.checkpoint?.review_sha256 || null,
     related_finding_id: decision.related_finding_id || null,
     superseded_by: status === 'superseded' ? decision.superseded_by : null,
-    approval_ref: status === 'deferred' ? decision.approval_ref : null,
+    approval_ref: ['deferred', 'suppressed'].includes(status) ? decision.approval_ref : null,
     needs_revalidation: false,
     // No automated semantic confirmation and no self-asserted user approval.
     verification: 'orchestrator_decision_recorded'
@@ -435,6 +440,10 @@ export function unresolvedConcerns(ledger) {
     if (c.status === 'superseded') {
       const target = ledger.concerns.find(x => x.id === c.resolution.superseded_by);
       return Boolean(target && verifiedDisposition(target, seen));
+    }
+    if (c.status === 'suppressed') {
+      return Boolean(c.resolution.owner && c.resolution.approval_ref &&
+        c.resolution.evidence_refs?.some(ref => ref.path === c.resolution.approval_ref));
     }
     return ['resolved', 'invalid', 'deferred', 'informational'].includes(c.status);
   };

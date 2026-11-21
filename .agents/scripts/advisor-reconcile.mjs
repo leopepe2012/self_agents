@@ -4,13 +4,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { completionVerdict, checkpointVerdict, transcriptDriftIssues, workspaceFingerprint } from './advisor-reconciliation-enforcement.mjs';
+import { advisorReportRef, writeAdvisorReconciliationHtmlReport, writeAdvisorReconciliationMarkdownReport } from './advisor-reconciliation-report.mjs';
 import {
   assess, collect, loadLedger, registerInventory, saveLedger,
   loadWorkflowRuntime, currentReviewEvent, markAcceptedReview, reviewCheckpointIssues,
   syncAcceptedDispatchHints, applyConcernDisposition, unresolvedConcerns
 } from './advisor-reconciliation-core.mjs';
 
-const commands = ['register', 'sync-dispatches', 'reconcile', 'review', 'decide', 'collect', 'check', 'summary'];
+const commands = ['register', 'sync-dispatches', 'reconcile', 'review', 'decide', 'collect', 'check', 'summary', 'report'];
 export function run(argv) {
   const [command, ...args] = argv;
   const flags = {};
@@ -23,7 +24,19 @@ export function run(argv) {
   if (!commands.includes(command)) throw new Error(`usage: advisor-reconcile.mjs ${commands.join('|')} --root PATH --workflow-id ID`);
   if (!flags.root || !flags['workflow-id']) throw new Error('--root and --workflow-id required');
   const root = path.resolve(flags.root);
+  if (command !== 'report' && flags.format !== undefined)
+    throw new Error('--format is supported only for report');
+  if (command === 'report' && flags.format && !['html', 'md'].includes(flags.format))
+    throw new Error('--format must be html or md');
   const ledger = loadLedger(root, flags['workflow-id']);
+  if (command === 'report') {
+    // Export only. No collection, ledger mutation or checkpoint evaluation.
+    const report = flags.format === 'md'
+      ? writeAdvisorReconciliationMarkdownReport(root, ledger,
+          loadWorkflowRuntime(root, ledger.workflow_id))
+      : writeAdvisorReconciliationHtmlReport(root, ledger.workflow_id);
+    return { workflow_id: ledger.workflow_id, status: 'report_written', ...report };
+  }
   if (command === 'register') {
     if (!flags.inventory) throw new Error('--inventory required for register');
     registerInventory(ledger, JSON.parse(fs.readFileSync(path.resolve(flags.inventory), 'utf8')));
@@ -63,7 +76,10 @@ export function run(argv) {
           previous.invocation_key === pending.invocation_key &&
           previous.collection_status === 'complete' &&
           previous.scan_issue_count === 0 && previous.dispatch_gap_count === 0))) {
-      return { workflow_id: ledger.workflow_id, status: 'already_reconciled', event_id: event.event_id,
+      return { workflow_id: ledger.workflow_id, status: 'already_reconciled',
+        report_ref: fs.existsSync(path.resolve(root, advisorReportRef(ledger.workflow_id)))
+          ? advisorReportRef(ledger.workflow_id) : null,
+        event_id: event.event_id,
         mode: runtime.execution?.advisor_reconciliation?.mode || 'observe',
         collection: { status: previous.collection_status || 'unverified',
           sessions_scanned: previous.sessions_scanned ?? 0, known_gaps: [] },
@@ -157,7 +173,16 @@ export function run(argv) {
     changed = true;
   }
   if (changed) saveLedger(root, ledger);
-  if (result) return { workflow_id: ledger.workflow_id, ...result };
+  if (result) {
+    // Report failures are diagnostic only once the authoritative ledger write commits.
+    let report = null;
+    if (['reconcile', 'review', 'decide', 'collect'].includes(command)) {
+      try { report = writeAdvisorReconciliationHtmlReport(root, ledger.workflow_id); }
+      catch (error) { report = { report_ref: advisorReportRef(ledger.workflow_id),
+        report_status: 'failed', report_error: error.message }; }
+    }
+    return { workflow_id: ledger.workflow_id, ...result, ...(report || {}) };
+  }
 
   const currentRuntime = (() => { try { return loadWorkflowRuntime(root, ledger.workflow_id); } catch { return null; } })();
   const mode = currentRuntime?.execution?.advisor_reconciliation?.mode || 'observe';
