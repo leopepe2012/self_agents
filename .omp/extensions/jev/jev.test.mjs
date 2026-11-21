@@ -5,7 +5,7 @@ import test from "node:test";
 
 const requireFromExtension = createRequire(new URL("./index.ts", import.meta.url));
 const ts = requireFromExtension("typescript");
-const { z } = requireFromExtension("zod");
+const z = requireFromExtension("@oh-my-pi/omptype/zod");
 const sdk = requireFromExtension("@typesafe-ai/sdk");
 
 const SINGLE_PARAMS = {
@@ -529,4 +529,12 @@ test("jev_judge_batch preserves legacy native question IDs and signal-only optio
   assert.deepEqual(Object.keys(bodies[0].questions), ["first", "second"]);
   assert.deepEqual(bodies[0].questions.first, { type: "noul", instructions: "first" });
   assert.ok(signal instanceof AbortSignal);
+});
+
+test("extension factory registers all five tools against the runtime zod facade", async () => {
+  const { tools } = await registerJevTools();
+  assert.deepEqual(
+    [...tools.keys()].sort(),
+    ["browser_decide", "jev_image_judge", "jev_image_judge_batch", "jev_judge", "jev_judge_batch"],
+  );
 });

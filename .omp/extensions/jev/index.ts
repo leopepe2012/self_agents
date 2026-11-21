@@ -79,11 +79,12 @@ function getClient(): TypeSafeClient {
   return client;
 }
 
-function parseEntry(value: string): EntryType {
+function parseEntry(value: string): NonNullable<EntryType> {
   const trimmed = value.trim();
   if (!trimmed) return "";
   try {
-    return JSON.parse(trimmed) as EntryType;
+    const parsed = JSON.parse(trimmed) as EntryType;
+    return parsed ?? value;
   } catch {
     return value;
   }
@@ -397,15 +398,20 @@ export default function jevExtension(pi: ExtensionAPI) {
 
 
   // Batch Box + Noul together so callers can detect an absent image target.
-  const imageBatchParameterSchema = imageParameterSchema
-    .omit({ type: true, instructions: true, criteria: true })
-    .extend({
-      questions: z.record(z.string(), z.object({
-        type: z.enum(["choice", "noul", "score", "box"]),
-        instructions: z.string().min(1).max(1_000),
-        criteria: z.string().max(4_000).optional(),
-      })).describe("1..8 independent named judgments sharing one authorized image."),
-    });
+  // Declare the shape directly: OMP's Zod facade does not support Zod's omit/extend chain.
+  const imageBatchParameterSchema = z.object({
+    state: z.string().max(8_000).optional().describe("Optional sanitized text or JSON context."),
+    image_base64: z.string().min(1).max(4_000_000)
+      .describe("Permitted PNG/JPEG as raw base64; not a URL, path or data URI. Maximum 3 MB decoded."),
+    allow_experimental_images: z.literal(true)
+      .describe("Explicit user-authorized, non-sensitive image-transfer opt-in."),
+    request_timeout_ms: z.number().int().min(1).max(10_000).optional(),
+    questions: z.record(z.string(), z.object({
+      type: z.enum(["choice", "noul", "score", "box"]),
+      instructions: z.string().min(1).max(1_000),
+      criteria: z.string().max(4_000).optional(),
+    })).describe("1..8 independent named judgments sharing one authorized image."),
+  });
 
   pi.registerTool({
     name: "jev_image_judge_batch",
