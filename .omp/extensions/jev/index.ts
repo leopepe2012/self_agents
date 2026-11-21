@@ -1,4 +1,5 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import { evaluateBrowserDecision } from "./browser-decision-gate.js";
 import {
   choice,
   noul,
@@ -321,4 +322,69 @@ export default function jevExtension(pi: ExtensionAPI) {
       }
     },
   });
+
+  const browserDecisionSchema = z.object({
+    goal: z.string().min(1).max(350),
+    candidates: z.array(z.object({
+      id: z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,63}$/),
+      role: z.string().min(1).max(60),
+      name: z.string().min(1).max(150),
+      context: z.string().max(200).optional(),
+    })).min(2).max(12).describe("Sanitized, currently observed DOM elements only; no full page dumps or secrets."),
+    page_hint: z.string().max(500).optional(),
+    action: z.enum(["inspect","navigate","fill","submit","delete","payment","upload","account_change","other"]),
+    snapshot_age_ms: z.number().int().min(0).optional(),
+    round: z.union([z.literal(0),z.literal(1)]).optional(),
+    request_timeout_ms: z.number().int().min(1).max(10000).optional(),
+  });
+
+  pi.registerTool({
+    name: "browser_decide",
+    label: "Browser Decide",
+    description: "Optional browser semantic decision using Jev Choice probabilities + Noul presence. Returns READY/NEED_ADVISOR/ABSTAIN, never clicks or grants authorization. Pass a current sanitized candidate list; when NEED_ADVISOR, reasoning requests NEW evidence before one retry. Not for tester's PRE/final test-scope/locator choices.",
+    parameters: browserDecisionSchema,
+    async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+      const abstain = (reason: string) => {
+        const result = { status: "ABSTAIN", reason, candidateId: null, executionAuthorized: false, requiresLiveDomCheck: true };
+        return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result };
+      };
+      if (ctx?.agent?.name === "tester") return abstain("TESTER_PLAN_OWNERSHIP");
+      const parsed = browserDecisionSchema.safeParse(params);
+      if (!parsed.success) return abstain("INVALID_INPUT");
+      const input = parsed.data;
+      const ids = input.candidates.map(candidate => candidate.id);
+      if (new Set(ids).size !== ids.length || ids.includes("none")) return abstain("INVALID_CANDIDATES");
+      if (!["inspect","navigate","fill"].includes(input.action)) return abstain("HIGH_IMPACT_ACTION");
+      if (input.snapshot_age_ms === undefined || input.snapshot_age_ms > 30000) return abstain("STALE_OR_UNKNOWN_SNAPSHOT");
+      if (signal?.aborted) return abstain("ABORTED");
+      try {
+        const state = { goal: input.goal, candidates: input.candidates, ...(input.page_hint ? { page_hint: input.page_hint } : {}) };
+        const criteria = Object.fromEntries([
+          ...ids.map(id => [id, null] as const),
+          ["none", "No observed candidate confidently matches the goal"] as const,
+        ]) as ChoiceCriteria;
+        const response = await getClient().systemOne({
+          state,
+          questions: {
+            target: choice("Which currently observed candidate matches the goal, or none if not supported?", criteria),
+            presence: noul("Does at least one observed candidate clearly satisfy the goal?"),
+          },
+        }, { signal, timeout: input.request_timeout_ms ?? 3000, retry: { maxRetries: 0 } });
+        const decision = evaluateBrowserDecision({
+          candidates: input.candidates,
+          choice: response.answers.target,
+          presence: response.answers.presence,
+          action: input.action,
+          snapshotAgeMs: input.snapshot_age_ms,
+          round: input.round ?? 0,
+        });
+        const result = { ...decision, model: response.model, usage: response.usage };
+        return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result };
+      } catch {
+        pi.logger.warn("browser_decide: provider error");
+        return abstain(signal?.aborted ? "ABORTED" : "PROVIDER_UNAVAILABLE");
+      }
+    },
+  });
+
 }

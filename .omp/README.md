@@ -150,7 +150,7 @@ Use Microsoft's official `@playwright/cli` (terminal-based, **no Playwright MCP 
 Skill responsibilities are deliberately separated:
 
 - **Official `playwright-cli` Skill** — Microsoft's command/reference documentation, installed into `~/.agents/skills/playwright-cli/` so OMP can discover it across repositories.
-- **Project `browser-automation` Skill** — `.omp/skills/browser-automation/SKILL.md` describes use cases and existing OMP role/scope boundaries; it does **not** duplicate the official command catalog.
+- **Portable `browser-automation` Skill** — `.agents/skills/browser-automation/SKILL.md` defines cross-harness use cases, operating loop, adaptive selection, safety and evidence. It does **not** duplicate the official command catalog or depend on OMP tools.
 
 ### One-time Windows installation (Node.js 20+)
 
@@ -173,7 +173,7 @@ The global official Skill is shared across projects. For **project-only** instal
 
 ### OMP activation
 
-Restart OMP from this repository root after installation and verify `omp skill list` shows both `playwright-cli` (official, user-level or project-level) and `browser-automation` (OMP project-level). Invoke explicitly via `/skill:playwright-cli` or `/skill:browser-automation` when needed, or describe a browser task in your request; the skill descriptions let OMP discover relevant capabilities.
+Restart OMP from this repository root after installation and verify `omp skill list` shows both `playwright-cli` (official, user-level or project-level) and `browser-automation` (portable project-level `.agents/skills/`). Invoke explicitly via `/skill:playwright-cli` or `/skill:browser-automation` when needed, or describe a browser task in your request; the skill descriptions let OMP discover relevant capabilities.
 
 Example direct tasks:
 
@@ -191,6 +191,11 @@ playwright-cli -s=omp-smoke snapshot
 playwright-cli -s=omp-smoke close
 ```
 
+### Optional Jev browser decision tool
+
+`browser_decide` (registered by `.omp/extensions/jev/index.ts`) evaluates sanitized DOM candidates with Choice + Noul and a deterministic probability gate. Outputs `READY` (revalidate DOM before acting), `NEED_ADVISOR` (reasoning recommends **new observations**, then one re-choice), or `ABSTAIN`. It cannot execute browser commands, grant authorization or narrow tester plans. Only use it for genuine low-risk ambiguity; deterministic locators remain fastest.
+
+Offline checks: `node --test .omp/extensions/jev/browser-decision-gate.test.mjs`. Requires Jev SDK + `TYPESAFE_API_KEY` for a live judgment; see [Jev extension](./extensions/jev/README.md). No additional model routing is introduced.
 Only OMP roles with an allowed terminal tool can execute browser commands. The existing runtime guard still restricts `code_reviewer`, `thinker`, `uiux_designer`, and `worker`, and the role contracts still reserve test artifacts/verdicts for `tester` and production mutations for `implementer`. Installing a Skill never widens agent permissions or workflow scope; no model routing or `.omp/config.yml` changes are required.
 
 References: [Installation](https://playwright.dev/agent-cli/installation), [official Skills](https://playwright.dev/agent-cli/skills), [CLI source](https://github.com/microsoft/playwright-cli).

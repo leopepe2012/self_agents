@@ -85,6 +85,7 @@ The extension auto-registers:
 ```text
 jev_judge
 jev_judge_batch
+browser_decide
 ```
 
 Jev is intentionally exposed as an OMP tool rather than configured as an OMP `modelRole`.
@@ -109,6 +110,14 @@ Parameter notes:
 - `state`: accepts raw text. If the string is valid JSON it is parsed and sent as structured state.
 - `model`: optional TypeSafe model override. If omitted, the SDK default is used.
 - `request_timeout_ms`: optional integer `1..10000`. When set, the single SDK call receives `timeout=request_timeout_ms`, `retry.maxRetries=0`, and the same abort signal, so it makes one attempt with that timeout. Omitted, the options stay exactly `{signal}` (SDK default timeout and retries). Invalid values return the normal error envelope before any SDK call. It bounds SDK fetch plus response buffering only, not the whole OMP turn, context preparation, or scheduling. `jev_judge_batch` has no such option. The optional-dispatch shadow pilot uses 3000 ms; see [the pilot contract](../../../.agents/orchestration/contracts/JEV_OPTIONAL_DISPATCH_PILOT.md).
+
+### `browser_decide`
+
+The shared browser workflow is defined in `.agents/skills/browser-automation/SKILL.md`; this tool is an optional OMP-specific adapter, not a dependency of that portable skill.
+
+An optional Playwright action selector: bounded sanitized candidates, intent, action kind and snapshot age go to a single Jev request containing `Choice` + `Noul`. The deterministic result is `READY`, `NEED_ADVISOR` (reasoning should inspect additional DOM evidence) or `ABSTAIN`. `READY` **never authorizes clicking**: check the live DOM, role scope and postcondition. High-risk actions and tester-owned PRE/final semantic selection are excluded. One re-choice after genuinely new evidence is allowed.
+
+Offline gate tests: `npm run test:browser-decision --prefix .omp/extensions/jev`.
 
 ### `jev_judge_batch`
 

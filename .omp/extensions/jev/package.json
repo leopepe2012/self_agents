@@ -5,7 +5,8 @@
   "scripts": {
     "dev": "cd ../../.. && omp",
     "check": "tsc --noEmit",
-    "install:sdk": "npm install"
+    "install:sdk": "npm install",
+    "test:browser-decision": "node --test browser-decision-gate.test.mjs"
   },
   "dependencies": {
     "@typesafe-ai/sdk": "0.6.0"
