@@ -1,12 +1,17 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { evaluateBrowserDecision } from "./browser-decision-gate.js";
+import { decodeJevImage } from "./image-input.js";
+import { fetchForJevBun } from "./bun-fetch.js";
 import {
+  box,
   choice,
+  image,
   noul,
   score,
   TypeSafeClient,
   type ChoiceCriteria,
   type ChoiceResponse,
+  type BoxResponse,
   type EntryType,
   type NoulQuestion,
   type NoulResponse,
@@ -19,7 +24,8 @@ import {
 type JevJudgment =
   | NoulResponse
   | ScoreResponse<ScoreCriteria>
-  | ChoiceResponse<ChoiceCriteria>;
+  | ChoiceResponse<ChoiceCriteria>
+  | BoxResponse;
 
 type JevToolDetails =
   | {
@@ -66,7 +72,10 @@ type JevQuestionInput = {
 let client: TypeSafeClient | undefined;
 
 function getClient(): TypeSafeClient {
-  client ??= new TypeSafeClient();
+  // TypeSafe SDK 0.7.0 consumes Bun response bodies twice without a re-streamed fetch.
+  client ??= new TypeSafeClient(
+    typeof process.versions?.bun === "string" ? { fetch: fetchForJevBun } : {},
+  );
   return client;
 }
 
@@ -318,6 +327,139 @@ export default function jevExtension(pi: ExtensionAPI) {
             ok: false,
             error: message,
           },
+        };
+      }
+    },
+  });
+
+
+  // Experimental vision remains a separate opt-in path; text-only callers are unaffected.
+  const imageParameterSchema = z.object({
+    state: z.string().max(8_000).optional().describe("Optional sanitized text or JSON context."),
+    image_base64: z.string().min(1).max(4_000_000)
+      .describe("Permitted PNG/JPEG as raw base64; not a URL, path or data URI. Maximum 3 MB decoded."),
+    type: z.enum(["choice", "noul", "score", "box"]),
+    instructions: z.string().min(1).max(1_000),
+    criteria: z.string().max(4_000).optional(),
+    allow_experimental_images: z.literal(true)
+      .describe("Explicit user-authorized, non-sensitive image-transfer opt-in."),
+    request_timeout_ms: z.number().int().min(1).max(10_000).optional(),
+  });
+
+  pi.registerTool({
+    name: "jev_image_judge",
+    label: "Jev Image Judge (Experimental)",
+    description: "Optional TypeSafe Jev 1.14 image input + box. Requires permitted PNG/JPEG bytes and explicit opt-in. Never captures screenshots, clicks, changes workflow state, or grants permissions.",
+    parameters: imageParameterSchema,
+    async execute(_toolCallId, params, signal, _onUpdate, _ctx): Promise<JevToolResult> {
+      try {
+        const input = imageParameterSchema.parse(params);
+        if (input.type === "box" && input.criteria !== undefined)
+          throw new Error("box does not accept criteria");
+        const bytes = decodeJevImage(input.image_base64);
+        const question = input.type === "box"
+          ? box(input.instructions)
+          : buildQuestion(input.type, input.instructions, input.criteria);
+        const response = await getClient().systemOne(
+          {
+            state: {
+              ...(input.state ? { context: parseEntry(input.state) } : {}),
+              image: image(bytes),
+            },
+            questions: { judgment: question },
+            model: "jev-preview",
+          },
+          {
+            signal,
+            headers: { "TypeSafe-Danger-Zone-Images": "true" },
+            timeout: input.request_timeout_ms ?? 10_000,
+            retry: { maxRetries: 0 },
+          },
+        );
+        const payload: JevToolDetails = {
+          ok: true, model: response.model,
+          judgment: response.answers.judgment, usage: response.usage,
+        };
+        return { content: [{ type: "text", text: JSON.stringify(payload, null, 2) }], details: payload };
+      } catch (error) {
+        // Never surface or log image payloads or raw provider error messages.
+        const safeError = signal?.aborted
+          ? "Image judgment aborted"
+          : "Invalid or unavailable experimental image judgment";
+        pi.logger.warn("jev_image_judge failed");
+        return {
+          content: [{ type: "text", text: "Jev image judgment failed: " + safeError }],
+          isError: true, details: { ok: false, error: safeError },
+        };
+      }
+    },
+  });
+
+
+  // Batch Box + Noul together so callers can detect an absent image target.
+  const imageBatchParameterSchema = imageParameterSchema
+    .omit({ type: true, instructions: true, criteria: true })
+    .extend({
+      questions: z.record(z.string(), z.object({
+        type: z.enum(["choice", "noul", "score", "box"]),
+        instructions: z.string().min(1).max(1_000),
+        criteria: z.string().max(4_000).optional(),
+      })).describe("1..8 independent named judgments sharing one authorized image."),
+    });
+
+  pi.registerTool({
+    name: "jev_image_judge_batch",
+    label: "Jev Image Judge Batch (Experimental)",
+    description: "Opt-in Jev multimodal batch: share one authorized PNG/JPEG across 1..8 Choice/Noul/Score/Box judgments. Use a companion Noul to verify Box target presence. Never performs actions.",
+    parameters: imageBatchParameterSchema,
+    async execute(_toolCallId, params, signal, _onUpdate, _ctx): Promise<JevBatchToolResult> {
+      try {
+        const input = imageBatchParameterSchema.parse(params);
+        const entries = Object.entries(input.questions);
+        if (entries.length === 0 || entries.length > 8)
+          throw new Error("Image batch requires 1..8 questions");
+        const questionMap: Record<string, Question> = {};
+        for (const [questionId, question] of entries) {
+          if (!questionId.trim()) throw new Error("Question ID cannot be empty");
+          if (question.type === "box") {
+            if (question.criteria !== undefined) throw new Error("box does not accept criteria");
+            questionMap[questionId] = box(question.instructions);
+          } else {
+            questionMap[questionId] = buildQuestion(
+              question.type, question.instructions, question.criteria,
+            );
+          }
+        }
+        const bytes = decodeJevImage(input.image_base64);
+        const response = await getClient().systemOne(
+          {
+            state: {
+              ...(input.state ? { context: parseEntry(input.state) } : {}),
+              image: image(bytes),
+            },
+            questions: questionMap,
+            model: "jev-preview",
+          },
+          {
+            signal,
+            headers: { "TypeSafe-Danger-Zone-Images": "true" },
+            timeout: input.request_timeout_ms ?? 10_000,
+            retry: { maxRetries: 0 },
+          },
+        );
+        const payload: JevBatchToolDetails = {
+          ok: true, model: response.model,
+          judgments: response.answers, usage: response.usage,
+        };
+        return { content: [{ type: "text", text: JSON.stringify(payload, null, 2) }], details: payload };
+      } catch {
+        pi.logger.warn("jev_image_judge_batch failed");
+        const safeError = signal?.aborted
+          ? "Image batch aborted"
+          : "Invalid or unavailable experimental image batch";
+        return {
+          content: [{ type: "text", text: "Jev image batch failed: " + safeError }],
+          isError: true, details: { ok: false, error: safeError },
         };
       }
     },

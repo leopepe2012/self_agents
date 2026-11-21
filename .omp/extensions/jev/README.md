@@ -6,7 +6,7 @@ Project-local OMP extension backed by TypeSafe's official JavaScript/TypeScript 
 
 Install the following before using the extension locally:
 
-- Node.js 20+
+- Node.js 22+ (SDK 0.7.0 requires Node 22; Node 22.15+ enables zstd request compression)
 - npm
 - OMP / `oh-my-pi`
 
@@ -29,7 +29,7 @@ npm install --prefix .omp/extensions/jev
 The dependency is pinned to:
 
 ```text
-@typesafe-ai/sdk@0.6.0
+@typesafe-ai/sdk@0.7.0
 ```
 
 Do not commit `node_modules`. The extension-local dependency directory is ignored by Git.
@@ -78,6 +78,12 @@ The project-local extension is discovered automatically from:
 .omp/extensions/jev/
 ```
 
+## OMP / Bun SDK 0.7.0 compatibility
+
+**Known upstream issue:** SDK 0.7.0 on Bun 1.3/1.4 may fail every `systemOne` request with `TypeError: Body already used` (https://github.com/typesafe-ai/typesafe-sdk-js/issues/20, open on 2026-11-21). The extension detects `process.versions.bun` and supplies a narrowly scoped custom fetch that re-streams the response body, following the upstream workaround. Node.js execution retains the SDK transport unmodified. The adapter has offline tests but has **not** been verified here against a live TypeSafe API. Do not remove the workaround until the upstream fix and a Bun regression test are confirmed.
+
+Offline adapter check: `node --test .omp/extensions/jev/bun-fetch.test.mjs`.
+
 ## Tools
 
 The extension auto-registers:
@@ -85,6 +91,8 @@ The extension auto-registers:
 ```text
 jev_judge
 jev_judge_batch
+jev_image_judge (experimental)
+jev_image_judge_batch (experimental)
 browser_decide
 ```
 
@@ -110,6 +118,57 @@ Parameter notes:
 - `state`: accepts raw text. If the string is valid JSON it is parsed and sent as structured state.
 - `model`: optional TypeSafe model override. If omitted, the SDK default is used.
 - `request_timeout_ms`: optional integer `1..10000`. When set, the single SDK call receives `timeout=request_timeout_ms`, `retry.maxRetries=0`, and the same abort signal, so it makes one attempt with that timeout. Omitted, the options stay exactly `{signal}` (SDK default timeout and retries). Invalid values return the normal error envelope before any SDK call. It bounds SDK fetch plus response buffering only, not the whole OMP turn, context preparation, or scheduling. `jev_judge_batch` has no such option. The optional-dispatch shadow pilot uses 3000 ms; see [the pilot contract](../../../.agents/orchestration/contracts/JEV_OPTIONAL_DISPATCH_PILOT.md).
+
+
+### `jev_image_judge` — experimental and explicitly opt-in
+
+The new SDK 0.7.0 supports image assets (PNG/JPEG) and `box` location judgments with Jev 1.14. This is a **separate** tool: `jev_judge`, `jev_judge_batch` and `browser_decide` retain their text-only caller contracts.
+
+- Require `allow_experimental_images: true` per call **after** verifying the image is approved for transfer to TypeSafe. The flag is a reminder of authorization, not authorization itself.
+- `image_base64` is plain base64-encoded PNG/JPEG, never a path, URL, data URI or automatic browser screenshot. The tool rejects malformed data and limits decoded size to 3 MB.
+- Optional `state` supplies sanitized text/JSON context (up to 8,000 characters). Use `type: choice | noul | score | box`. `box` has no criteria.
+- Uses `model: jev-preview` and the per-request `TypeSafe-Danger-Zone-Images: true` header; does not enable experimental images for other requests.
+- Request is limited to a single attempt, without retry, and a bounded SDK timeout (default 10 s; optional `request_timeout_ms` from 1 to 10000).
+- `box` returns normalized `top`, `bottom`, `left`, `right` as fractions of image dimensions, **not** DOM coordinates, click authorization or proof an object is present. Use a companion Noul where appropriate and verify observed evidence before action.
+- No credentials, cookies, authentication artifacts, sensitive screenshots or user data may be sent without authorization. If Jev is unavailable, keep the deterministic or advisor fallback.
+- `browser_decide` remains sanitized DOM/Choice+Noul only. Existing tester/orchestrator responsibilities are unchanged.
+
+Example parameters (replace placeholder with non-sensitive approved fixture bytes):
+
+```yaml
+type: box
+instructions: "The damaged area on the product"
+image_base64: "<PNG-or-JPEG-base64>"
+allow_experimental_images: true
+```
+
+Offline validation:
+
+```bash
+npm run test:image-input --prefix .omp/extensions/jev
+npm run check --prefix .omp/extensions/jev
+```
+
+SDK 0.7.0 also supports optional zstd compression on Node 22.15+, fixes aborted-response handling, and allows null token counts in reported usage. See the [official release](https://github.com/typesafe-ai/typesafe-sdk-js/releases/tag/v0.7.0).
+
+### `jev_image_judge_batch` — shared image, multiple typed judgments
+
+Provide the same authorized `image_base64` and opt-in as `jev_image_judge` but add a native `questions` object with **1–8** named `choice`, `noul`, `score` or `box` entries. All questions share a **single** image and optional context and run in one TypeSafe `systemOne` request. IDs are preserved; invalid question criteria reject the full batch before the network call. Box should be paired with a separate presence Noul because it always predicts a location, even if the target may be absent.
+
+```yaml
+allow_experimental_images: true
+image_base64: "<authorized-PNG-or-JPEG-base64>"
+state: '{"goal":"locate visible object"}'
+questions:
+  present:
+    type: noul
+    instructions: "Is the damaged area of the product visible in the image?"
+  area:
+    type: box
+    instructions: "The damaged area of the product"
+```
+
+Use `judgments.present.noul` through deterministic policy before interpreting `judgments.area.box` as a relevant region. Neither judgment authorizes a browser action.
 
 ### `browser_decide`
 
@@ -227,7 +286,7 @@ npm run check --prefix .omp/extensions/jev
 
 ## Related files
 
-Canonical TypeSafe skill:
+Canonical TypeSafe integration skill (synced from official TypeSafe AI):
 
 ```text
 .agents/skills/community/typesafe-ai/SKILL.md
@@ -249,6 +308,18 @@ Dependency definition:
 
 ```text
 .omp/extensions/jev/package.json
+```
+
+Portable Jev runtime skill (works across harnesses):
+
+```text
+.agents/skills/jev-runtime/SKILL.md
+```
+
+OMP Jev runtime entrypoint:
+
+```text
+.omp/skills/jev-runtime/SKILL.md
 ```
 
 Impact-aware selector policy:
