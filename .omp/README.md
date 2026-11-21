@@ -194,6 +194,21 @@ playwright-cli -s=omp-smoke close
 Only OMP roles with an allowed terminal tool can execute browser commands. The existing runtime guard still restricts `code_reviewer`, `thinker`, `uiux_designer`, and `worker`, and the role contracts still reserve test artifacts/verdicts for `tester` and production mutations for `implementer`. Installing a Skill never widens agent permissions or workflow scope; no model routing or `.omp/config.yml` changes are required.
 
 References: [Installation](https://playwright.dev/agent-cli/installation), [official Skills](https://playwright.dev/agent-cli/skills), [CLI source](https://github.com/microsoft/playwright-cli).
+### Visible browser and automatic Playwright cleanup
+
+The tracked [`.playwright/cli.config.json`](../.playwright/cli.config.json) launches Playwright-managed **Chromium** in **headed mode** (`headless: false`). Start `omp` at the repository root and run `playwright-cli open <url>` normally; `--headed` is not necessary. To override for a process, set `PLAYWRIGHT_MCP_HEADLESS=true`. The CLI default browser profile remains in-memory.
+
+The `.omp/extensions/playwright-runtime-cleanup.mjs` extension redirects **OMP-spawned** CLI snapshots (YAML), logs and other transient outputs into a unique directory under the OS temp folder by setting `PLAYWRIGHT_MCP_OUTPUT_DIR`. It removes that owned directory after a settled top-level agent turn and again on OMP session shutdown. It starts no shell commands and never deletes user-configured external output directories. Regular OMP-driven Playwright commands therefore should not create new `.playwright-cli/` files in the repository.
+
+**Always close your own named browser session** using `playwright-cli -s=<session> close` before returning (including error paths). The extension cleans transient files, not running browser processes; abrupt process termination cannot guarantee cleanup. If screenshots, traces or test evidence must be retained, explicitly save them to the approved **non-temporary** evidence directory before ending the agent turn. Canonical evidence paths are never removed by this extension. Avoid `close-all` / `kill-all` when another agent may have sessions.
+
+Old `.playwright-cli/` files left by previous runs or from manual terminal use are not automatically deleted. After closing sessions that own them, inspect for evidence to retain before manually removing that folder. Commands invoked directly in a separate terminal outside OMP still use the tracked headed config from the project root, but not the OMP lifecycle cleanup.
+
+Validate lifecycle behavior without a browser:
+
+```bash
+node --test .omp/extensions/playwright-runtime-cleanup.test.mjs
+```
 ## Verification checklist
 
 - `omp config get modelRoles --json`

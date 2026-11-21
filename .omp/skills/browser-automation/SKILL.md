@@ -28,10 +28,11 @@ Use Microsoft's official `@playwright/cli`, **not** Playwright MCP. This project
 ## Using the CLI efficiently
 
 1. Verify `playwright-cli --help` and read the official `playwright-cli` skill. If unavailable, report the missing prerequisite rather than silently installing during a workflow task.
+   From the repo root, `.playwright/cli.config.json` opens headed Chromium by default; OMP redirects transient CLI output out of the repo. Direct terminal CLI use outside OMP does not receive the same cleanup behavior.
 2. Use an **isolated, named session** per task/agent (`-s=<session>`). Avoid persistent profiles by default; reuse only a session you own.
 3. Start from an authorized, known URL. Prefer `snapshot` / `find` and fresh element refs; re-snapshot after significant DOM changes. Use screenshots when visual inspection actually matters.
 4. Use `console`, `requests`, traces, recordings, and browser scripting **only when useful and authorized**. Browser `eval`/`run-code` can execute side effects and is not a bypass for read-only boundaries.
-5. Close only your named session. Never use global `close-all`/`kill-all` when other agents may be working.
+5. **Always** close your own named browser session before completing the task (including failure paths). Never use global `close-all`/`kill-all` while others may be working. OMP cleans temporary CLI YAML/log output after the main task settles; save evidence that must survive into an approved non-temporary location before returning.
 
 Example (replace the URL/session with approved task inputs):
 
