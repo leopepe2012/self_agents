@@ -8,3 +8,7 @@ __pycache__/
 
 # Local agent session directory.
 .zcode/
+# Generated Playwright CLI runtime and optional project-installed upstream skill.
+.playwright/
+.playwright-cli/
+.agents/skills/playwright-cli/

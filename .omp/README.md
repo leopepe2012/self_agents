@@ -143,6 +143,57 @@ Child-to-child OMP spawning is enabled **only** for `planner → explorer`, `cod
 
 The project OMP worker uses `@worker` → `commandcode/deepseek/deepseek-v4.1-flash:max`, with retry fallback `openai-codex/gpt-6-luna:max`, no default advisor, and `spawns: []`. Verify live selector and effort availability with `omp models`; the local catalog does not guarantee provider availability.
 
+## Playwright CLI + Skills (general-purpose browser automation)
+
+Use Microsoft's official `@playwright/cli` (terminal-based, **no Playwright MCP server**) for web exploration, repetitive browser actions, UI/UX inspections, responsive screenshots, frontend debugging, network/console analysis, tracing, and authorized E2E verification.
+
+Skill responsibilities are deliberately separated:
+
+- **Official `playwright-cli` Skill** — Microsoft's command/reference documentation, installed into `~/.agents/skills/playwright-cli/` so OMP can discover it across repositories.
+- **Project `browser-automation` Skill** — `.omp/skills/browser-automation/SKILL.md` describes use cases and existing OMP role/scope boundaries; it does **not** duplicate the official command catalog.
+
+### One-time Windows installation (Node.js 20+)
+
+From the repository root, run the provisioned PowerShell installer:
+
+```powershell
+& .\.omp\scripts\install-playwright-cli.ps1
+```
+
+Equivalent manual commands (run where OMP executes):
+
+```powershell
+npm install -g @playwright/cli@latest
+playwright-cli --help
+playwright-cli install-browser
+playwright-cli install --skills=agents --global
+```
+
+The global official Skill is shared across projects. For **project-only** installation instead, run `playwright-cli install --skills=agents` in the repo root or `& .\.omp\scripts\install-playwright-cli.ps1 -ProjectSkill`. Project-installed upstream files in `.agents/skills/playwright-cli/` and transient `.playwright/` / `.playwright-cli/` are gitignored; do not commit credentials, profiles, snapshots or browser binaries.
+
+### OMP activation
+
+Restart OMP from this repository root after installation and verify `omp skill list` shows both `playwright-cli` (official, user-level or project-level) and `browser-automation` (OMP project-level). Invoke explicitly via `/skill:playwright-cli` or `/skill:browser-automation` when needed, or describe a browser task in your request; the skill descriptions let OMP discover relevant capabilities.
+
+Example direct tasks:
+
+- Inspect an authorized local page using a fresh accessibility snapshot and summarize its DOM semantics.
+- Reproduce a frontend issue, inspect console errors and failed requests, and return evidence.
+- Open a staging web UI, review responsive layout at mobile/desktop widths, and capture screenshots.
+- Automate an approved navigation/data-entry flow; stop before any destructive or irreversible action that was not approved.
+- Execute **only the selected** E2E cases in a tester PRE/TESTING dispatch; retain canonical evidence/report semantics.
+
+Quick CLI smoke (public, non-authenticated page):
+
+```bash
+playwright-cli -s=omp-smoke open https://example.com
+playwright-cli -s=omp-smoke snapshot
+playwright-cli -s=omp-smoke close
+```
+
+Only OMP roles with an allowed terminal tool can execute browser commands. The existing runtime guard still restricts `code_reviewer`, `thinker`, `uiux_designer`, and `worker`, and the role contracts still reserve test artifacts/verdicts for `tester` and production mutations for `implementer`. Installing a Skill never widens agent permissions or workflow scope; no model routing or `.omp/config.yml` changes are required.
+
+References: [Installation](https://playwright.dev/agent-cli/installation), [official Skills](https://playwright.dev/agent-cli/skills), [CLI source](https://github.com/microsoft/playwright-cli).
 ## Verification checklist
 
 - `omp config get modelRoles --json`
