@@ -22,6 +22,7 @@ This workflow is also suitable for pre-merge checks, independent post-implementa
 
 - Primary review targets are changed source code, tests, runtime configuration, schemas, migrations, contracts, build/deployment files, infrastructure-as-code, generated manifests, and documentation/comments tied to changed logic.
 - Implementation plans, remediation plans, session handoffs, memory-bank files, agent notes, status documents, and similar context artifacts are secondary. Read them only enough to extract applicable constraints, intended behavior, approval scope, or direct contradictions with primary changes.
+- Exception: in enabled projects, capability docs under `docs/domain/` that appear in the diff are primary review targets.
 - Do not spend the main review budget on editorial or completeness review of secondary artifacts unless the user explicitly requests document review.
 - If only secondary artifacts changed, report that no code or runtime-affecting artifacts were available and perform a bounded consistency and safety check rather than a full code review.
 - Review output must distinguish primary artifacts reviewed, secondary context consulted, and files intentionally excluded from deep review.

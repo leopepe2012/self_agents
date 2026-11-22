@@ -1,6 +1,6 @@
 # State Model — Feature Development
 
-`name: wf_feature_development` · `schema_version: 4`
+`name: wf_feature_development` · `schema_version: 5`
 
 Deliver a clarified new feature or enhancement through exploration, optional design, approved planning, implementation, tester verification, and code review.
 
@@ -240,8 +240,8 @@ Every legal move. A transition may fire only when its guard holds; approval-gate
 | `PLANNING` | `plan_ready` | `no_blocking_plan_questions_and_verification_plan_complete` | `PLAN_REVIEW` |
 | `PLANNING` | `plan_revision_ready` | `pre_revision_delta_within_approved_production_and_verification_scope_and_approved_expected_results_and_public_contracts_unchanged_and_no_preparation_or_reconciliation_required` | `PRE_IMPLEMENT_TESTING` |
 | `PLAN_REVIEW` | `changes_requested` | `user_requested_plan_changes` | `PLANNING` |
-| `PLAN_REVIEW` | `approved` | `explicit_user_plan_approval_and_production_and_verification_scope_recorded_and_preparation_targets_declared` | `PREPARE_CODEBASE` |
-| `PLAN_REVIEW` | `approved` | `explicit_user_plan_approval_and_production_and_verification_scope_recorded_and_no_preparation_targets_declared` | `PRE_IMPLEMENT_TESTING` |
+| `PLAN_REVIEW` | `approved` | `explicit_user_plan_approval_and_production_and_verification_scope_recorded_and_knowledge_declaration_valid_and_preparation_targets_declared` | `PREPARE_CODEBASE` |
+| `PLAN_REVIEW` | `approved` | `explicit_user_plan_approval_and_production_and_verification_scope_recorded_and_knowledge_declaration_valid_and_no_preparation_targets_declared` | `PRE_IMPLEMENT_TESTING` |
 | `PLAN_REVIEW` | `rejected` | `user_rejected_plan` | `CANCELLED` |
 | `PREPARE_CODEBASE` | `codebase_prepared` | `scaffold_manifest_recorded_and_created_surfaces_match_approved_plan_and_all_targets_accounted_for_and_compile_evidence_valid` | `PRE_IMPLEMENT_TESTING` |
 | `PREPARE_CODEBASE` | `preparation_blocked` | `preparation_blocker_recorded_with_resume_target` | `BLOCKED` |
@@ -263,7 +263,7 @@ Every legal move. A transition may fire only when its guard holds; approval-gate
 | `REMEDIATION_APPROVAL` | `approved` | `explicit_user_remediation_approval_and_production_or_mixed_scope_delta_recorded` | `REMEDIATION` |
 | `REMEDIATION_APPROVAL` | `approved` | `explicit_user_remediation_approval_and_test_only_verification_scope_delta_recorded` | `TESTING` |
 | `REMEDIATION_APPROVAL` | `rejected_or_deferred` | `unapproved_scope_expanding_findings_recorded_as_blocker_or_deferred_work` | `BLOCKED` |
-| `CODE_REVIEW` | `review_accepted` | `no_blocking_findings_and_completion_artifacts_present` | `COMPLETED` |
+| `CODE_REVIEW` | `review_accepted` | `no_blocking_findings_and_completion_artifacts_present_and_knowledge_targets_reconciled` | `COMPLETED` |
 | `REMEDIATION` | `compile_failed` | `compile_failure_within_approved_scope` | `REMEDIATION` |
 | `REMEDIATION` | `remediation_ready` | `accepted_findings_addressed_with_required_documentation_complete_and_comment_coverage_assessed_and_compile_evidence_valid` | `TESTING` |
 | `REQUIREMENT_ANALYSIS` | `blocked` | `blocker_recorded` | `BLOCKED` |
@@ -294,7 +294,7 @@ The orchestrator instantiates and maintains this structure per workflow run (per
 ```json
 {
   "runtime_schema_version": 1,
-  "workflow_definition_version": 4,
+  "workflow_definition_version": 5,
   "workflow_id": null,
   "workflow_name": "wf_feature_development",
   "status": "running",

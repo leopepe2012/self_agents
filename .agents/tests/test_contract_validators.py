@@ -502,6 +502,7 @@ class ContractValidatorTests(unittest.TestCase):
                         path = root / ".agents" / "orchestration" / workflow_name / "state-model.md"
                         prefix = (
                             "explicit_user_plan_approval_and_production_and_verification_scope_recorded_and_"
+                            "knowledge_declaration_valid_and_"
                         )
                         guard = prefix + expected
                         mutated_guard = prefix + opposite if mutation == "inverted" else guard + "_and_" + opposite
@@ -515,6 +516,73 @@ class ContractValidatorTests(unittest.TestCase):
                             root,
                             expected if mutation == "inverted" else opposite,
                         )
+
+    KNOWLEDGE_APPROVAL_PREFIX = "explicit_user_plan_approval_and_production_and_verification_scope_recorded_and_"
+    KNOWLEDGE_COMPLETED_GUARDS = {
+        "wf_feature_development": "no_blocking_findings_and_completion_artifacts_present",
+        "wf_bug_resolving": "expected_behavior_restored_and_no_blocking_findings",
+        "wf_quick_update": "approved_expected_behavior_verified_and_no_blocking_findings",
+    }
+
+    def test_workflow_validator_requires_each_knowledge_predicate_exactly_once(self) -> None:
+        """VP-012: each delivery model needs both predicates exactly once, as `_and_` elements; one mutation at a time."""
+        declared = "knowledge_declaration_valid"
+        reconciled = "knowledge_targets_reconciled"
+        approval_routes = (
+            ("PREPARE_CODEBASE", "preparation_targets_declared"),
+            ("PRE_IMPLEMENT_TESTING", "no_preparation_targets_declared"),
+        )
+        for workflow, completed_base in self.KNOWLEDGE_COMPLETED_GUARDS.items():
+            for target, preparation in approval_routes:
+                guard = f"{self.KNOWLEDGE_APPROVAL_PREFIX}{declared}_and_{preparation}"
+                mutations = {
+                    "predicate removed": f"{self.KNOWLEDGE_APPROVAL_PREFIX}{preparation}",
+                    "element renamed": f"{self.KNOWLEDGE_APPROVAL_PREFIX}not_{declared}_and_{preparation}",
+                    "predicate twice": f"{guard}_and_{declared}",
+                }
+                for label, mutated in mutations.items():
+                    with self.subTest(workflow=workflow, row=target, mutation=label):
+                        root = self.make_fixture()
+                        path = root / ".agents" / "orchestration" / workflow / "state-model.md"
+                        self.replace_once(
+                            path,
+                            f"| `PLAN_REVIEW` | `approved` | `{guard}` | `{target}` |",
+                            f"| `PLAN_REVIEW` | `approved` | `{mutated}` | `{target}` |",
+                        )
+                        self.assert_validator_fails(
+                            "validate_workflow_contracts.py", root, f"guard must contain '{declared}' exactly once"
+                        )
+            with self.subTest(workflow=workflow, row="COMPLETED", mutation="predicate removed"):
+                root = self.make_fixture()
+                path = root / ".agents" / "orchestration" / workflow / "state-model.md"
+                self.replace_once(
+                    path,
+                    f"| `CODE_REVIEW` | `review_accepted` | `{completed_base}_and_{reconciled}` | `COMPLETED` |",
+                    f"| `CODE_REVIEW` | `review_accepted` | `{completed_base}` | `COMPLETED` |",
+                )
+                self.assert_validator_fails(
+                    "validate_workflow_contracts.py", root, f"guard must contain '{reconciled}' exactly once"
+                )
+
+    def test_workflow_validator_forbids_knowledge_predicate_in_code_review_workflow(self) -> None:
+        """VP-012: a wf_code_review transition into COMPLETED may not carry knowledge_targets_reconciled."""
+        reconciled = "knowledge_targets_reconciled"
+        rows = (
+            ("DIFF_REVIEW", "no_actionable_findings_and_review_summary_present"),
+            ("RE_REVIEW", "accepted_findings_resolved_and_no_blocking_regressions"),
+        )
+        for source, guard in rows:
+            with self.subTest(source=source):
+                root = self.make_fixture()
+                path = root / ".agents" / "orchestration" / "wf_code_review" / "state-model.md"
+                self.replace_once(
+                    path,
+                    f"| `{source}` | `review_accepted` | `{guard}` | `COMPLETED` |",
+                    f"| `{source}` | `review_accepted` | `{guard}_and_{reconciled}` | `COMPLETED` |",
+                )
+                self.assert_validator_fails(
+                    "validate_workflow_contracts.py", root, f"guard must not contain '{reconciled}'"
+                )
 
     def test_workflow_contract_validator_accepts_current_contract_tree(self) -> None:
         root = self.make_fixture()
@@ -643,8 +711,10 @@ class ContractValidatorTests(unittest.TestCase):
         path = root / ".agents/orchestration/wf_feature_development/state-model.md"
         self.replace_once(
             path,
-            "`explicit_user_plan_approval_and_production_and_verification_scope_recorded_and_preparation_targets_declared`",
-            "`plan_approval_and_production_and_verification_scope_recorded_and_preparation_targets_declared`",
+            "`explicit_user_plan_approval_and_production_and_verification_scope_recorded_and_"
+            "knowledge_declaration_valid_and_preparation_targets_declared`",
+            "`plan_approval_and_production_and_verification_scope_recorded_and_"
+            "knowledge_declaration_valid_and_preparation_targets_declared`",
         )
 
         self.assert_validator_fails(
@@ -729,15 +799,15 @@ class ContractValidatorTests(unittest.TestCase):
         )
 
     def test_workflow_validator_rejects_schema_version_other_than_definition_version(self) -> None:
-        """State-model schema_version must equal the workflow definition version (4), not merely be >= 4."""
+        """State-model schema_version must equal the workflow definition version (5), not merely be >= 5."""
         for workflow in ("wf_feature_development", "wf_bug_resolving", "wf_quick_update"):
             with self.subTest(workflow=workflow):
                 root = self.make_fixture()
-                self.mutate_state_model(root, workflow, r"`schema_version: 4`", "`schema_version: 3`")
+                self.mutate_state_model(root, workflow, r"`schema_version: 5`", "`schema_version: 4`")
                 self.assert_validator_fails(
                     "validate_workflow_contracts.py",
                     root,
-                    "schema_version must equal workflow definition version 4, got 3",
+                    "schema_version must equal workflow definition version 5, got 4",
                 )
 
     # VP-002..VP-004 (CR-001): each negative fixture mutates one state-model row and is pinned to
@@ -1191,6 +1261,89 @@ class ContractValidatorTests(unittest.TestCase):
             "PRE-only scoped classification must live in PRE playbook",
         )
 
+    # VP-014: knowledge wording in contracts, role files, policy and skill, as text on the real files.
+    KNOWLEDGE_TEXT_LITERALS = (
+        (".agents/orchestration/contracts/PLANNING_CONTRACT.md", (
+            "knowledge_targets", "no_knowledge_rationale", "no_behavior_change", "no_capability",
+            "docs_still_accurate", "unmapped", "docs/domain/index.md", "check_knowledge_targets.py plan")),
+        (".agents/agent_instructions/planner.md", ("knowledge_targets", "check_knowledge_targets.py stale")),
+        (".agents/orchestration/contracts/RESULT_CONTRACT.md", ("check_knowledge_targets.py result",)),
+        (".agents/agent_instructions/implementer.md", ("knowledge_targets", "project-knowledge")),
+        (".agents/orchestration/contracts/RUNTIME_CONTRACT.md", (
+            "knowledge_declaration_valid", "knowledge_targets_reconciled", "check_knowledge_targets.py complete")),
+        (".agents/orchestration/ORCHESTRATOR.md", ("check_knowledge_targets.py",)),
+        (".agents/agent_instructions/code_reviewer.md", ("no_knowledge_rationale",)),
+        (".agents/agent_instructions/policies/CONCISE_DOCUMENTATION.md", ("docs/domain/index.md",)),
+        (".agents/skills/self/project-knowledge/SKILL.md", ("| Capability | Doc | Sources |",)),
+    )
+    KNOWLEDGE_PRIMARY_REVIEW_FILES = (
+        ".agents/agent_instructions/code_reviewer.md",
+        ".agents/orchestration/contracts/DISPATCH_CONTRACT.md",
+        ".agents/orchestration/wf_code_review/WORKFLOW.md",
+    )
+
+    def markdown_section(self, text: str, heading: str) -> str:
+        """Body of the section whose heading line is `heading`, up to the next heading of the same or a higher level."""
+        lines = text.splitlines()
+        start = next((i for i, line in enumerate(lines) if line.strip() == heading), None)
+        self.assertIsNotNone(start, f"section {heading!r} not found")
+        level = len(heading) - len(heading.lstrip("#"))
+        end = len(lines)
+        for i in range(start + 1, len(lines)):
+            stripped = lines[i].lstrip("#")
+            if lines[i].startswith("#") and stripped.startswith(" ") and len(lines[i]) - len(stripped) <= level:
+                end = i
+                break
+        return "\n".join(lines[start + 1:end])
+
+    def test_vp014_knowledge_contract_and_role_text_literals(self) -> None:
+        """VP-014: every approved literal is present in its contract, role, policy or skill file."""
+        for relative, literals in self.KNOWLEDGE_TEXT_LITERALS:
+            path = REPO_ROOT / relative
+            with self.subTest(file=relative, literal="the file exists"):
+                self.assertTrue(path.is_file(), f"{relative} must exist")
+            if not path.is_file():
+                continue
+            text = path.read_text(encoding="utf-8")
+            for literal in literals:
+                with self.subTest(file=relative, literal=literal):
+                    self.assertIn(literal, text)
+        for relative in self.KNOWLEDGE_PRIMARY_REVIEW_FILES:
+            with self.subTest(file=relative, literal="line with docs/domain/ and primary"):
+                text = (REPO_ROOT / relative).read_text(encoding="utf-8")
+                self.assertTrue(
+                    any("docs/domain/" in line and "primary" in line for line in text.splitlines()),
+                    f"{relative} needs one line naming docs/domain/ as a primary review target",
+                )
+
+    def test_vp014_project_knowledge_skill_has_frontmatter(self) -> None:
+        """VP-014: the skill starts with a frontmatter block holding name: project-knowledge and a nonblank description."""
+        skill = REPO_ROOT / ".agents/skills/self/project-knowledge/SKILL.md"
+        self.assertTrue(skill.is_file(), "the project-knowledge skill file must exist")
+        text = skill.read_text(encoding="utf-8")
+        lines = text.splitlines()
+        self.assertEqual(lines[0].strip(), "---", "the skill must start with a frontmatter block")
+        closing = next((i for i, line in enumerate(lines[1:], start=1) if line.strip() == "---"), None)
+        self.assertIsNotNone(closing, "the frontmatter block must be closed")
+        frontmatter = lines[1:closing]
+        self.assertIn("name: project-knowledge", [line.strip() for line in frontmatter])
+        descriptions = [line.split(":", 1)[1].strip() for line in frontmatter if line.startswith("description:")]
+        self.assertEqual(len(descriptions), 1)
+        self.assertTrue(descriptions[0].strip("\"'>|- "), "description must not be blank")
+
+    def test_vp014_testing_contract_documents_version_5_migration_without_micro_tier_exemption(self) -> None:
+        """VP-014: migration text names version 5 and definition_migrated; the micro-tier section has no knowledge exemption."""
+        text = (REPO_ROOT / ".agents/orchestration/contracts/TESTING_CONTRACT.md").read_text(encoding="utf-8")
+        migration = self.markdown_section(text, "### Definition-version resume and migration")
+        for literal in ("current version is `5`", "workflow_definition_version: 5", "definition_migrated"):
+            with self.subTest(section="migration", literal=literal):
+                self.assertIn(literal, migration)
+        self.assertNotIn("workflow_definition_version: 4", text)
+        micro = self.markdown_section(text, "### Micro-tier testing cycle").lower()
+        for literal in ("docs/domain", "knowledge"):
+            with self.subTest(section="micro-tier", literal=literal):
+                self.assertNotIn(literal, micro)
+
 
 class ContextHubProcedureContractTests(unittest.TestCase):
     """VP-004 (REQ-020, REQ-021, REQ-008): text obligations of the P1 gap/fallback and reconciliation procedure.
@@ -1590,7 +1743,8 @@ class ContextHubPhase2ContractTests(unittest.TestCase):
     # VP-014 / VP-017: CI enrollment, parsed as text (standard library only; no YAML dependency). A suite is enrolled
     # when a step that is not commented out runs unittest with the exact file name and no glob.
     CI_WORKFLOW = REPO_ROOT / ".github/workflows/agent-contracts.yml"
-    CI_ENROLLED = ("test_prune_runtime_artifacts.py", "test_accept_context_handoff.py", "test_select_optional_context.py")
+    CI_ENROLLED = ("test_prune_runtime_artifacts.py", "test_accept_context_handoff.py", "test_select_optional_context.py",
+                   "test_check_knowledge_targets.py")
     CI_STEP_ITEM = re.compile(r"\s*-\s+\S")
 
     def ci_step_spans(self, lines: list[str]) -> list[tuple[int, int]]:

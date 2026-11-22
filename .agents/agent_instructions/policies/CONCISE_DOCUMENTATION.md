@@ -22,6 +22,10 @@ Before writing or shortening documentation:
 
 Use concise prose only after these checks. A longer explanation is correct when the contract needs it.
 
+## Capability docs
+
+Enabled projects keep capability docs under `docs/domain/`. `docs/domain/index.md` is the single authority for capability metadata; the docs carry none. Load the [project-knowledge skill](../../skills/self/project-knowledge/SKILL.md) before writing one. `documentation_updates` remains the general documentation report.
+
 ## Reporting
 
 Implementation handoffs retain `documentation_updates` and `comment_coverage`. Each changed logic unit is `documented`, `commented`, `covered_by_existing_context`, or `not_required`; `not_required` gives a concrete rationale and `covered_by_existing_context` identifies the still-accurate source. Missing required context remains a handoff gap.

@@ -456,6 +456,32 @@ class WorkflowLifecycleSmokeTests(unittest.TestCase):
                 self.assertFalse(preparation.approval_required)
                 self.assertFalse(preparation.terminal)
 
+    def test_knowledge_predicate_routing(self) -> None:
+        """VP-012: delivery workflows hold each knowledge predicate once as an `_and_` element; wf_code_review holds none."""
+        declared, reconciled = "knowledge_declaration_valid", "knowledge_targets_reconciled"
+        for workflow_name in ("wf_feature_development", "wf_bug_resolving", "wf_quick_update"):
+            with self.subTest(workflow=workflow_name):
+                definition = parse_workflow(self.make_fixture(), workflow_name)
+                approvals = [
+                    item for item in definition.transitions
+                    if item.source == "PLAN_REVIEW" and item.event == "approved"
+                ]
+                completions = [item for item in definition.transitions if item.target == "COMPLETED"]
+                self.assertTrue(approvals)
+                self.assertTrue(completions)
+                for item in approvals:
+                    with self.subTest(route=item.target):
+                        self.assertEqual(item.guard.split("_and_").count(declared), 1)
+                for item in completions:
+                    with self.subTest(route=f"{item.source}/{item.event}"):
+                        self.assertEqual(item.guard.split("_and_").count(reconciled), 1)
+        definition = parse_workflow(self.make_fixture(), "wf_code_review")
+        for item in definition.transitions:
+            with self.subTest(workflow="wf_code_review", route=f"{item.source}/{item.event}->{item.target}"):
+                predicates = item.guard.split("_and_")
+                self.assertNotIn(declared, predicates)
+                self.assertNotIn(reconciled, predicates)
+
     def test_preparation_blocked_and_resumed(self) -> None:
         """VP-PREP-02: blocker resume returns to preparation before PRE can start."""
         lifecycle = WorkflowLifecycle(self.make_fixture(), "wf_feature_development")

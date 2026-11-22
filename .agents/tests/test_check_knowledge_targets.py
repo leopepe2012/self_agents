@@ -1,0 +1,759 @@
+#!/usr/bin/env python3
+"""PRE-O-001..009 (VP-001, VP-002, VP-004 .. VP-008, VP-010, VP-011): real-subprocess tests of
+`.agents/scripts/check_knowledge_targets.py`.
+
+Spec: the checker contract and decisions DEC-001 .. DEC-003, DEC-006, DEC-007, DEC-010 of
+`.agents/plans/2026-11-21-project-knowledge/implementation-plan.md`; expected results come from
+`verification-plan.md`, never from the script. Every case runs the real CLI against an isolated temporary Git
+repository built from one shared fixture; nothing is mocked and no live workflow state is read.
+
+A missing script is a failure, not a skip: a skip is not a pass and CI must not go green without the production
+script. Assertions use the exit code, `outcome` and the set of `(code, capability)` pairs of `findings`, never the
+`detail` text. The standard library and `unittest` only.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from collections import namedtuple
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = REPO_ROOT / ".agents" / "scripts" / "check_knowledge_targets.py"
+SCRIPT_PYCACHE = SCRIPT.parent / "__pycache__"
+
+COUPON, ORDER, REFUND = "shop.coupon", "shop.order", "shop.refund"
+DOCS = {
+    COUPON: "docs/domain/shop/coupon.md",
+    ORDER: "docs/domain/shop/order.md",
+    REFUND: "docs/domain/shop/refund.md",
+}
+INDEX = "docs/domain/index.md"
+SRC_A, SRC_B, SRC_MISC = "src/coupon/a.py", "src/order/b.py", "src/misc/c.py"
+PLAN = "plans/p1/implementation-plan.md"
+WORKFLOW_ID = "wf-demo-1"
+LINK_REF = "[history](../../../plans/p1/)"
+
+INDEX_HEAD = "# Domain index\n\n| Capability | Doc | Sources |\n|---|---|---|\n"
+ROW_A = f"| {COUPON} | {DOCS[COUPON]} | src/coupon/** |\n"
+ROW_B = f"| {ORDER} | {DOCS[ORDER]} | src/order/** |\n"
+ROW_REFUND = f"| {REFUND} | {DOCS[REFUND]} | src/refund/** |\n"
+
+Target = namedtuple("Target", "cap op doc tasks", defaults=(None, "[TASK-001]"))
+Rationale = namedtuple("Rationale", "cap code note", defaults=("Because.",))
+
+ERROR_CODES = {"input_unreadable", "baseline_unusable"}
+DEFAULT_OUTCOME = {0: "passed", 1: "failed", 2: "error"}
+
+
+def sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def git(root: Path, *args: str) -> str:
+    result = subprocess.run(
+        ["git", "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+         "-C", str(root), *args],
+        capture_output=True, text=True, encoding="utf-8", check=True,
+        env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"})
+    return result.stdout.strip()
+
+
+def fence(body: str) -> str:
+    return "```yaml\n" + body.rstrip("\n") + "\n```\n"
+
+
+def declaration(targets=(), rationales=()) -> str:
+    """One fenced knowledge declaration block in the grammar of design.md "Plan declaration"."""
+    lines = ["knowledge_targets:" if targets else "knowledge_targets: []"]
+    for target in targets:
+        lines += [f"  - doc: {target.doc or DOCS[target.cap]}", f"    capability: {target.cap}",
+                  f"    operation: {target.op}", f"    tasks: {target.tasks}"]
+    if rationales:
+        lines.append("no_knowledge_rationale:")
+        for item in rationales:
+            lines += [f"  - capability: {item.cap}", f"    code: {item.code}", f"    note: {item.note}"]
+    return fence("\n".join(lines))
+
+
+def plan_text(*blocks: str) -> str:
+    return "# Implementation plan\n\n" + "\n".join(blocks)
+
+
+def rationale_lines(cap: str, code: str) -> str:
+    return f"  - capability: {cap}\n    code: {code}\n    note: Because.\n"
+
+
+class Run:
+    def __init__(self, args: list[str], completed: subprocess.CompletedProcess) -> None:
+        self.args = args
+        self.returncode = completed.returncode
+        self.stdout = completed.stdout
+        self.stderr = completed.stderr
+        try:
+            data = json.loads(completed.stdout)
+        except ValueError:
+            data = None
+        self.data = data if isinstance(data, dict) else None
+
+    def describe(self) -> str:
+        return f"args={self.args}\nexit={self.returncode}\nstdout={self.stdout!r}\nstderr={self.stderr!r}"
+
+    def pairs(self) -> set[tuple[str, str | None]]:
+        return {(item["code"], item["capability"]) for item in self.data["findings"]}
+
+
+_TEMPLATES: dict[tuple, Path] = {}
+_TEMPLATE_DIR: tempfile.TemporaryDirectory | None = None
+
+
+def _template(index: bool, git_repo: bool, commit_order_doc: bool, ignore_plans: bool) -> Path:
+    """Build once per variant: the shared fixture of the verification plan, copied for every case."""
+    global _TEMPLATE_DIR
+    key = (index, git_repo, commit_order_doc, ignore_plans)
+    if key in _TEMPLATES:
+        return _TEMPLATES[key]
+    if _TEMPLATE_DIR is None:
+        _TEMPLATE_DIR = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    root = Path(_TEMPLATE_DIR.name) / f"template-{len(_TEMPLATES)}"
+    files = {
+        DOCS[COUPON]: "# Coupon\n\nCoupon rules.\n",
+        DOCS[ORDER]: "# Order\n\nOrder rules.\n",
+        SRC_A: "print('a')\n",
+        SRC_B: "print('b')\n",
+        SRC_MISC: "print('c')\n",
+        PLAN: plan_text("No declaration yet.\n"),
+    }
+    if index:
+        files[INDEX] = INDEX_HEAD + ROW_A + ROW_B
+    if ignore_plans:
+        files[".gitignore"] = "plans/\n"
+    for relative, text in files.items():
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(text.encode("utf-8"))
+    if git_repo:
+        git(root, "init", "-q")
+        git(root, "config", "core.autocrlf", "false")
+        exclude = root / ".git" / "info" / "exclude"
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        exclude.write_text(".baselines/\n", encoding="utf-8")
+        tracked = [name for name in files
+                   if not (ignore_plans and name == PLAN) and not (not commit_order_doc and name == DOCS[ORDER])]
+        git(root, "add", "--", *tracked)
+        git(root, "commit", "-q", "-m", "fixture")
+    _TEMPLATES[key] = root
+    return root
+
+
+class Workspace:
+    """A private copy of the shared fixture. `index=False` omits docs/domain/index.md; `git_repo=False` omits Git;
+    `commit_order_doc=False` leaves B's doc untracked; `ignore_plans=True` ignores `plans/` and never commits it."""
+
+    def __init__(self, case: unittest.TestCase, *, index=True, git_repo=True, commit_order_doc=True,
+                 ignore_plans=False) -> None:
+        self.case = case
+        self.ignore_plans = ignore_plans
+        self.base = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        case.addCleanup(self.base.cleanup)
+        self.outside = Path(self.base.name)
+        self.root = self.outside / "ws"
+        shutil.copytree(_template(index, git_repo, commit_order_doc, ignore_plans), self.root)
+
+    # -- fixture editing ---------------------------------------------------------------------------------------
+    def write(self, relative: str, text: str) -> None:
+        path = self.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(text.encode("utf-8"))
+
+    def touch(self, relative: str, extra: str = "\n# changed\n") -> None:
+        path = self.root / relative
+        path.write_bytes(path.read_bytes() + extra.encode("utf-8"))
+
+    def delete(self, relative: str) -> None:
+        (self.root / relative).unlink()
+
+    def declare(self, *blocks: str) -> None:
+        self.write(PLAN, plan_text(*blocks))
+
+    def history_text(self, ref: str | None = None) -> str:
+        """The change-history reference this fixture's A5 form needs (the link, or the workflow ID when ignored)."""
+        return ref if ref is not None else (f"Changed in {WORKFLOW_ID}.\n" if self.ignore_plans else LINK_REF + "\n")
+
+    def edit_doc(self, capability: str, ref: str | None = None) -> None:
+        self.touch(DOCS[capability], "\nEdited.\n\n" + self.history_text(ref))
+
+    def commit(self, message: str) -> str:
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", message)
+        return git(self.root, "rev-parse", "HEAD")
+
+    def capture(self, name: str) -> str:
+        """Write a baseline `{head, hashes}` for the current tree and return its workspace-relative path."""
+        modified = git(self.root, "diff", "--name-only", "-z", "HEAD").split("\0")
+        untracked = git(self.root, "ls-files", "-o", "--exclude-standard", "-z").split("\0")
+        hashes = {name: sha256((self.root / name).read_bytes())
+                  for name in sorted({*modified, *untracked}) if name and (self.root / name).is_file()}
+        relative = f".baselines/{name}.json"
+        self.write(relative, json.dumps({"head": git(self.root, "rev-parse", "HEAD"), "hashes": hashes}))
+        return relative
+
+    # -- running the checker -----------------------------------------------------------------------------------
+    def run(self, mode: str, *, plan: str | None = PLAN, baseline: str | None = None, planned=(),
+            workflow_id: str | None = None, capabilities=()) -> Run:
+        self.case.assertTrue(
+            SCRIPT.is_file(), f"the approved contract {SCRIPT.relative_to(REPO_ROOT).as_posix()} does not exist")
+        args = [sys.executable, str(SCRIPT), mode, "--root", str(self.root)]
+        if mode != "stale" and plan is not None:
+            args += ["--implementation-plan", plan]
+        if baseline is not None:
+            args += ["--baseline", baseline]
+        for path in planned:
+            args += ["--planned-path", path]
+        if workflow_id is not None:
+            args += ["--workflow-id", workflow_id]
+        for capability in capabilities:
+            args += ["--capability", capability]
+        env = {key: value for key, value in os.environ.items() if key != "PYTHONDONTWRITEBYTECODE"}
+        completed = subprocess.run(args, cwd=self.root, capture_output=True, text=True, encoding="utf-8",
+                                   check=False, env=env)
+        return Run(args, completed)
+
+    def snapshot(self) -> dict:
+        """Workspace file bytes, `git status --porcelain`, HEAD, the `.git` refs, the index and configuration."""
+        files = {}
+        for path in sorted(self.root.rglob("*")):
+            relative = path.relative_to(self.root).as_posix()
+            if path.is_file() and (not relative.startswith(".git/") or relative in (".git/index", ".git/config")):
+                files[relative] = sha256(path.read_bytes())
+        refs = {}
+        for path in sorted((self.root / ".git" / "refs").rglob("*")):
+            if path.is_file():
+                refs[path.relative_to(self.root).as_posix()] = path.read_text(encoding="utf-8")
+        packed = self.root / ".git" / "packed-refs"
+        return {
+            "files": files,
+            "refs": refs,
+            "packed_refs": packed.read_text(encoding="utf-8") if packed.exists() else None,
+            "head_file": (self.root / ".git" / "HEAD").read_text(encoding="utf-8"),
+            "head": git(self.root, "rev-parse", "HEAD"),
+            "status": git(self.root, "status", "--porcelain"),
+        }
+
+
+class CheckKnowledgeTargetsTests(unittest.TestCase):
+    @classmethod
+    def tearDownClass(cls) -> None:
+        global _TEMPLATE_DIR
+        if _TEMPLATE_DIR is not None:
+            _TEMPLATE_DIR.cleanup()
+            _TEMPLATE_DIR = None
+            _TEMPLATES.clear()
+
+    def assert_run(self, run: Run, exit_code: int, *, outcome: str | None = None, pairs=None, include=(),
+                   codes=(), allow_findings: bool = False) -> None:
+        """Exit code and `outcome`; `pairs` is the exact set of `(code, capability)`, `include` a subset of pairs and
+        `codes` a subset of codes. An exit-0 run has no findings unless `allow_findings` (the stale rows, whose
+        expected findings are then stated through `pairs`/`codes`). `detail` is never read."""
+        self.assertEqual(run.returncode, exit_code, run.describe())
+        self.assertIsNotNone(run.data, "stdout must be one JSON object\n" + run.describe())
+        self.assertEqual(run.data.get("outcome"), outcome or DEFAULT_OUTCOME[exit_code], run.describe())
+        self.assertIn("findings", run.data, run.describe())
+        found = run.pairs()
+        if exit_code == 0 and not allow_findings:
+            self.assertEqual(found, set(), run.describe())
+        if pairs is not None:
+            self.assertEqual(found, set(pairs), run.describe())
+        self.assertLessEqual(set(include), found, run.describe())
+        self.assertLessEqual(set(codes), {code for code, _ in found}, run.describe())
+
+    def assert_deviations(self, run: Run, expected: list[dict]) -> None:
+        actual = [{key: item.get(key) for key in ("capability", "doc")} for item in run.data.get("deviations", [])]
+        self.assertEqual(actual, expected, run.describe())
+
+    # ---------------------------------------------------------------------------------------------------------
+    def test_vp001_not_enabled(self) -> None:
+        """VP-001 (REQ-001, SC-1): without docs/domain/index.md every mode exits 0 with `not_enabled`."""
+        ws = Workspace(self, index=False)
+        missing = ".baselines/does-not-exist.json"
+        runs = {
+            "plan": ws.run("plan", planned=[SRC_A]),
+            "result": ws.run("result", baseline=missing),
+            "complete": ws.run("complete", baseline=missing, workflow_id=WORKFLOW_ID),
+            "stale": ws.run("stale"),
+        }
+        for mode, run in runs.items():
+            with self.subTest(mode=mode):
+                self.assert_run(run, 0, outcome="not_enabled", pairs=set())
+                self.assertEqual(run.data.get("mode"), mode, run.describe())
+                self.assertIs(run.data.get("enabled"), False, run.describe())
+                self.assertEqual(run.data["findings"], [], run.describe())
+
+    def test_vp002_index_is_the_single_authority(self) -> None:
+        """VP-002 (REQ-002): the index table alone maps paths to capabilities and a malformed index is refused."""
+        rationale_a = declaration(rationales=[Rationale(COUPON, "no_behavior_change")])
+        with self.subTest(case="glob resolves a deep path to A"):
+            ws = Workspace(self)
+            ws.declare(rationale_a)
+            self.assert_run(ws.run("plan", planned=["src/coupon/deep/x.py"]), 0)
+        with self.subTest(case="path of B is not covered by A"):
+            ws = Workspace(self)
+            ws.declare(rationale_a)
+            self.assert_run(ws.run("plan", planned=[SRC_B]), 1, pairs={("capability_uncovered", ORDER)})
+        malformed = {
+            "no table": "# Domain index\n\nNothing tabular here.\n",
+            "duplicate capability ID": INDEX_HEAD + ROW_A + ROW_B + f"| {COUPON} | docs/domain/shop/other.md | src/other/** |\n",
+            "duplicate Doc": INDEX_HEAD + ROW_A + ROW_B + f"| shop.other | {DOCS[COUPON]} | src/other/** |\n",
+            "Doc outside docs/domain": INDEX_HEAD + ROW_A + ROW_B + "| shop.other | notes/other.md | src/other/** |\n",
+            "ID unmapped": INDEX_HEAD + ROW_A + ROW_B + "| unmapped | docs/domain/shop/unmapped.md | src/other/** |\n",
+        }
+        for label, index_text in malformed.items():
+            with self.subTest(case=label):
+                ws = Workspace(self)
+                ws.declare(rationale_a)
+                ws.write(INDEX, index_text)
+                self.assert_run(ws.run("plan", planned=[SRC_A]), 1, codes={"index_malformed"})
+        with self.subTest(case="incomplete row still maps paths"):
+            ws = Workspace(self)
+            ws.declare(rationale_a)
+            ws.write(INDEX, INDEX_HEAD + ROW_A + ROW_B + f"| {REFUND} | | src/refund/** |\n")
+            self.assert_run(ws.run("plan", planned=["src/refund/x.py"]), 1,
+                            pairs={("capability_uncovered", REFUND)})
+
+    def test_vp004_plan_declaration_and_coverage(self) -> None:
+        """VP-004 (REQ-003, SC-2, SC-3, SC-4, SC-12): plan needs a well-formed declaration covering what it touches."""
+        no_behavior_change = declaration(rationales=[Rationale(COUPON, "no_behavior_change")])
+
+        def plan(*blocks: str, planned=(SRC_A,), prepare=None) -> Run:
+            ws = Workspace(self)
+            ws.declare(*blocks)
+            if prepare:
+                prepare(ws)
+            return ws.run("plan", planned=list(planned))
+
+        with self.subTest(case="SC-2 no declaration block"):
+            self.assert_run(plan(fence("preparation_targets: []")), 1, codes={"declaration_missing"})
+        update_a = f"  - doc: {DOCS[COUPON]}\n    capability: {COUPON}\n    operation: update\n    tasks: [TASK-001]\n"
+        rationale_a = "no_knowledge_rationale:\n" + rationale_lines(COUPON, "no_behavior_change")
+        malformed = {
+            "null targets": "knowledge_targets: null\n" + rationale_a,
+            "scalar targets": f"knowledge_targets: {DOCS[COUPON]}\n" + rationale_a,
+            "target without tasks": f"knowledge_targets:\n  - doc: {DOCS[COUPON]}\n    capability: {COUPON}\n"
+                                    "    operation: update\n",
+            "operation delete": "knowledge_targets:\n" + update_a.replace("update", "delete"),
+            "rationale without note": "knowledge_targets: []\nno_knowledge_rationale:\n"
+                                      f"  - capability: {COUPON}\n    code: no_behavior_change\n",
+            "no_capability on a capability": "knowledge_targets: []\nno_knowledge_rationale:\n"
+                                             + rationale_lines(COUPON, "no_capability"),
+            "no_behavior_change on unmapped": "knowledge_targets: []\nno_knowledge_rationale:\n"
+                                              + rationale_lines("unmapped", "no_behavior_change"),
+            "capability in both keys": "knowledge_targets:\n" + update_a + rationale_a,
+            "capability named twice": "knowledge_targets: []\nno_knowledge_rationale:\n"
+                                      + rationale_lines(COUPON, "no_behavior_change")
+                                      + rationale_lines(COUPON, "docs_still_accurate"),
+            "empty targets without rationale": "knowledge_targets: []\n",
+        }
+        for label, body in malformed.items():
+            with self.subTest(case=f"malformed: {label}"):
+                self.assert_run(plan(fence(body)), 1, codes={"declaration_malformed"})
+        with self.subTest(case="malformed: two declaration blocks"):
+            self.assert_run(plan(no_behavior_change, no_behavior_change), 1, codes={"declaration_malformed"})
+
+        with self.subTest(case="SC-3 only an unmapped rationale"):
+            run = plan(declaration(rationales=[Rationale("unmapped", "no_capability")]))
+            self.assert_run(run, 1, pairs={("capability_uncovered", COUPON)})
+        with self.subTest(case="SC-4 no_behavior_change covers A"):
+            self.assert_run(plan(no_behavior_change), 0, outcome="passed")
+        with self.subTest(case="SC-12 target A and rationale B"):
+            block = declaration([Target(COUPON, "update")], [Rationale(ORDER, "docs_still_accurate")])
+            self.assert_run(plan(block, planned=[SRC_A, SRC_B, DOCS[COUPON]]), 0)
+        with self.subTest(case="target outside docs/domain"):
+            block = declaration([Target(COUPON, "update", doc="notes/coupon.md")])
+            self.assert_run(plan(block), 1, codes={"target_outside_docs_domain"})
+        with self.subTest(case="create while the doc exists"):
+            self.assert_run(plan(declaration([Target(COUPON, "create")])), 1, codes={"create_existing_doc"})
+        with self.subTest(case="update after the doc is deleted"):
+            run = plan(declaration([Target(COUPON, "update")]), prepare=lambda ws: ws.delete(DOCS[COUPON]))
+            self.assert_run(run, 1, codes={"update_missing_doc"})
+        with self.subTest(case="target doc differs from the row"):
+            block = declaration([Target(COUPON, "create", doc="docs/domain/shop/other.md")])
+            self.assert_run(plan(block), 1, codes={"target_doc_mismatch"})
+        with self.subTest(case="rationale for an unknown capability"):
+            block = declaration(rationales=[Rationale(COUPON, "no_behavior_change"),
+                                            Rationale("shop.unknown", "no_behavior_change")])
+            self.assert_run(plan(block), 1, codes={"unknown_capability"})
+        incomplete_b = lambda ws: ws.write(INDEX, INDEX_HEAD + ROW_A + f"| {ORDER} | | src/order/** |\n")
+        for state, prepare in (("doc deleted", lambda ws: ws.delete(DOCS[ORDER])), ("row without Doc", incomplete_b)):
+            with self.subTest(case=f"docs_still_accurate needs a doc ({state})"):
+                block = declaration(rationales=[Rationale(ORDER, "docs_still_accurate")])
+                self.assert_run(plan(block, planned=[SRC_B], prepare=prepare), 1,
+                                pairs={("rationale_doc_missing", ORDER)})
+            with self.subTest(case=f"no_behavior_change needs no doc ({state})"):
+                block = declaration(rationales=[Rationale(ORDER, "no_behavior_change")])
+                self.assert_run(plan(block, planned=[SRC_B], prepare=prepare), 0)
+        with self.subTest(case="no planned path"):
+            run = plan(no_behavior_change, planned=())
+            self.assert_run(run, 2, codes={"planned_paths_missing"})
+
+    def test_vp005_first_touch_at_plan_time(self) -> None:
+        """VP-005 (REQ-004, SC-5 plan half): a path matching no row needs an unmapped entry or a create target."""
+        unmatched = "src/refund/api.py"
+        default = declaration(rationales=[Rationale(COUPON, "no_behavior_change")])
+        create = declaration([Target(REFUND, "create")])
+
+        def plan(block: str, planned: list[str]) -> Run:
+            ws = Workspace(self)
+            ws.declare(block)
+            return ws.run("plan", planned=planned)
+
+        with self.subTest(case="neither an unmapped entry nor a target"):
+            self.assert_run(plan(default, [unmatched]), 1, codes={"path_unmapped_uncovered"})
+        with self.subTest(case="unmapped / no_capability"):
+            block = declaration(rationales=[Rationale("unmapped", "no_capability")])
+            self.assert_run(plan(block, [unmatched]), 0)
+        with self.subTest(case="create target with the doc and the index planned"):
+            self.assert_run(plan(create, [unmatched, DOCS[REFUND], INDEX]), 0)
+        with self.subTest(case="create target without the index planned"):
+            self.assert_run(plan(create, [unmatched, DOCS[REFUND]]), 1, codes={"index_row_not_planned"})
+
+    def test_vp006_result_check(self) -> None:
+        """VP-006 (REQ-005, REQ-006, SC-4, SC-6, SC-7, SC-10, SC-12): the delta since a baseline maps to capabilities."""
+
+        def result(*blocks: str, edit) -> Run:
+            ws = Workspace(self)
+            ws.declare(*blocks)
+            baseline = ws.capture("B0")
+            edit(ws)
+            return ws.run("result", baseline=baseline)
+
+        with self.subTest(case="SC-4 source edit, no_behavior_change"):
+            run = result(declaration(rationales=[Rationale(COUPON, "no_behavior_change")]),
+                         edit=lambda ws: ws.touch(SRC_A))
+            self.assert_run(run, 0, outcome="passed")
+            self.assert_deviations(run, [])
+        with self.subTest(case="SC-6 doc edited under docs_still_accurate is a deviation"):
+            def edit(ws: Workspace) -> None:
+                ws.touch(SRC_A)
+                ws.edit_doc(COUPON)
+
+            run = result(declaration(rationales=[Rationale(COUPON, "docs_still_accurate")]), edit=edit)
+            self.assert_run(run, 0)
+            self.assert_deviations(run, [{"capability": COUPON, "doc": DOCS[COUPON]}])
+        with self.subTest(case="SC-7 doc of an undeclared capability"):
+            run = result(declaration(rationales=[Rationale(COUPON, "no_behavior_change")]),
+                         edit=lambda ws: ws.edit_doc(ORDER))
+            self.assert_run(run, 1, pairs={("doc_capability_undeclared", ORDER)})
+        with self.subTest(case="SC-10 source of an undeclared capability"):
+            def edit(ws: Workspace) -> None:
+                ws.touch(SRC_A)
+                ws.touch(SRC_B)
+
+            self.assert_run(result(declaration([Target(COUPON, "update")]), edit=edit), 1,
+                            pairs={("capability_undeclared", ORDER)})
+        with self.subTest(case="SC-12 target A and rationale B, both sources and A's doc"):
+            def edit(ws: Workspace) -> None:
+                ws.touch(SRC_A)
+                ws.touch(SRC_B)
+                ws.edit_doc(COUPON)
+
+            block = declaration([Target(COUPON, "update")], [Rationale(ORDER, "no_behavior_change")])
+            self.assert_run(result(block, edit=edit), 0)
+        with self.subTest(case="declared doc not edited is not required by result"):
+            self.assert_run(result(declaration([Target(COUPON, "update")]), edit=lambda ws: ws.touch(SRC_A)), 0)
+        with self.subTest(case="a source path that matches no row"):
+            block = declaration(rationales=[Rationale(COUPON, "no_behavior_change")])
+            self.assert_run(result(block, edit=lambda ws: ws.touch(SRC_MISC)), 0)
+        with self.subTest(case="a new doc that no row or target names"):
+            block = declaration(rationales=[Rationale(COUPON, "no_behavior_change")])
+            run = result(block, edit=lambda ws: ws.write("docs/domain/shop/stray.md", "# Stray\n"))
+            self.assert_run(run, 1, pairs={("doc_capability_undeclared", None)})
+
+    def test_vp007_completion_check(self) -> None:
+        """VP-007 (REQ-004, REQ-007, REQ-011, SC-4, SC-5, SC-8, SC-12): complete checks targets, rows and history."""
+
+        def complete(*blocks: str, edit, **variant) -> Run:
+            ws = Workspace(self, **variant)
+            ws.declare(*blocks)
+            baseline = ws.capture("B0")
+            edit(ws)
+            return ws.run("complete", baseline=baseline, workflow_id=WORKFLOW_ID)
+
+        update_a = declaration([Target(COUPON, "update")])
+        with self.subTest(case="SC-8 target doc unchanged"):
+            self.assert_run(complete(update_a, edit=lambda ws: ws.touch(SRC_A)), 1,
+                            pairs={("target_doc_unchanged", COUPON)})
+        with self.subTest(case="SC-12 target A and rationale B"):
+            def edit(ws: Workspace) -> None:
+                ws.touch(SRC_A)
+                ws.touch(SRC_B)
+                ws.edit_doc(COUPON)
+
+            block = declaration([Target(COUPON, "update")], [Rationale(ORDER, "no_behavior_change")])
+            self.assert_run(complete(block, edit=edit), 0)
+        with self.subTest(case="SC-4 rationale only"):
+            block = declaration(rationales=[Rationale(COUPON, "no_behavior_change")])
+            self.assert_run(complete(block, edit=lambda ws: ws.touch(SRC_A)), 0, outcome="passed")
+
+        create_refund = declaration([Target(REFUND, "create")])
+
+        def add_source(ws: Workspace) -> None:
+            ws.write("src/refund/api.py", "print('refund')\n")
+
+        def add_doc(ws: Workspace) -> None:
+            ws.write(DOCS[REFUND], f"# Refund\n\nRefund rules.\n\n{LINK_REF}\n")
+
+        def add_row(ws: Workspace) -> None:
+            ws.touch(INDEX, ROW_REFUND)
+
+        with self.subTest(case="SC-5 doc, source and index row in the delta"):
+            self.assert_run(complete(create_refund, edit=lambda ws: (add_source(ws), add_doc(ws), add_row(ws))), 0)
+        with self.subTest(case="SC-5 without the index row"):
+            run = complete(create_refund, edit=lambda ws: (add_source(ws), add_doc(ws)))
+            self.assert_run(run, 1, pairs={("index_row_missing", REFUND)})
+        with self.subTest(case="SC-5 with the row and without the doc"):
+            run = complete(create_refund, edit=lambda ws: (add_source(ws), add_row(ws)))
+            self.assert_run(run, 1, include={("target_doc_unchanged", REFUND), ("target_doc_missing", REFUND)})
+        with self.subTest(case="doc rewritten to whitespace only"):
+            def edit(ws: Workspace) -> None:
+                ws.touch(SRC_A)
+                ws.write(DOCS[COUPON], " \n\n\t\n")
+
+            self.assert_run(complete(update_a, edit=edit), 1, include={("target_doc_empty", COUPON)})
+        with self.subTest(case="SC-6 deviation is printed and the exit is 0"):
+            def edit(ws: Workspace) -> None:
+                ws.touch(SRC_A)
+                ws.edit_doc(COUPON)
+
+            run = complete(declaration(rationales=[Rationale(COUPON, "docs_still_accurate")]), edit=edit)
+            self.assert_run(run, 0)
+            self.assert_deviations(run, [{"capability": COUPON, "doc": DOCS[COUPON]}])
+
+        # Change-history reference, both A5 forms (former VP-009).
+        history = (
+            (False, "link to the planning folder", LINK_REF + "\n", 0),
+            (False, "link to a file in the planning folder", "[spec](../../../plans/p1/spec.md)\n", 0),
+            (False, "workflow ID without a link", f"Changed in {WORKFLOW_ID}.\n", 1),
+            (True, "workflow ID", f"Changed in {WORKFLOW_ID}.\n", 0),
+            (True, "link without the workflow ID", LINK_REF + "\n", 1),
+            (True, "only a longer workflow ID", "Changed in wf-demo-10.\n", 1),
+        )
+        for ignored, label, text, exit_code in history:
+            with self.subTest(case=f"history, plans {'ignored' if ignored else 'not ignored'}: {label}"):
+                def edit(ws: Workspace, text=text) -> None:
+                    ws.touch(SRC_A)
+                    ws.edit_doc(COUPON, ref=text)
+
+                run = complete(update_a, edit=edit, ignore_plans=ignored)
+                if exit_code == 0:
+                    self.assert_run(run, 0)
+                elif ignored:
+                    self.assert_run(run, 1, codes={"history_reference_missing"})
+                else:
+                    self.assert_run(run, 1, pairs={("history_reference_missing", COUPON)})
+
+    def test_vp008_aggregate_across_dispatches(self) -> None:
+        """VP-008 (REQ-008, SC-11): complete judges the aggregate since B0; result judges one dispatch since B1."""
+
+        def scenario(remediation_path: str) -> tuple[Run, Run, Run]:
+            ws = Workspace(self)
+            ws.declare(declaration([Target(COUPON, "update")]))
+            b0 = ws.capture("B0")
+            ws.touch(SRC_A)
+            ws.edit_doc(COUPON)
+            dispatch_one = ws.run("result", baseline=b0)
+            b1 = ws.capture("B1")
+            ws.touch(remediation_path)
+            return (dispatch_one, ws.run("result", baseline=b1),
+                    ws.run("complete", baseline=b0, workflow_id=WORKFLOW_ID))
+
+        with self.subTest(case="remediation edits an undeclared capability"):
+            dispatch_one, remediation, aggregate = scenario(SRC_B)
+            self.assert_run(dispatch_one, 0)
+            self.assert_run(remediation, 1, pairs={("capability_undeclared", ORDER)})
+            self.assert_run(aggregate, 1, pairs={("capability_undeclared", ORDER)})
+        with self.subTest(case="remediation edits only the declared capability"):
+            dispatch_one, remediation, aggregate = scenario(SRC_A)
+            self.assert_run(dispatch_one, 0)
+            self.assert_run(remediation, 0)
+            self.assert_run(aggregate, 0)
+
+    def test_vp010_staleness_report(self) -> None:
+        """VP-010 (REQ-012, SC-9): stale lists docs older than their sources and always exits 0."""
+        coupon_entry = {"capability": COUPON, "doc": DOCS[COUPON], "reason": "source_newer"}
+
+        def entries(run: Run) -> list[dict]:
+            return [{key: item.get(key) for key in ("capability", "doc", "reason", "commit")}
+                    for item in run.data["stale"]]
+
+        with self.subTest(case="SC-9 source commit newer than the doc"):
+            ws = Workspace(self)
+            ws.touch(SRC_A)
+            second = ws.commit("change a")
+            run = ws.run("stale")
+            self.assert_run(run, 0)
+            self.assertEqual(entries(run), [{**coupon_entry, "commit": second}], run.describe())
+            with self.subTest(case="a later doc commit clears it"):
+                ws.edit_doc(COUPON)
+                ws.commit("update doc")
+                run = ws.run("stale")
+                self.assert_run(run, 0)
+                self.assertEqual(entries(run), [], run.describe())
+        with self.subTest(case="SC-9 state with --capability shop.order"):
+            ws = Workspace(self)
+            ws.touch(SRC_A)
+            ws.commit("change a")
+            run = ws.run("stale", capabilities=[ORDER])
+            self.assert_run(run, 0)
+            self.assertEqual(entries(run), [], run.describe())
+        with self.subTest(case="doc never committed"):
+            ws = Workspace(self, commit_order_doc=False)
+            run = ws.run("stale")
+            self.assert_run(run, 0)
+            self.assertEqual({(item["capability"], item["reason"]) for item in entries(run)},
+                             {(ORDER, "doc_not_committed")}, run.describe())
+        with self.subTest(case="not a Git repository"):
+            ws = Workspace(self, git_repo=False)
+            run = ws.run("stale")
+            self.assert_run(run, 0, outcome="unavailable", allow_findings=True, codes={"git_unavailable"})
+            self.assertEqual(run.data["stale"], [], run.describe())
+        with self.subTest(case="CR-004 --capability that is not an index row"):
+            ws = Workspace(self)
+            run = ws.run("stale", capabilities=["shop.typo"])
+            self.assert_run(run, 0, outcome="passed", allow_findings=True, pairs={("unknown_capability", "shop.typo")})
+            self.assertEqual(run.data["stale"], [], run.describe())
+        with self.subTest(case="CR-004 malformed index (no table)"):
+            ws = Workspace(self)
+            ws.write(INDEX, "# Domain index\n\nNo table here.\n")
+            run = ws.run("stale")
+            self.assert_run(run, 0, outcome="unavailable", allow_findings=True, codes={"index_malformed"})
+
+    def test_vp011_missing_evidence_is_not_a_pass_and_the_script_is_read_only(self) -> None:
+        """VP-011 (REQ-001, REQ-005, REQ-007): unusable evidence exits 2, an enabled project needs a declaration,
+        and no mode changes the workspace or Git."""
+        rationale_a = declaration(rationales=[Rationale(COUPON, "no_behavior_change")])
+
+        def with_baseline(ws: Workspace, mode: str, baseline: str) -> Run:
+            extra = {"workflow_id": WORKFLOW_ID} if mode == "complete" else {}
+            return ws.run(mode, baseline=baseline, **extra)
+
+        unusable = {
+            "baseline path does not exist": None,
+            "baseline is not a JSON object": "[]",
+            "baseline without head": json.dumps({"hashes": {}}),
+            "head Git cannot resolve": json.dumps({"head": "0" * 40, "hashes": {}}),
+        }
+        for mode in ("result", "complete"):
+            for label, content in unusable.items():
+                with self.subTest(mode=mode, case=label):
+                    ws = Workspace(self)
+                    ws.declare(rationale_a)
+                    if content is not None:
+                        ws.write(".baselines/bad.json", content)
+                    run = with_baseline(ws, mode, ".baselines/bad.json")
+                    self.assert_run(run, 2)
+                    self.assertTrue(run.pairs(), run.describe())
+                    self.assertLessEqual({code for code, _ in run.pairs()}, ERROR_CODES, run.describe())
+
+        for label, form in (("relative", lambda path: "../" + path.name), ("absolute", lambda path: str(path))):
+            with self.subTest(case=f"implementation plan outside the root ({label})"):
+                ws = Workspace(self)
+                ws.declare(rationale_a)
+                baseline = ws.capture("B0")
+                outside = ws.outside / "outside-plan.md"
+                outside.write_bytes(plan_text(rationale_a).encode("utf-8"))
+                self.assert_run(ws.run("result", plan=form(outside), baseline=baseline), 2)
+            with self.subTest(case=f"baseline outside the root ({label})"):
+                ws = Workspace(self)
+                ws.declare(rationale_a)
+                good = ws.capture("B0")
+                outside = ws.outside / "outside-baseline.json"
+                outside.write_bytes((ws.root / good).read_bytes())
+                self.assert_run(ws.run("result", baseline=form(outside)), 2)
+
+        with self.subTest(case="a file dirty before the baseline and unchanged since is not in the delta"):
+            ws = Workspace(self)
+            ws.declare(rationale_a)
+            ws.touch(SRC_B)
+            baseline = ws.capture("B0")
+            ws.touch(SRC_A)
+            self.assert_run(ws.run("result", baseline=baseline), 0)
+        with self.subTest(case="in-flight opt-in: enabled project, plan without a declaration"):
+            ws = Workspace(self)
+            baseline = ws.capture("B0")
+            self.assert_run(ws.run("result", baseline=baseline), 1, codes={"declaration_missing"})
+
+        with self.subTest(case="CR-001 an mtime bump on a committed unchanged file leaves .git/index untouched"):
+            def outcomes(ws: Workspace, baseline: str) -> list[tuple]:
+                results = (ws.run("result", baseline=baseline),
+                           ws.run("complete", baseline=baseline, workflow_id=WORKFLOW_ID))
+                for run in results:
+                    self.assert_run(run, 0)
+                return [(run.returncode, run.data["outcome"], run.pairs()) for run in results]
+
+            clean = Workspace(self)
+            clean.declare(rationale_a)
+            clean.commit("plan")
+            expected = outcomes(clean, clean.capture("B0"))
+
+            ws = Workspace(self)
+            ws.declare(rationale_a)
+            ws.commit("plan")
+            baseline = ws.capture("B0")
+            bumped = ws.root / SRC_B
+            stamp = bumped.stat().st_mtime + 3600
+            os.utime(bumped, (stamp, stamp))
+            index = ws.root / ".git" / "index"
+            for mode in ("result", "complete"):
+                before = index.read_bytes()
+                run = ws.run(mode, baseline=baseline, **({"workflow_id": WORKFLOW_ID} if mode == "complete" else {}))
+                self.assert_run(run, 0)
+                self.assertEqual(index.read_bytes(), before, f"{mode} rewrote .git/index\n" + run.describe())
+            os.utime(bumped, (stamp + 3600, stamp + 3600))
+            self.assertEqual(outcomes(ws, baseline), expected)
+
+        with self.subTest(case="CR-003 an untracked nested Git repository is not an unreadable input"):
+            ws = Workspace(self)
+            ws.declare(rationale_a)
+            baseline = ws.capture("B0")
+            nested = ws.root / "vendor_repo"
+            nested.mkdir()
+            git(nested, "init", "-q")
+            (nested / "lib.txt").write_bytes(b"nested\n")
+            git(nested, "add", "-A")
+            git(nested, "commit", "-q", "-m", "nested")
+            self.assertTrue((nested / ".git").is_dir())
+            self.assert_run(ws.run("result", baseline=baseline), 0, outcome="passed", pairs=set())
+            self.assert_run(ws.run("result", baseline=".baselines/does-not-exist.json"), 2)
+
+        with self.subTest(case="no mode changes the workspace, Git state or the script's directory"):
+            ws = Workspace(self)
+            ws.declare(declaration([Target(COUPON, "update")], [Rationale(ORDER, "no_behavior_change")]))
+            baseline = ws.capture("B0")
+            ws.touch(SRC_A)
+            ws.edit_doc(COUPON)
+            pycache_before = sorted(path.name for path in SCRIPT_PYCACHE.glob("*")) if SCRIPT_PYCACHE.exists() else []
+            runs = (
+                lambda: ws.run("plan", planned=[SRC_A, DOCS[COUPON]]),
+                lambda: ws.run("result", baseline=baseline),
+                lambda: ws.run("complete", baseline=baseline, workflow_id=WORKFLOW_ID),
+                lambda: ws.run("stale"),
+            )
+            for run_mode in runs:
+                before = ws.snapshot()
+                run = run_mode()
+                self.assertIsNotNone(run.data, run.describe())
+                self.assertEqual(ws.snapshot(), before, run.describe())
+            pycache_after = sorted(path.name for path in SCRIPT_PYCACHE.glob("*")) if SCRIPT_PYCACHE.exists() else []
+            self.assertEqual(pycache_after, pycache_before, "a run wrote bytecode beside the script")
+            self.assertFalse([name for name in pycache_after if "check_knowledge_targets" in name])
+
+
+if __name__ == "__main__":
+    unittest.main()

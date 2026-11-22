@@ -99,6 +99,12 @@ Codes:
 
 `--validate-registry` checks that every row names an existing schema and a canonical role and that no two rows match the same dispatch.
 
+### Project knowledge result check
+
+In `wf_feature_development`, `wf_bug_resolving`, and `wf_quick_update`, after accepting each `implementer.change` result or legacy implementer or delegated-worker production result, run `python .agents/scripts/check_knowledge_targets.py result --root . --implementation-plan <path> --baseline <dispatch-baseline>`. Use that dispatch's own baseline, including for remediation. Exit 0 permits normal routing; a nonzero exit stops acceptance of further work on that scope and requires plan revision and user approval before continuing. Unusable input or evidence is a blocker, not a pass. Keep reported deviations for the final report. The result schema and `documentation_updates` are unchanged; the checker derives deviations from the verified delta instead.
+
+The dispatch baseline must use the [project knowledge baseline format](./RUNTIME_CONTRACT.md#project-knowledge-checkpoints).
+
 ## Dispatch boundary
 
 **Identity.** Result identity fields equal the dispatch record, including both digests when assured; a difference is `violated`: `identity_mismatch`.

@@ -231,3 +231,7 @@ Operating constraints:
 ## Codebase preparation declaration
 
 For new approved PRE surfaces, declare `preparation_targets` in the implementation plan with stable surface IDs, target shape, task/obligation references, and a valid empty-declaration rationale when no preparation applies. Missing legacy/valid empty declarations route directly to PRE only when no cleanup remains; malformed declarations require revision. When revising scaffolded work, record retention, approved cleanup/replacement scope, and ownership so an empty declaration cannot bypass required reconciliation.
+
+## Knowledge declaration
+
+Follow the [Planning Contract](../orchestration/contracts/PLANNING_CONTRACT.md#knowledge-declaration) for `knowledge_targets` and `no_knowledge_rationale`. Match the exact planned production and verification paths against `docs/domain/index.md`. For the capabilities the plan touches, run `python .agents/scripts/check_knowledge_targets.py stale --root .` with a repeated `--capability` for each touched capability and report the result in the plan. Staleness is advisory.

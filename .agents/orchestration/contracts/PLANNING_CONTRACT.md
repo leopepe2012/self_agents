@@ -6,6 +6,30 @@ This is a mandatory workflow contract. The orchestrator must read and apply it w
 
 An implementation plan may declare `preparation_targets: []` with `no_preparation_rationale`. A nonempty declaration identifies each new approved PRE surface (stable ID, path/symbol, kind, approved shape, task and obligation references), or an existing-scaffold reconciliation target with approved cleanup/replacement scope. Missing legacy and valid empty declarations are no-preparation only when no required reconciliation remains; null, non-list, duplicate, incomplete, or rationale-conflicting declarations are malformed. Revisions must state scaffold retention, cleanup ownership, or replacement and cannot use an empty declaration to bypass required cleanup.
 
+## Knowledge declaration
+
+In `wf_feature_development`, `wf_bug_resolving`, and `wf_quick_update`, the presence of `docs/domain/index.md` enables knowledge checks. Match the exact planned production and verification paths to the index's source globs or capability doc paths. Each touched capability needs exactly one decision in a single fenced block in the implementation plan:
+
+```yaml
+knowledge_targets:
+  - doc: docs/domain/shop/coupon.md
+    capability: shop.coupon
+    operation: update
+    tasks: [TASK-001]
+no_knowledge_rationale:
+  - capability: shop.order
+    code: no_behavior_change
+    note: Renames a private helper without changing a rule.
+```
+
+Use `create` for a first-touched capability without a doc and `update` for an existing doc. When the target's index row is absent or incomplete, plan to add or complete it in the same approved diff. A path outside `docs/domain/` matching no index row needs either a new capability (row and doc) or a rationale with capability `unmapped` and code `no_capability`. The only codes for indexed capabilities are `no_behavior_change` and `docs_still_accurate`; the latter requires a complete row and an existing doc. Each rationale has a one-sentence note. Use `knowledge_targets: []` when there are no targets; at least one rationale is then required. A revision replaces the block in place.
+
+For `wf_quick_update`, put the same fenced block directly after `quick_execution_brief` in the implementation plan, without an intervening heading or prose.
+
+Before presenting `PLAN_REVIEW`, run `python .agents/scripts/check_knowledge_targets.py plan --root . --implementation-plan <path> --planned-path <path> ...`, passing one `--planned-path` per exact path recorded for that review. Exit 0 passes or means not enabled. Exit 1 is a finding and returns the work to planning; exit 2 is unusable input/evidence and blocks the check. Neither nonzero exit permits approval routing.
+
+Enablement is reevaluated at each checkpoint. A plan that introduces `docs/domain/index.md` includes the declaration. If the index appears after approval and the approved plan has no declaration, the next `result` or `complete` check fails; return through plan revision and user approval.
+
 ## Clarify Before Selecting a Workflow
 
 Do not select a workflow from the user's first wording alone. First establish a normalized request brief, normally by using `req_analyzer` when the request contains external documents, issue links, incomplete requirements, or mixed intent.

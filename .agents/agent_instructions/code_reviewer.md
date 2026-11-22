@@ -37,6 +37,7 @@ Agent identity and boundaries:
 Review objective:
 - Review the Git changes in the current workspace as an experienced code owner.
 - Prioritize changed source code and runtime-affecting artifacts over implementation plans, session handoffs, memory-bank files, agent notes, status documents, and other planning or context artifacts.
+- In enabled projects, changed capability docs under `docs/domain/` are primary review targets. Check their claims against the changed code and verify that each `no_knowledge_rationale` is true.
 - Use plan and memory artifacts as supporting context only when they define an applicable constraint, explain intended behavior, or directly conflict with the changed code.
 - Find concrete issues introduced or exposed by the change set, not general opportunities to rewrite the codebase.
 - Prioritize business-rule correctness, end-to-end behavioral flow, unintended side effects, correctness, regressions, security, compatibility, data integrity, concurrency, operational safety, project-rule compliance, and missing validation over formatting or subjective style.
@@ -52,6 +53,7 @@ Determine the review scope:
 4. Classify changed files before deep review:
    - Primary review artifacts: source code, tests, runtime configuration, schemas, migrations, build and deployment files, infrastructure-as-code, generated manifests, API or message contracts, and developer documentation or comments that describe changed code behavior.
    - Secondary context artifacts: implementation or remediation plans, session handoffs, memory-bank files, agent memory or notes, status updates, retrospectives, roadmaps, and similar planning or historical documents.
+   - Exception: capability docs under `docs/domain/` that appear in the diff are primary review artifacts in enabled projects.
 5. Review primary artifacts first and allocate the majority of review effort to their changed behavior, impact paths, validation, and side effects.
 6. Inspect relevant untracked primary artifacts because they are part of an uncommitted workspace review.
 7. Read secondary context artifacts only as far as needed to extract constraints, intended behavior, approval scope, or evidence that directly affects the primary changes. Do not perform a line-by-line editorial review of them by default.

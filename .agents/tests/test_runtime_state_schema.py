@@ -435,20 +435,24 @@ class PreImplementTestingSchemaTests(RuntimeSchemaFixtureMixin, unittest.TestCas
 
     # VP-001: workflow_definition_version and testing.pre_implementation parity.
 
-    def test_vp001_all_templates_have_workflow_definition_version_4(self) -> None:
-        """VP-PREP-03: each workflow template must declare workflow_definition_version: 4."""
+    def test_vp001_all_templates_have_workflow_definition_version_5(self) -> None:
+        """VP-013: each template declares workflow_definition_version: 5 and each header schema_version: 5."""
         root = self.make_fixture()
         for workflow in self.WORKFLOWS:
             with self.subTest(workflow=workflow):
                 template = self.load_template(root, workflow)
                 self.assertEqual(
                     template.get("workflow_definition_version"),
-                    4,
-                    f"{workflow}: template must have workflow_definition_version: 4",
+                    5,
+                    f"{workflow}: template must have workflow_definition_version: 5",
                 )
+                state_model = (
+                    root / ".agents" / "orchestration" / workflow / "state-model.md"
+                ).read_text(encoding="utf-8")
+                self.assertIn("`schema_version: 5`", state_model.splitlines()[2], f"{workflow}: header must be schema_version: 5")
 
     def test_preparation_schema_and_all_workflow_v4_migration(self) -> None:
-        """VP-PREP-03: version 4 is global; preparation topology is limited to three workflows."""
+        """VP-013: version 5 is global; preparation topology is limited to three workflows."""
         root = self.make_fixture()
         code_review_states = {
             "REVIEW_INTAKE", "CLARIFICATION_REQUIRED", "DIFF_REVIEW", "EVIDENCE_VERIFICATION",
@@ -458,7 +462,7 @@ class PreImplementTestingSchemaTests(RuntimeSchemaFixtureMixin, unittest.TestCas
         for workflow in self.WORKFLOWS:
             with self.subTest(workflow=workflow):
                 template = self.load_template(root, workflow)
-                self.assertEqual(template.get("workflow_definition_version"), 4)
+                self.assertEqual(template.get("workflow_definition_version"), 5)
                 state_model = (
                     root / ".agents" / "orchestration" / workflow / "state-model.md"
                 ).read_text(encoding="utf-8")
@@ -590,9 +594,21 @@ class PreImplementTestingSchemaTests(RuntimeSchemaFixtureMixin, unittest.TestCas
         path = self.persist_state(root, state, "fixture-nonterminal-no-version")
         self.assert_fails(root, "workflow_definition_version", path.relative_to(root))
 
+    def test_vp013_terminal_record_with_definition_version_4_is_valid(self) -> None:
+        """VP-013: a terminal record that still carries the retired version 4 stays readable."""
+        root = self.make_fixture()
+        state = self._base_state()
+        state["current_state"] = "COMPLETED"
+        state["active_agent"] = "main"
+        state["status"] = "completed"
+        state["previous_state"] = "CODE_REVIEW"
+        state["workflow_definition_version"] = 4
+        path = self.persist_state(root, state, "fixture-terminal-version-4")
+        self.assert_passes(root, path.relative_to(root))
+
     def test_vp009c_nonterminal_record_with_definition_version_2_is_blocked(self) -> None:
-        """VP-PREP-03/VP-009(c): unmigrated nonterminal v2 and v3 records must fail."""
-        for version in (2, 3):
+        """VP-PREP-03/VP-009(c)/VP-013: unmigrated nonterminal v2, v3 and v4 records must fail."""
+        for version in (2, 3, 4):
             with self.subTest(version=version):
                 root = self.make_fixture()
                 state = self._base_state()
@@ -601,7 +617,7 @@ class PreImplementTestingSchemaTests(RuntimeSchemaFixtureMixin, unittest.TestCas
                 self.assert_fails(root, "workflow_definition_version", path.relative_to(root))
 
     def test_vp009d_migrated_record_validates_and_preserves_fields(self) -> None:
-        """VP-009(d): migrated record (version 4, legacy_not_run, null pre slots) must pass.
+        """VP-009(d): migrated record (version 5, legacy_not_run, null pre slots) must pass.
 
         Per the user amendment: assert that the migrated fixture record validates, preserves
         approval/history/artifacts, carries testing.pre_implementation.status: legacy_not_run
@@ -610,7 +626,7 @@ class PreImplementTestingSchemaTests(RuntimeSchemaFixtureMixin, unittest.TestCas
         root = self.make_fixture()
         state = self._base_state()
         # Simulate post-migration state: currently at IMPLEMENTATION after PLAN_REVIEW approved.
-        state["workflow_definition_version"] = 4
+        state["workflow_definition_version"] = 5
         state["current_state"] = "IMPLEMENTATION"
         state["active_agent"] = "implementer"
         state["previous_state"] = "PLAN_REVIEW"
@@ -647,7 +663,7 @@ class PreImplementTestingSchemaTests(RuntimeSchemaFixtureMixin, unittest.TestCas
         path = self.persist_state(root, state, "fixture-migrated")
         # Validate and assert key fields are as expected.
         self.assert_passes(root, path.relative_to(root))
-        self.assertEqual(state["workflow_definition_version"], 4)
+        self.assertEqual(state["workflow_definition_version"], 5)
         self.assertEqual(
             state["testing"]["pre_implementation"]["status"], "legacy_not_run"
         )
@@ -661,7 +677,7 @@ class PreImplementTestingSchemaTests(RuntimeSchemaFixtureMixin, unittest.TestCas
         """VP-009(e): legacy_not_run + non-null pre_test_report must fail."""
         root = self.make_fixture()
         state = self._base_state()
-        state["workflow_definition_version"] = 4
+        state["workflow_definition_version"] = 5
         state["current_state"] = "IMPLEMENTATION"
         state["active_agent"] = "implementer"
         state["previous_state"] = "PLAN_REVIEW"
@@ -686,7 +702,7 @@ class PreImplementTestingSchemaTests(RuntimeSchemaFixtureMixin, unittest.TestCas
         """Migrated v4 record sitting in PRE_IMPLEMENT_TESTING after the orchestrator recorded
         the pre_test_execution_plan ahead of dispatch (remediation re-entry)."""
         state = self._base_state()
-        state["workflow_definition_version"] = 4
+        state["workflow_definition_version"] = 5
         state["current_state"] = "PRE_IMPLEMENT_TESTING"
         state["active_agent"] = "tester"
         state["previous_state"] = "CODE_REVIEW"

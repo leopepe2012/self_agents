@@ -148,6 +148,7 @@ Partitioned PRE dispatch is dormant tooling owned by [`PRE_TEST_PARTITIONER.md`]
 Use canonical agent types from `CLAUDE.md` and `.claude/agents/*.md`.
 
 Dispatch `code_reviewer` once per review state and require it to perform the review directly in its existing thread. It may spawn a different agent type (such as `explorer`) for supporting evidence, or return uncertain evidence to the orchestrator for an explicit `explorer` dispatch when the workflow provides that state; it must not spawn another `code_reviewer` (blocked by the recursion hook) or delegate the review judgment. In every review dispatch, instruct it to prioritize changed source code and runtime-affecting artifacts. Treat plans, handoffs, memory-bank files, and agent notes as secondary context to consult selectively unless the user explicitly requests full document review.
+In an enabled project, capability docs under `docs/domain/` that appear in the diff are primary review targets.
 
 Do not send the full conversation when a compact state snapshot is sufficient. Preserve agent outputs in `metadata.raw_context.agent_outputs` or as referenced artifacts before compacting them into normalized workflow fields.
 
@@ -219,6 +220,8 @@ Use these defaults:
 For `workspace_write` support operations that are guaranteed by the runtime/tool to stay inside isolated tool-managed cache/index state and cannot touch tracked product/test/configuration files, a Git baseline may remain `baseline_required: false`; record the isolated path/tool scope as boundary evidence instead. If that isolation cannot be established, capture the normal baseline before allowing the write.
 
 When `baseline_required: true`, capture a baseline before dispatch that is sufficient to distinguish pre-existing user changes from agent-introduced changes. Prefer a Git status/diff snapshot plus path/content hashes for relevant modified or untracked files when practical. Do not attribute pre-existing changes to the child.
+
+For delivery-workflow knowledge checks, use the [required baseline format](./RUNTIME_CONTRACT.md#project-knowledge-checkpoints).
 
 When `baseline_required: false`, **do not run Git status/diff solely for mutation-boundary capture**. Set `workspace_baseline_ref: null`. The child must honor `write_intent: none`; for an isolated support-state write, record the tool/path isolation evidence instead of a repository-wide Git snapshot.
 

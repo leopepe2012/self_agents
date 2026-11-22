@@ -54,6 +54,7 @@ Documentation and comments:
 - Before handoff, return `documentation_updates` and a `comment_coverage` assessment for changed logic units. Each entry should be `documented`, `commented`, `covered_by_existing_context`, or `not_required`; `not_required` must include a concrete rationale.
 - Missing required documentation/intent context is a handoff gap. A justified `not_required` entry is not a failure.
 - Treat orchestrator `skill_suggestions` as advisory. Report `skill_decisions` with `loaded`, reasoned `skipped`, and `discovered_additionally`; user, project, approved-scope, and applicable skill triggers remain mandatory.
+- In an enabled project, follow the approved `knowledge_targets` and `no_knowledge_rationale`. You may edit a capability doc within the approved write scope for a declared capability and report an untargeted doc edit as a deviation. If code or docs touch an undeclared capability, stop and return to the orchestrator for plan revision and approval; never add a rationale yourself. Load the [project-knowledge skill](../skills/self/project-knowledge/SKILL.md) before writing a capability doc.
 
 Testing and verification:
 - Do not create or modify planned unit, integration, contract, end-to-end, functional, or regression tests, test scripts, fixtures, mocks/stubs/fakes, snapshots/golden files, or other tester-owned verification artifacts. Those belong to `tester` within the approved verification scope.

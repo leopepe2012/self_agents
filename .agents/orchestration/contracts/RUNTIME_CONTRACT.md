@@ -169,6 +169,14 @@ After a state completes:
 
 For a `result-contract/v1` result, `check_result_contract.py` supplies the evidence for steps 1–3 as separate outcomes: `schema` for step 1, `dispatch_boundary` (identity, receipt, boundary evidence) for steps 2–3. Its `transition` outcome is always `not_evaluated` and its exit 0 is never a transition permission: steps 5–6 stay with the orchestrator. See [`RESULT_CONTRACT.md`](./RESULT_CONTRACT.md).
 
+### Project knowledge checkpoints
+
+In `wf_feature_development`, `wf_bug_resolving`, and `wf_quick_update`, use the exit code of the planning contract's `check_knowledge_targets.py plan` call as evidence for `knowledge_declaration_valid`. Before `COMPLETED`, run `python .agents/scripts/check_knowledge_targets.py complete --root . --implementation-plan <path> --baseline <pre-implementation-baseline> --workflow-id <id>` for `knowledge_targets_reconciled`. Use the aggregate baseline captured before the first mutating dispatch after plan approval, not the latest dispatch's baseline. A zero exit satisfies the predicate (including `not_enabled`); a nonzero exit forbids the transition, and exit 2 is a blocker. For an undeclared capability in the aggregate, return through plan revision and user approval.
+
+The `result` and `complete` baselines must each be a JSON object with `head` (a commit the repository resolves) and `hashes` (an object mapping every modified or untracked, non-ignored file at capture to the lowercase SHA-256 of its raw bytes, including pre-existing dirty files). Other shapes, such as the `pre-baseline.json` array, are invalid. If comparison needs a configured clean or process filter, the checker refuses (exit 2) rather than running it.
+
+The final report records whether knowledge was enabled, the knowledge outcome, each capability's decision, docs created or updated, deviations, and the aggregate baseline path.
+
 ## Approval Boundaries
 
 The orchestrator is the workflow approval owner. Write-owning agents verify authoritative approval evidence supplied by the orchestrator; they must not independently re-request approval when a still-valid approved scope already covers the intended mutation. A write-owning agent invoked directly outside an approved workflow must obtain explicit user approval before its first workspace mutation.

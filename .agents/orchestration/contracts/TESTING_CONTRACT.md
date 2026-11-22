@@ -181,7 +181,7 @@ For a preparation workflow, preserve a trustworthy workspace baseline from immed
 Persisted additions (additive; `runtime_schema_version` stays `1`). Tester-owned artifacts of one workflow live together under the evidence directory `.agents/orchestration/runtime/<workflow_id>-evidence/`; the runtime state itself stays at `.agents/orchestration/runtime/<workflow_id>.json`. Legacy flat artifacts remain readable history and are not migrated:
 
 ```yaml
-workflow_definition_version: 4
+workflow_definition_version: 5
 testing:
   pre_implementation:
     status: not_started | baseline_ready | blocked | legacy_not_run
@@ -253,11 +253,12 @@ A filled minimal instance is kept as a shape reference in [`test-report.micro.sa
 
 ### Definition-version resume and migration
 
-`workflow_definition_version` pins the workflow definition a record was created under; the current version is `4` and equals each Markdown `schema_version`. Resume policy:
+`workflow_definition_version` pins the workflow definition a record was created under; the current version is `5` and equals each Markdown `schema_version`. Resume policy:
 
 - Terminal records stay readable in historical/read-only mode regardless of version.
 - A nonterminal record that lacks the version or carries an older one is blocked from resume until explicitly migrated; `validate_runtime_state.py --state` reports the migration requirement.
-- Migration is explicit and manual: preserve approval, history, artifacts, blockers, correlation, timestamps, and existing valid PRE status/artifacts; set `workflow_definition_version: 4`; add missing template fields, including `codebase_preparation_manifest: null` only for the three preparation workflows; append exactly one history entry; run `validate_runtime_state.py --state` on the result. Re-applying it to an already migrated record changes nothing. Records already in PRE, implementation, testing, or review do not receive retrospective preparation.
+- Migration is explicit and manual: preserve approval, history, artifacts, blockers, correlation, timestamps, and existing valid PRE status/artifacts; set `workflow_definition_version: 5`; add missing template fields, including `codebase_preparation_manifest: null` only for the three preparation workflows; append exactly one history entry with event `definition_migrated` whose source and target are the record's current state; run `validate_runtime_state.py --state` on the result. Re-applying it to an already migrated record changes nothing. Records already in PRE, implementation, testing, or review do not receive retrospective preparation.
 - Records before approval continue on the new topology; records at initial plan approval use the declaration fork, whereas review remediation approval enters REMEDIATION. A prior record sets `testing.pre_implementation.status: legacy_not_run` only when it has no valid PRE history/artifacts; `legacy_not_run` with a non-null PRE artifact slot is invalid.
+- Version 5 adds the guard predicates `knowledge_declaration_valid` and `knowledge_targets_reconciled` to the three delivery workflows and no state, template field or artifact slot; `wf_code_review` changes in version only. A version-4 record migrates by the version field and the one history entry. It receives no retrospective knowledge declaration: without `docs/domain/index.md` both predicates are true, and in an enabled project its next knowledge check applies the in-flight rule of the planning contract.
 
 Add a migration helper only if an inventory of nonterminal runtime records shows repeated need.

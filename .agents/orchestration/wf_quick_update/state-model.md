@@ -1,6 +1,6 @@
 # State Model — Quick Update
 
-`name: wf_quick_update` · `schema_version: 4`
+`name: wf_quick_update` · `schema_version: 5`
 
 Deliver a small, bounded non-feature update through concise requirement analysis, evidence-proportional exploration, compact planning, explicit approval, implementation, tester verification, review, and remediation.
 
@@ -251,8 +251,8 @@ Record user cancellation or rejection without further mutation.
 | `QUICK_PLANNING` | `escalate_to_standard` | `planner_identifies_non_quick_scope_or_risk_and_handoff_target_recorded` | `DEFERRED` |
 | `QUICK_PLANNING` | `blocked` | `blocker_recorded` | `BLOCKED` |
 | `PLAN_REVIEW` | `changes_requested` | `user_requested_quick_plan_changes` | `QUICK_PLANNING` |
-| `PLAN_REVIEW` | `approved` | `explicit_user_plan_approval_and_production_and_verification_scope_recorded_and_preparation_targets_declared` | `PREPARE_CODEBASE` |
-| `PLAN_REVIEW` | `approved` | `explicit_user_plan_approval_and_production_and_verification_scope_recorded_and_no_preparation_targets_declared` | `PRE_IMPLEMENT_TESTING` |
+| `PLAN_REVIEW` | `approved` | `explicit_user_plan_approval_and_production_and_verification_scope_recorded_and_knowledge_declaration_valid_and_preparation_targets_declared` | `PREPARE_CODEBASE` |
+| `PLAN_REVIEW` | `approved` | `explicit_user_plan_approval_and_production_and_verification_scope_recorded_and_knowledge_declaration_valid_and_no_preparation_targets_declared` | `PRE_IMPLEMENT_TESTING` |
 | `PLAN_REVIEW` | `rejected` | `user_rejected_plan` | `CANCELLED` |
 | `PRE_IMPLEMENT_TESTING` | `baseline_ready` | `pre_test_report_ready_and_manifest_recorded_and_pre_source_is_implementation` | `IMPLEMENTATION` |
 | `PREPARE_CODEBASE` | `codebase_prepared` | `scaffold_manifest_recorded_and_created_surfaces_match_approved_plan_and_all_targets_accounted_for_and_compile_evidence_valid` | `PRE_IMPLEMENT_TESTING` |
@@ -272,7 +272,7 @@ Record user cancellation or rejection without further mutation.
 | `CODE_REVIEW` | `findings_found` | `accepted_actionable_production_or_mixed_findings_present_and_fully_contained_in_approved_production_scope` | `REMEDIATION` |
 | `CODE_REVIEW` | `findings_found` | `accepted_actionable_test_only_findings_present_and_fully_contained_in_approved_verification_scope` | `TESTING` |
 | `CODE_REVIEW` | `findings_found` | `accepted_actionable_findings_require_production_or_verification_scope_expansion` | `REMEDIATION_APPROVAL` |
-| `CODE_REVIEW` | `review_accepted` | `approved_expected_behavior_verified_and_no_blocking_findings` | `COMPLETED` |
+| `CODE_REVIEW` | `review_accepted` | `approved_expected_behavior_verified_and_no_blocking_findings_and_knowledge_targets_reconciled` | `COMPLETED` |
 | `CODE_REVIEW` | `blocked` | `blocker_recorded` | `BLOCKED` |
 | `REMEDIATION_APPROVAL` | `approved` | `explicit_user_remediation_approval_and_production_or_mixed_scope_delta_recorded` | `REMEDIATION` |
 | `REMEDIATION_APPROVAL` | `approved` | `explicit_user_remediation_approval_and_test_only_verification_scope_delta_recorded` | `TESTING` |
@@ -299,7 +299,7 @@ The orchestrator instantiates and maintains this structure per workflow run. Thi
 ```json
 {
   "runtime_schema_version": 1,
-  "workflow_definition_version": 4,
+  "workflow_definition_version": 5,
   "workflow_id": null,
   "workflow_name": "wf_quick_update",
   "status": "running",

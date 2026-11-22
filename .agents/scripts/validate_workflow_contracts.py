@@ -362,11 +362,16 @@ def validate_state_structure(model: StateModel) -> None:
         )
 
 
-def validate_transitions(model: StateModel) -> None:
+def validate_transitions(model: StateModel, workflow_name: str) -> None:
     path = model.path
     states = set(model.state_table)
     events_by_state: dict[str, set[str]] = defaultdict(set)
     seen_rows: set[Transition] = set()
+    delivery_workflow = workflow_name in (
+        "wf_feature_development", "wf_bug_resolving", "wf_quick_update"
+    )
+    declaration = "knowledge_declaration_valid"
+    reconciliation = "knowledge_targets_reconciled"
 
     for transition in model.transitions:
         if transition in seen_rows:
@@ -382,6 +387,21 @@ def validate_transitions(model: StateModel) -> None:
             fail(path, f"transition target {transition.target!r} is not a declared state")
         if not transition.guard.strip():
             fail(path, f"{transition.source}/{transition.event}: transition guard is empty")
+
+        # Match whole guard elements so a longer predicate cannot satisfy a knowledge gate.
+        if delivery_workflow or workflow_name == "wf_code_review":
+            predicates = transition.guard.split("_and_")
+            label = f"{transition.source}/{transition.event} -> {transition.target}"
+            if delivery_workflow:
+                if (transition.source, transition.event) == ("PLAN_REVIEW", "approved"):
+                    if predicates.count(declaration) != 1:
+                        fail(path, f"{label}: guard must contain {declaration!r} exactly once")
+                if transition.target == "COMPLETED" and predicates.count(reconciliation) != 1:
+                    fail(path, f"{label}: guard must contain {reconciliation!r} exactly once")
+            else:
+                for predicate in (declaration, reconciliation):
+                    if predicate in predicates:
+                        fail(path, f"{label}: guard must not contain {predicate!r}")
 
         events_by_state[transition.source].add(transition.event)
 
@@ -846,7 +866,7 @@ def main(root: Path = DEFAULT_ROOT) -> int:
             )
         validate_workflow_definition(workflow_dir, model)
         validate_state_structure(model)
-        validate_transitions(model)
+        validate_transitions(model, workflow_dir.name)
         validate_pre_implement_testing(model, workflow_dir.name)
         validate_reachability(model)
         validate_runtime_template(model)
