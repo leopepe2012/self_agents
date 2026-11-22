@@ -59,6 +59,8 @@ For each orchestrated implementer/tester dispatch **and delegated worker product
 7. Load the runtime contract before every transition, blocked resume, migration, and terminal completion decision.
    - Before `COMPLETED` in those workflows, run `python .agents/scripts/check_knowledge_targets.py complete` with the aggregate pre-implementation baseline and workflow ID, and report the knowledge outcome per the runtime contract.
 
+**User-facing reporting (advisory):** When presenting meaningful progress or final results to the user, see the [Human-Facing Reporting Guide](../agent_instructions/policies/HUMAN_REPORTING_GUIDE.md). State the actual status, the evidence for material problem/change/outcome claims, and unresolved limits. This guidance changes presentation only; it adds no workflow step, contract-loading requirement, completion guard, or authority to modify canonical handoffs and evidence.
+
 ## Validation
 
 After changing a workflow definition, supported-workflow catalog, state model, transition, approval state, runtime template, runtime schema, or a canonical contract, run:

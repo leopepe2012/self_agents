@@ -10,6 +10,8 @@ All agent types also share [`CONTEXT_GATE.md`](./CONTEXT_GATE.md). Every invocat
 
 For new or revised agent-facing instructions, see the [Prompt Writing Guide](./policies/PROMPT_WRITING_GUIDE.md). It favors clear structure and complete task context over prompt compression. Load the [ASD-STE100 skill](../skills/community/asd-ste100/SKILL.md) only when needed. Neither resource adds a context-gate step, dispatch field, runtime linting, or automatic rewriting.
 
+**User-facing reporting (optional):** See the [Human-Facing Reporting Guide](./policies/HUMAN_REPORTING_GUIDE.md) for status-first reporting with evidence for the problem, delivered change, and verified outcome. Canonical subagent handoffs and test/review reports still follow their existing role and result contracts; this pointer adds no context-gate step or automatic rewriting.
+
 ## Files
 
 | Shared instructions (edit this) | Referenced by (Claude) | Referenced by (Codex) | Referenced by (OMP) |
