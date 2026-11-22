@@ -2,6 +2,8 @@
 
 Compose five ordered sections: **Assignment**, **References**, **Scope and constraints**, **Completion and verification**, and **Handoff**. Keep detailed work in the exact plan and task references; the prompt identifies it.
 
+**Optional authoring guidance:** See the [Prompt Writing Guide](../../agent_instructions/policies/PROMPT_WRITING_GUIDE.md) when drafting or reviewing agent-facing prose. Prefer clear structure and complete context over shorter prompts. This guidance does not change dispatch fields, contract boundaries, assurance, or validation.
+
 ## Required fields
 
 | Section | Include |
