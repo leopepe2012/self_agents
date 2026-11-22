@@ -150,7 +150,7 @@ Use Microsoft's official `@playwright/cli` (terminal-based, **no Playwright MCP 
 Skill responsibilities are deliberately separated:
 
 - **Official `playwright-cli` Skill** — Microsoft's command/reference documentation, installed into `~/.agents/skills/playwright-cli/` so OMP can discover it across repositories.
-- **Portable `browser-automation` Skill** — `.agents/skills/browser-automation/SKILL.md` defines cross-harness use cases, operating loop, adaptive selection, safety and evidence. It does **not** duplicate the official command catalog or depend on OMP tools.
+- **Portable `browser-automation` Skill** — `.agents/skills/self/browser-automation/SKILL.md` defines cross-harness use cases, operating loop, adaptive selection, safety and evidence. It does **not** duplicate the official command catalog or depend on OMP tools.
 
 ### One-time Windows installation (Node.js 20+)
 
@@ -173,7 +173,7 @@ The global official Skill is shared across projects. For **project-only** instal
 
 ### OMP activation
 
-Restart OMP from this repository root after installation and verify `omp skill list` shows both `playwright-cli` (official, user-level or project-level) and `browser-automation` (portable project-level `.agents/skills/`). Invoke explicitly via `/skill:playwright-cli` or `/skill:browser-automation` when needed, or describe a browser task in your request; the skill descriptions let OMP discover relevant capabilities.
+Restart OMP from this repository root after installation and verify `omp skill list` shows both `playwright-cli` (official, user-level or project-level) and `browser-automation` (OMP entrypoint `.omp/skills/browser-automation/`, which points to the portable `.agents/skills/self/browser-automation/`). Invoke explicitly via `/skill:playwright-cli` or `/skill:browser-automation` when needed, or describe a browser task in your request; the skill descriptions let OMP discover relevant capabilities.
 
 Example direct tasks:
 

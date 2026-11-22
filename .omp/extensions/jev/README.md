@@ -172,7 +172,7 @@ Use `judgments.present.noul` through deterministic policy before interpreting `j
 
 ### `browser_decide`
 
-The shared browser workflow is defined in `.agents/skills/browser-automation/SKILL.md`; this tool is an optional OMP-specific adapter, not a dependency of that portable skill.
+The shared browser workflow is defined in `.agents/skills/self/browser-automation/SKILL.md`; this tool is an optional OMP-specific adapter, not a dependency of that portable skill.
 
 An optional Playwright action selector: bounded sanitized candidates, intent, action kind and snapshot age go to a single Jev request containing `Choice` + `Noul`. The deterministic result is `READY`, `NEED_ADVISOR` (reasoning should inspect additional DOM evidence) or `ABSTAIN`. `READY` **never authorizes clicking**: check the live DOM, role scope and postcondition. High-risk actions and tester-owned PRE/final semantic selection are excluded. One re-choice after genuinely new evidence is allowed.
 
@@ -313,7 +313,7 @@ Dependency definition:
 Portable Jev runtime skill (works across harnesses):
 
 ```text
-.agents/skills/jev-runtime/SKILL.md
+.agents/skills/self/jev-runtime/SKILL.md
 ```
 
 OMP Jev runtime entrypoint:
