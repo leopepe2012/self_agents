@@ -97,6 +97,8 @@ jobs:
         run: python -m unittest discover -s .agents/tests -p "test_resolve_knowledge_context.py" -v
       - name: Test knowledge v2 runtime integration
         run: python -m unittest discover -s .agents/tests -p "test_knowledge_runtime.py" -v
+      - name: Test scoped knowledge diagnostics
+        run: python -m unittest discover -s .agents/tests -p "test_audit_knowledge.py" -v
       - name: Validate agent contracts
         run: python .agents/scripts/validate_agent_contracts.py
       - name: Validate workflow contracts

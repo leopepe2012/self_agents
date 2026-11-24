@@ -19,16 +19,17 @@ from check_knowledge_targets import (
     INDEX, CAPABILITY_ID, UNMAPPED, CheckError, ArgumentParser, canonical_digest,
     current_registry, digest_bytes, evidence_bytes, evidence_json, is_domain_doc,
     load_intent, optional_regular_path, registry_reconciliation, registry_from_data,
-    resolve_knowledge_policy, sha_arg, stale_docs, status_preview, valid_workflow_id,
+    resolve_knowledge_policy, sha_arg, status_preview, valid_workflow_id,
     workspace_path,
 )
+
+from audit_knowledge import FRESHNESS_PROTOCOL, MAX_DOC_BYTES, read_doc, scope_matches, scoped_freshness
 
 SELECTION = "knowledge-context/v1"
 CONSUMPTION = "knowledge-consumption/v1"
 READ_REPORT = "knowledge-read-report/v1"
 ROLES = {"orchestrator": 6, "req_analyzer": 2, "explorer": 4, "planner": 6,
          "implementer": 4, "tester": 3, "code_reviewer": 6}
-MAX_DOC_BYTES = 16 * 1024
 DEFAULT_TOTAL_BYTES = 32 * 1024
 MAX_TOTAL_BYTES = 128 * 1024
 MAX_DOCS = 12
@@ -99,26 +100,6 @@ def policy_registry(root: Path, args: argparse.Namespace, output: dict) -> tuple
     return rows, status["registry_digest"], status["registry_status"]
 
 
-def read_doc(root: Path, path: str, limit: int) -> tuple[str | None, int, str | None]:
-    """Bound file reads; no symlink traversal, no content in output."""
-    try:
-        target = optional_regular_path(root, path)
-        if target is None:
-            return None, 0, "doc_missing"
-        if target.stat().st_size > limit:
-            return None, 0, "budget_exceeded"
-        with target.open("rb") as handle:
-            data = handle.read(limit + 1)
-        if len(data) > limit:
-            return None, 0, "budget_exceeded"
-        if not data.strip():
-            return None, 0, "doc_empty"
-        data.decode("utf-8-sig")
-        return digest_bytes(data), len(data), None
-    except (CheckError, OSError, UnicodeError):
-        return None, 0, "doc_unusable"
-
-
 def prior_reads(root: Path, args: argparse.Namespace, output: dict) -> dict:
     paired(args.prior_receipt, args.prior_receipt_sha256)
     if not args.prior_receipt:
@@ -175,6 +156,7 @@ def select(root: Path, args: argparse.Namespace, output: dict) -> None:
         "max_docs": max_docs, "max_bytes": max_bytes, "check_stale": args.check_stale,
         "policy_mode": output["policy_mode"], "enabled": output["enabled"],
         "intent_digest": args.intent_sha256, "policy_snapshot_digest": args.policy_snapshot_sha256,
+        **({"freshness_protocol": FRESHNESS_PROTOCOL} if args.check_stale else {}),
     })
     output["budget"] = {"max_docs": max_docs, "max_bytes": max_bytes,
                         "max_doc_bytes": MAX_DOC_BYTES, "selected_docs": 0, "selected_bytes": 0}
@@ -182,12 +164,7 @@ def select(root: Path, args: argparse.Namespace, output: dict) -> None:
     if not output["enabled"]:
         output["outcome"] = "not_enabled"
         return
-    matched = {}
-    for path in source_paths:
-        path_key = os.path.normcase(str(root / path)) if is_domain_doc(path) else None
-        matched[path] = {cap for cap, row in rows.items()
-                         if (row.doc and os.path.normcase(str(root / row.doc)) == path_key
-                             if path_key is not None else path != INDEX and row.matches(path))}
+    matched = scope_matches(root, rows, source_paths)
     output["unresolved_paths"] = sorted(path for path, caps in matched.items() if not caps)
     output["unresolved_capabilities"] = sorted(explicit - rows.keys())
     for path in output["unresolved_paths"]:
@@ -242,19 +219,18 @@ def select(root: Path, args: argparse.Namespace, output: dict) -> None:
         used_bytes += size
 
     if args.check_stale and output["selected"]:
-        try:
-            stale = {item["capability"]: item["reason"] for item in stale_docs(
-                root, rows, {item["capability"] for item in output["selected"]})}
-            for item in output["selected"]:
-                item["freshness"] = stale.get(item["capability"], "no_committed_source_newer_found")
-        except (CheckError, OSError, ValueError, RuntimeError):
-            for item in output["selected"]:
-                item["freshness"] = "unavailable"
+        diagnostics = scoped_freshness(root, rows, {
+            item["capability"]: item["matched_paths"] for item in output["selected"]})
+        for item in output["selected"]:
+            diagnostic = diagnostics[item["capability"]]
+            item["freshness"] = diagnostic["status"]
+            item["freshness_diagnostic"] = diagnostic
+        if any(item["freshness"] == "unavailable" for item in output["selected"]):
             output["gaps"].append(gap("freshness_unavailable", detail="Verify against current source"))
     for item in output["selected"]:
         prior = previous.get(item["path"])
         if (prior and prior["sha256"] == item["sha256"]
-                and item["freshness"] in ("not_assessed", "no_committed_source_newer_found")):
+                and item["freshness"] in ("not_assessed", "no_scoped_change_detected")):
             item.update(delivery="reuse_reported_read", origin_dispatch_id=prior["origin_dispatch_id"])
             continue
         output["references"].append({

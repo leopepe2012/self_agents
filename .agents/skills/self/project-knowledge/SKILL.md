@@ -32,3 +32,5 @@ Use these seven sections, with headings in the project's documentation language:
 5. **Entry points**: Point to the small set of source paths and symbols an agent should inspect first.
 6. **Not yet surveyed**: Name the omitted parts. For a new doc, cover only what the task touched and explicitly identify the rest.
 7. **Change history**: For each create or update, add a relative Markdown link to the task's planning folder (or a file in it) if the plan is not Git-ignored, including when it is new and uncommitted. If the plan is Git-ignored, record the workflow ID instead. Reference artifacts; do not copy their content.
+
+Optional diagnostics: when explicitly requested, use the [scoped knowledge audit](../../../orchestration/contracts/DISPATCH_CONTRACT.md#scoped-knowledge-audit-and-freshness) for the current paths or capability IDs. Do not scan or backfill unrelated capabilities; freshness is advisory, not proof of truth.
