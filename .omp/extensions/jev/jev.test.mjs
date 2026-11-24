@@ -21,11 +21,11 @@ const SINGLE_PARAMS = {
   criteria: JSON.stringify({ proceed: null, additional_exploration_useful: null, abstain: null }),
 };
 
-function successResponse() {
+function successResponse(answerId = "judgment") {
   return new Response(JSON.stringify({
     model: "jev-offline-test",
     answers: {
-      judgment: {
+      [answerId]: {
         type: "choice",
         choice: "proceed",
         probabilities: { proceed: 0.5, additional_exploration_useful: 0.3, abstain: 0.2 },
@@ -353,7 +353,7 @@ test("jev_judge preserves legacy single and batch retry behavior", async () => {
   await withOfflineEnvironment(async (url, init) => {
     requests.push({ url, init });
     const status = responses.shift();
-    return status === 200 ? successResponse() : errorResponse(status);
+    return status === 200 ? successResponse(requests.length === 4 ? "decision" : "judgment") : errorResponse(status);
   }, async () => withManualTimers(async (timers) => {
     const { tools } = await registerJevTools();
     const single = tools.get("jev_judge");
@@ -497,8 +497,8 @@ test("jev_judge preserves legacy choice, noul, and score question construction",
   const bodies = [];
   const judgments = [
     { type: "choice", choice: "pass", probabilities: { pass: 0.7, fail: 0.3 }, confidence: 0.7 },
-    { type: "noul", probability: 0.4, true: 0.4, false: 0.6 },
-    { type: "score", score: "low", probabilities: { low: 0.6, high: 0.4 } },
+    { type: "noul", noul: 0.4 },
+    { type: "score", score: 0.4, confidence: 0.6, legend: { "0": "low", "1": "high" }, probabilities: { "0": 0.6, "1": 0.4 } },
   ];
   const cases = [
     { type: "choice", criteria: JSON.stringify({ pass: null, fail: null }), expected: { pass: null, fail: null } },
@@ -577,8 +577,8 @@ test("jev_judge_batch preserves legacy native question IDs and signal-only optio
     return new Response(JSON.stringify({
       model: "jev-offline-test",
       answers: {
-        first: { type: "noul", probability: 0.4, true: 0.4, false: 0.6 },
-        second: { type: "score", score: "low", probabilities: { low: 0.6, high: 0.4 } },
+        first: { type: "noul", noul: 0.4 },
+        second: { type: "score", score: 0.4, confidence: 0.6, legend: { "0": "low", "1": "high" }, probabilities: { "0": 0.6, "1": 0.4 } },
       },
       usage: null,
     }), { status: 200, headers: { "content-type": "application/json" } });
@@ -769,14 +769,14 @@ for (const toolName of ["jev_judge", "jev_judge_batch"]) {
     }
   });
 
-  test(`${toolName} returns a safe unknown-error fallback for an unexpected SDK success payload`, async () => {
+  test(`${toolName} rejects a null SDK success payload with a safe invalid-response error`, async () => {
     await withOfflineEnvironment(async () => new Response("null", {
       status: 200, headers: { "content-type": "application/json" },
     }), async () => {
       const { tools, warnings } = await registerJevTools();
       assertSafeCoreFailure(
         await execute(tools.get(toolName), coreParams(toolName)),
-        warnings, "UNKNOWN_ERROR",
+        warnings, "INVALID_RESPONSE",
       );
     });
   });
@@ -801,4 +801,119 @@ test("jev_judge reports an SDK attempt timeout separately from parent cancellati
     assert.equal(parent.signal.aborted, false);
     assert.equal(calls, 1);
   }));
+});
+
+function integrityResponse(answers, extra = {}) {
+  return {
+    model: "jev-offline-test",
+    answers,
+    usage: { input_tokens: null, output_tokens: 12 },
+    ...extra,
+  };
+}
+
+function jsonResponse(payload) {
+  return new Response(JSON.stringify(payload), {
+    status: 200, headers: { "content-type": "application/json" },
+  });
+}
+
+const INTEGRITY_CHOICE = {
+  type: "choice", choice: "proceed", confidence: 0.3,
+  probabilities: { proceed: 0.4, additional_exploration_useful: 0.4, abstain: 0.2 },
+  extra: { raw: "preserved" },
+};
+
+for (const toolName of ["jev_judge", "jev_judge_batch"]) {
+  test(`${toolName} returns the validated raw judgment, model and usage unchanged`, async () => {
+    const response = integrityResponse({ judgment: INTEGRITY_CHOICE });
+    let calls = 0;
+    await withOfflineEnvironment(async () => {
+      calls += 1;
+      return jsonResponse(response);
+    }, async () => {
+      const { tools, warnings } = await registerJevTools();
+      const result = await execute(tools.get(toolName), coreParams(toolName));
+      const expected = {
+        ok: true,
+        model: response.model,
+        ...(toolName === "jev_judge" ? { judgment: INTEGRITY_CHOICE } : { judgments: response.answers }),
+        usage: response.usage,
+      };
+      assert.deepEqual(result.details, expected);
+      assert.deepEqual(JSON.parse(result.content[0].text), expected);
+      assert.notEqual(result.isError, true);
+      assert.equal(warnings.length, 0);
+      assert.equal(calls, 1);
+    });
+  });
+
+  test(`${toolName} rejects malformed response containers, IDs, primitives and probabilities without retries or raw data`, async () => {
+    const invalidResponses = [
+      [],
+      integrityResponse(null),
+      integrityResponse([]),
+      integrityResponse({}),
+      integrityResponse({ [SECRET_ERROR_MARKER]: INTEGRITY_CHOICE }),
+      integrityResponse({ judgment: INTEGRITY_CHOICE, [SECRET_ERROR_MARKER]: INTEGRITY_CHOICE }),
+      integrityResponse({ judgment: null }),
+      integrityResponse({ judgment: { type: "noul", noul: 0.5 } }),
+      integrityResponse({ judgment: { ...INTEGRITY_CHOICE, choice: SECRET_ERROR_MARKER } }),
+      integrityResponse({ judgment: { ...INTEGRITY_CHOICE, confidence: SECRET_ERROR_MARKER } }),
+      integrityResponse({ judgment: { ...INTEGRITY_CHOICE, probabilities: { proceed: 1 } } }),
+      integrityResponse({ judgment: { ...INTEGRITY_CHOICE, probabilities: { proceed: 0.9, additional_exploration_useful: 0.9, abstain: 0.2 } } }),
+      integrityResponse({ judgment: INTEGRITY_CHOICE }, { model: "" }),
+      integrityResponse({ judgment: INTEGRITY_CHOICE }, { usage: { input_tokens: SECRET_ERROR_MARKER, output_tokens: 1 } }),
+    ];
+    for (const response of invalidResponses) {
+      let calls = 0;
+      await withOfflineEnvironment(async () => {
+        calls += 1;
+        return jsonResponse(response);
+      }, async () => {
+        const { tools, warnings } = await registerJevTools();
+        const result = await execute(tools.get(toolName), coreParams(toolName));
+        assertSafeCoreFailure(result, warnings, "INVALID_RESPONSE");
+        assert.equal(calls, 1);
+      });
+    }
+  });
+}
+
+test("jev_judge_batch rejects one unusable answer atomically while preserving valid heterogeneous batches", async () => {
+  const params = {
+    state: SINGLE_PARAMS.state,
+    questions: {
+      ...coreParams("jev_judge_batch").questions,
+      presence: { type: "noul", instructions: "Is there evidence?" },
+      grade: { type: "score", instructions: "Grade the evidence", criteria: JSON.stringify(["low", "high"]) },
+    },
+  };
+  const answers = {
+    judgment: INTEGRITY_CHOICE,
+    presence: { type: "noul", noul: 0.4 },
+    grade: { type: "score", score: 0.4, confidence: 0.6, legend: { "0": "low", "1": "high" }, probabilities: { "0": 0.6, "1": 0.4 } },
+  };
+  for (const invalid of [
+    { ...answers, presence: { type: "noul", probability: 0.4 } },
+    { ...answers, grade: { ...answers.grade, score: "low" } },
+    { ...answers, grade: { ...answers.grade, legend: {} } },
+  ]) {
+    let calls = 0;
+    await withOfflineEnvironment(async () => {
+      calls += 1;
+      return jsonResponse(integrityResponse(invalid));
+    }, async () => {
+      const { tools, warnings } = await registerJevTools();
+      assertSafeCoreFailure(await execute(tools.get("jev_judge_batch"), params), warnings, "INVALID_RESPONSE");
+      assert.equal(calls, 1);
+    });
+  }
+  await withOfflineEnvironment(async () => jsonResponse(integrityResponse(answers)), async () => {
+    const { tools, warnings } = await registerJevTools();
+    const result = await execute(tools.get("jev_judge_batch"), params);
+    assert.equal(result.details.ok, true);
+    assert.deepEqual(result.details.judgments, answers);
+    assert.equal(warnings.length, 0);
+  });
 });

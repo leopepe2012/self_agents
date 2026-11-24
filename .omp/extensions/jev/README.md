@@ -233,6 +233,20 @@ Batch validation is fail-fast:
 
 The TypeSafe client remains lazily initialized on the first actual SDK call.
 
+### Response integrity (generic text tools)
+
+Both core tools validate the parsed SDK 0.7.0 response before returning `ok: true`. The response must have a nonempty model and exactly the requested own answer IDs (no missing or extra IDs). One unusable answer rejects the entire batch with `INVALID_RESPONSE`; there is no partial-success result or extra retry.
+
+- Choice: matching primitive, requested label, finite confidence and probability values in [0,1], exact probability keys.
+- Noul: matching primitive and the numeric `noul` probability in [0,1]. Legacy `probability` aliases are not the SDK 0.7.0 result type.
+- Score: matching primitive, finite numeric expected score in [0, rubric length - 1] (fractional scores are valid), finite confidence, exact zero-based probability and legend keys, and valid legend description shapes.
+- Choice and Score distributions must have probability mass within 0.025 of 1 (the existing browser gate's rounding allowance, reused as a local integrity check; not a documented SDK precision guarantee). No normalization, argmax/equality enforcement, or semantic confidence threshold is applied.
+- Preserve successful raw judgments, model and usage, including additive metadata. Missing/null usage remains permitted for legacy compatibility; if supplied as an object, token counts must each be a nonnegative integer or null.
+
+The error uses the existing safe failure envelope and category-only warning. Specialized image/browser response contracts and policy gates remain unchanged. Structurally valid answers are not proof of semantic correctness or execution authority.
+
+Dependency-free validator tests: `node --test .omp/extensions/jev/response-integrity.test.mjs`.
+
 ## Impact-aware test selector usage
 
 The impact-aware test-scope selector may use `jev_judge_batch` to resolve semantic relevance for a bounded set of verification cases that already have verified structural relationships.
@@ -338,6 +352,7 @@ Core failures keep the existing `isError: true` and `details: { ok: false, error
 - `ABORTED`: caller cancellation; stop cancelled work rather than triggering additional semantic calls or reasoning fallback in that cancelled task.
 - `TIMEOUT`, `RATE_LIMITED`, `PROVIDER_UNAVAILABLE`: unavailable judgment; use the existing authorized fallback when the parent task is still active.
 - `AUTHENTICATION_ERROR`, `PERMISSION_DENIED`, `REQUEST_REJECTED`: check credentials, permissions or request contract as appropriate.
+- `INVALID_RESPONSE`: parsed provider result failed integrity validation; do not use any judgment from that response.
 - `UNKNOWN_ERROR`: no reliable classification; do not infer a provider status from an error string.
 
 The shared SDK client explicitly disables SDK logging (including environment-requested debug/info logs, which can contain payloads or exception causes). Extension warnings carry the fixed failure category. This does not sanitize OMP's native tool-input/result transcripts, successful provider responses or other components' logs; continue to minimize and authorize all state sent to Jev. Timeout/retry options and the separate experimental image/browser result contracts are unchanged.

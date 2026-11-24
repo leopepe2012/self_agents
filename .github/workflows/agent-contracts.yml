@@ -31,6 +31,8 @@ jobs:
         run: node .omp/extensions/enforce-agent-boundaries.test.mjs
       - name: Test browser decision probability gate
         run: node --test .omp/extensions/jev/browser-decision-gate.test.mjs
+      - name: Test Jev core response integrity (offline)
+        run: node --test .omp/extensions/jev/response-integrity.test.mjs
       - name: Test OMP nested delegation guard
         run: node --test .omp/extensions/nested-delegation-guard.test.mjs
       - name: Test advisor reconciliation reviewer lifecycle and regressions

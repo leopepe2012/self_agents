@@ -2,6 +2,7 @@ import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { evaluateBrowserDecision } from "./browser-decision-gate.js";
 import { decodeJevImage } from "./image-input.js";
 import { fetchForJevBun } from "./bun-fetch.js";
+import { isValidCoreResponse } from "./response-integrity.js";
 import {
   box,
   choice,
@@ -74,6 +75,7 @@ type JevQuestionInput = {
 };
 
 class JevClientInitializationError extends Error {}
+class JevInvalidResponseError extends Error {}
 
 const CORE_ERROR_MESSAGES = {
   ABORTED: "Jev request cancelled by caller.",
@@ -85,6 +87,7 @@ const CORE_ERROR_MESSAGES = {
   RATE_LIMITED: "Jev rate limit exceeded.",
   REQUEST_REJECTED: "Jev provider rejected the request.",
   PROVIDER_UNAVAILABLE: "Jev provider request could not be completed.",
+  INVALID_RESPONSE: "Jev returned an unusable judgment response.",
   UNKNOWN_ERROR: "Jev judgment failed for an unclassified reason.",
 } as const;
 
@@ -100,6 +103,7 @@ function classifyCoreError(
   if (signal?.aborted || error instanceof APIUserAbortError) return "ABORTED";
   if (validatingInput) return "INVALID_INPUT";
   if (error instanceof JevClientInitializationError) return "CLIENT_INITIALIZATION_FAILED";
+  if (error instanceof JevInvalidResponseError) return "INVALID_RESPONSE";
   if (error instanceof APITimeoutError) return "TIMEOUT";
   if (error instanceof APIConnectionError) return "PROVIDER_UNAVAILABLE";
   if (error instanceof APIError) {
@@ -335,6 +339,8 @@ export default function jevExtension(pi: ExtensionAPI) {
         // A successful response racing with parent cancellation is not usable.
         if (signal?.aborted) throw new APIUserAbortError();
 
+        if (!isValidCoreResponse(response, { judgment: question })) throw new JevInvalidResponseError();
+
         const payload: JevToolDetails = {
           ok: true,
           model: response.model,
@@ -383,6 +389,8 @@ export default function jevExtension(pi: ExtensionAPI) {
 
         // A successful response racing with parent cancellation is not usable.
         if (signal?.aborted) throw new APIUserAbortError();
+
+        if (!isValidCoreResponse(response, questions)) throw new JevInvalidResponseError();
 
         const payload: JevBatchToolDetails = {
           ok: true,
