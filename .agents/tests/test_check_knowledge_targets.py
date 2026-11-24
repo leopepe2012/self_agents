@@ -1134,5 +1134,257 @@ class KnowledgeV2ProspectiveTests(unittest.TestCase):
 
 
 
+class KnowledgeV2EnforcementTests(unittest.TestCase):
+    """Real Git/CLI rehearsals; no live workflow authority is inferred."""
+
+    def setUp(self) -> None:
+        self.ws = Workspace(self, index=False)
+        self.root = self.ws.root
+        self.policy = ".baselines/policy.json"
+        self.intent = ".baselines/intent.json"
+        self.review = ".baselines/review.json"
+        self.source = "src/refund/new.py"
+        self.doc = DOCS[REFUND]
+        self.paths = [INDEX, self.doc, self.source]
+        self.body = ("knowledge_bootstrap: true\nknowledge_targets:\n"
+                     f"  - capability: {REFUND}\n    doc: {self.doc}\n"
+                     "    operation: create\n    capture_class: new_capability\n    tasks: [TASK-001]\n"
+                     "knowledge_registry_changes:\n"
+                     f"  - capability: {REFUND}\n    doc: {self.doc}\n"
+                     "    operation: register\n    sources: [src/refund/**]\n    tasks: [TASK-001]\n")
+        self.ws.declare(fence(self.body))
+        self.save(self.policy, self.cli("status", "--contract", "v2")["policy_snapshot"])
+        self.baseline = self.ws.capture("aggregate")
+
+    def save(self, path: str, obj: object) -> str:
+        self.ws.write(path, json.dumps(obj, sort_keys=True))
+        return self.digest(path)
+
+    def digest(self, path: str) -> str:
+        return sha256((self.root / path).read_bytes())
+
+    def cli(self, *args: str, code: int = 0) -> dict:
+        command = [sys.executable, str(SCRIPT), *args, "--root", str(self.root)]
+        completed = subprocess.run(command, cwd=self.root, capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(completed.returncode, code, f"{command}\n{completed.stdout}\n{completed.stderr}")
+        self.assertFalse(completed.stderr, completed.stderr)
+        return json.loads(completed.stdout)
+
+    def bind(self, *extra: str, code: int = 0, paths=None) -> dict:
+        args = ["intent", "--contract", "v2", "--workflow-id", WORKFLOW_ID,
+                "--implementation-plan", PLAN, "--approved-plan-sha256", self.digest(PLAN),
+                "--approval-ref", "approval-1", "--baseline", self.baseline,
+                "--baseline-sha256", self.digest(self.baseline), "--policy-snapshot", self.policy,
+                "--policy-snapshot-sha256", self.digest(self.policy), "--control-path", PLAN]
+        for path in self.paths if paths is None else paths:
+            args.extend(("--planned-path", path))
+        return self.cli(*args, *extra, code=code)
+
+    def pin(self, *extra: str, paths=None) -> dict:
+        result = self.bind(*extra, paths=paths)
+        self.intent_digest = self.save(self.intent, result["knowledge_intent"])
+        return result["knowledge_intent"]
+
+    def reconcile(self, phase: str, *extra: str, code: int = 0) -> dict:
+        return self.cli("reconcile", "--contract", "v2", "--phase", phase,
+                        "--workflow-id", WORKFLOW_ID, "--intent", self.intent,
+                        "--intent-sha256", self.intent_digest, "--control-path", PLAN,
+                        *extra, code=code)
+
+    def result(self, baseline=None, *extra: str, code: int = 0) -> dict:
+        baseline = baseline or self.baseline
+        return self.reconcile("result", "--dispatch-baseline", baseline,
+                              "--dispatch-baseline-sha256", self.digest(baseline), *extra, code=code)
+
+    def write_feature(self) -> None:
+        self.ws.write(self.source, "new behavior\n")
+        self.ws.write(INDEX, INDEX_HEAD + ROW_REFUND)
+        self.ws.write(self.doc, "# Refund\n\n" + LINK_REF)
+
+    def accept_review(self) -> str:
+        result = self.reconcile("review")
+        return self.save(self.review, result)
+
+    def codes(self, data: dict) -> set[str]:
+        return {item["code"] for item in data["findings"]}
+
+    def test_approved_bootstrap_result_review_completion(self) -> None:
+        self.pin()
+        self.write_feature()
+        self.assertEqual(self.result()["outcome"], "passed")
+        digest = self.accept_review()
+        self.assertEqual(self.reconcile("complete", "--review-receipt", self.review,
+                                        "--review-receipt-sha256", digest)["outcome"], "passed")
+        self.ws.touch(self.source)
+        self.assertIn("review_snapshot_mismatch", self.codes(self.reconcile(
+            "complete", "--review-receipt", self.review, "--review-receipt-sha256", digest, code=1)))
+
+    def test_scope_drift_and_mapping_conflict(self) -> None:
+        self.pin()
+        self.write_feature()
+        self.ws.touch(SRC_MISC)
+        data = self.result(code=1)
+        self.assertIn("actual_path_unapproved", self.codes(data))
+        self.assertIn("actual_capability_uncovered", self.codes(data))
+        self.ws.write(INDEX, INDEX_HEAD + ROW_REFUND.replace("src/refund/**", "src/**"))
+        self.assertIn("registry_conflict", self.codes(self.result(code=1)))
+
+    def test_pending_is_explicit_and_never_review_ready(self) -> None:
+        stage = "plans/p1/tasks.md"
+        self.ws.write(stage, "Approved staged writer task.\n")
+        self.baseline = self.ws.capture("staged")
+        self.pin("--staging-ref", stage)
+        self.ws.write(self.source, "new behavior\n")
+        self.assertEqual(self.result(None, "--allow-pending")["outcome"], "pending")
+        self.assertIn("registry_operation_pending", self.codes(self.result(code=1)))
+        self.assertIn("target_doc_pending", self.codes(self.reconcile("review", code=1)))
+        self.write_feature()
+        self.assertEqual(self.reconcile("review")["outcome"], "passed")
+
+    def test_preflight_and_accepted_result_rollback(self) -> None:
+        stage = "plans/p1/tasks.md"
+        self.ws.write(stage, "Approved staged writer.\n")
+        self.baseline = self.ws.capture("staged")
+        self.pin("--staging-ref", stage)
+        self.assertEqual(self.reconcile("preflight")["outcome"], "ready")
+        self.write_feature()
+        previous = ".baselines/result.json"
+        digest = self.save(previous, self.result())
+        self.ws.delete(INDEX)
+        self.ws.delete(self.doc)
+        data = self.result(None, "--allow-pending", "--previous-result", previous,
+                           "--previous-result-sha256", digest, code=1)
+        self.assertIn("completed_obligation_rolled_back", self.codes(data))
+
+    def test_extend_sources_intent_round_trip(self) -> None:
+        self.ws.write(INDEX, INDEX_HEAD + ROW_A)
+        self.save(self.policy, self.cli("status", "--contract", "v2")["policy_snapshot"])
+        doc = DOCS[COUPON]
+        self.ws.declare(fence("knowledge_bootstrap: false\nknowledge_targets:\n"
+                              f"  - capability: {COUPON}\n    doc: {doc}\n"
+                              "    operation: update\n    capture_class: new_behavior\n    tasks: [TASK-001]\n"
+                              "knowledge_registry_changes:\n"
+                              f"  - capability: {COUPON}\n    doc: {doc}\n"
+                              "    operation: extend_sources\n    sources: [src/refund/**]\n"
+                              "    tasks: [TASK-001]\n"))
+        self.baseline = self.ws.capture("extend")
+        self.pin(paths=[INDEX, doc, self.source])
+        self.ws.write(INDEX, INDEX_HEAD + ROW_A.rstrip()[:-1].rstrip() + ", src/refund/** |\n")
+        self.ws.write(self.source, "new behavior\n")
+        self.ws.edit_doc(COUPON)
+        self.assertEqual(self.reconcile("review")["outcome"], "passed")
+
+    def test_pending_without_staging_ref_and_bad_evidence(self) -> None:
+        self.pin()
+        self.result(None, "--allow-pending", code=2)
+        self.reconcile("result", code=2)
+        self.reconcile("complete", code=2)
+        self.ws.touch(self.intent)
+        self.reconcile("review", code=2)
+
+    def test_plan_or_baseline_mutation_invalidates_receipt(self) -> None:
+        self.pin()
+        self.write_feature()
+        self.ws.touch(PLAN)
+        self.reconcile("review", code=2)
+        self.ws.declare(fence(self.body))
+        self.ws.touch(self.baseline)
+        self.reconcile("review", code=2)
+
+    def test_revision_preserves_obligations(self) -> None:
+        self.pin()
+        self.write_feature()
+        old = self.intent_digest
+        self.body += ("no_knowledge_rationale:\n  - capability: unmapped\n"
+                      "    code: no_capability\n    capture_class: mechanical\n"
+                      f"    paths: [{SRC_MISC}]\n    note: Mechanical task.\n")
+        self.ws.declare(fence(self.body))
+        self.pin("--previous-intent", self.intent, "--previous-intent-sha256", old,
+                 paths=self.paths + [SRC_MISC])
+        self.ws.touch(SRC_MISC)
+        self.assertEqual(self.reconcile("review")["outcome"], "passed")
+        self.ws.declare(fence("knowledge_bootstrap: false\nknowledge_targets: []\n"
+                              "no_knowledge_rationale:\n  - capability: unmapped\n"
+                              "    code: no_capability\n    capture_class: mechanical\n"
+                              f"    paths: [{SRC_MISC}]\n    note: Mechanical task.\n"))
+        data = self.bind("--previous-intent", self.intent, "--previous-intent-sha256",
+                         self.intent_digest, paths=self.paths + [SRC_MISC], code=1)
+        self.assertIn("revision_obligation_removed", self.codes(data))
+
+    def test_removed_existing_registry_cannot_disable(self) -> None:
+        self.ws.write(INDEX, INDEX_HEAD + ROW_A)
+        self.save(self.policy, self.cli("status", "--contract", "v2")["policy_snapshot"])
+        self.ws.declare(fence("knowledge_bootstrap: false\nknowledge_targets: []\n"
+                              "no_knowledge_rationale:\n"
+                              f"  - capability: {COUPON}\n    code: no_behavior_change\n"
+                              f"    capture_class: mechanical\n    paths: [{SRC_A}]\n    note: Mechanical.\n"))
+        self.baseline = self.ws.capture("existing")
+        self.pin(paths=[SRC_A])
+        self.ws.delete(INDEX)
+        self.assertIn("registry_removed", self.codes(self.reconcile("review", code=1)))
+
+    def test_no_capture_and_pinned_mode_drift(self) -> None:
+        self.ws.declare(fence("knowledge_bootstrap: false\nknowledge_targets: []\n"
+                              "no_knowledge_rationale:\n  - capability: unmapped\n"
+                              "    code: no_capability\n    capture_class: mechanical\n"
+                              f"    paths: [{SRC_MISC}]\n    note: Mechanical task.\n"))
+        self.baseline = self.ws.capture("no-capture")
+        self.pin(paths=[SRC_MISC])
+        self.ws.touch(SRC_MISC)
+        result = self.reconcile("review")
+        self.assertEqual(result["outcome"], "enabled_no_capture_required")
+        self.assertFalse((self.root / INDEX).exists())
+        # An actual config mutation is also scope drift, never an opt-out.
+        self.ws.write(".agents/project-knowledge.json", '{"mode":"disabled"}')
+        data = self.reconcile("review", code=1)
+        self.assertTrue(data["enabled"])
+        self.assertTrue(data["policy_drift"])
+        self.assertIn("actual_path_unapproved", self.codes(data))
+
+    def test_register_only_doc_is_pinned(self) -> None:
+        self.ws.write(self.doc, "# Verified existing refund")
+        self.ws.declare(fence("knowledge_bootstrap: true\nknowledge_targets: []\n"
+                              "knowledge_registry_changes:\n"
+                              f"  - capability: {REFUND}\n    doc: {self.doc}\n"
+                              "    operation: register\n    sources: [src/refund/**]\n    tasks: [TASK-001]\n"
+                              "no_knowledge_rationale:\n"
+                              f"  - capability: {REFUND}\n    code: docs_still_accurate\n"
+                              "    capture_class: legacy\n    paths: []\n    note: Verified existing doc.\n"))
+        self.baseline = self.ws.capture("register")
+        self.pin(paths=[INDEX])
+        self.ws.write(INDEX, INDEX_HEAD + ROW_REFUND)
+        self.assertEqual(self.reconcile("review")["outcome"], "passed")
+        self.ws.touch(self.doc)
+        self.assertIn("accuracy_doc_changed", self.codes(self.reconcile("review", code=1)))
+
+    def test_explicit_opt_in_approval_and_unexpected_index(self) -> None:
+        self.ws.write(".agents/project-knowledge.json", '{"mode":"opt_in"}')
+        self.save(self.policy, self.cli("status", "--contract", "v2")["policy_snapshot"])
+        self.baseline = self.ws.capture("opt-in")
+        self.pin()
+        self.ws.write(INDEX, INDEX_HEAD + ROW_REFUND)
+        self.assertIn("registry_conflict", self.codes(self.reconcile("review", code=1)))
+        self.ws.delete(INDEX)
+        self.pin("--propose-opt-in-bootstrap")
+        self.write_feature()
+        self.assertEqual(self.reconcile("review")["outcome"], "passed")
+
+    def test_no_blanket_control_artifact_exemptions(self) -> None:
+        self.pin()
+        self.write_feature()
+        self.ws.touch(SRC_MISC)
+        self.reconcile("review", "--control-path", SRC_MISC, code=2)
+        self.reconcile("review", "--control-path", self.doc, code=2)
+
+    def test_history_and_nonempty_target_required(self) -> None:
+        self.pin()
+        self.write_feature()
+        self.ws.write(self.doc, "# No history\n")
+        self.assertIn("history_reference_missing", self.codes(self.reconcile("review", code=1)))
+        self.ws.write(self.doc, "")
+        self.assertIn("target_doc_empty", self.codes(self.reconcile("review", code=1)))
+
+
+
 if __name__ == "__main__":
     unittest.main()

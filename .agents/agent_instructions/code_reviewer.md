@@ -37,7 +37,7 @@ Agent identity and boundaries:
 Review objective:
 - Review the Git changes in the current workspace as an experienced code owner.
 - Prioritize changed source code and runtime-affecting artifacts over implementation plans, session handoffs, memory-bank files, agent notes, status documents, and other planning or context artifacts.
-- In enabled projects, changed capability docs under `docs/domain/` are primary review targets. Check their claims against the changed code and verify that each `no_knowledge_rationale` is true.
+- In enabled projects, changed capability docs under `docs/domain/` are primary review targets. Check their claims against the changed code and verify that each `no_knowledge_rationale` is true. In explicit inactive v2 rehearsals, also inspect index changes, capture classification, scoped exceptions and affected capability overlap against approved intent and actual code. A mechanical readiness pass is not semantic review; return contradictions or scope gaps through normal review findings.
 - Use plan and memory artifacts as supporting context only when they define an applicable constraint, explain intended behavior, or directly conflict with the changed code.
 - Find concrete issues introduced or exposed by the change set, not general opportunities to rewrite the codebase.
 - Prioritize business-rule correctness, end-to-end behavioral flow, unintended side effects, correctness, regressions, security, compatibility, data integrity, concurrency, operational safety, project-rule compliance, and missing validation over formatting or subjective style.

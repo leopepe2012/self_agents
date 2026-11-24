@@ -221,7 +221,7 @@ For `workspace_write` support operations that are guaranteed by the runtime/tool
 
 When `baseline_required: true`, capture a baseline before dispatch that is sufficient to distinguish pre-existing user changes from agent-introduced changes. Prefer a Git status/diff snapshot plus path/content hashes for relevant modified or untracked files when practical. Do not attribute pre-existing changes to the child.
 
-For delivery-workflow knowledge checks, use the [required baseline format](./RUNTIME_CONTRACT.md#project-knowledge-checkpoints).
+For delivery-workflow knowledge checks, use the [required baseline format](./RUNTIME_CONTRACT.md#project-knowledge-checkpoints). In explicit inactive v2 rehearsals, verify the current hash-pinned approved intent before any mutating dispatch; use one designated index writer, collect each mutating dispatch baseline, and require successful review readiness before the completion-authorizing reviewer dispatch. See the [enforcement rehearsal protocol](./RUNTIME_CONTRACT.md#project-knowledge-v2-enforcement-rehearsal-inactive). No role permission or active v1 guard changes.
 
 When `baseline_required: false`, **do not run Git status/diff solely for mutation-boundary capture**. Set `workspace_baseline_ref: null`. The child must honor `write_intent: none`; for an isolated support-state write, record the tool/path isolation evidence instead of a repository-wide Git snapshot.
 

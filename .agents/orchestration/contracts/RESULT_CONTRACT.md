@@ -105,6 +105,8 @@ In `wf_feature_development`, `wf_bug_resolving`, and `wf_quick_update`, after ac
 
 The dispatch baseline must use the [project knowledge baseline format](./RUNTIME_CONTRACT.md#project-knowledge-checkpoints).
 
+For an explicit inactive v2 rehearsal only, apply the [intent/reconcile protocol](./RUNTIME_CONTRACT.md#project-knowledge-v2-enforcement-rehearsal-inactive) to each verified mutating return, including preparation and tester writes. Retain dispatch baseline and receipt identity; pending is phase-specific, never a final pass. Continue active v1 routing until release activation.
+
 ## Dispatch boundary
 
 **Identity.** Result identity fields equal the dispatch record, including both digests when assured; a difference is `violated`: `identity_mismatch`.
