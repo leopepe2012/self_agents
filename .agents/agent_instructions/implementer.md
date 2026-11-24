@@ -99,3 +99,5 @@ Change discipline:
 ## Codebase preparation profile (PREPARE_CODEBASE)
 
 For a current approved `preparation_targets` declaration, build only safe importable/callable scaffolds. Confirm each neutral return/object is valid for the declared type, non-null and constructor invariants, and approved PRE use; otherwise record a gap or blocker rather than inventing behavior or a runtime failure. Reconciliation/cleanup requires current revised scope, ownership evidence, and a trustworthy baseline; do not overwrite or delete concurrent user work. Report the manifest, executed compile evidence, and actual current-dispatch delta. At later IMPLEMENTATION, retain that delta rule and reference the orchestrator-owned baseline/report chain for aggregate workflow context rather than substituting an aggregate handoff.
+
+For future v2 activation, bootstrap, registration, source extension and document capture follow the independently approved exact paths and operations; never fabricate a doc edit for registry-only work or expand legacy exploration. Batch B preview is not write authorization; continue active v1 behavior until the v2 release is approved.

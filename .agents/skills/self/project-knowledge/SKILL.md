@@ -17,6 +17,10 @@ Write for agents first and humans second. Code is the source of truth; use task 
 
 IDs use lowercase letters and digits, with `.`, `_`, or `-` between groups; `unmapped` is reserved. Within a glob, `*` and `?` stay in one segment, `**` spans segments, and a trailing `/` covers everything below. On first touch without a doc, create `docs/domain/<domain>/<capability>.md` and add or complete its index row in the same approved change.
 
+## V2 capture policy (inactive until release acceptance)
+
+For an explicitly requested v2 preview, follow the [prospective planning contract](../../../orchestration/contracts/PLANNING_CONTRACT.md#knowledge-v2-capture-and-prospective-planning-inactive). The index remains the single registry; its existence is no longer the proposed v2 policy switch. New durable business or technical behavior is captured in the appropriate existing or new capability. Reuse verified unregistered docs instead of rewriting them just to register a row. Legacy-only enhancement uses task-local evidence; do not launch backfill or inventory work. Leave unsurveyed areas explicit. Only the approved implementer owns persistent mutations; no preview is approval. Active v1 behavior and the seven-section template are unchanged.
+
 ## Doc template
 
 Use these seven sections, with headings in the project's documentation language:

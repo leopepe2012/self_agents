@@ -958,5 +958,167 @@ class KnowledgeV2StatusTests(unittest.TestCase):
 
 
 
+class KnowledgeV2ProspectiveTests(unittest.TestCase):
+    """Batch B: prospective planning is read-only and never a v1 approval gate."""
+
+    setUp = KnowledgeV2StatusTests.setUp
+    write = KnowledgeV2StatusTests.write
+
+    def preview(self, body: str, paths: list[str], *extra: str, code: int = 0) -> dict:
+        self.write(PLAN, plan_text(fence(body)))
+        command = [sys.executable, str(SCRIPT), "prospective", "--root", str(self.root),
+                   "--contract", "v2", "--implementation-plan", PLAN, *extra]
+        for path in paths:
+            command.extend(("--planned-path", path))
+        before = {p.relative_to(self.root): p.read_bytes()
+                  for p in self.root.rglob("*") if p.is_file()}
+        result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", check=False)
+        self.assertEqual(result.returncode, code, f"{result.stdout}\n{result.stderr}")
+        self.assertFalse(result.stderr, result.stderr)
+        data = json.loads(result.stdout)
+        self.assertEqual(before, {p.relative_to(self.root): p.read_bytes()
+                                  for p in self.root.rglob("*") if p.is_file()})
+        return data
+
+    def target(self, cap=REFUND, operation="create", kind="new_capability") -> str:
+        return (f"  - capability: {cap}\n    doc: {DOCS[cap]}\n    operation: {operation}\n"
+                f"    capture_class: {kind}\n    tasks: [TASK-001]\n")
+
+    def change(self, cap=REFUND, operation="register", sources="src/refund/**") -> str:
+        return (f"  - capability: {cap}\n    doc: {DOCS[cap]}\n    operation: {operation}\n"
+                f"    sources: [{sources}]\n    tasks: [TASK-001]\n")
+
+    def rationale(self, cap, code, kind, paths) -> str:
+        return (f"  - capability: {cap}\n    code: {code}\n    capture_class: {kind}\n"
+                f"    paths: [{', '.join(paths)}]\n    note: Verified task-local evidence.\n")
+
+    def body(self, *, bootstrap=False, targets="", changes="", rationales="") -> str:
+        return (f"knowledge_bootstrap: {str(bootstrap).lower()}\n"
+                + ("knowledge_targets:\n" + targets if targets else "knowledge_targets: []\n")
+                + ("knowledge_registry_changes:\n" + changes if changes else "")
+                + ("no_knowledge_rationale:\n" + rationales if rationales else ""))
+
+    def codes(self, data: dict) -> set[str]:
+        return {item["code"] for item in data["findings"]}
+
+    def test_new_feature_bootstrap_and_unmapped_path_bypass(self) -> None:
+        source = "src/refund/new.py"
+        paths = [INDEX, DOCS[REFUND], source]
+        body = self.body(bootstrap=True, targets=self.target(), changes=self.change())
+        data = self.preview(body, paths)
+        self.assertEqual(data["outcome"], "passed")
+        self.assertEqual(data["baseline_registry"], {})
+        self.assertEqual(data["prospective_registry"][REFUND]["sources"], ["src/refund/**"])
+        self.assertFalse((self.root / INDEX).exists())
+        self.assertIn("path_unmapped_uncovered", self.codes(self.preview(body, paths + [SRC_MISC], code=1)))
+        body = self.body(bootstrap=True, targets=self.target(), changes=self.change(),
+                         rationales=self.rationale("unmapped", "no_capability", "non_capability", [SRC_MISC]))
+        self.assertEqual(self.preview(body, paths + [SRC_MISC])["outcome"], "passed")
+
+    def test_no_capture_and_scoped_legacy_deferral(self) -> None:
+        for kind, code in (("mechanical", "no_capability"), ("legacy", "legacy_deferred")):
+            with self.subTest(kind=kind):
+                body = self.body(rationales=self.rationale("unmapped", code, kind, [SRC_MISC]))
+                result = self.preview(body, [SRC_MISC])
+                self.assertEqual(result["outcome"], "enabled_no_capture_required")
+                self.assertFalse((self.root / INDEX).exists())
+                self.assertIn("path_unmapped_uncovered", self.codes(self.preview(body, [SRC_MISC, SRC_A], code=1)))
+        body = self.body(rationales=self.rationale("unmapped", "legacy_deferred", "new_behavior", [SRC_MISC]))
+        self.assertIn("declaration_malformed", self.codes(self.preview(body, [SRC_MISC], code=1)))
+
+    def test_bootstrap_requires_index_and_real_capture(self) -> None:
+        body = self.body(targets=self.target(), changes=self.change())
+        paths = [INDEX, DOCS[REFUND], "src/refund/x.py"]
+        self.assertIn("bootstrap_mismatch", self.codes(self.preview(body, paths, code=1)))
+        body = self.body(bootstrap=True, targets=self.target(), changes=self.change())
+        self.assertIn("index_scope_mismatch", self.codes(self.preview(body, paths[1:], code=1)))
+        body = self.body(bootstrap=True, rationales=self.rationale("unmapped", "no_capability", "mechanical", [SRC_MISC]))
+        self.assertIn("bootstrap_mismatch", self.codes(self.preview(body, [INDEX, SRC_MISC], code=1)))
+
+    def test_extend_existing_mapping_and_overlap(self) -> None:
+        self.write(INDEX, INDEX_HEAD + ROW_A + ROW_B)
+        self.write(DOCS[COUPON], "# Coupon")
+        body = self.body(targets=self.target(COUPON, "update", "new_behavior"),
+                         changes=self.change(COUPON, "extend_sources", "src/order/**"))
+        paths = [INDEX, DOCS[COUPON], SRC_B]
+        data = self.preview(body, paths, code=1)
+        self.assertIn(("capability_uncovered", ORDER), {(x["code"], x["capability"]) for x in data["findings"]})
+        body += "no_knowledge_rationale:\n" + self.rationale(ORDER, "no_behavior_change", "mechanical", [SRC_B])
+        result = self.preview(body, paths)
+        self.assertEqual(result["prospective_registry"][COUPON]["sources"], ["src/coupon/**", "src/order/**"])
+
+    def test_register_existing_doc_without_forced_edit(self) -> None:
+        self.write(DOCS[REFUND], "# Verified existing doc")
+        body = self.body(bootstrap=True, changes=self.change(),
+                         rationales=self.rationale(REFUND, "docs_still_accurate", "legacy", ["src/refund/x.py"]))
+        self.assertEqual(self.preview(body, [INDEX, "src/refund/x.py"])["outcome"], "passed")
+        self.assertIn("doc_capability_undeclared", self.codes(self.preview(body, [INDEX, "src/refund/x.py", DOCS[REFUND]], code=1)))
+        body = self.body(bootstrap=True, changes=self.change(),
+                         rationales=self.rationale(REFUND, "docs_still_accurate", "legacy", []))
+        self.assertEqual(self.preview(body, [INDEX])["outcome"], "passed")
+        self.assertIn("capability_uncovered", self.codes(self.preview(body, [INDEX, "src/refund/x.py"], code=1)))
+        self.assertIn("rationale_path_mismatch", self.codes(self.preview(body, [INDEX, SRC_MISC], code=1)))
+
+    def test_complete_incomplete_row_and_reject_replacement(self) -> None:
+        self.write(INDEX, INDEX_HEAD + f"| {REFUND} | | src/refund/** |\n")
+        body = self.body(targets=self.target(REFUND, "create", "legacy"), changes=self.change())
+        paths = [INDEX, DOCS[REFUND], "src/refund/x.py"]
+        self.assertEqual(self.preview(body, paths)["outcome"], "passed")
+        bad = body.replace("src/refund/**", "src/other/**")
+        self.assertIn("registry_operation_invalid", self.codes(self.preview(bad, paths, code=1)))
+        self.write(INDEX, INDEX_HEAD + ROW_REFUND)
+        self.assertIn("registry_operation_invalid", self.codes(self.preview(body, paths, code=1)))
+        self.write(INDEX, INDEX_HEAD + f"| {REFUND} | | src/refund/**, src/old/** |\n")
+        body = self.body(targets=self.target(REFUND, "create", "legacy"),
+                         changes=self.change(sources="src/refund/**, src/old/**"))
+        self.assertEqual(self.preview(body, paths)["outcome"], "passed")
+
+    def test_exact_rationale_scope_and_classification(self) -> None:
+        self.write(INDEX, INDEX_HEAD + ROW_A)
+        for cap, code, kind, scoped in (
+            (COUPON, "no_behavior_change", "new_behavior", [SRC_A]),
+            ("unmapped", "no_capability", "mechanical", [SRC_A]),
+            (COUPON, "no_behavior_change", "mechanical", [SRC_B]),
+            ("unmapped", "no_capability", "mechanical", ["src/misc/**"]),
+        ):
+            with self.subTest(cap=cap, code=code, scoped=scoped):
+                body = self.body(rationales=self.rationale(cap, code, kind, scoped))
+                self.assertEqual(self.preview(body, [SRC_A, SRC_MISC], code=1)["outcome"], "failed")
+
+    def test_missing_doc_and_unplanned_mapping_rejected(self) -> None:
+        body = self.body(bootstrap=True, changes=self.change(),
+                         rationales=self.rationale(REFUND, "docs_still_accurate", "legacy", ["src/refund/x.py"]))
+        self.assertIn("rationale_doc_missing", self.codes(self.preview(body, [INDEX, "src/refund/x.py"], code=1)))
+        body = self.body(bootstrap=True, targets=self.target(),
+                         changes=self.change(sources="src/refund/**, src/unrelated/**"))
+        self.assertIn("mapping_without_planned_source", self.codes(self.preview(body, [INDEX, DOCS[REFUND], "src/refund/x.py"], code=1)))
+
+    def test_policy_disabled_and_explicit_opt_in(self) -> None:
+        body = self.body(bootstrap=True, targets=self.target(), changes=self.change())
+        paths = [INDEX, DOCS[REFUND], "src/refund/x.py"]
+        self.write(KnowledgeV2StatusTests.CONFIG, '{"mode":"disabled"}')
+        self.assertEqual(self.preview(body, paths)["outcome"], "not_enabled")
+        self.write(KnowledgeV2StatusTests.CONFIG, '{"mode":"opt_in"}')
+        self.assertEqual(self.preview(body, paths)["outcome"], "not_enabled")
+        data = self.preview(body, paths, "--propose-opt-in-bootstrap")
+        self.assertTrue(data["opt_in_approval_required"])
+        self.assertFalse(data["enabled"])
+        self.assertEqual(data["outcome"], "passed")
+
+    def test_duplicate_and_unsafe_declaration(self) -> None:
+        body = self.body(bootstrap=True, targets=self.target(), changes=self.change())
+        paths = [INDEX, DOCS[REFUND], "src/refund/x.py"]
+        for bad in (body + "knowledge_targets: []\n",
+                    body.replace("tasks: [TASK-001]", "tasks: [TASK-001, TASK-001]"),
+                    body.replace("sources: [src/refund/**]", "sources: [src/refund/**, src/refund/]"),
+                    body.replace("sources: [src/refund/**]", 'sources: ["src/refund/a|b/**"]'),
+                    body.replace("sources: [src/refund/**]", 'sources: ["src/refund/a,b/**"]')):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.preview(bad, paths, code=1)["outcome"], "failed")
+        bad = body.replace(DOCS[REFUND], "docs/domain/../../outside.md")
+        self.preview(bad, paths, code=2)
+
+
+
 if __name__ == "__main__":
     unittest.main()

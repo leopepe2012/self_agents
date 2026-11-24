@@ -30,11 +30,43 @@ Before presenting `PLAN_REVIEW`, run `python .agents/scripts/check_knowledge_tar
 
 Enablement is reevaluated at each checkpoint. A plan that introduces `docs/domain/index.md` includes the declaration. If the index appears after approval and the approved plan has no declaration, the next `result` or `complete` check fails; return through plan revision and user approval.
 
-### Knowledge v2 bootstrap foundation (inactive)
+### Knowledge v2 capture and prospective planning (inactive)
 
-Batch A is preparation only; the active declaration grammar and v1 checks above are unchanged. The explicit read-only status preview in the runtime contract distinguishes policy enablement from registry readiness. For a future adopted v2 delivery, use a missing registry as an empty in-memory registry during prospective planning. When a new durable capability requires capture (or useful task-local legacy knowledge is approved for capture), plan the registry and first capability document together, with exact paths in the existing approved scope. The implementer creates both only after approval; no empty index is generated for a no-capture task. Legacy enhancement stays task-local; never add a dedicated backfill exploration. In `opt_in` mode with no registry, initialization needs explicit approval. A malformed or unsafe registry requires bounded repair or a blocker, not silent opt-out.
+Batch A/B are preparation only. Active v1 delivery declarations and checkpoints above are unchanged. V2 preview is not approval evidence, a transition guard, or authorization to write; do not activate until the enforcement and release gates are implemented.
 
-The proposed `knowledge_bootstrap` and `knowledge_registry_changes` declarations, prospective mapping checks and approval binding are reserved for B/C; the current parser does not accept them. Do not use the preview to satisfy a planning guard or authorize a write.
+Resolve capability identity within normal analysis/exploration from task intent, verified source paths and existing registry/docs. A feature may extend an existing capability; do not invent an ID merely because a file is unmapped. Capture durable new business/system or technical/operational behavior by default. Reuse existing capability IDs; new durable behavior cannot use legacy deferral or no-capability. For legacy-only work capture useful verified evidence already available, or explicitly defer. No additional exploration solely for legacy docs, inventory, or backfill. A known contradiction introduced by the change is never eligible for deferral. Classification is a semantic judgment by the planner, challenged by orchestrator/reviewer; the checker verifies declared classification consistency, not truth.
+
+For an explicit v2 preview, use one fenced YAML block starting with `knowledge_bootstrap`. All item fields are flat; use inline flow lists for `tasks`, `sources`, and `paths` (quote scalars when needed). This restricted grammar avoids a new parser dependency. Example:
+
+```yaml
+knowledge_bootstrap: true
+knowledge_targets:
+  - capability: payment.refund
+    doc: docs/domain/payment/refund.md
+    operation: create
+    capture_class: new_capability
+    tasks: [TASK-003]
+knowledge_registry_changes:
+  - capability: payment.refund
+    doc: docs/domain/payment/refund.md
+    operation: register
+    sources: [src/payment/refund/**, tests/payment/refund/**]
+    tasks: [TASK-003]
+no_knowledge_rationale:
+  - capability: unmapped
+    code: no_capability
+    capture_class: non_capability
+    paths: [scripts/build-helper.sh]
+    note: Build-only change without durable capability impact.
+```
+
+- `knowledge_targets` is required (use `[]` when empty). Create/update requires exact planned doc path, a complete matching prospective row, and classification `new_capability`, `new_behavior`, or `legacy`. New capability requires create plus a new registry identity. New behavior may create a missing legacy doc or update an existing doc. `mechanical` and `non_capability` are rationale-only classes.
+- Registry changes: `register` adds or completes an incomplete row, preserving populated doc and source mappings; `extend_sources` adds only new mappings to a complete row without changing doc identity. One operation per capability. Include the exact index path iff registry changes are declared; bootstrap is true iff a missing registry is being initialized with a nonempty registration. No empty index on no-capture work. Every newly added source glob must match an exact planned source/test path, except explicitly declared index-only legacy registration/extension; retained mappings in an incomplete row need not be surveyed again. New doc paths and globs must round-trip through the three-column Markdown table. Avoid overly broad globs; semantic boundary review remains required. No delete/rename/narrow/merge.
+- Rationale fields: capability, code, capture_class, exact paths, and concise evidence-based note. `no_capability` is unmapped-only with mechanical/non_capability; `no_behavior_change` is indexed mechanical-only; `docs_still_accurate` requires an existing nonempty doc and complete prospective row, with new_behavior/legacy/mechanical; `legacy_deferred` is legacy-only, unmapped or not yet documented. No rationale and document target for the same capability. An indexed capability has at most one rationale; unmapped rationales may be distinct, with nonoverlapping exact paths. A registry-only change requires a docs_still_accurate rationale (no fabricated edit); an empty paths list is reserved for legacy registration/extension when the index is the only proposed mutation, not a waiver for any source path.
+- The orchestrator passes the exact proposed production, verification, and persistent knowledge mutation paths, not planning/runtime control artifacts already owned by existing artifact contracts. The preview treats every supplied path as eligible except the special index operation and capability-doc checks; it never blanket-exempts tests, scripts or hidden directories. Match the union of baseline and prospective source globs, require decisions for every matching capability, and require exact path rationale for every unmapped path. New files need not exist. C will reconcile actual deltas with the same scope rules and trusted approval evidence.
+- In auto mode a missing registry is an empty in-memory baseline; in disabled or uninitialized opt_in mode the preview returns not_enabled. For an explicit opt-in initialization proposal only, add `--propose-opt-in-bootstrap`; a successful preview reports opt_in_approval_required and does not enable or authorize the workflow. A malformed registry needs bounded repair or a blocker.
+
+Run `python .agents/scripts/check_knowledge_targets.py prospective --root . --contract v2 --implementation-plan <path> --planned-path <path> ...` with one argument per exact path; optional `--policy-snapshot <relative-path>` follows the status preview contract. Exit 0 means a successful preview (including not_enabled or enabled_no_capture_required), not approval. Exit 1 denotes findings, exit 2 unusable inputs. Output includes baseline_registry and prospective_registry (normalized ID/doc/source maps for inspection, not a second persistent registry) and opt_in_approval_required. No files are written. The implementer must not use this preview as authority; future activation binds decisions and registry baseline to approved plan revision in Batch C. The v1 quick-update declaration placement remains unchanged; for v2 preview use the same placement but start the block with knowledge_bootstrap.
 
 ## Clarify Before Selecting a Workflow
 

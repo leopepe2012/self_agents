@@ -235,3 +235,5 @@ For new approved PRE surfaces, declare `preparation_targets` in the implementati
 ## Knowledge declaration
 
 Follow the [Planning Contract](../orchestration/contracts/PLANNING_CONTRACT.md#knowledge-declaration) for `knowledge_targets` and `no_knowledge_rationale`. Match the exact planned production and verification paths against `docs/domain/index.md`. For the capabilities the plan touches, run `python .agents/scripts/check_knowledge_targets.py stale --root .` with a repeated `--capability` for each touched capability and report the result in the plan. Staleness is advisory.
+
+For an explicitly requested inactive v2 preview, use the [prospective planning contract](../orchestration/contracts/PLANNING_CONTRACT.md#knowledge-v2-capture-and-prospective-planning-inactive). Resolve existing identity before proposing a new one; classify capture per decision from requirement/exploration evidence, declare exact paths and registry operations, and keep legacy enhancement task-local. The preview does not replace active v1 declarations or approval.

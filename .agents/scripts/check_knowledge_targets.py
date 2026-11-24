@@ -22,7 +22,7 @@ INDEX = DOMAIN + "index.md"
 TARGETS = "knowledge_targets"
 RATIONALES = "no_knowledge_rationale"
 UNMAPPED = "unmapped"
-MODES = ("plan", "result", "complete", "stale", "status")
+MODES = ("plan", "result", "complete", "stale", "status", "prospective")
 CAPABILITY_ID = re.compile(r"[a-z0-9]+(?:[._-][a-z0-9]+)*")
 DIGEST = re.compile(r"[0-9a-fA-F]{64}")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
@@ -49,6 +49,7 @@ class ArgumentParser(argparse.ArgumentParser):
 class Row:
     doc: str
     sources: tuple[re.Pattern[str], ...]
+    source_globs: tuple[str, ...] = ()
 
     @property
     def complete(self) -> bool:
@@ -187,8 +188,8 @@ def parse_index(text: str, root: Path) -> dict[str, Row]:
                         raise ValueError(f"Invalid or duplicate capability doc: {doc!r}")
                     workspace_path(root, doc, "Index doc")
                     docs.add(doc)
-                sources = tuple(compile_glob(unquote_cell(glob)) for glob in raw_sources.split(",")) if raw_sources else ()
-                rows[capability] = Row(doc, sources)
+                globs = tuple(unquote_cell(glob) for glob in raw_sources.split(",")) if raw_sources else ()
+                rows[capability] = Row(doc, tuple(compile_glob(glob) for glob in globs), globs)
         if not found_table:
             raise ValueError("Missing Capability, Doc, Sources table")
     except (ValueError, CheckError) as exc:
@@ -224,7 +225,7 @@ def mapping_field(line: str) -> tuple[str, str]:
     return match[1], match[2] or ""
 
 
-def parse_fields(lines: list[str]) -> dict[str, list[dict[str, str]]]:
+def parse_fields(lines: list[str], allowed: tuple[str, ...] = (TARGETS, RATIONALES)) -> dict[str, list[dict[str, str]]]:
     sections = {}
     items = None
     for line in lines:
@@ -237,7 +238,7 @@ def parse_fields(lines: list[str]) -> dict[str, list[dict[str, str]]]:
             if items == []:
                 raise ValueError("A bare declaration key needs block list entries")
             key, value = mapping_field(body)
-            if key not in (TARGETS, RATIONALES) or key in sections:
+            if key not in allowed or key in sections:
                 raise ValueError(f"Unknown or repeated declaration key: {key}")
             value = COMMENT.sub("", value).strip()
             if value and not re.fullmatch(r"\[\s*\]", value):
@@ -673,7 +674,7 @@ def inspect_registry(root: Path, output: dict) -> dict[str, Row]:
     return rows
 
 
-def status_preview(root: Path, args: argparse.Namespace, output: dict) -> None:
+def status_preview(root: Path, args: argparse.Namespace, output: dict) -> dict[str, Row]:
     """Explicit v2 inspection; never writes, authorizes mutation, or gates v1."""
     output.update(knowledge_contract="v2", policy_mode=None, policy_origin=None,
                   enabled=None, registry_status=None, registry_digest=None,
@@ -695,10 +696,11 @@ def status_preview(root: Path, args: argparse.Namespace, output: dict) -> None:
         output["enabled"] = snapshot_enabled(snapshot)
     elif mode != "opt_in":
         output["enabled"] = mode == "auto"
+    rows: dict[str, Row] = {}
     if mode == "disabled":
         output["registry_status"] = "not_inspected"
     else:
-        inspect_registry(root, output)
+        rows = inspect_registry(root, output)
         if output["enabled"] is None:
             output["enabled"] = False
     status = output["registry_status"]
@@ -712,7 +714,320 @@ def status_preview(root: Path, args: argparse.Namespace, output: dict) -> None:
         output["initialization_required"] = "conditional" if output["enabled"] else "explicit_approval"
     else:
         output["initialization_required"] = "not_needed"
+    return rows
 
+
+# Batch B prospective preview. No approval binding or v2 delivery gates yet.
+BOOTSTRAP = "knowledge_bootstrap"
+REGISTRY_CHANGES = "knowledge_registry_changes"
+CAPTURE_CLASSES = ("new_capability", "new_behavior", "legacy", "mechanical", "non_capability")
+V2_KEYS = (BOOTSTRAP, TARGETS, REGISTRY_CHANGES, RATIONALES)
+
+
+def flow_values(value: str, *, empty: bool = False) -> tuple[str, ...]:
+    """Small, explicit YAML flow-list subset; same scalar grammar as v1."""
+    if not value.startswith("["):
+        raise ValueError("Expected a flow list")
+    rest = value[1:].lstrip()
+    values = []
+    while rest and not rest.startswith("]"):
+        item, rest = scalar(rest, flow=True)
+        values.append(item)
+        rest = rest.lstrip()
+        if not rest.startswith(","):
+            break
+        rest = rest[1:].lstrip()
+        if rest.startswith("]"):
+            raise ValueError("Trailing list comma is not supported")
+    if (not rest.startswith("]") or COMMENT.sub("", rest[1:]).strip()
+            or (not values and not empty) or len(set(values)) != len(values)):
+        raise ValueError("Expected a closed list of unique values")
+    return tuple(values)
+
+
+def v2_fields(item: dict[str, str], fields: set[str], *, empty_paths: bool = False) -> dict:
+    if item.keys() != fields:
+        raise ValueError(f"Expected fields: {', '.join(sorted(fields))}")
+    result = {}
+    for key, value in item.items():
+        if key in ("tasks", "paths", "sources"):
+            result[key] = flow_values(value, empty=key == "paths" and empty_paths)
+        else:
+            result[key], rest = scalar(value)
+            if COMMENT.sub("", rest).strip():
+                raise ValueError(f"Unexpected content after {key}")
+    if not CAPABILITY_ID.fullmatch(result["capability"]):
+        raise ValueError("Invalid capability ID")
+    if "capture_class" in result and result["capture_class"] not in CAPTURE_CLASSES:
+        raise ValueError("Unknown capture_class")
+    return result
+
+
+def parse_v2_declaration(text: str, path: str) -> tuple[bool, dict, dict, list]:
+    """Parse one fenced declaration; v1 grammar remains a separate caller."""
+    def is_knowledge_block(lines: list[str]) -> bool:
+        return any(re.match(r"^(?:" + "|".join(V2_KEYS) + r"):", line)
+                   for line in lines)
+
+    blocks = [(lines, closed) for lines, closed in fenced_parts(text)
+              if closed is not None and is_knowledge_block(lines)]
+    if not blocks:
+        raise CheckError("declaration_missing", "No fenced v2 knowledge declaration", path, exit_code=1)
+    try:
+        if len(blocks) != 1 or not blocks[0][1]:
+            raise ValueError("Expected exactly one closed knowledge declaration block")
+        lines = [line for line in blocks[0][0] if line.strip() and not line.lstrip().startswith("#")]
+        if not lines or not lines[0].startswith(BOOTSTRAP + ":"):
+            raise ValueError("V2 declaration must start with knowledge_bootstrap")
+        _, value = mapping_field(lines[0])
+        flag = COMMENT.sub("", value).strip()
+        if flag not in ("true", "false"):
+            raise ValueError("knowledge_bootstrap must be true or false")
+        sections = parse_fields(lines[1:], (TARGETS, REGISTRY_CHANGES, RATIONALES))
+        if TARGETS not in sections:
+            raise ValueError("knowledge_targets is required (use [] if empty)")
+        targets, changes, rationales = {}, {}, []
+        for section, fields, destination in (
+            (TARGETS, {"capability", "doc", "operation", "capture_class", "tasks"}, targets),
+            (REGISTRY_CHANGES, {"capability", "doc", "operation", "sources", "tasks"}, changes),
+        ):
+            for item in sections.get(section, []):
+                parsed = v2_fields(item, fields)
+                cap = parsed["capability"]
+                if cap == UNMAPPED or cap in destination:
+                    raise ValueError(f"Invalid or repeated capability in {section}: {cap}")
+                if section == TARGETS:
+                    if parsed["operation"] not in ("create", "update"):
+                        raise ValueError("Invalid document operation")
+                    if parsed["capture_class"] not in ("new_capability", "new_behavior", "legacy"):
+                        raise ValueError("Document capture needs a durable or legacy classification")
+                    if parsed["capture_class"] == "new_capability" and parsed["operation"] != "create":
+                        raise ValueError("A new capability requires create")
+                elif parsed["operation"] not in ("register", "extend_sources"):
+                    raise ValueError("Invalid registry operation")
+                destination[cap] = parsed
+        used = set()
+        for item in sections.get(RATIONALES, []):
+            parsed = v2_fields(item, {"capability", "code", "capture_class", "paths", "note"},
+                               empty_paths=True)
+            cap, code, kind = parsed["capability"], parsed["code"], parsed["capture_class"]
+            allowed = {
+                "no_capability": cap == UNMAPPED and kind in ("mechanical", "non_capability"),
+                "no_behavior_change": cap != UNMAPPED and kind == "mechanical",
+                "docs_still_accurate": cap != UNMAPPED and kind in ("new_behavior", "legacy", "mechanical"),
+                "legacy_deferred": kind == "legacy",
+            }
+            if not allowed.get(code, False) or cap in targets:
+                raise ValueError("Invalid rationale for classification/capability, or conflicts with target")
+            if cap != UNMAPPED and cap in used:
+                raise ValueError("Only one rationale per indexed capability")
+            if cap != UNMAPPED:
+                used.add(cap)
+            if not parsed["paths"] and not (cap in changes and code == "docs_still_accurate"
+                                            and kind == "legacy"):
+                raise ValueError("Rationale requires exact paths (except index-only legacy registration)")
+            rationales.append(parsed)
+        if not (targets or changes or rationales):
+            raise ValueError("Declare at least one decision")
+        return flag == "true", targets, changes, rationales
+    except ValueError as exc:
+        raise CheckError("declaration_malformed", str(exc), path, exit_code=1) from exc
+
+
+def check_doc_path(root: Path, doc: str) -> None:
+    if (not is_domain_doc(doc) or not doc.endswith(".md") or doc != doc.strip()
+            or "|" in doc or "`" in doc):
+        raise ValueError("Expected a table-safe capability Markdown path below docs/domain/")
+    workspace_path(root, doc, "Capability doc")
+
+
+def make_row(doc: str, globs: tuple[str, ...]) -> Row:
+    if any(glob != glob.strip() or "," in glob or "|" in glob for glob in globs):
+        raise ValueError("Source mapping must round-trip through the Markdown table")
+    patterns = tuple(compile_glob(glob) for glob in globs)
+    if len({pattern.pattern for pattern in patterns}) != len(patterns):
+        raise ValueError("Duplicate source mapping")
+    return Row(doc, patterns, globs)
+
+
+def prospective_registry(root: Path, rows: dict[str, Row], changes: dict) -> dict[str, Row]:
+    """Apply only additive, explicit operations; populated fields cannot be replaced."""
+    result = dict(rows)
+    for cap, change in sorted(changes.items()):
+        doc, globs = change["doc"], change["sources"]
+        try:
+            check_doc_path(root, doc)
+            proposed = make_row(doc, globs)
+            prior = rows.get(cap)
+            if change["operation"] == "register":
+                if prior and (prior.complete or (prior.doc and prior.doc != doc)
+                              or not {p.pattern for p in prior.sources}.issubset(
+                                  p.pattern for p in proposed.sources)):
+                    raise ValueError("Register may only add a row or complete an incomplete row without replacing fields")
+                result[cap] = proposed
+            else:
+                if not prior or not prior.complete or prior.doc != doc:
+                    raise ValueError("extend_sources requires the existing complete row and unchanged doc")
+                if {p.pattern for p in prior.sources}.intersection(p.pattern for p in proposed.sources):
+                    raise ValueError("extend_sources must list only new mappings")
+                result[cap] = Row(doc, prior.sources + proposed.sources, prior.source_globs + globs)
+        except ValueError as exc:
+            raise CheckError("registry_operation_invalid", f"{cap}: {exc}", INDEX, exit_code=1) from exc
+    identities = {}
+    for cap, row in sorted(result.items()):
+        if row.doc:
+            identity = os.path.normcase(str(workspace_path(root, row.doc, "Capability doc")))
+            if identity in identities:
+                raise CheckError("registry_operation_invalid",
+                                 f"Duplicate capability doc for {identities[identity]} and {cap}", INDEX, exit_code=1)
+            identities[identity] = cap
+    return result
+
+
+def registry_data(rows: dict[str, Row]) -> dict:
+    return {cap: {"doc": row.doc, "sources": sorted(row.source_globs)}
+            for cap, row in sorted(rows.items())}
+
+
+def prospective_findings(root: Path, before: dict[str, Row], after: dict[str, Row],
+                         targets: dict, changes: dict, rationales: list, paths: set[str],
+                         bootstrap: bool, missing: bool) -> list[dict]:
+    findings = []
+    def add(code: str, detail: str, cap: str | None = None, path: str | None = None) -> None:
+        findings.append(finding(code, detail, cap, path))
+
+    if bootstrap != (missing and bool(changes)):
+        add("bootstrap_mismatch", "Bootstrap is required exactly for registration into a missing registry", path=INDEX)
+    if (INDEX in paths) != bool(changes):
+        add("index_scope_mismatch", "Index must be in planned paths exactly when registry changes are declared", path=INDEX)
+
+    matched = {path: ({cap for cap, row in before.items() if row.matches(path)}
+                      | {cap for cap, row in after.items() if row.matches(path)})
+               for path in paths if path != INDEX and not is_domain_doc(path)}
+    # Scope is exact; no wildcard exemption and no automatic exemption of source/tests/scripts.
+    doc_data: dict[str, bytes | None] = {}
+    def existing_doc(doc: str) -> bytes | None:
+        if doc not in doc_data:
+            doc_data[doc] = read_optional_bytes(root, doc)
+        return doc_data[doc]
+
+    for cap, target in targets.items():
+        doc = target["doc"]
+        try:
+            check_doc_path(root, doc)
+        except ValueError as exc:
+            add("target_outside_docs_domain", str(exc), cap, doc)
+            continue
+        row = after.get(cap)
+        if not row or not row.complete or row.doc != doc:
+            add("target_registry_missing", "Target requires a complete matching prospective row", cap, doc)
+        if doc not in paths:
+            add("target_doc_not_planned", "Document mutation requires its exact planned path", cap, doc)
+        data = existing_doc(doc)
+        if target["operation"] == "create" and data is not None:
+            add("create_existing_doc", "Target already exists", cap, doc)
+        elif target["operation"] == "update" and data is None:
+            add("update_missing_doc", "Target does not exist", cap, doc)
+        if target["capture_class"] == "new_capability" and (cap in before or cap not in changes):
+            add("new_capability_conflict", "New capability requires a new registered identity", cap, doc)
+
+    covered = set()
+    indexed_rationales = set()
+    for rationale in rationales:
+        cap, code = rationale["capability"], rationale["code"]
+        row = after.get(cap)
+        if not rationale["paths"] and paths != {INDEX}:
+            add("rationale_path_mismatch", "Empty rationale paths require index-only maintenance", cap, INDEX)
+        if cap != UNMAPPED:
+            indexed_rationales.add(cap)
+            if row is None:
+                add("unknown_capability", "Rationale does not name a prospective row", cap, INDEX)
+            if code == "docs_still_accurate" and (not row or not row.complete
+                                                 or not (existing_doc(row.doc) or b"").strip()):
+                add("rationale_doc_missing", "Accuracy rationale needs a complete row and existing nonempty doc", cap)
+            if code == "legacy_deferred" and row and row.complete and existing_doc(row.doc) is not None:
+                add("legacy_deferral_invalid", "Existing documented capability needs a normal decision", cap, row.doc)
+        for path in rationale["paths"]:
+            workspace_path(root, path, "Rationale path")
+            if path not in matched or (cap == UNMAPPED and matched[path]) or (cap != UNMAPPED and cap not in matched[path]):
+                add("rationale_path_mismatch", "Rationale path must be in scope and match its declared identity", cap, path)
+                continue
+            pair = (cap, path)
+            if pair in covered:
+                add("rationale_path_duplicate", "Path already has a rationale for this identity", cap, path)
+            covered.add(pair)
+
+    for cap, change in changes.items():
+        if cap not in targets and cap not in indexed_rationales:
+            add("registry_decision_missing", "Registry-only operation needs an accuracy rationale", cap, INDEX)
+        if cap not in targets:
+            rationale = next((item for item in rationales if item["capability"] == cap), None)
+            if not rationale or rationale["code"] != "docs_still_accurate":
+                add("registry_doc_unverified", "Registry-only operation requires an existing accurate doc", cap, change["doc"])
+        # Every added mapping must be grounded in at least one exact task path unless
+        # this is explicit index-only maintenance (existing doc, empty accuracy rationale).
+        index_only = paths == {INDEX} and any(item["capability"] == cap and not item["paths"]
+                                              for item in rationales)
+        prior = before.get(cap)
+        prior_patterns = {pattern.pattern for pattern in prior.sources} if prior else set()
+        for glob in change["sources"]:
+            pattern = compile_glob(glob)
+            if (pattern.pattern not in prior_patterns and not index_only
+                    and not any(pattern.fullmatch(path) for path in matched)):
+                add("mapping_without_planned_source", "Proposed mapping does not cover an exact planned source path", cap, glob)
+
+    declared_docs = {target["doc"] for target in targets.values()}
+    for path in sorted(paths):
+        if path == INDEX:
+            continue
+        if is_domain_doc(path):
+            if path not in declared_docs:
+                add("doc_capability_undeclared", "Planned domain doc needs a document target", path=path)
+            continue
+        caps = matched[path] or {UNMAPPED}
+        for cap in sorted(caps):
+            if cap not in targets and (cap, path) not in covered:
+                add("path_unmapped_uncovered" if cap == UNMAPPED else "capability_uncovered",
+                    "Planned path needs a capability decision", cap, path)
+    return findings
+
+
+def prospective_preview(root: Path, args: argparse.Namespace, output: dict) -> None:
+    rows = status_preview(root, args, output)
+    output.update(prospective_registry=None, baseline_registry=None, opt_in_approval_required=False)
+    proposal = args.propose_opt_in_bootstrap
+    if proposal and not (output["policy_mode"] == "opt_in" and output["enabled"] is False
+                         and output["registry_status"] == "missing"):
+        raise CheckError("opt_in_proposal_invalid", "Opt-in proposal requires a missing, inactive opt-in registry", exit_code=1)
+    if not output["enabled"] and not proposal:
+        output["outcome"] = "not_enabled"
+        return
+    if not args.planned_path:
+        raise CheckError("planned_paths_missing", "Supply at least one --planned-path")
+    paths = set(args.planned_path)
+    identities = set()
+    for path in sorted(paths):
+        identity = os.path.normcase(str(workspace_path(root, path, "Planned path")))
+        if identity in identities:
+            raise CheckError("planned_path_alias", "Planned paths must identify distinct files", path, exit_code=1)
+        identities.add(identity)
+    workspace_path(root, args.implementation_plan, "Implementation plan")
+    data = read_optional_bytes(root, args.implementation_plan)
+    if data is None:
+        raise CheckError("input_unreadable", "Implementation plan is missing", args.implementation_plan)
+    bootstrap, targets, changes, rationales = parse_v2_declaration(
+        data.decode("utf-8-sig"), args.implementation_plan)
+    if proposal and not bootstrap:
+        raise CheckError("opt_in_proposal_invalid", "Explicit proposal requires bootstrap declaration", exit_code=1)
+    after = prospective_registry(root, rows, changes)
+    output["baseline_registry"] = registry_data(rows)
+    output["prospective_registry"] = registry_data(after)
+    output["opt_in_approval_required"] = proposal
+    output["findings"].extend(prospective_findings(
+        root, rows, after, targets, changes, rationales, paths, bootstrap,
+        output["registry_status"] == "missing"))
+    if not output["findings"] and not (targets or changes):
+        output["outcome"] = "enabled_no_capture_required"
 
 
 def arguments(argv: list[str]) -> argparse.Namespace:
@@ -721,9 +1036,13 @@ def arguments(argv: list[str]) -> argparse.Namespace:
     for mode in MODES:
         command = modes.add_parser(mode, allow_abbrev=False)
         command.add_argument("--root", type=Path, default=Path("."))
-        if mode == "status":
+        if mode in ("status", "prospective"):
             command.add_argument("--contract", choices=("v2",), required=True)
             command.add_argument("--policy-snapshot", help="Workspace-relative JSON snapshot from a prior preview")
+            if mode == "prospective":
+                command.add_argument("--implementation-plan", required=True)
+                command.add_argument("--planned-path", action="append", default=[])
+                command.add_argument("--propose-opt-in-bootstrap", action="store_true")
             continue
         # Check mode-specific required inputs only after workspace opt-in.
         if mode != "stale":
@@ -745,6 +1064,9 @@ def check(args: argparse.Namespace, output: dict) -> None:
         raise CheckError("input_unreadable", "Root must be a directory")
     if args.mode == "status":
         status_preview(root, args, output)
+        return
+    if args.mode == "prospective":
+        prospective_preview(root, args, output)
         return
     index = workspace_path(root, INDEX, "Index")
     try:

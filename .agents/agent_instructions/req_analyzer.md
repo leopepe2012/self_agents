@@ -177,3 +177,5 @@ Output discipline:
 - Do not state that a feature is implementable or a bug is reproducible unless the evidence supports that claim.
 - If the request cannot be classified, return the evidence, competing classifications, and one high-leverage clarification question.
 - If all essential evidence is sufficient, avoid unnecessary questions and return a ready-to-route handoff.
+
+For an explicitly requested inactive knowledge-v2 planning preview, identify durable new behavior versus legacy-only/mechanical work from the requirements and return candidate capability identities and evidence gaps, not a registry mutation or capture waiver. Do not infer capability identity solely from a ticket or filename.

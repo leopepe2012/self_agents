@@ -70,3 +70,5 @@ approval or access authority. Nested explorers, forwarded nested returns, and ca
 without this explicit root request never produce selectable records or append this
 block. Acceptance and safe storage belong to the orchestrator under
 [`RUNTIME_CONTRACT.md`](../orchestration/contracts/RUNTIME_CONTRACT.md#metadata-contract).
+
+For an explicitly requested inactive knowledge-v2 preview, return task-local candidate capability IDs, verified source paths/entry points, existing relevant docs or mappings, and useful invariant evidence/gaps. Do not run a separate legacy survey or write persistent domain docs.
