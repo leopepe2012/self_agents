@@ -141,6 +141,11 @@ def _template(index: bool, git_repo: bool, commit_order_doc: bool, ignore_plans:
         path.write_bytes(text.encode("utf-8"))
     if git_repo:
         git(root, "init", "-q")
+        # The fixture is copied immediately after commit. Disable automatic maintenance
+        # and legacy auto-GC locally so no background Git process can race copytree.
+        # Copies inherit these settings; production repositories are unaffected.
+        git(root, "config", "--local", "maintenance.auto", "false")
+        git(root, "config", "--local", "gc.auto", "0")
         git(root, "config", "core.autocrlf", "false")
         exclude = root / ".git" / "info" / "exclude"
         exclude.parent.mkdir(parents=True, exist_ok=True)
@@ -279,6 +284,15 @@ class CheckKnowledgeTargetsTests(unittest.TestCase):
         self.assertEqual(actual, expected, run.describe())
 
     # ---------------------------------------------------------------------------------------------------------
+    def test_fixture_disables_automatic_git_maintenance(self) -> None:
+        """The shared Git template and each copy must remain free of auto-maintenance."""
+        template = _template(True, True, False, False)
+        ws = Workspace(self, commit_order_doc=False)
+        for root in (template, ws.root):
+            with self.subTest(root=root):
+                self.assertEqual(git(root, "config", "--local", "--get", "maintenance.auto"), "false")
+                self.assertEqual(git(root, "config", "--local", "--get", "gc.auto"), "0")
+
     def test_vp001_not_enabled(self) -> None:
         """VP-001 (REQ-001, SC-1): without docs/domain/index.md every mode exits 0 with `not_enabled`."""
         ws = Workspace(self, index=False)
