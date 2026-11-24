@@ -84,6 +84,27 @@ The project-local extension is discovered automatically from:
 
 Offline adapter check: `node --test .omp/extensions/jev/bun-fetch.test.mjs`.
 
+### Real transport qualification (FIX-01b)
+
+These tests start an ephemeral HTTP server bound to `127.0.0.1` only, use synthetic responses and a dummy SDK key, and delegate to the actual native fetch (not a mocked response). The server emits headers and a partial body, then stalls; tests require pending post-header work, abort/deadline settlement, server-observed premature response close **before cleanup**, and one request. A bounded watchdog and finally cleanup restore fetch/proxy environment and close sockets/server. No external provider or real API key is needed. Do not run these files with concurrent tests in the same process.
+
+From the repository root:
+
+```sh
+node --test .omp/extensions/jev/bun-fetch.loopback.test.mjs
+bun test ./.omp/extensions/jev/bun-fetch.loopback.test.mjs
+```
+
+The six dependency-free tests exercise the adapter on either shell runtime, including a native-fetch control. With the existing locked extension SDK installed, also run:
+
+```sh
+node --test .omp/extensions/jev/jev-transport.loopback.test.mjs
+bun test ./.omp/extensions/jev/jev-transport.loopback.test.mjs
+```
+
+The five SDK tests use the same runtime-dependent transport selection as the extension (Node native, Bun adapter), explicitly override the endpoint/key, and verify typed HTTP errors, 3000 ms attempt timeout, caller cancellation with default retries and one request. These qualify the SDK transport path, not the entire OMP tool host or its parent-session orchestration. Record exact runtime/SDK versions, commands, counts, and exits. Shell Bun qualification is not embedded OMP qualification. If stalled-body tests fail, distinguish native transport, adapter, SDK and test-host defects before changing production code; retain the existing Bun workaround. The CI step only runs the dependency-free Node suite; it does not certify Bun or installed-SDK behavior.
+
+
 ## Tools
 
 The extension auto-registers:
