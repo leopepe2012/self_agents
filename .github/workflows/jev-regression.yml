@@ -1,0 +1,47 @@
+name: Jev SDK regression
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".omp/extensions/jev/**"
+      - ".github/workflows/jev-regression.yml"
+  pull_request:
+    paths:
+      - ".omp/extensions/jev/**"
+      - ".github/workflows/jev-regression.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: .omp/extensions/jev
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.22.0"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.1"
+      - name: Install locked dependencies (no lifecycle scripts)
+        id: install
+        run: npm ci --ignore-scripts
+      - name: Runtime and installed dependency versions
+        run: |
+          node --version
+          bun --version
+          npm ls @typesafe-ai/sdk @oh-my-pi/pi-coding-agent
+      - name: Typecheck
+        run: npm run check
+      - name: Full Node offline and loopback suite
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node --test jev.test.mjs response-integrity.test.mjs bun-fetch.test.mjs browser-decision-gate.test.mjs image-input.test.mjs bun-fetch.loopback.test.mjs jev-transport.loopback.test.mjs
+      - name: Full Bun offline and loopback suite
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: bun test ./jev.test.mjs ./response-integrity.test.mjs ./bun-fetch.test.mjs ./browser-decision-gate.test.mjs ./image-input.test.mjs ./bun-fetch.loopback.test.mjs ./jev-transport.loopback.test.mjs

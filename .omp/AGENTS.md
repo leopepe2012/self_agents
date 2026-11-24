@@ -32,6 +32,10 @@ Parent-loaded or summarized project rules are supplemental context only and neve
 
 Do not begin exploration, reasoning, planning, review, testing, code generation, or workspace mutation until this preflight has completed.
 
+## Optional semantic decision support
+
+After mandatory preflight and deterministic checks, proactively prefer an already available, authorized Jev judgment for a bounded unresolved decision when it can materially help the next action. Skip trivial/resolved decisions and gather missing facts first. Discover the `jev-runtime` skill on demand for framing, primitives and reasoning coordination. Keep evidence minimal and permitted; Jev is advisory, never proof or permission. Existing role, data, workflow and review boundaries take precedence; no tool installation, forced call, or automatic transfer.
+
 ## Testing Strategy
 
 Canonical role instructions and `.agents/orchestration/ORCHESTRATOR.md` define verification behavior. The default flow has two tester phases, `PRE_IMPLEMENT_TESTING` (spec-first baseline) and the final `TESTING` gate: upstream intent, verified existing checks, planner mapping, and the orchestrator's compact handoff guide them. Planning normally persists separate spec, implementation-plan, tasks, and verification-plan Markdown artifacts; the orchestrator uses them to dispatch dependency-ready tasks and reconcile evidence while runtime guards remain authoritative. Only an explicit user no-write request permits handoff-only planning. Artifact reuse is separate from evidence reuse, which must meet the shared freshness and invalidation rules; PRE results and implementer `implementation_feedback` are never final evidence.

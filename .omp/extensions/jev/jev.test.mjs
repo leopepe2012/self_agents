@@ -137,8 +137,8 @@ async function settleWithManualBackoffs(promise, timers) {
   return observed;
 }
 
-function execute(tool, params = SINGLE_PARAMS, signal = new AbortController().signal) {
-  return tool.execute("offline-call", params, signal, () => {}, {});
+function execute(tool, params = SINGLE_PARAMS, signal = new AbortController().signal, ctx = {}) {
+  return tool.execute("offline-call", params, signal, () => {}, ctx);
 }
 
 function sdkRequest(client, options) {
@@ -332,17 +332,19 @@ for (const status of [429, 500]) {
     assertTypedHttpError(result.error, status);
   });
 
-  test(`diagnostic: raw SDK HTTP ${status} behavior without the Bun workaround`, async () => {
+  test(`diagnostic: raw SDK HTTP ${status} behavior without the Bun workaround`, async (t) => {
     const result = await runSdkHttpError(status, false);
     assert.equal(result.requestCount, 1);
-    if (sdkVersion === "0.7.0" && process.versions.bun === "1.4.1") {
+    if (sdkVersion === "0.7.0" && process.versions.bun === "1.4.1" && result.error instanceof TypeError) {
       // EF-009/010: the raw SDK consumes the Bun response before parsing
       // the HTTP error. This exact known issue is not accepted above.
       assert.ok(result.error instanceof TypeError);
       assert.equal(result.error.message, "Body already used");
       assert.equal(result.error.status ?? null, null);
+      t.diagnostic?.("Known raw SDK/Bun body-consumption diagnostic observed");
     } else {
       assertTypedHttpError(result.error, status);
+      t.diagnostic?.("Raw SDK returned typed HTTP error on this host");
     }
   });
 }
@@ -927,6 +929,7 @@ test("jev_judge_batch rejects one unusable answer atomically while preserving va
     { ...answers, presence: { type: "noul", probability: 0.4 } },
     { ...answers, grade: { ...answers.grade, score: "low" } },
     { ...answers, grade: { ...answers.grade, legend: {} } },
+    { ...answers, grade: { ...answers.grade, legend: { "0": "high", "1": "low" } } },
   ]) {
     let calls = 0;
     await withOfflineEnvironment(async () => {
@@ -945,4 +948,105 @@ test("jev_judge_batch rejects one unusable answer atomically while preserving va
     assert.deepEqual(result.details.judgments, answers);
     assert.equal(warnings.length, 0);
   });
+});
+
+// CR remediation: cover the registered tool entrypoints, not only the helpers.
+for (const toolName of ["jev_judge", "jev_judge_batch"]) {
+  test(`${toolName} denies trusted tester context before client or transport`, async () => {
+    let calls = 0;
+    await withOfflineEnvironment(async () => {
+      calls += 1;
+      return successResponse();
+    }, async () => {
+      delete process.env.TYPESAFE_API_KEY;
+      const { tools, warnings } = await registerJevTools();
+      for (const name of ["tester", " TESTER "]) {
+        const result = await execute(tools.get(toolName), coreParams(toolName), undefined, { agent: { name } });
+        assertSafeCoreFailure(result, warnings, "ROLE_NOT_AUTHORIZED");
+        warnings.length = 0;
+      }
+      const parent = new AbortController();
+      parent.abort();
+      assertSafeCoreFailure(await execute(tools.get(toolName), coreParams(toolName), parent.signal, { agent: { name: "tester" } }), warnings, "ABORTED");
+      assert.equal(calls, 0);
+    });
+  });
+
+  test(`${toolName} classifies empty Choice criteria as invalid input before client acquisition`, async () => {
+    let calls = 0;
+    await withOfflineEnvironment(async () => { calls += 1; return successResponse(); }, async () => {
+      delete process.env.TYPESAFE_API_KEY;
+      const { tools, warnings } = await registerJevTools();
+      const params = coreParams(toolName);
+      if (toolName === "jev_judge") params.criteria = "{}";
+      else params.questions.judgment.criteria = "{}";
+      assertSafeCoreFailure(await execute(tools.get(toolName), params), warnings, "INVALID_INPUT");
+      assert.equal(calls, 0);
+    });
+  });
+
+  test(`${toolName} preserves scalar text and existing structured/quoted state behavior`, async () => {
+    const observed = [];
+    await withOfflineEnvironment(async (_url, init) => {
+      observed.push(JSON.parse(init.body).state);
+      return successResponse();
+    }, async () => {
+      const { tools } = await registerJevTools();
+      for (const state of ["42", "true", "false", "null", '"legacy text"', '{"a":1}', '[1,true]', " 42 "]) {
+        const result = await execute(tools.get(toolName), { ...coreParams(toolName), state });
+        assert.equal(result.details.ok, true);
+      }
+    });
+    assert.deepEqual(observed, ["42", "true", "false", "null", "legacy text", { a: 1 }, [1, true], " 42 "]);
+  });
+}
+
+test("core and image batch reject reserved raw question IDs even if schema would omit them", async () => {
+  let calls = 0;
+  const questions = JSON.parse('{"__proto__":{"type":"noul","instructions":"first"},"normal":{"type":"noul","instructions":"second"}}');
+  const imageParams = {
+    image_base64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a/VkAAAAASUVORK5CYII=",
+    allow_experimental_images: true,
+    questions,
+  };
+  const answers = { normal: { type: "noul", noul: 0.4 } };
+  await withOfflineEnvironment(async () => {
+    calls += 1;
+    return jsonResponse(integrityResponse(answers));
+  }, async () => {
+    const { tools, warnings } = await registerJevTools();
+    assertSafeCoreFailure(await execute(tools.get("jev_judge_batch"), { state: "synthetic", questions }), warnings, "INVALID_INPUT");
+    const imageResult = await execute(tools.get("jev_image_judge_batch"), imageParams);
+    assert.equal(imageResult.details.ok, false);
+    assert.equal(imageResult.isError, true);
+    assert.equal(calls, 0);
+    // Positive controls rule out missing configuration or a broken image fixture.
+    const validQuestions = { normal: questions.normal };
+    const validCore = await execute(tools.get("jev_judge_batch"), { state: "synthetic", questions: validQuestions });
+    assert.equal(validCore.details.ok, true);
+    assert.deepEqual(validCore.details.judgments, answers);
+    const validImage = await execute(tools.get("jev_image_judge_batch"), { ...imageParams, questions: validQuestions });
+    assert.equal(validImage.details.ok, true);
+    assert.deepEqual(validImage.details.judgments, answers);
+    assert.equal(calls, 2);
+  });
+});
+
+test("batch bounded option rejects invalid values and disables retries when set", async () => {
+  let calls = 0;
+  await withOfflineEnvironment(async () => { calls += 1; return errorResponse(429); }, async () => withManualTimers(async (timers) => {
+    const { tools, warnings } = await registerJevTools();
+    const batch = tools.get("jev_judge_batch");
+    for (const budget of [0, -1, 1.5, 10001, "3000", null]) {
+      assertSafeCoreFailure(await execute(batch, { ...coreParams("jev_judge_batch"), request_timeout_ms: budget }), warnings, "INVALID_INPUT");
+      warnings.length = 0;
+    }
+    assert.equal(calls, 0);
+    const { value: result } = await settleWithManualBackoffs(
+      execute(batch, { ...coreParams("jev_judge_batch"), request_timeout_ms: 3000 }), timers,
+    );
+    assertSafeCoreFailure(result, warnings, "RATE_LIMITED");
+    assert.equal(calls, 1);
+    assert.ok(timers.some(timer => timer.delay === 3000));
+  }));
 });

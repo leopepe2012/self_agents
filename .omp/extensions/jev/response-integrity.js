@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+
 // SDK 0.7.0 response types: https://github.com/typesafe-ai/typesafe-sdk-js/blob/v0.7.0/src/types.ts
 // Validate transport integrity only; never normalize, rank, or decide whether
 // a semantic judgment is sufficiently confident for a caller's purpose.
@@ -44,8 +46,11 @@ function validJudgment(answer, question) {
       Object.hasOwn(answer, "legend") && hasExactKeys(answer.legend, levels) &&
       levels.every((key) => {
         const description = answer.legend[key];
-        return description === null || typeof description === "string" ||
-          isRecord(description) || Array.isArray(description);
+        // The core tools submit JSON/text rubrics, not SDK assets. A returned
+        // description must correspond to the original level, never redefine it.
+        return (description === null || typeof description === "string" ||
+          isRecord(description) || Array.isArray(description)) &&
+          isDeepStrictEqual(description, question.criteria[Number(key)]);
       }) &&
       Object.hasOwn(answer, "probabilities") && validDistribution(answer.probabilities, levels);
   }

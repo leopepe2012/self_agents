@@ -76,11 +76,13 @@ type JevQuestionInput = {
 
 class JevClientInitializationError extends Error {}
 class JevInvalidResponseError extends Error {}
+class JevRoleDeniedError extends Error {}
 
 const CORE_ERROR_MESSAGES = {
   ABORTED: "Jev request cancelled by caller.",
   TIMEOUT: "Jev request timed out.",
   INVALID_INPUT: "Invalid Jev input; check the tool parameter contract.",
+  ROLE_NOT_AUTHORIZED: "This role may not use generic Jev judgments.",
   CLIENT_INITIALIZATION_FAILED: "Jev client could not be initialized; check SDK configuration and credentials.",
   AUTHENTICATION_ERROR: "Jev authentication failed; check credentials.",
   PERMISSION_DENIED: "Jev access denied; check account permissions.",
@@ -101,6 +103,7 @@ function classifyCoreError(
   // Cancellation takes precedence over other failures; callers must not
   // treat an aborted parent as a recoverable provider failure.
   if (signal?.aborted || error instanceof APIUserAbortError) return "ABORTED";
+  if (error instanceof JevRoleDeniedError) return "ROLE_NOT_AUTHORIZED";
   if (validatingInput) return "INVALID_INPUT";
   if (error instanceof JevClientInitializationError) return "CLIENT_INITIALIZATION_FAILED";
   if (error instanceof JevInvalidResponseError) return "INVALID_RESPONSE";
@@ -161,8 +164,12 @@ function parseEntry(value: string): NonNullable<EntryType> {
   const trimmed = value.trim();
   if (!trimmed) return "";
   try {
-    const parsed = JSON.parse(trimmed) as EntryType;
-    return parsed ?? value;
+    const parsed: unknown = JSON.parse(trimmed);
+    // Preserve legacy JSON-quoted text and structured object/array inputs.
+    // Numeric, boolean and null JSON literals are raw text, not SDK EntryType scalars.
+    return typeof parsed === "string" || (typeof parsed === "object" && parsed !== null)
+      ? parsed as NonNullable<EntryType>
+      : value;
   } catch {
     return value;
   }
@@ -191,7 +198,8 @@ function buildQuestion(
       criteria === undefined ||
       criteria === null ||
       Array.isArray(criteria) ||
-      typeof criteria !== "object"
+      typeof criteria !== "object" ||
+      Object.keys(criteria).length === 0
     ) {
       throw new Error(
         'choice requires criteria as a JSON object, e.g. {"pass":null,"fail":null}',
@@ -220,24 +228,35 @@ function buildQuestion(
   return noul(instructions, criteria as NoulQuestion["criteria"]);
 }
 
+// Check raw own IDs before the Zod facade can omit a special property.
+function originalQuestionIds(params: unknown): string[] {
+  if (typeof params !== "object" || params === null || !Object.hasOwn(params, "questions"))
+    throw new Error("questions must be a non-empty object");
+  const questions = (params as { questions: unknown }).questions;
+  if (typeof questions !== "object" || questions === null || Array.isArray(questions))
+    throw new Error("questions must be a non-empty object");
+  const ids = Object.keys(questions);
+  if (ids.length === 0 || ids.some(id => !id.trim() || id === "__proto__"))
+    throw new Error("Invalid or reserved question ID");
+  return ids;
+}
+
+function assertQuestionIds(ids: string[], mapped: Record<string, unknown>): void {
+  if (Object.keys(mapped).length !== ids.length || ids.some(id => !Object.hasOwn(mapped, id)))
+    throw new Error("Question IDs changed during input processing");
+}
+
 function buildQuestionMap(questions: Record<string, JevQuestionInput>): Record<string, Question> {
   const entries = Object.entries(questions);
   if (entries.length === 0) {
     throw new Error("questions must be a non-empty object");
   }
 
-  const questionMap: Record<string, Question> = {};
-  for (const [questionId, question] of entries) {
-    if (questionId.trim() === "") {
-      throw new Error("question IDs must be non-empty");
-    }
-    questionMap[questionId] = buildQuestion(
-      question.type,
-      question.instructions,
-      question.criteria,
-    );
-  }
-  return questionMap;
+  return Object.fromEntries(entries.map(([questionId, question]) => {
+    if (!questionId.trim() || questionId === "__proto__")
+      throw new Error("Invalid or reserved question ID");
+    return [questionId, buildQuestion(question.type, question.instructions, question.criteria)];
+  }));
 }
 
 export default function jevExtension(pi: ExtensionAPI) {
@@ -302,6 +321,8 @@ export default function jevExtension(pi: ExtensionAPI) {
       .describe(
         "Optional TypeSafe model override. Defaults to the SDK model (currently jev-latest).",
       ),
+    request_timeout_ms: z.number().int().min(1).max(10_000).optional()
+      .describe("Optional per-attempt timeout in ms (integer 1..10000); when supplied, disable SDK retries. Omit for SDK defaults."),
   });
 
   pi.registerTool({
@@ -318,11 +339,15 @@ export default function jevExtension(pi: ExtensionAPI) {
       params,
       signal,
       _onUpdate,
-      _ctx,
+      ctx,
     ): Promise<JevToolResult> {
       let validatingInput = true;
       try {
         if (signal?.aborted) throw new APIUserAbortError();
+        // Use host context, not caller-supplied role/purpose labels. Tester owns
+        // verification, not semantic selection. Unknown roles are not grants.
+        if (String(ctx?.agent?.name ?? "").trim().toLowerCase() === "tester")
+          throw new JevRoleDeniedError();
         const input = parameterSchema.parse(params);
         const question = buildQuestion(input.type, input.instructions, input.criteria);
         validatingInput = false;
@@ -366,6 +391,7 @@ export default function jevExtension(pi: ExtensionAPI) {
     description:
       "Batch useful independent semantic judgments over shared, authorized, sanitized evidence. Skip exact or resolved questions; do not batch dependent reasoning. " +
       "questions is a native object keyed by ID; each entry has type (choice/noul/score), instructions and optional JSON-string criteria (label map/yes-no descriptions/ordered array). " +
+      "Optional request_timeout_ms bounds one SDK attempt with retries disabled; omit for SDK defaults. " +
       "Interpret results against evidence and role policy; no execution authority. " +
       'Example arguments: {"state":"<approved evidence>","questions":{"q":{"type":"noul","instructions":"<bounded yes/no question>"}}}',
     parameters: batchParameterSchema,
@@ -374,13 +400,20 @@ export default function jevExtension(pi: ExtensionAPI) {
       params,
       signal,
       _onUpdate,
-      _ctx,
+      ctx,
     ): Promise<JevBatchToolResult> {
       let validatingInput = true;
       try {
         if (signal?.aborted) throw new APIUserAbortError();
+        // Use host context, not caller-supplied role/purpose labels. Tester owns
+        // verification, not semantic selection. Unknown roles are not grants.
+        if (String(ctx?.agent?.name ?? "").trim().toLowerCase() === "tester")
+          throw new JevRoleDeniedError();
+        const originalIds = originalQuestionIds(params);
         const input = batchParameterSchema.parse(params);
+        assertQuestionIds(originalIds, input.questions);
         const questions = buildQuestionMap(input.questions);
+        assertQuestionIds(originalIds, questions);
         validatingInput = false;
         const response = await getClient().systemOne(
           {
@@ -388,7 +421,9 @@ export default function jevExtension(pi: ExtensionAPI) {
             questions,
             ...(input.model ? { model: input.model } : {}),
           },
-          { signal },
+          input.request_timeout_ms === undefined
+            ? { signal }
+            : { signal, timeout: input.request_timeout_ms, retry: { maxRetries: 0 } },
         );
 
         // A successful response racing with parent cancellation is not usable.
@@ -500,11 +535,13 @@ export default function jevExtension(pi: ExtensionAPI) {
     parameters: imageBatchParameterSchema,
     async execute(_toolCallId, params, signal, _onUpdate, _ctx): Promise<JevBatchToolResult> {
       try {
+        const originalIds = originalQuestionIds(params);
         const input = imageBatchParameterSchema.parse(params);
+        assertQuestionIds(originalIds, input.questions);
         const entries = Object.entries(input.questions);
         if (entries.length === 0 || entries.length > 8)
           throw new Error("Image batch requires 1..8 questions");
-        const questionMap: Record<string, Question> = {};
+        const questionMap: Record<string, Question> = Object.create(null);
         for (const [questionId, question] of entries) {
           if (!questionId.trim()) throw new Error("Question ID cannot be empty");
           if (question.type === "box") {
@@ -516,6 +553,7 @@ export default function jevExtension(pi: ExtensionAPI) {
             );
           }
         }
+        assertQuestionIds(originalIds, questionMap);
         const bytes = decodeJevImage(input.image_base64);
         const response = await getClient().systemOne(
           {

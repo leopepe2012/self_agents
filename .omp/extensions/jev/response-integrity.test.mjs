@@ -81,7 +81,10 @@ test("requires numeric Score, confidence, indexed legend and exact numeric proba
     { ...score, probabilities: { "0": 0.2, "1": 0.4, "2": Infinity } },
     { ...score, probabilities: { "0": 0.1, "1": 0.2, "2": 0.3 } },
   ]) assert.equal(valid(answer, scoreQuestion), false);
-  assert.equal(valid({ ...score, legend: { "0": null, "1": ["mid"], "2": { label: "high" } } }, scoreQuestion), true);
+  assert.equal(valid({ ...score, legend: { "0": "high", "1": "mid", "2": "low" } }, scoreQuestion), false);
+  const structuredQuestion = { type: "score", criteria: [null, ["mid"], { label: "high", rank: 2 }] };
+  assert.equal(valid({ ...score, legend: { "0": null, "1": ["mid"], "2": { rank: 2, label: "high" } } }, structuredQuestion), true);
+  assert.equal(valid({ ...score, legend: { "0": null, "1": ["mid"], "2": { rank: 1, label: "high" } } }, structuredQuestion), false);
 });
 
 test("preserves valid raw responses and additive metadata without normalization", () => {

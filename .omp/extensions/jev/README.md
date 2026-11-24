@@ -102,7 +102,7 @@ node --test .omp/extensions/jev/jev-transport.loopback.test.mjs
 bun test ./.omp/extensions/jev/jev-transport.loopback.test.mjs
 ```
 
-The five SDK tests use the same runtime-dependent transport selection as the extension (Node native, Bun adapter), explicitly override the endpoint/key, and verify typed HTTP errors, 3000 ms attempt timeout, caller cancellation with default retries and one request. These qualify the SDK transport path, not the entire OMP tool host or its parent-session orchestration. Record exact runtime/SDK versions, commands, counts, and exits. Shell Bun qualification is not embedded OMP qualification. If stalled-body tests fail, distinguish native transport, adapter, SDK and test-host defects before changing production code; retain the existing Bun workaround. The CI step only runs the dependency-free Node suite; it does not certify Bun or installed-SDK behavior.
+The five SDK tests use the same runtime-dependent transport selection as the extension (Node native, Bun adapter), explicitly override the endpoint/key, and verify typed HTTP errors, 3000 ms attempt timeout, caller cancellation with default retries and one request. These qualify the SDK transport path, not the entire OMP tool host or its parent-session orchestration. Record exact runtime/SDK versions, commands, counts, and exits. Shell Bun qualification is not embedded OMP qualification. If stalled-body tests fail, distinguish native transport, adapter, SDK and test-host defects before changing production code; retain the existing Bun workaround. The contract CI step runs the dependency-free Node suite. The separate path-filtered Jev regression workflow installs locked dependencies without lifecycle scripts, typechecks and runs all seven suites with pinned Node and Bun. Its results are shell-runtime evidence, not actual OMP host qualification.
 
 
 ## Tools
@@ -136,9 +136,9 @@ Parameter notes:
 - `choice`: `criteria` is a JSON-encoded string representing an object, for example `"{\"pass\":null,\"fail\":null}"` in JSON arguments.
 - `noul`: `criteria` is optional; when supplied, encode an object with optional true/false descriptions as a JSON string.
 - `score`: `criteria` is a JSON-encoded string representing an ordered array with at least two entries.
-- `state`: accepts raw text. If the string is valid JSON it is parsed and sent as structured state.
+- `state`: accepts raw text or a JSON-encoded object/array. JSON-quoted text retains its legacy decoding behavior; numeric, boolean and null JSON literals remain raw text.
 - `model`: optional TypeSafe model override. If omitted, the SDK default is used.
-- `request_timeout_ms`: optional integer `1..10000`. When set, the single SDK call receives `timeout=request_timeout_ms`, `retry.maxRetries=0`, and the same abort signal, so it makes one attempt with that timeout. Omitted, the options stay exactly `{signal}` (SDK default timeout and retries). Invalid values return the normal error envelope before any SDK call. It bounds SDK fetch plus response buffering only, not the whole OMP turn, context preparation, or scheduling. `jev_judge_batch` has no such option. The optional-dispatch shadow pilot uses 3000 ms; see [the pilot contract](../../../.agents/orchestration/contracts/JEV_OPTIONAL_DISPATCH_PILOT.md).
+- `request_timeout_ms`: optional integer `1..10000`. When set, the single SDK call receives `timeout=request_timeout_ms`, `retry.maxRetries=0`, and the same abort signal, so it makes one attempt with that timeout. Omitted, the options stay exactly `{signal}` (SDK default timeout and retries). Invalid values return the normal error envelope before any SDK call. It bounds SDK fetch plus response buffering only, not the whole OMP turn, context preparation, or scheduling. `jev_judge_batch` supports the same optional bound; omission preserves its legacy retry behavior. The optional-dispatch shadow pilot uses 3000 ms; see [the pilot contract](../../../.agents/orchestration/contracts/JEV_OPTIONAL_DISPATCH_PILOT.md).
 
 
 ### `jev_image_judge` — experimental and explicitly opt-in
@@ -203,7 +203,7 @@ Offline gate tests: `npm run test:browser-decision --prefix .omp/extensions/jev`
 
 Use `jev_judge_batch` when several independent judgments share the same state. The extension sends one TypeSafe `systemOne` request containing one shared state and a named question map.
 
-`questions` is a required native nested object keyed by caller-supplied question ID, **not a JSON-encoded string**. Each entry uses the same `type`, `instructions`, and optional JSON-encoded `criteria` contract as `jev_judge`. The registered tool description includes a minimal argument example so a missing nested field in help need not prevent schema discovery.
+`questions` is a required native nested object keyed by caller-supplied question ID, **not a JSON-encoded string**. Each entry uses the same `type`, `instructions`, and optional JSON-encoded `criteria` contract as `jev_judge`. Empty and reserved `__proto__` question IDs are rejected before transport; raw, parsed and constructed own IDs must match. The registered tool description includes a minimal argument example so a missing nested field in help need not prevent schema discovery.
 
 Minimal argument shape (illustrative placeholders, not a request to execute):
 
@@ -274,8 +274,8 @@ Both core tools validate the parsed SDK 0.7.0 response before returning `ok: tru
 
 - Choice: matching primitive, requested label, finite confidence and probability values in [0,1], exact probability keys.
 - Noul: matching primitive and the numeric `noul` probability in [0,1]. Legacy `probability` aliases are not the SDK 0.7.0 result type.
-- Score: matching primitive, finite numeric expected score in [0, rubric length - 1] (fractional scores are valid), finite confidence, exact zero-based probability and legend keys, and valid legend description shapes.
-- Choice and Score distributions must have probability mass within 0.025 of 1 (the existing browser gate's rounding allowance, reused as a local integrity check; not a documented SDK precision guarantee). No normalization, argmax/equality enforcement, or semantic confidence threshold is applied.
+- Score: matching primitive, finite numeric expected score in [0, rubric length - 1] (fractional scores are valid), finite confidence, exact zero-based probability and legend keys, and legend descriptions corresponding to the original submitted rubric (structural equality for JSON/text descriptions, independent of object key order). A mismatched legend is an unusable response, not an alternative interpretation. This conservative local integrity rule follows the SDK rubric mapping; live provider normalization is not qualified.
+- Choice and Score distributions must have probability mass within 0.025 of 1 (the existing browser gate's rounding allowance, reused as a local integrity check; not a documented SDK precision guarantee). No probability normalization, argmax/expected-score recomputation, or semantic confidence threshold is applied.
 - Preserve successful raw judgments, model and usage, including additive metadata. Missing/null usage remains permitted for legacy compatibility; if supplied as an object, token counts must each be a nonnegative integer or null.
 
 The error uses the existing safe failure envelope and category-only warning. Specialized image/browser response contracts and policy gates remain unchanged. Structurally valid answers are not proof of semantic correctness or execution authority.
@@ -384,13 +384,14 @@ Impact-aware selector policy:
 Core failures keep the existing `isError: true` and `details: { ok: false, error: string }` envelope. The error string starts with a fixed category followed by a safe message; no raw provider error, request content, body, headers or exception cause is copied into the tool error or extension warning. Categories:
 
 - `INVALID_INPUT`, `CLIENT_INITIALIZATION_FAILED`: check the tool parameters or SDK configuration before retrying.
+- `ROLE_NOT_AUTHORIZED`: trusted host tester role is denied generic Jev tools before client acquisition or transport. Other role/data rules still apply; absent identity is not an authorization grant.
 - `ABORTED`: caller cancellation; stop cancelled work rather than triggering additional semantic calls or reasoning fallback in that cancelled task.
 - `TIMEOUT`, `RATE_LIMITED`, `PROVIDER_UNAVAILABLE`: unavailable judgment; use the existing authorized fallback when the parent task is still active.
 - `AUTHENTICATION_ERROR`, `PERMISSION_DENIED`, `REQUEST_REJECTED`: check credentials, permissions or request contract as appropriate.
 - `INVALID_RESPONSE`: parsed provider result failed integrity validation; do not use any judgment from that response.
 - `UNKNOWN_ERROR`: no reliable classification; do not infer a provider status from an error string.
 
-The shared SDK client explicitly disables SDK logging (including environment-requested debug/info logs, which can contain payloads or exception causes). Extension warnings carry the fixed failure category. This does not sanitize OMP's native tool-input/result transcripts, successful provider responses or other components' logs; continue to minimize and authorize all state sent to Jev. Timeout/retry options and the separate experimental image/browser result contracts are unchanged.
+The shared SDK client explicitly disables SDK logging (including environment-requested debug/info logs, which can contain payloads or exception causes). Extension warnings carry the fixed failure category. This does not sanitize OMP's native tool-input/result transcripts, successful provider responses or other components' logs; continue to minimize and authorize all state sent to Jev. Legacy timeout/retry defaults and the separate experimental image/browser result envelopes are unchanged. Core batch additionally accepts the optional single-attempt bound. Image batch rejects reserved or dropped question IDs as well.
 
 ### `CLIENT_INITIALIZATION_FAILED`
 
