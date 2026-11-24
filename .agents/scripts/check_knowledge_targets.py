@@ -22,7 +22,7 @@ INDEX = DOMAIN + "index.md"
 TARGETS = "knowledge_targets"
 RATIONALES = "no_knowledge_rationale"
 UNMAPPED = "unmapped"
-MODES = ("plan", "result", "complete", "stale")
+MODES = ("plan", "result", "complete", "stale", "status")
 CAPABILITY_ID = re.compile(r"[a-z0-9]+(?:[._-][a-z0-9]+)*")
 DIGEST = re.compile(r"[0-9a-fA-F]{64}")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
@@ -558,12 +558,173 @@ def stale_docs(root: Path, rows: dict[str, Row], selected: set[str]) -> list[dic
     return entries
 
 
+# Batch A preview only. V1 delivery checkpoints intentionally do not call these helpers.
+POLICY_PATH = ".agents/project-knowledge.json"
+POLICY_MODES = ("auto", "disabled", "opt_in")
+SNAPSHOT_FIELDS = {"contract", "policy_mode", "policy_origin",
+                   "initial_registry_status", "initial_registry_digest"}
+
+
+def read_optional_bytes(root: Path, relative: str) -> bytes | None:
+    """Read a regular workspace file, without following symlinks or junctions.
+
+    A missing component is absence; an unsafe or non-directory component is not.
+    As with the existing checker, this is inspection of a stable workspace, not
+    a sandbox against a concurrent hostile process.
+    """
+    if not relative_posix(relative):
+        raise CheckError("input_unreadable", "Expected a workspace-relative POSIX path", relative)
+    path = root
+    parts = relative.split("/")
+    for index, part in enumerate(parts):
+        path = path / part
+        try:
+            entry = path.lstat()
+        except FileNotFoundError:
+            return None
+        if (stat.S_ISLNK(entry.st_mode)
+                or getattr(entry, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)):
+            raise CheckError("input_unreadable", "Symlink or reparse point is not permitted", relative)
+        if index < len(parts) - 1:
+            if not stat.S_ISDIR(entry.st_mode):
+                raise CheckError("input_unreadable", "Expected a directory ancestor", relative)
+        elif not stat.S_ISREG(entry.st_mode):
+            raise CheckError("input_unreadable", "Expected a regular file", relative)
+    return path.read_bytes()
+
+
+def strict_json(data: bytes, relative: str, code: str) -> object:
+    def unique(pairs: list[tuple[str, object]]) -> dict:
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"Duplicate JSON key: {key}")
+            result[key] = value
+        return result
+
+    def reject_constant(value: str) -> None:
+        raise ValueError(f"Invalid JSON constant: {value}")
+
+    try:
+        return json.loads(data.decode("utf-8-sig"), object_pairs_hook=unique, parse_constant=reject_constant)
+    except (ValueError, UnicodeError, RecursionError) as exc:
+        raise CheckError(code, f"Invalid JSON: {exc}", relative, exit_code=1) from exc
+
+
+def resolve_knowledge_policy(root: Path) -> tuple[str, str]:
+    data = read_optional_bytes(root, POLICY_PATH)
+    if data is None:
+        return "auto", "v2_default"
+    config = strict_json(data, POLICY_PATH, "policy_malformed")
+    if not isinstance(config, dict) or set(config) != {"mode"} or config["mode"] not in POLICY_MODES:
+        raise CheckError("policy_malformed", "Expected exactly one mode: auto, disabled, or opt_in",
+                         POLICY_PATH, exit_code=1)
+    return config["mode"], "project_config"
+
+
+def validate_policy_snapshot(snapshot: object, relative: str) -> dict:
+    """Validate snapshot shape, not authority, workflow identity or approval."""
+    def invalid() -> CheckError:
+        return CheckError("policy_snapshot_invalid", "Invalid v2 policy snapshot", relative, exit_code=1)
+
+    if not isinstance(snapshot, dict) or set(snapshot) != SNAPSHOT_FIELDS:
+        raise invalid()
+    mode = snapshot["policy_mode"]
+    origin = snapshot["policy_origin"]
+    status = snapshot["initial_registry_status"]
+    digest = snapshot["initial_registry_digest"]
+    if (snapshot["contract"] != "v2" or mode not in POLICY_MODES
+            or origin not in ("project_config", "v2_default")
+            or (origin == "v2_default" and mode != "auto")):
+        raise invalid()
+    if mode == "disabled":
+        if status != "not_inspected" or digest is not None:
+            raise invalid()
+    elif status == "ready":
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise invalid()
+    elif status != "missing" or digest is not None:
+        raise invalid()
+    return snapshot
+
+
+def snapshot_enabled(snapshot: dict) -> bool:
+    mode = snapshot["policy_mode"]
+    return mode == "auto" or (mode == "opt_in" and snapshot["initial_registry_status"] == "ready")
+
+
+def inspect_registry(root: Path, output: dict) -> dict[str, Row]:
+    """Return the structural registry; an absent registry is empty in memory only."""
+    data = read_optional_bytes(root, INDEX)
+    if data is None:
+        output["registry_status"] = "missing"
+        return {}
+    output["registry_status"] = "invalid"
+    output["registry_digest"] = hashlib.sha256(data).hexdigest()
+    # An existing opt-in registry activates inspection even if parsing fails.
+    if output["policy_mode"] == "opt_in" and output["enabled"] is None:
+        output["enabled"] = True
+    try:
+        decoded = data.decode("utf-8-sig")
+    except UnicodeError as exc:
+        raise CheckError("index_malformed", "Index is not valid UTF-8", INDEX, exit_code=1) from exc
+    rows = parse_index(decoded, root)
+    output["registry_status"] = "ready"
+    return rows
+
+
+def status_preview(root: Path, args: argparse.Namespace, output: dict) -> None:
+    """Explicit v2 inspection; never writes, authorizes mutation, or gates v1."""
+    output.update(knowledge_contract="v2", policy_mode=None, policy_origin=None,
+                  enabled=None, registry_status=None, registry_digest=None,
+                  initialization_required=None, policy_snapshot=None, policy_drift=None)
+    current_mode, current_origin = resolve_knowledge_policy(root)
+    snapshot = None
+    if args.policy_snapshot is not None:
+        data = read_optional_bytes(root, args.policy_snapshot)
+        if data is None:
+            raise CheckError("policy_snapshot_invalid", "Policy snapshot is missing",
+                             args.policy_snapshot, exit_code=1)
+        snapshot = validate_policy_snapshot(
+            strict_json(data, args.policy_snapshot, "policy_snapshot_invalid"), args.policy_snapshot)
+    mode = snapshot["policy_mode"] if snapshot else current_mode
+    origin = snapshot["policy_origin"] if snapshot else current_origin
+    output.update(policy_mode=mode, policy_origin=origin,
+                  policy_drift=bool(snapshot and mode != current_mode))
+    if snapshot:
+        output["enabled"] = snapshot_enabled(snapshot)
+    elif mode != "opt_in":
+        output["enabled"] = mode == "auto"
+    if mode == "disabled":
+        output["registry_status"] = "not_inspected"
+    else:
+        inspect_registry(root, output)
+        if output["enabled"] is None:
+            output["enabled"] = False
+    status = output["registry_status"]
+    if snapshot and snapshot["initial_registry_status"] == "ready" and status == "missing":
+        raise CheckError("registry_removed", "Previously present registry is missing", INDEX, exit_code=1)
+    if snapshot is None:
+        snapshot = {"contract": "v2", "policy_mode": mode, "policy_origin": origin,
+                    "initial_registry_status": status, "initial_registry_digest": output["registry_digest"]}
+    output["policy_snapshot"] = validate_policy_snapshot(snapshot, args.policy_snapshot or POLICY_PATH)
+    if status == "missing":
+        output["initialization_required"] = "conditional" if output["enabled"] else "explicit_approval"
+    else:
+        output["initialization_required"] = "not_needed"
+
+
+
 def arguments(argv: list[str]) -> argparse.Namespace:
     parser = ArgumentParser(description=__doc__, allow_abbrev=False)
     modes = parser.add_subparsers(dest="mode", required=True)
     for mode in MODES:
         command = modes.add_parser(mode, allow_abbrev=False)
         command.add_argument("--root", type=Path, default=Path("."))
+        if mode == "status":
+            command.add_argument("--contract", choices=("v2",), required=True)
+            command.add_argument("--policy-snapshot", help="Workspace-relative JSON snapshot from a prior preview")
+            continue
         # Check mode-specific required inputs only after workspace opt-in.
         if mode != "stale":
             command.add_argument("--implementation-plan")
@@ -582,6 +743,9 @@ def check(args: argparse.Namespace, output: dict) -> None:
     root = args.root.resolve(strict=True)
     if not root.is_dir():
         raise CheckError("input_unreadable", "Root must be a directory")
+    if args.mode == "status":
+        status_preview(root, args, output)
+        return
     index = workspace_path(root, INDEX, "Index")
     try:
         (root / INDEX).lstat()

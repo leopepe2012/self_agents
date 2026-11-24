@@ -30,6 +30,12 @@ Before presenting `PLAN_REVIEW`, run `python .agents/scripts/check_knowledge_tar
 
 Enablement is reevaluated at each checkpoint. A plan that introduces `docs/domain/index.md` includes the declaration. If the index appears after approval and the approved plan has no declaration, the next `result` or `complete` check fails; return through plan revision and user approval.
 
+### Knowledge v2 bootstrap foundation (inactive)
+
+Batch A is preparation only; the active declaration grammar and v1 checks above are unchanged. The explicit read-only status preview in the runtime contract distinguishes policy enablement from registry readiness. For a future adopted v2 delivery, use a missing registry as an empty in-memory registry during prospective planning. When a new durable capability requires capture (or useful task-local legacy knowledge is approved for capture), plan the registry and first capability document together, with exact paths in the existing approved scope. The implementer creates both only after approval; no empty index is generated for a no-capture task. Legacy enhancement stays task-local; never add a dedicated backfill exploration. In `opt_in` mode with no registry, initialization needs explicit approval. A malformed or unsafe registry requires bounded repair or a blocker, not silent opt-out.
+
+The proposed `knowledge_bootstrap` and `knowledge_registry_changes` declarations, prospective mapping checks and approval binding are reserved for B/C; the current parser does not accept them. Do not use the preview to satisfy a planning guard or authorize a write.
+
 ## Clarify Before Selecting a Workflow
 
 Do not select a workflow from the user's first wording alone. First establish a normalized request brief, normally by using `req_analyzer` when the request contains external documents, issue links, incomplete requirements, or mixed intent.

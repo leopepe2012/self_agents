@@ -755,5 +755,208 @@ class CheckKnowledgeTargetsTests(unittest.TestCase):
             self.assertFalse([name for name in pycache_after if "check_knowledge_targets" in name])
 
 
+class KnowledgeV2StatusTests(unittest.TestCase):
+    """Batch A: exercise only the explicit preview; active v1 is unchanged."""
+
+    CONFIG = ".agents/project-knowledge.json"
+    SNAPSHOT = ".evidence/policy.json"
+
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+
+    def write(self, name: str, value: str | bytes) -> Path:
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(value.encode("utf-8") if isinstance(value, str) else value)
+        return path
+
+    def run_cli(self, *args: str, code: int = 0) -> dict:
+        command = [sys.executable, str(SCRIPT), *args, "--root", str(self.root)]
+        result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", check=False)
+        self.assertEqual(result.returncode, code, f"{command}\n{result.stdout}\n{result.stderr}")
+        self.assertFalse(result.stderr, result.stderr)
+        data = json.loads(result.stdout)
+        self.assertEqual(data["outcome"], DEFAULT_OUTCOME[code] if code else "passed",
+                         result.stdout)
+        return data
+
+    def status(self, *args: str, code: int = 0) -> dict:
+        return self.run_cli("status", "--contract", "v2", *args, code=code)
+
+    def pin(self) -> dict:
+        snapshot = self.status()["policy_snapshot"]
+        self.write(self.SNAPSHOT, json.dumps(snapshot))
+        return snapshot
+
+    def test_default_auto_missing_registry_is_read_only(self) -> None:
+        before = list(self.root.rglob("*"))
+        result = self.status()
+        self.assertEqual(result["policy_mode"], "auto")
+        self.assertEqual(result["policy_origin"], "v2_default")
+        self.assertIs(result["enabled"], True)
+        self.assertEqual(result["registry_status"], "missing")
+        self.assertIsNone(result["registry_digest"])
+        self.assertEqual(result["initialization_required"], "conditional")
+        self.assertEqual(result["policy_snapshot"]["initial_registry_status"], "missing")
+        self.assertEqual(result["findings"], [])
+        self.assertEqual(list(self.root.rglob("*")), before)
+
+    def test_explicit_modes_and_disabled_skips_registry(self) -> None:
+        self.write(INDEX, "not a registry")
+        self.write(self.CONFIG, '{"mode":"disabled"}')
+        result = self.status()
+        self.assertIs(result["enabled"], False)
+        self.assertEqual(result["policy_origin"], "project_config")
+        self.assertEqual(result["registry_status"], "not_inspected")
+        self.assertIsNone(result["registry_digest"])
+        self.write(self.CONFIG, '{"mode":"opt_in"}')
+        result = self.status(code=1)
+        self.assertIs(result["enabled"], True)
+        self.assertEqual(result["registry_status"], "invalid")
+        self.assertIsNone(result["policy_snapshot"])
+        (self.root / INDEX).unlink()
+        result = self.status()
+        self.assertIs(result["enabled"], False)
+        self.assertEqual(result["initialization_required"], "explicit_approval")
+        self.write(INDEX, INDEX_HEAD)
+        result = self.status()
+        self.assertIs(result["enabled"], True)
+        self.assertEqual(result["registry_status"], "ready")
+
+    def test_invalid_policy_never_falls_back(self) -> None:
+        for value in ("{", '{"mode":"required"}', '{"mode":"auto","mode":"disabled"}',
+                      '{"mode":"auto","extra":true}', '{"mode":null}', '{"mode":[]}',
+                      '[]', '{}', '{"mode":NaN}', b"\xff"):
+            with self.subTest(value=value):
+                self.write(self.CONFIG, value)
+                result = self.status(code=1)
+                self.assertIsNone(result["enabled"])
+                self.assertEqual(result["findings"][0]["code"], "policy_malformed")
+                self.assertIsNone(result["policy_snapshot"])
+
+    def test_ready_registry_hashes_raw_bytes_and_does_not_require_docs(self) -> None:
+        raw = (INDEX_HEAD + ROW_A).replace("\n", "\r\n").encode("utf-8")
+        self.write(INDEX, raw)
+        self.write(self.CONFIG, '{"mode":"auto"}')
+        before = {p.relative_to(self.root): p.read_bytes()
+                  for p in self.root.rglob("*") if p.is_file()}
+        result = self.status()
+        self.assertEqual(result["registry_status"], "ready")
+        self.assertEqual(result["registry_digest"], sha256(raw))
+        self.assertEqual(result["policy_snapshot"]["initial_registry_digest"], sha256(raw))
+        self.assertEqual(result["initialization_required"], "not_needed")
+        self.assertEqual({p.relative_to(self.root): p.read_bytes()
+                          for p in self.root.rglob("*") if p.is_file()}, before)
+
+    def test_invalid_registry_is_not_disabled(self) -> None:
+        for value in ("# no table", INDEX_HEAD + ROW_A + ROW_A, b"\xff"):
+            with self.subTest(value=value):
+                self.write(INDEX, value)
+                result = self.status(code=1)
+                self.assertIs(result["enabled"], True)
+                self.assertEqual(result["registry_status"], "invalid")
+                self.assertEqual(result["findings"][0]["code"], "index_malformed")
+
+    def test_unsafe_paths_and_wrong_file_types(self) -> None:
+        config = self.root / self.CONFIG
+        config.parent.mkdir()
+        config.mkdir()
+        self.status(code=2)
+        config.rmdir()
+        self.write("docs", "not a directory")
+        self.status(code=2)
+        (self.root / "docs").unlink()
+        index = self.root / INDEX
+        index.parent.mkdir(parents=True)
+        index.mkdir()
+        self.status(code=2)
+
+    def test_symlink_paths_rejected_if_supported(self) -> None:
+        destination = self.write("elsewhere.json", '{"mode":"auto"}')
+        config = self.root / self.CONFIG
+        config.parent.mkdir()
+        try:
+            config.symlink_to(destination)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks unavailable on this host")
+        self.status(code=2)
+        config.unlink()
+        real_dir = self.root / "real-docs"
+        (real_dir / "domain").mkdir(parents=True)
+        (real_dir / "domain/index.md").write_text(INDEX_HEAD, encoding="utf-8")
+        (self.root / "docs").symlink_to(real_dir, target_is_directory=True)
+        self.status(code=2)
+
+    def test_pin_mode_drift_and_missing_to_ready(self) -> None:
+        snapshot = self.pin()
+        self.write(self.CONFIG, '{"mode":"disabled"}')
+        self.write(INDEX, INDEX_HEAD)
+        result = self.status("--policy-snapshot", self.SNAPSHOT)
+        self.assertEqual(result["policy_snapshot"], snapshot)
+        self.assertIs(result["enabled"], True)
+        self.assertIs(result["policy_drift"], True)
+        self.assertEqual(result["registry_status"], "ready")
+        self.write(self.CONFIG, '{ "mode" : "auto" }\n')
+        result = self.status("--policy-snapshot", self.SNAPSHOT)
+        self.assertIs(result["policy_drift"], False)
+
+    def test_pinned_ready_registry_cannot_disappear(self) -> None:
+        path = self.write(INDEX, INDEX_HEAD)
+        self.pin()
+        path.unlink()
+        result = self.status("--policy-snapshot", self.SNAPSHOT, code=1)
+        self.assertIs(result["enabled"], True)
+        self.assertEqual(result["registry_status"], "missing")
+        self.assertEqual(result["findings"][0]["code"], "registry_removed")
+
+    def test_opt_in_pinned_missing_never_implicitly_activates(self) -> None:
+        self.write(self.CONFIG, '{"mode":"opt_in"}')
+        snapshot = self.pin()
+        self.write(INDEX, INDEX_HEAD)
+        result = self.status("--policy-snapshot", self.SNAPSHOT)
+        self.assertIs(result["enabled"], False)
+        self.assertEqual(result["registry_status"], "ready")
+        self.assertEqual(result["policy_snapshot"], snapshot)
+
+    def test_snapshot_shape_and_consistency(self) -> None:
+        snapshot = self.pin()
+        invalid = [[], {}, {**snapshot, "contract": "v1"},
+                   {**snapshot, "policy_mode": "disabled"}, {**snapshot, "policy_origin": "unknown"},
+                   {**snapshot, "initial_registry_status": "ready"},
+                   {**snapshot, "initial_registry_digest": "a" * 64},
+                   {**snapshot, "unknown": True}, {**snapshot, "policy_mode": []}]
+        for value in invalid:
+            with self.subTest(value=value):
+                self.write(self.SNAPSHOT, json.dumps(value))
+                result = self.status("--policy-snapshot", self.SNAPSHOT, code=1)
+                self.assertEqual(result["findings"][0]["code"], "policy_snapshot_invalid")
+        self.write(self.SNAPSHOT, '{"contract":"v2","contract":"v1"}')
+        self.status("--policy-snapshot", self.SNAPSHOT, code=1)
+        (self.root / self.SNAPSHOT).unlink()
+        self.status("--policy-snapshot", self.SNAPSHOT, code=1)
+        self.status("--policy-snapshot", "../outside.json", code=2)
+
+    def test_status_requires_explicit_contract(self) -> None:
+        self.run_cli("status", code=2)
+        self.run_cli("status", "--contract", "v1", code=2)
+
+    def test_v1_modes_ignore_v2_configuration(self) -> None:
+        self.write(self.CONFIG, '{"mode":"auto"}')
+        for mode in ("plan", "result", "complete", "stale"):
+            with self.subTest(mode=mode):
+                command = [sys.executable, str(SCRIPT), mode, "--root", str(self.root)]
+                result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", check=False)
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(json.loads(result.stdout)["outcome"], "not_enabled")
+        self.write(self.CONFIG, '{"mode":"disabled"}')
+        self.write(INDEX, INDEX_HEAD + ROW_A)
+        self.write(PLAN, plan_text(declaration(rationales=[Rationale(COUPON, "no_behavior_change")])))
+        result = self.run_cli("plan", "--implementation-plan", PLAN, "--planned-path", SRC_A)
+        self.assertIs(result["enabled"], True)
+
+
+
 if __name__ == "__main__":
     unittest.main()
