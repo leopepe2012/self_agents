@@ -117,7 +117,7 @@ jev_image_judge_batch (experimental)
 browser_decide
 ```
 
-Jev is intentionally exposed as an OMP tool rather than configured as an OMP `modelRole`.
+Jev is intentionally exposed as an OMP tool rather than configured as an OMP `modelRole`. For the two generic text tools, use a bounded, unresolved semantic judgment when it can materially inform the next action and the role and outbound data are authorized. Skip deterministic, trivial and already-resolved decisions. Gather missing evidence first and interpret probabilities against evidence and policy. Tool visibility or a credential is not authorization; existing tester, reviewer and specialized workflow restrictions still apply.
 
 ### `jev_judge`
 
@@ -133,9 +133,9 @@ The tool supports all three TypeSafe System One primitives:
 
 Parameter notes:
 
-- `choice`: `criteria` is a JSON object, for example `{"pass":null,"fail":null}`.
-- `noul`: `criteria` is optional; when supplied use `{"true":"...","false":"..."}`.
-- `score`: `criteria` is an ordered JSON array with at least two entries.
+- `choice`: `criteria` is a JSON-encoded string representing an object, for example `"{\"pass\":null,\"fail\":null}"` in JSON arguments.
+- `noul`: `criteria` is optional; when supplied, encode an object with optional true/false descriptions as a JSON string.
+- `score`: `criteria` is a JSON-encoded string representing an ordered array with at least two entries.
 - `state`: accepts raw text. If the string is valid JSON it is parsed and sent as structured state.
 - `model`: optional TypeSafe model override. If omitted, the SDK default is used.
 - `request_timeout_ms`: optional integer `1..10000`. When set, the single SDK call receives `timeout=request_timeout_ms`, `retry.maxRetries=0`, and the same abort signal, so it makes one attempt with that timeout. Omitted, the options stay exactly `{signal}` (SDK default timeout and retries). Invalid values return the normal error envelope before any SDK call. It bounds SDK fetch plus response buffering only, not the whole OMP turn, context preparation, or scheduling. `jev_judge_batch` has no such option. The optional-dispatch shadow pilot uses 3000 ms; see [the pilot contract](../../../.agents/orchestration/contracts/JEV_OPTIONAL_DISPATCH_PILOT.md).
@@ -203,7 +203,21 @@ Offline gate tests: `npm run test:browser-decision --prefix .omp/extensions/jev`
 
 Use `jev_judge_batch` when several independent judgments share the same state. The extension sends one TypeSafe `systemOne` request containing one shared state and a named question map.
 
-`questions` is a native nested object keyed by caller-supplied question ID. Each entry uses the same `type`, `instructions`, and optional JSON-encoded `criteria` contract as `jev_judge`.
+`questions` is a required native nested object keyed by caller-supplied question ID, **not a JSON-encoded string**. Each entry uses the same `type`, `instructions`, and optional JSON-encoded `criteria` contract as `jev_judge`. The registered tool description includes a minimal argument example so a missing nested field in help need not prevent schema discovery.
+
+Minimal argument shape (illustrative placeholders, not a request to execute):
+
+```json
+{"state":"<approved evidence>","questions":{"q":{"type":"noul","instructions":"<bounded yes/no question>"}}}
+```
+
+Batch only independent judgments that share state and are individually useful. Use a single call for one judgment, not a batch of redundant checks. Each answer is independent; it cannot consume another answer.
+
+#### OMP discovery diagnostics
+
+D00-F observed OMP 19.1.1 main DIRECT help via the native tool bridge: `jev_judge --help` and `jev_judge_batch --help` resolved, but batch help omitted `questions`. The registered source and offline development-facade schema included it. Exact host descriptor/renderer cause, native model-visible completeness, child/WORKFLOW exposure and essential-mode necessity remain unverified. The full argument shape above and the tool description are source-based fallbacks. If the installed bridge advertises `-j/--json`, a JSON argument object with native nested questions is a candidate invocation path; actual host dispatch is not qualified. Do not flatten the record, invent CLI syntax, bypass role restrictions or issue a provider request merely to inspect help.
+
+For B01 local verification, capture installed host/version, role and session context, and both help/available schema outputs for main DIRECT, genuine authorized WORKFLOW, explorer and implementer. Prefer supported no-call introspection; child model probes require separate authorization for model/provider, context/data and budget. Check discoverability of the entire batch shape (or the description/README fallback), not only the tool name. Preserve the current exposure mode and adapter lists unless evidence establishes a narrowly approved need to change them. Report unavailable diagnostics as unknown; never infer effective child exposure from a source allowlist or model self-report alone. Use the [B04a evaluation protocol](../../../.agents/plans/2026-11-24-jev-v3.2-evaluation-protocol.md) for E1 or the documented baseline gap; no live Jev calls are authorized by these instructions.
 
 Example:
 

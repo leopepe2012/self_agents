@@ -294,7 +294,7 @@ export default function jevExtension(pi: ExtensionAPI) {
     questions: z
       .record(z.string(), batchQuestionSchema)
       .describe(
-        "Named independent judgments evaluated over the same shared state. Question IDs are preserved in the response.",
+        "Required native object keyed by question ID. Each entry has type, instructions and optional JSON-encoded criteria. IDs are preserved in the response.",
       ),
     model: z
       .string()
@@ -308,8 +308,10 @@ export default function jevExtension(pi: ExtensionAPI) {
     name: "jev_judge",
     label: "Jev Judge",
     description:
-      "Ask TypeSafe Jev for one typed System One judgment over text or JSON state. " +
-      "Use choice for one-of-N selection, noul for yes/no probability, and score for an ordered rubric.",
+      "Use TypeSafe Jev for one bounded semantic judgment that can materially inform the next action, when role and data transfer are authorized. " +
+      "Skip exact, trivial or already-resolved decisions; gather missing evidence first. " +
+      "Use choice for mutually exclusive labels, noul for yes/no probability, or score for an ordered rubric. " +
+      "Send only relevant sanitized evidence; evaluate the result against evidence and policy, not as proof or authority.",
     parameters: parameterSchema,
     async execute(
       _toolCallId,
@@ -362,8 +364,10 @@ export default function jevExtension(pi: ExtensionAPI) {
     name: "jev_judge_batch",
     label: "Jev Judge Batch",
     description:
-      "Ask TypeSafe Jev for multiple independent typed System One judgments over one shared text or JSON state. " +
-      "Question IDs are preserved in the response; invalid questions reject the batch before network execution.",
+      "Batch useful independent semantic judgments over shared, authorized, sanitized evidence. Skip exact or resolved questions; do not batch dependent reasoning. " +
+      "questions is a native object keyed by ID; each entry has type (choice/noul/score), instructions and optional JSON-string criteria (label map/yes-no descriptions/ordered array). " +
+      "Interpret results against evidence and role policy; no execution authority. " +
+      'Example arguments: {"state":"<approved evidence>","questions":{"q":{"type":"noul","instructions":"<bounded yes/no question>"}}}',
     parameters: batchParameterSchema,
     async execute(
       _toolCallId,

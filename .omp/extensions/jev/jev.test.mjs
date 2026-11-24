@@ -611,6 +611,35 @@ test("extension factory registers all five tools against the runtime zod facade"
   );
 });
 
+test("batch discovery example matches the registered native nested argument schema without a provider call", async () => {
+  let attemptedFetch = 0;
+  await withOfflineEnvironment(async () => {
+    attemptedFetch += 1;
+    throw new Error("registration and schema inspection must not call fetch");
+  }, async () => {
+    const { tools } = await registerJevTools();
+    const single = tools.get("jev_judge");
+    const batch = tools.get("jev_judge_batch");
+    const exampleMarker = "Example arguments: ";
+    assert.ok(batch.description.includes(exampleMarker));
+    const example = JSON.parse(batch.description.split(exampleMarker)[1]);
+    assert.deepEqual(batch.parameters.parse(example), example);
+    assert.ok(!batch.parameters.safeParse({ state: example.state }).success);
+    assert.ok(!batch.parameters.safeParse({
+      ...example, questions: JSON.stringify(example.questions),
+    }).success);
+    assert.ok(batch.parameters.safeParse({
+      ...example, questions: {
+        ...example.questions,
+        suitability: { type: "choice", instructions: "Compare candidates", criteria: '{"a":null,"b":null}' },
+        grade: { type: "score", instructions: "Grade evidence", criteria: '["low","high"]' },
+      },
+    }).success);
+    assert.ok(single.parameters.safeParse(SINGLE_PARAMS).success);
+    assert.equal(attemptedFetch, 0);
+  });
+});
+
 const SECRET_ERROR_MARKER = "synthetic-sensitive-context-FIX-03a";
 
 function coreParams(toolName) {
