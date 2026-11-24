@@ -76,10 +76,13 @@ export function createKnowledgeGuard(pi, run = python) {
     description: 'For a bound OMP native knowledge pilot only: arm one next serialized task with its approved logical dispatch ID and role. Initialize the journal on first call (after explicit enrollment). Does not authorize the task.',
     loadMode: 'essential', approval: 'exec',
     parameters: pi.zod.object({ workflow_id: pi.zod.string().regex(/^[A-Za-z0-9_-]{1,80}$/),
-      dispatch_id: pi.zod.string().min(1).max(128), role: pi.zod.enum(['implementer','tester','worker','code_reviewer']) }),
+      dispatch_id: pi.zod.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
+      role: pi.zod.string().regex(/^(implementer|tester|worker|code_reviewer)$/) }),
     async execute(_id, params, signal, _update, ctx) {
       try {
         if (signal?.aborted || ctx?.agent?.kind !== 'main' || !ctx.cwd) throw new Error('main session required');
+        if (!params || typeof params.dispatch_id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(params.dispatch_id) ||
+            !['implementer','tester','worker','code_reviewer'].includes(params.role)) throw new Error('invalid dispatch identity or role');
         const session = ctx.sessionManager?.getSessionFile?.();
         const ledger = findBoundLedger(ctx.cwd, session);
         if (!ledger || ledger.workflow_id !== params.workflow_id) throw new Error('bind the existing advisor checkpoint session first');

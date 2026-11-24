@@ -27,7 +27,6 @@ function savedRuntimeId(root, rawPath) {
 export default function advisorReconciliationGate(pi) {
   // Main and verified nested child tool calls share one bounded correlation map.
   const taskCalls = new Map();
-  const knowledge = createKnowledgeGuard(pi);
 
   // F1: explicit, session-authenticated bootstrap for workflow JSON persisted via
   // bash/Python/MCP. An LLM supplies only workflow_id, never a session file/path.
@@ -67,6 +66,8 @@ export default function advisorReconciliationGate(pi) {
       }
     });
   }
+
+  const knowledge = createKnowledgeGuard(pi);
 
   // Bind main session immediately after the native write/edit of a workflow runtime succeeded.
   // Other transports must use existing explicit inventory registration; no guessed workflow.

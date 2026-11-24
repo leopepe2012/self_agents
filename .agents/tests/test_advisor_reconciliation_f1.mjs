@@ -47,9 +47,11 @@ function setup(t, { mode = 'checkpoint', workflowId = 'F1_WF', withAdvisor = tru
     registered, handlers, bus, context, bind, ledgerFile };
 }
 
-test('F1 registers one essential, role-bound bootstrap tool with workflow_id only', t => {
+test('F1 preserves its essential role-bound bootstrap alongside the knowledge arm tool', t => {
   const f = setup(t);
-  assert.equal(f.registered.length, 1);
+  assert.equal(f.registered.length, 2);
+  assert.equal(f.registered[1].name, 'knowledge_dispatch_arm');
+  assert.deepEqual(Object.keys(f.registered[1].parameters.shape), ['workflow_id', 'dispatch_id', 'role']);
   assert.equal(f.registered[0].name, 'advisor_checkpoint_bind');
   assert.equal(f.registered[0].loadMode, 'essential');
   assert.deepEqual(Object.keys(f.registered[0].parameters.shape), ['workflow_id']);
