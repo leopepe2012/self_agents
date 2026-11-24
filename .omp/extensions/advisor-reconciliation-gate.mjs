@@ -1,6 +1,7 @@
 /** V3.1 Stage 3 — one reviewer marker, one existing ledger, two narrow runtime guards.
  * No periodic transcript collection, independent workflow engine or broad shell parsing. */
 import path from 'node:path';
+import { createKnowledgeGuard } from '../../.agents/scripts/knowledge-native-guard.mjs';
 import {
   bindCheckpointMainSession, findBoundLedger, findBoundChildLedger, loadWorkflowRuntime,
   recordNativeDispatches, recordNativeChildLifecycle, recordReviewerLifecycle, saveLedger
@@ -26,6 +27,7 @@ function savedRuntimeId(root, rawPath) {
 export default function advisorReconciliationGate(pi) {
   // Main and verified nested child tool calls share one bounded correlation map.
   const taskCalls = new Map();
+  const knowledge = createKnowledgeGuard(pi);
 
   // F1: explicit, session-authenticated bootstrap for workflow JSON persisted via
   // bash/Python/MCP. An LLM supplies only workflow_id, never a session file/path.
@@ -113,6 +115,8 @@ export default function advisorReconciliationGate(pi) {
     const isMain = ctx.agent.kind === 'main';
     const isReviewer = isMain && targetsReviewer(event.input);
     if (runtime.execution?.advisor_reconciliation?.mode !== 'checkpoint') {
+      const knowledgeVerdict = knowledge.before(event, ctx, ledger, runtime);
+      if (knowledgeVerdict) return knowledgeVerdict;
       // Preserve the original Stage 1 observe-only reviewer marker semantics.
       // F2 native inventory is exclusively for explicitly opted-in checkpoint workflows.
       if (!isReviewer || runtime.status !== 'running' || !REVIEW_STATES.has(runtime.current_state))
@@ -147,6 +151,8 @@ export default function advisorReconciliationGate(pi) {
         };
       }
     }
+    const knowledgeVerdict = knowledge.before(event, ctx, ledger, runtime);
+    if (knowledgeVerdict) return knowledgeVerdict;
     const items = Array.isArray(event.input?.tasks)
       ? event.input.tasks : [event.input];
     const tasks = items.map(item => ({
@@ -226,6 +232,9 @@ export default function advisorReconciliationGate(pi) {
         }
       }
       if (changed) saveLedger(binding.root, ledger);
+      // Mark the knowledge boundary only after the existing native inventory
+      // corroborates the child session and terminal event.
+      if (native.status === 'registered') knowledge.lifecycle(event);
     } catch (error) {
       console.warn(`advisor-reconciliation: native_child_not_recorded: ${error.message}`);
     }
@@ -240,6 +249,8 @@ export default function advisorReconciliationGate(pi) {
       const ledger = findBoundLedger(ctx.cwd, sessionFile);
       if (!ledger) return undefined;
       const runtime = loadWorkflowRuntime(ctx.cwd, ledger.workflow_id);
+      const knowledgeVerdict = knowledge.terminal(ctx, ledger, runtime);
+      if (knowledgeVerdict) return knowledgeVerdict;
       const mode = runtime.execution?.advisor_reconciliation?.mode;
       if ((mode !== 'enforce' && mode !== 'checkpoint') ||
           (runtime.status !== 'completed' && runtime.current_state !== 'COMPLETED')) return undefined;

@@ -18,8 +18,9 @@ from check_knowledge_targets import (
     ArgumentParser, CheckError, INTENT_CONTRACT, RECONCILE_CONTRACT,
     bind_intent, checked_paths, digest_bytes, evidence_bytes, evidence_json,
     load_intent, prospective_preview, reconcile_intent, sha_arg, strict_json,
-    validate_policy_snapshot, valid_workflow_id,
+    validate_policy_snapshot, valid_workflow_id, canonical_digest, capture_v2_baseline,
 )
+from knowledge_native import journal, verify_history, boundary_for
 
 PILOT = "knowledge-v2-pilot"
 PLAN_CHECK = "knowledge-plan-check/v2"
@@ -103,9 +104,12 @@ def inspect(root: Path, state: dict) -> dict | None:
     if "project_knowledge" not in execution:
         if notes:
             refuse("Pilot marker exists without project_knowledge state")
+        workflow = state.get("workflow_id")
+        if isinstance(workflow, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", workflow):
+            journal(root, state)
         return None
     knowledge = obj(execution["project_knowledge"], "Project knowledge")
-    if (set(knowledge) != FIELDS or knowledge["mode"] != PILOT
+    if (set(knowledge) not in (FIELDS, FIELDS | {"native_guard"}) or knowledge["mode"] != PILOT
             or state.get("workflow_name") not in DELIVERY
             or not isinstance(knowledge["adoption_ref"], str)
             or not knowledge["adoption_ref"].strip()
@@ -146,6 +150,8 @@ def inspect(root: Path, state: dict) -> dict | None:
     results = knowledge["results"]
     if not isinstance(results, list):
         refuse("Results must be an ordered list")
+    native_entries = journal(root, state)
+    accepted_native = {}
     latest = None
     latest_value = None
     seen = set()
@@ -159,6 +165,8 @@ def inspect(root: Path, state: dict) -> dict | None:
         seen.add(entry["dispatch_id"])
         _, _, value = evidence_ref(root, workflow, entry["evidence"])
         check_result_receipt(value, workflow, sha(value.get("intent_digest")), "result", pending=True)
+        if native_entries is not None:
+            accepted_native[entry["dispatch_id"]] = value
         if value.get("runtime_gate") != GATE or value.get("dispatch_id") != entry["dispatch_id"]:
             refuse("Result receipt is not bound to this dispatch")
         key = value["intent_digest"]
@@ -238,7 +246,8 @@ def inspect(root: Path, state: dict) -> dict | None:
             refuse("Completion evidence does not match accepted review, plan, result or approval")
     elif knowledge["completion"] is not None:
         refuse("Completion receipt belongs only to a completed state")
-    return {"knowledge": knowledge, "policy": policy, "policy_digest": policy_digest,
+    verify_history(root, state, native_entries, accepted_native)
+    return {"native_entries": native_entries, "knowledge": knowledge, "policy": policy, "policy_digest": policy_digest,
             "intent": intent, "intent_digest": intent_digest, "plan": plan, "latest": latest,
             "latest_value": latest_value}
 
@@ -249,7 +258,11 @@ def knowledge_runtime_errors(root: Path, state: dict) -> list[str]:
     if not isinstance(execution, dict):
         return []
     if "project_knowledge" not in execution and not marker(state):
-        return []
+        workflow = state.get("workflow_id")
+        if not isinstance(workflow, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", workflow):
+            return []
+        if not (root / f".agents/orchestration/runtime/{workflow}-evidence/knowledge-native.json").exists():
+            return []
     try:
         inspect(root, state)
         return []
@@ -263,8 +276,15 @@ def live(root: Path, args: argparse.Namespace, state: dict, output: dict) -> Non
         refuse("No enrolled v2 pilot; use v1 checkpoints")
     k = context["knowledge"]
     workflow = state["workflow_id"]
+    if args.phase == "verify":
+        boundary_for(root, state, context["native_entries"], "verify")
+        output.update(outcome="verified")
+        return
     if state.get("current_state") in TERMINAL:
         refuse("Historical state is read-only")
+    boundary = boundary_for(root, state, context["native_entries"], args.phase, args.dispatch_id)
+    if args.capture_boundary and (args.phase != "preflight" or context["native_entries"] is None):
+        refuse("Boundary capture is native preflight only")
     if args.phase == "plan":
         if args.dispatch_id or args.dispatch_baseline or args.dispatch_baseline_sha256 or args.allow_pending:
             refuse("Dispatch arguments apply only to result")
@@ -321,6 +341,8 @@ def live(root: Path, args: argparse.Namespace, state: dict, output: dict) -> Non
             or obj(state.get("artifacts"), "Artifacts").get("implementation_plan") != intent["plan_ref"]
             or approved_paths(state) != set(intent["planned_paths"])):
         refuse("Approved intent does not match checked plan revision or runtime approval scope")
+    if args.phase in ("preflight", "result") and context["native_entries"] is not None and k["review"] is not None:
+        refuse("Invalidate accepted review before a new mutating dispatch")
     if args.phase in ("preflight", "result") and state.get("current_state") not in MUTATING:
         refuse("Mutating checkpoints require a mutating workflow state")
     if args.phase == "review" and state.get("current_state") not in {"TESTING", "CODE_REVIEW"}:
@@ -330,6 +352,12 @@ def live(root: Path, args: argparse.Namespace, state: dict, output: dict) -> Non
     if args.phase == "result":
         if not args.dispatch_id or args.dispatch_id in {x["dispatch_id"] for x in k["results"]}:
             refuse("Result requires a new actual dispatch ID")
+        if boundary is not None:
+            expected = boundary["baseline"]
+            if (args.dispatch_baseline is not None or args.dispatch_baseline_sha256 is not None) and (
+                    args.dispatch_baseline != expected["ref"] or args.dispatch_baseline_sha256 != expected["sha256"]):
+                refuse("Caller baseline differs from native boundary")
+            args.dispatch_baseline, args.dispatch_baseline_sha256 = expected["ref"], expected["sha256"]
         if not args.dispatch_baseline or not args.dispatch_baseline_sha256:
             refuse("Result requires a hash-pinned dispatch baseline")
         if args.allow_pending:
@@ -356,13 +384,17 @@ def live(root: Path, args: argparse.Namespace, state: dict, output: dict) -> Non
         evidence_bytes(root, review["report_ref"], review["report_sha256"])
     latest = context["latest"] or {}
     reconcile_intent(root, argparse.Namespace(
-        workflow_id=workflow, intent=k["intent"]["ref"], intent_sha256=k["intent"]["sha256"],
+        workflow_id=workflow, intent=k["intent"]["ref"], intent_sha256=k["intent"]["sha256"], loaded_intent=intent,
         phase=args.phase, control_path=[], dispatch_baseline=args.dispatch_baseline,
         dispatch_baseline_sha256=args.dispatch_baseline_sha256, allow_pending=args.allow_pending, dispatch_id=args.dispatch_id,
         previous_result=latest.get("ref"), previous_result_sha256=latest.get("sha256"),
         review_receipt=review["evidence"]["ref"] if review else None,
         review_receipt_sha256=review["evidence"]["sha256"] if review else None), output)
     output.update(runtime_gate=GATE, dispatch_id=args.dispatch_id, latest_result_sha256=latest.get("sha256"))
+    if boundary is not None:
+        output.update(native_id=boundary["native_id"], native_boundary_digest=canonical_digest(boundary))
+    if args.capture_boundary and not output["findings"] and output["outcome"] in ("ready", "not_enabled"):
+        output["boundary_baseline"] = capture_v2_baseline(root)
     if review:
         output.update(review_cycle=review["cycle"], review_receipt_sha256=review["evidence"]["sha256"],
                       review_report_sha256=review["report_sha256"])
@@ -372,7 +404,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--root", type=Path, default=Path("."))
     parser.add_argument("--state", required=True)
-    parser.add_argument("--phase", choices=("plan", "preflight", "result", "review", "complete"), required=True)
+    parser.add_argument("--phase", choices=("plan", "preflight", "result", "review", "complete", "verify"), required=True)
     parser.add_argument("--implementation-plan")
     parser.add_argument("--planned-path", action="append", default=[])
     parser.add_argument("--propose-opt-in-bootstrap", action="store_true")
@@ -381,6 +413,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dispatch-baseline")
     parser.add_argument("--dispatch-baseline-sha256", type=sha_arg)
     parser.add_argument("--allow-pending", action="store_true")
+    parser.add_argument("--capture-boundary", action="store_true")
     output = {"outcome": "passed", "findings": [], "transition_authorized": False}
     try:
         args = parser.parse_args(argv)

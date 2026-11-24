@@ -1578,7 +1578,7 @@ def compare_previous_result(root: Path, args: argparse.Namespace, output: dict) 
 
 def reconcile_intent(root: Path, args: argparse.Namespace, output: dict) -> None:
     valid_workflow_id(args.workflow_id)
-    receipt = load_intent(root, args.intent, args.intent_sha256, args.workflow_id)
+    receipt = getattr(args, "loaded_intent", None) or load_intent(root, args.intent, args.intent_sha256, args.workflow_id)
     output.update(reconcile_contract=RECONCILE_CONTRACT, phase=args.phase, workflow_id=args.workflow_id,
                   intent_digest=args.intent_sha256, enabled=receipt["enabled"], pending=[], snapshot_digest=None,
                   dispatch_id=getattr(args, "dispatch_id", None), staging_schedule=receipt["staging_schedule"])
@@ -1612,7 +1612,8 @@ def reconcile_intent(root: Path, args: argparse.Namespace, output: dict) -> None
     if controls != set(receipt["control_paths"]):
         raise CheckError("evidence_unusable", "Control artifact scope differs from approved intent")
     aggregate = changed_paths_v2(root, receipt["baseline_ref"]) - controls
-    dispatch = changed_paths_v2(root, args.dispatch_baseline) - controls if args.phase == "result" else set()
+    dispatch = (aggregate if args.dispatch_baseline == receipt["baseline_ref"] else
+                changed_paths_v2(root, args.dispatch_baseline) - controls) if args.phase == "result" else set()
     delta = aggregate | dispatch
     output["changed_paths"] = sorted(delta)
     for path in sorted(delta - paths):

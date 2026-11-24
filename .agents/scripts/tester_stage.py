@@ -382,6 +382,27 @@ def pre_micro_reasons(root: Path, state: dict[str, Any], plan: dict[str, Any], e
 
     approval = state.get("approval") if isinstance(state.get("approval"), dict) else {}
     scope = approval.get("approved_scope")
+    # Only hash-pinned, explicitly declared knowledge write paths are excluded;
+    # never exclude arbitrary Markdown or verification files by suffix.
+    if isinstance(scope, list) and state.get("execution", {}).get("project_knowledge"):
+        try:
+            from knowledge_runtime import inspect, approved_paths
+            context = inspect(root, state)
+            intent = context["intent"] if context else None
+            if (intent and approved_paths(state) == set(intent["planned_paths"]) and context["plan"]
+                    and context["plan"]["plan_digest"] == intent["plan_digest"]
+                    and approval.get("knowledge_approval_ref") == intent["approval_ref"]):
+                from check_knowledge_targets import INDEX, evidence_bytes
+                evidence_bytes(root, intent["plan_ref"], intent["plan_digest"])
+                declaration = intent["declaration"] or {}
+                docs = {item["doc"] for item in declaration.get("targets", {}).values()}
+                if declaration.get("changes"):
+                    docs.add(INDEX)
+                scope = [entry for entry in scope if entry not in docs]
+            else:
+                reasons.append("knowledge_scope_unverified")
+        except Exception:  # Unverified knowledge must not reduce the testing tier.
+            reasons.append("knowledge_scope_unverified")
     if not isinstance(scope, list) or not 1 <= len(scope) <= 2:
         reasons.append("approved_scope_size")
     if isinstance(scope, list) and any(

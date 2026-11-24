@@ -277,6 +277,66 @@ class KnowledgeRuntimeTests(unittest.TestCase):
         self.move("TESTING", "tester")
         self.result(pending=True, code=2)
 
+    def test_native_boundary_rejects_wrong_baseline_and_unreconciled_dispatch(self):
+        self.approve()
+        ref = f".agents/orchestration/runtime/{self.workflow}-evidence/knowledge-native.json"
+        self.k["native_guard"] = ref
+        journal = {"contract": "knowledge-native/v1", "workflow_id": self.workflow, "entries": []}
+        self.ws.write(ref, json.dumps(journal))
+        captured = self.gate("preflight", "--capture-boundary")["boundary_baseline"]
+        baseline = self.put("native-test-baseline", captured)
+        entry = {"dispatch_id": "dispatch-0", "native_id": "native_" + "1" * 32,
+                 "role": "implementer", "phase": "result", "intent_digest": self.k["intent"]["sha256"],
+                 "state": "IMPLEMENTATION", "baseline": baseline, "readiness": None,
+                 "status": "expected", "prompt_sha256": "2" * 64}
+        journal["entries"].append(entry)
+        self.ws.write(ref, json.dumps(journal))
+        self.gate("preflight", code=2)
+        self.gate("result", "--dispatch-id", "dispatch-0", code=2)
+        self.write_feature()
+        entry["status"] = "completed"
+        self.ws.write(ref, json.dumps(journal))
+        self.gate("result", "--dispatch-id", "dispatch-0", "--dispatch-baseline", self.baseline,
+                  "--dispatch-baseline-sha256", self.digest(self.baseline), code=2)
+        result = self.gate("result", "--dispatch-id", "dispatch-0")
+        self.assertEqual(result["native_id"], entry["native_id"])
+        self.k["results"].append({"dispatch_id": "dispatch-0", "evidence": self.put("native-result", result)})
+        self.assertEqual(self.gate("verify")["outcome"], "verified")
+        self.move("CODE_REVIEW", "code_reviewer")
+        ready = self.gate("review")
+        pointer = self.put("native-test-review", ready)
+        review_entry = {"dispatch_id": "review-0", "native_id": "native_" + "3" * 32,
+                        "role": "code_reviewer", "phase": "review", "intent_digest": self.k["intent"]["sha256"],
+                        "state": "CODE_REVIEW", "baseline": None, "readiness": pointer,
+                        "status": "completed", "prompt_sha256": "4" * 64}
+        journal["entries"].append(review_entry)
+        self.ws.write(ref, json.dumps(journal))
+        report = self.put("actual-review", {"accepted": True})
+        self.state["artifacts"]["review_report"] = report["ref"]
+        self.state["execution"]["review_cycle"] += 1
+        self.k["review"] = {"cycle": self.state["execution"]["review_cycle"], "evidence": pointer,
+                            "report_ref": report["ref"], "report_sha256": report["sha256"]}
+        self.complete()
+        self.validate_state()
+        entry["status"] = "failed"
+        self.ws.write(ref, json.dumps(journal))
+        self.assertIn("project_knowledge", self.validate_state(1))
+
+    def test_native_testing_tier_uses_only_verified_production_scope(self):
+        self.approve()
+        import sys
+        sys.path.insert(0, str(REPO_ROOT / ".agents/scripts"))
+        try:
+            from tester_stage import pre_micro_reasons
+            reasons = pre_micro_reasons(self.root, self.state, {}, self.root)
+            self.assertNotIn("approved_scope_size", reasons)
+            self.state["approval"]["knowledge_approval_ref"] = "wrong"
+            reasons = pre_micro_reasons(self.root, self.state, {}, self.root)
+            self.assertIn("approved_scope_size", reasons)
+            self.assertIn("knowledge_scope_unverified", reasons)
+        finally:
+            sys.path.pop(0)
+
     def test_revision_candidate_and_rebind(self):
         self.approve()
         self.write_feature()

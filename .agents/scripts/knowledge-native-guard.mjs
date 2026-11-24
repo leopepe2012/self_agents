@@ -1,0 +1,178 @@
+/** Native knowledge guard for explicitly enrolled OMP pilots.
+ * Reuses advisor session binding and task lifecycle IDs, not transcript scanning.
+ * One serialized mutation/review boundary; no claim of provider or sandbox proof.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { findBoundLedger, loadWorkflowRuntime, nativeDispatchId } from './advisor-reconciliation-core.mjs';
+
+const MUTATING = new Set(['implementer', 'tester', 'worker']);
+const REVIEWER = 'code_reviewer';
+const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+const fail = reason => ({ block: true, reason: 'Knowledge native pilot: ' + reason });
+const canonicalRef = id => '.agents/orchestration/runtime/' + id + '-evidence/knowledge-native.json';
+
+function safeFile(root, ref, missing = false) {
+  if (typeof ref !== 'string' || ref.includes('\\') || ref.split('/').some(p => !p || p === '.' || p === '..') || path.isAbsolute(ref))
+    throw new Error('unsafe evidence path');
+  let current = fs.realpathSync(root);
+  const parts = ref.split('/');
+  for (let i = 0; i < parts.length; i++) {
+    current = path.join(current, parts[i]);
+    let st;
+    try { st = fs.lstatSync(current); }
+    catch (e) { if (missing && i === parts.length - 1 && e.code === 'ENOENT') return current; throw e; }
+    if (st.isSymbolicLink() || (i < parts.length - 1 ? !st.isDirectory() : !st.isFile()))
+      throw new Error('unsafe evidence entry');
+  }
+  return current;
+}
+function store(root, ref, value, replace = false) {
+  const file = safeFile(root, ref, true);
+  const bytes = Buffer.from(JSON.stringify(value) + '\n');
+  if (!replace) fs.writeFileSync(file, bytes, { flag: 'wx' });
+  else {
+    const tmp = file + '.tmp-' + crypto.randomBytes(8).toString('hex');
+    try { fs.writeFileSync(tmp, bytes, { flag: 'wx' }); fs.renameSync(tmp, file); }
+    finally { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); }
+  }
+  return { ref, sha256: hash(bytes) };
+}
+function readJournal(root, id, runtime) {
+  const ref = canonicalRef(id);
+  const file = safeFile(root, ref, true);
+  const configured = runtime.execution?.project_knowledge?.native_guard;
+  if (!configured && !fs.existsSync(file)) return null;
+  if (configured !== ref || runtime.execution?.project_knowledge?.mode !== 'knowledge-v2-pilot')
+    throw new Error('native enrollment removed or invalid');
+  const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+  if (data.contract !== 'knowledge-native/v1' || data.workflow_id !== id || !Array.isArray(data.entries))
+    throw new Error('invalid native journal');
+  return { ref, data };
+}
+function python(root, id, phase, extra = []) {
+  // Python is a harness prerequisite. No shell and no user-controlled executable.
+  const args = ['.agents/scripts/knowledge_runtime.py', '--root', '.', '--state',
+    '.agents/orchestration/runtime/' + id + '.json', '--phase', phase, ...extra];
+  let result = spawnSync('python', args, { cwd: root, encoding: 'utf8', timeout: 45000, maxBuffer: 8 * 1024 * 1024, windowsHide: true });
+  if (result.error?.code === 'ENOENT' && process.platform !== 'win32')
+    result = spawnSync('python3', args, { cwd: root, encoding: 'utf8', timeout: 45000, maxBuffer: 8 * 1024 * 1024 });
+  if (result.error || result.status !== 0) throw new Error('checkpoint ' + phase + ' refused: ' + (result.stdout || result.error?.message || '').slice(0, 800));
+  const value = JSON.parse(result.stdout);
+  const outcomes = phase === 'verify' ? ['verified'] : phase === 'preflight' ? ['ready', 'not_enabled'] : ['passed', 'enabled_no_capture_required', 'not_enabled'];
+  if (!outcomes.includes(value.outcome) || !Array.isArray(value.findings) || value.findings.length)
+    throw new Error('unexpected checkpoint outcome');
+  return value;
+}
+
+export function createKnowledgeGuard(pi, run = python) {
+  const armed = new Map(), calls = new Map();
+  // Existing advisor checkpoint binding is independently opted into; do not
+  // enable or change advisor policy from this tool.
+  if (typeof pi.registerTool === 'function' && pi.zod) pi.registerTool({
+    name: 'knowledge_dispatch_arm', label: 'Arm knowledge dispatch',
+    description: 'For a bound OMP native knowledge pilot only: arm one next serialized task with its approved logical dispatch ID and role. Initialize the journal on first call (after explicit enrollment). Does not authorize the task.',
+    loadMode: 'essential', approval: 'exec',
+    parameters: pi.zod.object({ workflow_id: pi.zod.string().regex(/^[A-Za-z0-9_-]{1,80}$/),
+      dispatch_id: pi.zod.string().min(1).max(128), role: pi.zod.enum(['implementer','tester','worker','code_reviewer']) }),
+    async execute(_id, params, signal, _update, ctx) {
+      try {
+        if (signal?.aborted || ctx?.agent?.kind !== 'main' || !ctx.cwd) throw new Error('main session required');
+        const session = ctx.sessionManager?.getSessionFile?.();
+        const ledger = findBoundLedger(ctx.cwd, session);
+        if (!ledger || ledger.workflow_id !== params.workflow_id) throw new Error('bind the existing advisor checkpoint session first');
+        const runtime = loadWorkflowRuntime(ctx.cwd, ledger.workflow_id);
+        const k = runtime.execution?.project_knowledge;
+        if (runtime.status !== 'running' || runtime.execution?.advisor_reconciliation?.mode !== 'checkpoint' ||
+            k?.mode !== 'knowledge-v2-pilot' || k.native_guard !== canonicalRef(ledger.workflow_id))
+          throw new Error('explicit native pilot and independent advisor checkpoint enrollment required');
+        const ref = canonicalRef(ledger.workflow_id);
+        if (!fs.existsSync(safeFile(ctx.cwd, ref, true))) {
+          if (k.results?.length || k.review || k.completion) throw new Error('cannot enroll after dispatch results');
+          store(ctx.cwd, ref, { contract: 'knowledge-native/v1', workflow_id: ledger.workflow_id, entries: [] });
+        }
+        run(ctx.cwd, ledger.workflow_id, 'verify');
+        const journal = readJournal(ctx.cwd, ledger.workflow_id, runtime);
+        if (journal.data.entries.some(e => e.dispatch_id === params.dispatch_id)) throw new Error('dispatch ID already used');
+        armed.set(session, { ...params });
+        return { content: [{ type: 'text', text: JSON.stringify({ status: 'armed', dispatch_id: params.dispatch_id }) }] };
+      } catch (error) { return { isError: true, content: [{ type: 'text', text: error.message }] }; }
+    }
+  });
+
+  function before(event, ctx, ledger, runtime) {
+    try {
+      const configured = runtime.execution?.project_knowledge?.native_guard;
+      if (!configured && !fs.existsSync(path.join(ctx.cwd, canonicalRef(ledger.workflow_id)))) return undefined;
+      if (runtime.execution?.advisor_reconciliation?.mode !== 'checkpoint') return fail('native session inventory unavailable');
+      const j = readJournal(ctx.cwd, ledger.workflow_id, runtime);
+      if (!j) return fail('native journal unavailable');
+      if (ctx.agent.kind !== 'main') return fail('nested task dispatch is not certified in the serialized native pilot');
+      const items = Array.isArray(event.input?.tasks) ? event.input.tasks : [event.input];
+      if (!items.length || items.some(item => typeof item?.agent !== 'string')) return fail('unknown task shape');
+      const relevant = items.filter(item => MUTATING.has(item.agent) || item.agent === REVIEWER);
+      if (!relevant.length) {
+        run(ctx.cwd, ledger.workflow_id, 'verify');
+        return undefined;
+      }
+      if (items.length !== 1) return fail('parallel/mixed mutation or review task is not certified');
+      const session = ctx.sessionManager?.getSessionFile?.();
+      const arm = armed.get(session);
+      const role = items[0].agent;
+      const allowed = { PREPARE_CODEBASE: 'implementer', IMPLEMENTATION: 'implementer', REMEDIATION: 'implementer', PRE_IMPLEMENT_TESTING: 'tester', TESTING: 'tester', CODE_REVIEW: 'code_reviewer' };
+      if (allowed[runtime.current_state] !== role) return fail('role does not own current workflow stage');
+      if (!arm || arm.workflow_id !== ledger.workflow_id || arm.role !== role) return fail('arm the exact next dispatch');
+      if (j.data.entries.some(e => e.dispatch_id === arm.dispatch_id)) return fail('dispatch ID already used');
+      const nativeId = nativeDispatchId(ledger.workflow_id, event.toolCallId, 0, role);
+      const prompt = items[0].task;
+      if (typeof prompt !== 'string' || !prompt.trim()) return fail('native task prompt unavailable');
+      const phase = role === REVIEWER ? 'review' : 'result';
+      const value = run(ctx.cwd, ledger.workflow_id, phase === 'review' ? 'review' : 'preflight',
+        phase === 'result' ? ['--capture-boundary'] : []);
+      const prefix = j.ref.replace(/knowledge-native\.json$/, 'native-' + nativeId + '-');
+      const pointer = store(ctx.cwd, prefix + (phase === 'review' ? 'review.json' : 'baseline.json'),
+        phase === 'review' ? value : value.boundary_baseline);
+      const entry = { dispatch_id: arm.dispatch_id, native_id: nativeId, role, phase,
+        intent_digest: runtime.execution.project_knowledge.intent.sha256, state: runtime.current_state,
+        baseline: phase === 'result' ? pointer : null, readiness: phase === 'review' ? pointer : null,
+        status: 'expected', prompt_sha256: hash(Buffer.from(prompt, 'utf8')) };
+      j.data.entries.push(entry);
+      store(ctx.cwd, j.ref, j.data, true);
+      armed.delete(session);
+      calls.set(event.toolCallId, { root: ctx.cwd, id: ledger.workflow_id, nativeId, role });
+      return undefined;
+    } catch (error) { return fail(error.message); }
+  }
+  function lifecycle(event) {
+    const call = calls.get(event.parentToolCallId);
+    if (!call) return;
+    try {
+      if (event.index !== 0 || event.agent !== call.role || typeof event.id !== 'string' || !event.id.trim() || !['started','completed','failed','aborted'].includes(event.status))
+        throw new Error('native child identity mismatch');
+      const runtime = loadWorkflowRuntime(call.root, call.id);
+      const j = readJournal(call.root, call.id, runtime);
+      const entry = j.data.entries.find(e => e.native_id === call.nativeId);
+      if (!entry) throw new Error('native boundary missing');
+      if (['completed','failed','aborted'].includes(entry.status)) {
+        if (entry.status !== event.status && event.status !== 'started') throw new Error('native terminal status conflict');
+        return;
+      }
+      entry.status = event.status;
+      store(call.root, j.ref, j.data, true);
+      if (event.status !== 'started') calls.delete(event.parentToolCallId);
+    } catch (error) { console.warn('knowledge-native lifecycle refused: ' + error.message); }
+  }
+  function terminal(ctx, ledger, runtime) {
+    try {
+      if (!runtime.execution?.project_knowledge?.native_guard &&
+          !fs.existsSync(path.join(ctx.cwd, canonicalRef(ledger.workflow_id)))) return undefined;
+      if (runtime.status !== 'completed' && runtime.current_state !== 'COMPLETED') return undefined;
+      readJournal(ctx.cwd, ledger.workflow_id, runtime);
+      run(ctx.cwd, ledger.workflow_id, 'verify');
+      return undefined;
+    } catch (error) { return { decision: 'block', reason: 'Knowledge native completion: ' + error.message }; }
+  }
+  return { before, lifecycle, terminal };
+}

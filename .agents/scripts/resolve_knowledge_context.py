@@ -24,6 +24,7 @@ from check_knowledge_targets import (
 )
 
 from audit_knowledge import FRESHNESS_PROTOCOL, MAX_DOC_BYTES, read_doc, scope_matches, scoped_freshness
+from knowledge_delivery import runtime_epoch, bound_references
 
 SELECTION = "knowledge-context/v1"
 CONSUMPTION = "knowledge-consumption/v1"
@@ -104,6 +105,9 @@ def prior_reads(root: Path, args: argparse.Namespace, output: dict) -> dict:
     paired(args.prior_receipt, args.prior_receipt_sha256)
     if not args.prior_receipt:
         return {}
+    if args.runtime_state and output.get("mutation_epoch") is None:
+        output["gaps"].append(gap("mutation_epoch_unverified", detail="Select fresh references"))
+        return {}
     try:
         prior = evidence_json(root, args.prior_receipt, args.prior_receipt_sha256)
         if (prior.get("contract") != CONSUMPTION or prior.get("outcome") != "recorded"
@@ -114,6 +118,8 @@ def prior_reads(root: Path, args: argparse.Namespace, output: dict) -> dict:
                 or not prior["binding"]["dispatch_id"]
                 or prior["binding"]["dispatch_id"] == output["binding"]["dispatch_id"]
                 or prior.get("scope_digest") != output["scope_digest"]
+                or (args.runtime_state and (prior.get("mutation_epoch") != output["mutation_epoch"]
+                    or prior.get("delivery_provenance") not in ("local_bound_prompt", "native_task_prompt_bound")))
                 or prior.get("registry_digest") != output["registry_digest"]
                 or not isinstance(prior.get("reusable_reads"), list)):
             raise ValueError("Prior receipt does not match this session, scope or registry")
@@ -150,6 +156,9 @@ def select(root: Path, args: argparse.Namespace, output: dict) -> None:
         raise CheckError("input_unreadable", "Invalid context budget")
     rows, registry_digest, status = policy_registry(root, args, output)
     output.update(registry_status=status, registry_digest=registry_digest)
+    _, epoch = runtime_epoch(root, args.runtime_state, args.workflow_id)
+    output["mutation_epoch"] = epoch
+    output["runtime_state"] = args.runtime_state
     output["scope_digest"] = canonical_digest({
         "source_paths": source_paths, "capabilities": sorted(explicit),
         "mandatory_refs": sorted(mandatory.values()), "mutable_refs": sorted(mutable.values()),
@@ -157,6 +166,7 @@ def select(root: Path, args: argparse.Namespace, output: dict) -> None:
         "policy_mode": output["policy_mode"], "enabled": output["enabled"],
         "intent_digest": args.intent_sha256, "policy_snapshot_digest": args.policy_snapshot_sha256,
         **({"freshness_protocol": FRESHNESS_PROTOCOL} if args.check_stale else {}),
+        **({"mutation_epoch": epoch} if args.runtime_state else {}),
     })
     output["budget"] = {"max_docs": max_docs, "max_bytes": max_bytes,
                         "max_doc_bytes": MAX_DOC_BYTES, "selected_docs": 0, "selected_bytes": 0}
@@ -267,6 +277,10 @@ def record(root: Path, args: argparse.Namespace, output: dict) -> None:
                     and (not isinstance(item.get("origin_dispatch_id"), str) or not item["origin_dispatch_id"]))):
             raise CheckError("evidence_unusable", "Malformed selected reference")
         selected[item["path"]] = item
+    if manifest.get("runtime_state") != args.runtime_state:
+        raise CheckError("knowledge_delivery_unverified", "Selection and report must use the same runtime-state binding")
+    state, epoch = runtime_epoch(root, args.runtime_state, args.workflow_id)
+    delivered, provenance = bound_references(root, args, manifest, state)
     reads = {}
     for item in report["reads"]:
         if not isinstance(item, dict) or set(item) != {"path", "sha256"}:
@@ -275,6 +289,8 @@ def record(root: Path, args: argparse.Namespace, output: dict) -> None:
         if (not isinstance(path, str) or path in reads or path not in selected
                 or selected[path]["delivery"] != "reference" or digest != selected[path]["sha256"]):
             raise CheckError("evidence_unusable", "Reported read is not a selected reference/hash")
+        if delivered is not None and delivered.get(path) != digest:
+            raise CheckError("knowledge_delivery_unverified", "Reported read was not in bound active references", path)
         reads[path] = digest
 
     raw_index = optional_regular_path(root, INDEX)
@@ -283,7 +299,7 @@ def record(root: Path, args: argparse.Namespace, output: dict) -> None:
     output.update(binding=expected, selection_sha256=args.selection_sha256,
                   scope_digest=manifest["scope_digest"], registry_digest=manifest.get("registry_digest"),
                   registry_unchanged=unchanged, reported_reads=[], reused_reads=[], reusable_reads=[],
-                  unread_refs=[], gaps=[])
+                  unread_refs=[], gaps=[], mutation_epoch=epoch, delivery_provenance=provenance)
     for path, item in sorted(selected.items()):
         reused = item["delivery"] == "reuse_reported_read"
         if not reused and path not in reads:
@@ -293,7 +309,9 @@ def record(root: Path, args: argparse.Namespace, output: dict) -> None:
         entry = {"path": path, "sha256": item["sha256"], "origin_dispatch_id": origin}
         output["reused_reads" if reused else "reported_reads"].append(entry)
         digest, _, problem = read_doc(root, path, MAX_DOC_BYTES)
-        if unchanged and not problem and digest == item["sha256"]:
+        epoch_ok = not args.runtime_state or (epoch is not None and epoch == manifest.get("mutation_epoch")
+                                               and provenance in ("local_bound_prompt", "native_task_prompt_bound"))
+        if unchanged and not problem and digest == item["sha256"] and epoch_ok:
             output["reusable_reads"].append(entry)
         else:
             output["gaps"].append(gap("read_context_changed", path=path,
@@ -315,6 +333,7 @@ def arguments(argv: list[str]) -> argparse.Namespace:
         sub.add_argument("--role", choices=tuple(ROLES), required=True)
         sub.add_argument("--session-id", required=True)
         sub.add_argument("--dispatch-id", required=True)
+        sub.add_argument("--runtime-state")
         if mode == "select":
             for name in ("source-path", "capability", "mandatory-ref", "mutable-ref"):
                 sub.add_argument("--" + name, action="append", default=[])
@@ -325,6 +344,9 @@ def arguments(argv: list[str]) -> argparse.Namespace:
                 sub.add_argument("--" + name)
                 sub.add_argument("--" + name + "-sha256", type=sha_arg)
         else:
+            sub.add_argument("--assurance-dir")
+            sub.add_argument("--assurance-input")
+            sub.add_argument("--binding-sha256", type=sha_arg)
             for name in ("selection", "report"):
                 sub.add_argument("--" + name, required=True)
                 sub.add_argument("--" + name + "-sha256", type=sha_arg, required=True)
