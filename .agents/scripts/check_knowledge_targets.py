@@ -566,8 +566,8 @@ SNAPSHOT_FIELDS = {"contract", "policy_mode", "policy_origin",
                    "initial_registry_status", "initial_registry_digest"}
 
 
-def read_optional_bytes(root: Path, relative: str) -> bytes | None:
-    """Read a regular workspace file, without following symlinks or junctions.
+def optional_regular_path(root: Path, relative: str) -> Path | None:
+    """Inspect a regular workspace file, without following symlinks or junctions.
 
     A missing component is absence; an unsafe or non-directory component is not.
     As with the existing checker, this is inspection of a stable workspace, not
@@ -591,7 +591,12 @@ def read_optional_bytes(root: Path, relative: str) -> bytes | None:
                 raise CheckError("input_unreadable", "Expected a directory ancestor", relative)
         elif not stat.S_ISREG(entry.st_mode):
             raise CheckError("input_unreadable", "Expected a regular file", relative)
-    return path.read_bytes()
+    return path
+
+
+def read_optional_bytes(root: Path, relative: str) -> bytes | None:
+    path = optional_regular_path(root, relative)
+    return None if path is None else path.read_bytes()
 
 
 def strict_json(data: bytes, relative: str, code: str) -> object:

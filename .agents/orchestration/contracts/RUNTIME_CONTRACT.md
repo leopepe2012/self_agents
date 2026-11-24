@@ -218,6 +218,20 @@ Structured outcomes: result accepts only passed, enabled_no_capture_required, le
 
 Activation remains deferred to D/E. Keep all active v1 calls and state-model definitions unchanged (runtime schema 1, workflow definition 5); no v2 evidence is required from existing v1 instances. Installed-runtime proof, activation/version migration and terminal runtime integration are release gates, not claims of Batch C rehearsal.
 
+### Project knowledge v2 consumption rehearsal (inactive)
+
+The read-only resolver selection is a per-dispatch manifest, not a persistent capability registry, access grant, or gate. Keep its raw JSON/hash with other orchestrator-owned dispatch evidence. After an actual agent handoff, if a read report is present, preserve its exact JSON/hash and run:
+
+```bash
+python .agents/scripts/resolve_knowledge_context.py record --root . --contract v2 \
+  --workflow-id <id> --role <role> --session-id <same-session> --dispatch-id <same-dispatch> \
+  --selection <ref> --selection-sha256 <sha> --report <ref> --report-sha256 <sha>
+```
+
+The report object has exactly contract: knowledge-read-report/v1, binding (workflow_id, role, session_id, dispatch_id), selection_sha256, reads (exact path and sha256 for each actual read). Record verifies identity, membership and digest against the saved selection; it distinguishes reported_reads, reused_reads, unread_refs and reusable_reads. Current registry/doc hashes are checked again. The result is explicitly agent_report_only, not independent proof of provider delivery or read execution. Do not infer actual reads from selection, prompt delivery, a successful gate, or missing output. Missing/malformed report or context selection failure is an optional context gap, not a reason for redispatch or new blocking state. Store only accepted receipts in workflow evidence.
+
+Within the same verified native session and role, a later select may take `--prior-receipt <ref> --prior-receipt-sha256 <sha>`. Recompute exact scope, current registry and selected doc hashes; reuse only accepted current reads when workflow, role, session, scope, registry and document identities still match. Do not pass prior receipts across agents or new/resumed sessions without proven identity/retained context, after compaction that may discard the read, after relevant source mutation, or when the actual identity is unknown. Changed scope/doc/registry, stale or unavailable requested freshness, missing receipts or unread references require ordinary fresh selection; no persistent cache or model call. A repeated reference is cheap relative to an unverified reuse. The resolver never writes the evidence itself. Mandatory context, project gate, result/dispatch assurance and Batch C enforcement stay independent. Report selection/consumption gaps and bounded overhead in existing workflow evidence; no new runtime schema/state/version. Production activation and real-runtime proof remain Batch E.
+
 ## Approval Boundaries
 
 The orchestrator is the workflow approval owner. Write-owning agents verify authoritative approval evidence supplied by the orchestrator; they must not independently re-request approval when a still-valid approved scope already covers the intended mutation. A write-owning agent invoked directly outside an approved workflow must obtain explicit user approval before its first workspace mutation.
