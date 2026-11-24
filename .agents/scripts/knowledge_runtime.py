@@ -1,0 +1,349 @@
+#!/usr/bin/env python3
+"""Runtime-owned knowledge-v2 pilot checkpoint adapter.
+
+Read-only. Validate stored evidence without replaying history; run live
+reconciliation only on an explicit checkpoint command. No approval authority,
+native dispatch interception, or automatic production activation.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+from check_knowledge_targets import (
+    ArgumentParser, CheckError, INTENT_CONTRACT, RECONCILE_CONTRACT,
+    bind_intent, checked_paths, digest_bytes, evidence_bytes, evidence_json,
+    load_intent, prospective_preview, reconcile_intent, sha_arg, strict_json,
+    validate_policy_snapshot, valid_workflow_id,
+)
+
+PILOT = "knowledge-v2-pilot"
+PLAN_CHECK = "knowledge-plan-check/v2"
+GATE = "knowledge-runtime-gate/v1"
+DELIVERY = {"wf_feature_development", "wf_bug_resolving", "wf_quick_update"}
+MUTATING = {"PREPARE_CODEBASE", "PRE_IMPLEMENT_TESTING", "IMPLEMENTATION", "TESTING", "REMEDIATION"}
+TERMINAL = {"COMPLETED", "DEFERRED", "CANCELLED"}
+PASS = {"passed", "enabled_no_capture_required", "not_enabled"}
+FIELDS = {"mode", "adoption_ref", "policy", "plan_check", "intent", "results", "review", "completion"}
+
+
+def refuse(message: str) -> None:
+    raise CheckError("runtime_knowledge_invalid", message)
+
+
+def obj(value: object, label: str) -> dict:
+    if not isinstance(value, dict):
+        refuse(f"{label}: expected object")
+    return value
+
+
+def sha(value: object) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value):
+        refuse("Expected lowercase SHA-256")
+    return value
+
+
+def evidence_ref(root: Path, workflow: str, pointer: object) -> tuple[str, str, dict]:
+    value = obj(pointer, "Evidence pointer")
+    if set(value) != {"ref", "sha256"}:
+        refuse("Expected exactly ref and sha256")
+    ref, digest = value["ref"], sha(value["sha256"])
+    prefix = f".agents/orchestration/runtime/{workflow}-evidence/"
+    if not isinstance(ref, str) or not ref.startswith(prefix) or not ref.endswith(".json"):
+        refuse("Knowledge evidence must be in the canonical workflow evidence folder")
+    return ref, digest, evidence_json(root, ref, digest)
+
+
+def marker(state: dict) -> list:
+    metadata = state.get("metadata")
+    additional = metadata.get("additional_context") if isinstance(metadata, dict) else None
+    notes = additional.get("notes") if isinstance(additional, dict) else None
+    return [note for note in notes if isinstance(note, str) and note.startswith("project_knowledge=")] if isinstance(notes, list) else []
+
+
+def approved_paths(state: dict) -> set[str]:
+    approval = obj(state.get("approval"), "Approval")
+    paths = set()
+    for key in ("approved_scope", "approved_verification_scope",
+                "approved_remediation_scope", "approved_remediation_verification_scope"):
+        values = approval.get(key, [])
+        if not isinstance(values, list) or not all(isinstance(v, str) and v for v in values):
+            refuse(f"Pilot requires exact path strings in {key}")
+        paths.update(values)
+    return paths
+
+
+def check_result_receipt(value: dict, workflow: str, intent_digest: str, phase: str,
+                         *, pending: bool = False) -> None:
+    outcomes = PASS | ({"pending"} if pending else set())
+    if (value.get("reconcile_contract") != RECONCILE_CONTRACT or value.get("phase") != phase
+            or value.get("workflow_id") != workflow or value.get("intent_digest") != intent_digest
+            or value.get("outcome") not in outcomes or value.get("findings") != []
+            or not isinstance(value.get("pending"), list)
+            or bool(value["pending"]) != (value["outcome"] == "pending")
+            or type(value.get("enabled")) is not bool
+            or (value["outcome"] == "not_enabled") == value["enabled"]):
+        refuse(f"Invalid accepted {phase} receipt")
+    if value["outcome"] != "pending":
+        sha(value.get("snapshot_digest"))
+
+
+def inspect(root: Path, state: dict) -> dict | None:
+    """Verify persisted pilot shape and hash-pinned checkpoint lineage.
+
+    Historical terminal validation does not rerun Git or read mutable plan/docs.
+    Runtime state and its expected digests are trusted orchestrator-owned data.
+    """
+    execution = obj(state.get("execution"), "Execution")
+    notes = marker(state)
+    if "project_knowledge" not in execution:
+        if notes:
+            refuse("Pilot marker exists without project_knowledge state")
+        return None
+    knowledge = obj(execution["project_knowledge"], "Project knowledge")
+    if (set(knowledge) != FIELDS or knowledge["mode"] != PILOT
+            or state.get("workflow_name") not in DELIVERY
+            or not isinstance(knowledge["adoption_ref"], str)
+            or not knowledge["adoption_ref"].strip()
+            or notes != [f"project_knowledge=v2_pilot; approval_ref={knowledge['adoption_ref']}"]):
+        refuse("Invalid pilot enrollment or workflow")
+    workflow = state.get("workflow_id")
+    if not isinstance(workflow, str):
+        refuse("Missing workflow ID")
+    valid_workflow_id(workflow)
+    _, policy_digest, policy = evidence_ref(root, workflow, knowledge["policy"])
+    validate_policy_snapshot(policy, knowledge["policy"]["ref"])
+    current = state.get("current_state")
+    terminal = current in TERMINAL
+    intent = None
+    intent_digest = None
+    if knowledge["plan_check"] is not None:
+        _, _, plan = evidence_ref(root, workflow, knowledge["plan_check"])
+        if (plan.get("contract") != PLAN_CHECK or plan.get("workflow_id") != workflow
+                or plan.get("policy_digest") != policy_digest or plan.get("outcome") not in PASS
+                or plan.get("findings") != [] or not isinstance(plan.get("plan_ref"), str)
+                or not isinstance(plan.get("planned_paths"), list)
+                or not all(isinstance(p, str) for p in plan["planned_paths"])):
+            refuse("Invalid plan-check receipt")
+        sha(plan.get("plan_digest"))
+    else:
+        plan = None
+    if knowledge["intent"] is not None:
+        ref, intent_digest, intent = evidence_ref(root, workflow, knowledge["intent"])
+        if (intent.get("contract") != INTENT_CONTRACT or intent.get("workflow_id") != workflow
+                or intent.get("policy_snapshot") != policy):
+            refuse("Intent does not belong to pinned workflow policy")
+        # A new plan check may coexist with the previous intent during revision.
+        # Require identity equality at executable checkpoints, not while replanning.
+        if not terminal:
+            load_intent(root, ref, intent_digest, workflow)
+    if current in MUTATING | {"CODE_REVIEW", "COMPLETED"} and (intent is None or plan is None):
+        refuse("Approved plan check and intent are mandatory for this state")
+    results = knowledge["results"]
+    if not isinstance(results, list):
+        refuse("Results must be an ordered list")
+    latest = None
+    latest_value = None
+    seen = set()
+    for entry in results:
+        entry = obj(entry, "Result entry")
+        if (set(entry) != {"dispatch_id", "evidence"} or not isinstance(entry["dispatch_id"], str)
+                or not entry["dispatch_id"].strip() or entry["dispatch_id"] in seen):
+            refuse("Result dispatch identity missing or duplicated")
+        seen.add(entry["dispatch_id"])
+        _, _, value = evidence_ref(root, workflow, entry["evidence"])
+        check_result_receipt(value, workflow, sha(value.get("intent_digest")), "result", pending=True)
+        if value.get("runtime_gate") != GATE or value.get("dispatch_id") != entry["dispatch_id"]:
+            refuse("Result receipt is not bound to this dispatch")
+        if value.get("intent_digest") == intent_digest:
+            latest = entry["evidence"]
+            latest_value = value
+        elif latest is not None:
+            refuse("Current intent result sequence cannot return to an older intent")
+    review_value = None
+    review = knowledge["review"]
+    if review is not None:
+        review = obj(review, "Accepted review")
+        if (set(review) != {"cycle", "evidence", "report_ref", "report_sha256"}
+                or type(review["cycle"]) is not int or review["cycle"] < 0
+                or not isinstance(review["report_ref"], str)):
+            refuse("Invalid accepted review identity")
+        sha(review["report_sha256"])
+        _, _, review_value = evidence_ref(root, workflow, review["evidence"])
+        check_result_receipt(review_value, workflow, intent_digest, "review")
+        if review_value.get("runtime_gate") != GATE:
+            refuse("Review readiness must come from runtime adapter")
+        if not latest or review_value.get("latest_result_sha256") != latest["sha256"]:
+            refuse("Accepted review readiness does not cover the latest accepted result")
+    if current == "COMPLETED":
+        if (not latest or latest_value["outcome"] == "pending" or not review
+                or review["cycle"] != execution.get("review_cycle")):
+            refuse("Completion requires current result and accepted review cycle")
+        artifacts = obj(state.get("artifacts"), "Artifacts")
+        if artifacts.get("review_report") != review["report_ref"]:
+            refuse("Accepted review report differs from runtime artifact")
+        _, _, completed = evidence_ref(root, workflow, knowledge["completion"])
+        check_result_receipt(completed, workflow, intent_digest, "complete")
+        if (completed.get("runtime_gate") != GATE or completed.get("review_cycle") != review["cycle"]
+                or completed.get("review_receipt_sha256") != review["evidence"]["sha256"]
+                or completed.get("review_report_sha256") != review["report_sha256"]
+                or completed.get("snapshot_digest") != review_value.get("snapshot_digest")
+                or completed.get("latest_result_sha256") != latest["sha256"]
+                or plan["plan_ref"] != intent.get("plan_ref")
+                or plan["plan_digest"] != intent.get("plan_digest")
+                or set(plan["planned_paths"]) != set(intent.get("planned_paths", []))
+                or obj(state.get("approval"), "Approval").get("knowledge_approval_ref") != intent.get("approval_ref")
+                or approved_paths(state) != set(intent.get("planned_paths", []))):
+            refuse("Completion evidence does not match accepted review, plan, result or approval")
+    elif knowledge["completion"] is not None:
+        refuse("Completion receipt belongs only to a completed state")
+    return {"knowledge": knowledge, "policy": policy, "policy_digest": policy_digest,
+            "intent": intent, "intent_digest": intent_digest, "plan": plan, "latest": latest,
+            "latest_value": latest_value}
+
+
+def knowledge_runtime_errors(root: Path, state: dict) -> list[str]:
+    # Keep legacy validation cheap; no import-time or live Git checks for v1.
+    execution = state.get("execution")
+    if not isinstance(execution, dict):
+        return []
+    if "project_knowledge" not in execution and not marker(state):
+        return []
+    try:
+        inspect(root, state)
+        return []
+    except (CheckError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        return [str(exc)]
+
+
+def live(root: Path, args: argparse.Namespace, state: dict, output: dict) -> None:
+    context = inspect(root, state)
+    if context is None:
+        refuse("No enrolled v2 pilot; use v1 checkpoints")
+    k = context["knowledge"]
+    workflow = state["workflow_id"]
+    if state.get("current_state") in TERMINAL:
+        refuse("Historical state is read-only")
+    if args.phase == "plan":
+        if args.dispatch_id or args.dispatch_baseline or args.dispatch_baseline_sha256 or args.allow_pending:
+            refuse("Dispatch arguments apply only to result")
+        if not args.implementation_plan or not args.planned_path:
+            refuse("Plan check requires plan and exact proposed paths")
+        if obj(state.get("artifacts"), "Artifacts").get("implementation_plan") != args.implementation_plan:
+            refuse("Plan reference differs from current runtime artifact")
+        paths = checked_paths(root, args.planned_path)
+        plan_bytes = evidence_bytes(root, args.implementation_plan)
+        common = dict(implementation_plan=args.implementation_plan, planned_path=sorted(paths),
+                      policy_snapshot=k["policy"]["ref"], propose_opt_in_bootstrap=args.propose_opt_in_bootstrap)
+        if context["intent"] is None:
+            prospective_preview(root, argparse.Namespace(**common), output)
+        else:
+            # Rehearse the cumulative revision against the ORIGINAL registry/baseline.
+            # The candidate intent is discarded, never persisted as approval.
+            prior = context["intent"]
+            bind_intent(root, argparse.Namespace(**common, workflow_id=workflow,
+                        approved_plan_sha256=digest_bytes(plan_bytes), approval_ref="candidate-only",
+                        baseline=prior["baseline_ref"], baseline_sha256=prior["baseline_digest"],
+                        policy_snapshot_sha256=k["policy"]["sha256"],
+                        previous_intent=k["intent"]["ref"], previous_intent_sha256=k["intent"]["sha256"],
+                        staging_ref=prior["staging_ref"], control_path=prior["control_paths"]), output)
+            output.pop("knowledge_intent", None)
+        if output["findings"]:
+            return
+        output.update(contract=PLAN_CHECK, workflow_id=workflow, policy_digest=context["policy_digest"],
+                      plan_ref=args.implementation_plan, plan_digest=digest_bytes(plan_bytes),
+                      planned_paths=sorted(paths), previous_intent_digest=context["intent_digest"],
+                      opt_in_proposal=args.propose_opt_in_bootstrap)
+        return
+
+    if args.implementation_plan or args.planned_path or args.propose_opt_in_bootstrap:
+        refuse("Plan arguments apply only to plan checks")
+    intent = context["intent"]
+    plan = context["plan"]
+    if not intent or not plan:
+        refuse("Missing approved plan check or intent")
+    if (plan["plan_ref"] != intent["plan_ref"] or plan["plan_digest"] != intent["plan_digest"]
+            or set(plan["planned_paths"]) != set(intent["planned_paths"])
+            or plan.get("previous_intent_digest") != intent.get("previous_intent_digest")
+            or (plan.get("outcome") == "not_enabled") == intent["enabled"]
+            or (intent.get("previous_intent_digest") is None and context["policy"]["policy_mode"] == "opt_in"
+                and context["policy"]["initial_registry_status"] == "missing"
+                and bool(plan.get("opt_in_proposal")) != intent["enabled"])
+            or intent["approval_ref"] == "candidate-only"
+            or obj(state.get("approval"), "Approval").get("knowledge_approval_ref") != intent["approval_ref"]
+            or obj(state.get("artifacts"), "Artifacts").get("implementation_plan") != intent["plan_ref"]
+            or approved_paths(state) != set(intent["planned_paths"])):
+        refuse("Approved intent does not match checked plan revision or runtime approval scope")
+    if args.phase in ("preflight", "result") and state.get("current_state") not in MUTATING:
+        refuse("Mutating checkpoints require a mutating workflow state")
+    if args.phase == "review" and state.get("current_state") not in {"TESTING", "CODE_REVIEW"}:
+        refuse("Review readiness requires testing or code review state")
+    if args.phase == "complete" and state.get("current_state") != "CODE_REVIEW":
+        refuse("Completion check requires CODE_REVIEW")
+    if args.phase == "result":
+        if not args.dispatch_id or args.dispatch_id in {x["dispatch_id"] for x in k["results"]}:
+            refuse("Result requires a new actual dispatch ID")
+        if not args.dispatch_baseline or not args.dispatch_baseline_sha256:
+            refuse("Result requires a hash-pinned dispatch baseline")
+    elif args.dispatch_id or args.dispatch_baseline or args.dispatch_baseline_sha256 or args.allow_pending:
+        refuse("Dispatch arguments apply only to result")
+    if args.phase in ("review", "complete") and (not context["latest"]
+            or context["latest_value"]["outcome"] == "pending"):
+        refuse("A current non-pending accepted result is required")
+    review = k["review"] if args.phase == "complete" else None
+    if args.phase == "complete":
+        if (not review or review["cycle"] != state["execution"].get("review_cycle")
+                or obj(state.get("artifacts"), "Artifacts").get("review_report") != review["report_ref"]):
+            refuse("No accepted review for the current cycle")
+        evidence_bytes(root, review["report_ref"], review["report_sha256"])
+    latest = context["latest"] or {}
+    reconcile_intent(root, argparse.Namespace(
+        workflow_id=workflow, intent=k["intent"]["ref"], intent_sha256=k["intent"]["sha256"],
+        phase=args.phase, control_path=[], dispatch_baseline=args.dispatch_baseline,
+        dispatch_baseline_sha256=args.dispatch_baseline_sha256, allow_pending=args.allow_pending,
+        previous_result=latest.get("ref"), previous_result_sha256=latest.get("sha256"),
+        review_receipt=review["evidence"]["ref"] if review else None,
+        review_receipt_sha256=review["evidence"]["sha256"] if review else None), output)
+    output.update(runtime_gate=GATE, dispatch_id=args.dispatch_id, latest_result_sha256=latest.get("sha256"))
+    if review:
+        output.update(review_cycle=review["cycle"], review_receipt_sha256=review["evidence"]["sha256"],
+                      review_report_sha256=review["report_sha256"])
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--root", type=Path, default=Path("."))
+    parser.add_argument("--state", required=True)
+    parser.add_argument("--phase", choices=("plan", "preflight", "result", "review", "complete"), required=True)
+    parser.add_argument("--implementation-plan")
+    parser.add_argument("--planned-path", action="append", default=[])
+    parser.add_argument("--propose-opt-in-bootstrap", action="store_true")
+    parser.add_argument("--dispatch-id")
+    parser.add_argument("--dispatch-baseline")
+    parser.add_argument("--dispatch-baseline-sha256", type=sha_arg)
+    parser.add_argument("--allow-pending", action="store_true")
+    output = {"outcome": "passed", "findings": [], "transition_authorized": False}
+    try:
+        args = parser.parse_args(argv)
+        root = args.root.resolve(strict=True)
+        raw = evidence_bytes(root, args.state)
+        state = obj(strict_json(raw, args.state, "runtime_knowledge_invalid"), "Runtime state")
+        live(root, args, state, output)
+        code = 1 if output["findings"] else 0
+        if code:
+            output["outcome"] = "failed"
+    except (CheckError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        code = exc.exit_code if isinstance(exc, CheckError) else 2
+        output.update(outcome="failed" if code == 1 else "error",
+                      findings=[{"code": exc.code if isinstance(exc, CheckError) else "input_unreadable",
+                                 "detail": str(exc)}])
+    print(json.dumps(output, sort_keys=True))
+    return code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

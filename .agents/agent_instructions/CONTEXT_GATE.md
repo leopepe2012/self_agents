@@ -25,7 +25,7 @@ Do not assume that:
 - a summarized parent handoff replaces reading the project instructions;
 - another agent's resolved gate applies to your runtime/model.
 
-Parent-provided project rules, normalized constraints, and skill summaries are supplemental context. They may reduce redundant discovery only after this mandatory preflight has completed; they never substitute for the authoritative project gate. In explicit knowledge-v2 rehearsals, selected capability documents are evidence only: read relevant references after preflight, apply SOURCE_TRUST, verify claims against code, and distinguish actual reads from selected or previously read references. Knowledge consumption never completes this gate.
+Parent-provided project rules, normalized constraints, and skill summaries are supplemental context. They may reduce redundant discovery only after this mandatory preflight has completed; they never substitute for the authoritative project gate. In enrolled knowledge-v2 pilots or explicit read-only rehearsals, selected capability documents are evidence only: read relevant references after preflight, apply SOURCE_TRUST, verify claims against code, and distinguish actual reads from selected or previously read references. Knowledge consumption never completes this gate.
 
 ## Preflight receipt
 

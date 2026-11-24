@@ -1,0 +1,27 @@
+# Knowledge lifecycle v2 — Batch E pilot acceptance
+
+Status: **pilot integration, default activation withheld**. The Git/CLI smoke suite is automated; it is not evidence of actual installed OMP agent execution.
+
+## Rehearsal and release checklist
+
+| ID | Scenario | Evidence to retain |
+|---|---|---|
+| E-01 | CI contract/runtime regression | Green push and PR checks; knowledge checker, resolver, runtime adapter and legacy lifecycle tests |
+| E-02 | New durable capability in a disposable project with no index/config | Actual OMP session/dispatch identities, user pilot and plan approval, pinned auto policy, plan/intent, preparation/PRE/implementer/tester results, index and first capability doc, accepted review/completion |
+| E-03 | Second workflow extends the same capability | Actual resolver selection, delivered reference, agent read report and tool/session evidence where available, code verification; no duplicate capability |
+| E-04 | Legacy-only bug fix, mechanical/no-capture, invalid mapping, scope revision, staged pending, post-review drift | Actual outcome, blocker or re-review route; no empty index, no mandatory legacy survey; never bypass failed v2 checks |
+| E-05 | Compatibility and release | Independent gates, advisor reconciliation, byte assurance (where used), existing testing workflow, scope and permission boundaries, runtime overhead, supported runner evidence |
+
+## Pilot execution
+
+Use a newly created delivery workflow, not a resumed v1 instance. Ask the user to explicitly enroll that run in the knowledge-v2 pilot; follow [runtime pilot contract](./contracts/RUNTIME_CONTRACT.md#project-knowledge-v2-runtime-pilot). In an isolated project, request a small new durable feature with a concrete test, then a second task modifying it. Keep normal user approvals and role boundaries. Repeat the negative and legacy cases without changing unrelated files. Collect original evidence from the actual runtime; do not construct synthetic agent/session receipts for release certification.
+
+Record per scenario: harness commit and installed runtime version, project fixture identity, workflow IDs, actual dispatch/session IDs, gate commands/outcomes, relevant paths, approval refs, accepted review cycle, final report, selected vs actually reported reads, gaps, and observed elapsed time/context overhead. A selection alone does not establish consumption. If a runtime/tool adapter cannot carry a required gate or reference, mark that scenario blocked; do not relax enforcement. Use actual source verification and tests as normal.
+
+## Adoption and migration
+
+Existing workflow definition v5 and runtime schema v1 remain unchanged for this additive opt-in pilot. Missing enrollment continues v1. Enrolled runs cannot switch back to v1 on failure. No automatic migration, no repository-wide scan/backfill, no new role or state.
+
+Default production activation (including projects with no existing index) is a separate release decision after actual installed-runtime evidence is reviewed. At that point update all affected shared workflow definition/version checks coherently, explicitly migrate or finish in-flight v1 instances, and preserve approval/history/baseline evidence. Do not invent PRE or knowledge receipts for historical runs. If certification fails, leave default routing unchanged, repair the pilot, and rerun affected smoke cases.
+
+No installed-runtime evidence is supplied by this PR. CI fixtures and simulated approval/read reports prove deterministic plumbing only.

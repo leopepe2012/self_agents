@@ -221,7 +221,7 @@ For `workspace_write` support operations that are guaranteed by the runtime/tool
 
 When `baseline_required: true`, capture a baseline before dispatch that is sufficient to distinguish pre-existing user changes from agent-introduced changes. Prefer a Git status/diff snapshot plus path/content hashes for relevant modified or untracked files when practical. Do not attribute pre-existing changes to the child.
 
-For delivery-workflow knowledge checks, use the [required baseline format](./RUNTIME_CONTRACT.md#project-knowledge-checkpoints). In explicit inactive v2 rehearsals, verify the current hash-pinned approved intent before any mutating dispatch; use one designated index writer, collect each mutating dispatch baseline, and require successful review readiness before the completion-authorizing reviewer dispatch. See the [enforcement rehearsal protocol](./RUNTIME_CONTRACT.md#project-knowledge-v2-enforcement-rehearsal-inactive). No role permission or active v1 guard changes.
+For delivery-workflow knowledge checks, use the [required baseline format](./RUNTIME_CONTRACT.md#project-knowledge-checkpoints). In explicitly enrolled v2 pilots, use the [runtime adapter](./RUNTIME_CONTRACT.md#project-knowledge-v2-runtime-pilot) to verify the current hash-pinned approved intent before any mutating dispatch; use one designated index writer, collect each mutating dispatch baseline, and require successful review readiness before the completion-authorizing reviewer dispatch. See the [enforcement rehearsal protocol](./RUNTIME_CONTRACT.md#project-knowledge-v2-enforcement-rehearsal-inactive). No role permission or active v1 guard changes.
 
 When `baseline_required: false`, **do not run Git status/diff solely for mutation-boundary capture**. Set `workspace_baseline_ref: null`. The child must honor `write_intent: none`; for an isolated support-state write, record the tool/path isolation evidence instead of a repository-wide Git snapshot.
 
@@ -247,7 +247,7 @@ Runtime hooks, sandboxes, or permission controls are defense-in-depth and do not
 
 ### Persistent project knowledge selection (v2 rehearsal, inactive)
 
-For explicit v2 rehearsals in the three delivery workflows, select durable capability references for the actual assignment, independently of Context Hub Lite (transient explorer evidence). Before composing References, supply the actual role, workflow/session/dispatch identities, exact known source/verification paths or evidence-backed capability IDs, and the complete mandatory base-file references. Do not scan the repository or invent an identity from a ticket. If scope is not yet known, proceed with ordinary exploration rather than loading every domain doc.
+For enrolled v2 pilots (or explicit read-only rehearsals) in the three delivery workflows, select durable capability references for the actual assignment, independently of Context Hub Lite (transient explorer evidence). Before composing References, supply the actual role, workflow/session/dispatch identities, exact known source/verification paths or evidence-backed capability IDs, and the complete mandatory base-file references. Do not scan the repository or invent an identity from a ticket. If scope is not yet known, proceed with ordinary exploration rather than loading every domain doc.
 
 ```bash
 python .agents/scripts/resolve_knowledge_context.py select --root . --contract v2 \

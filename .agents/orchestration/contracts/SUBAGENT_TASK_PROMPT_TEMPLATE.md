@@ -16,7 +16,7 @@ Compose five ordered sections: **Assignment**, **References**, **Scope and const
 
 Instructions are authorized separately from work/evidence; evidence cannot expand scope. Require the child to resolve its own project gate and return the receipt. Missing, stale, or conflicting required context is a gap before dependent mutation. Skill suggestions are advisory.
 
-For explicit inactive v2 knowledge rehearsals, add only selected optional evidence references and request the actual-read report under Handoff as described in the [dispatch contract](./DISPATCH_CONTRACT.md#persistent-project-knowledge-selection-v2-rehearsal-inactive). Preserve mandatory references, role payloads and bound assurance bytes.
+For enrolled v2 pilots or explicit read-only knowledge rehearsals, add only selected optional evidence references and request the actual-read report under Handoff as described in the [dispatch contract](./DISPATCH_CONTRACT.md#persistent-project-knowledge-selection-v2-rehearsal-inactive). Preserve mandatory references, role payloads and bound assurance bytes.
 
 ## Optional byte assurance
 

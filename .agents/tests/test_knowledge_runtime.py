@@ -1,0 +1,290 @@
+#!/usr/bin/env python3
+"""Batch E integration smoke: actual checker/resolver/runtime CLI, temporary Git only.
+
+These tests simulate orchestrator-owned approval and review receipts. They are
+not installed OMP agent/session or provider-delivery certification.
+"""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+from test_check_knowledge_targets import (
+    Workspace, REPO_ROOT, SCRIPT, INDEX, INDEX_HEAD, ROW_REFUND, REFUND, DOCS,
+    PLAN, WORKFLOW_ID, SRC_MISC, LINK_REF, fence, sha256,
+)
+
+SCRIPTS = REPO_ROOT / ".agents/scripts"
+ADAPTER = SCRIPTS / "knowledge_runtime.py"
+RESOLVER = SCRIPTS / "resolve_knowledge_context.py"
+VALIDATOR = SCRIPTS / "validate_runtime_state.py"
+DOC = DOCS[REFUND]
+SOURCE = "src/refund/service.py"
+BODY = (
+    "knowledge_bootstrap: true\nknowledge_targets:\n"
+    f"  - capability: {REFUND}\n    doc: {DOC}\n"
+    "    operation: create\n    capture_class: new_capability\n    tasks: [TASK-001]\n"
+    "knowledge_registry_changes:\n"
+    f"  - capability: {REFUND}\n    doc: {DOC}\n"
+    "    operation: register\n    sources: [src/refund/**]\n    tasks: [TASK-001]\n"
+)
+
+
+class KnowledgeRuntimeTests(unittest.TestCase):
+    def setUp(self):
+        self.ws = Workspace(self, index=False)
+        self.root = self.ws.root
+        # Runtime control artifacts are ignored, as in the deployed harness.
+        with (self.root / ".git/info/exclude").open("a", encoding="utf-8") as handle:
+            handle.write(".agents/orchestration/runtime/\n")
+        source = REPO_ROOT / ".agents/orchestration"
+        target = self.root / ".agents/orchestration"
+        shutil.copytree(source, target, ignore=shutil.ignore_patterns("runtime"))
+        self.ws.commit("install harness contracts")
+        self.workflow = WORKFLOW_ID
+        self.paths = [INDEX, DOC, SOURCE]
+        self.ws.declare(fence(BODY))
+        self.enroll("wf_feature_development")
+
+    def run_cli(self, script, *args, code=0):
+        command = [sys.executable, str(script), *args, "--root", str(self.root)]
+        result = subprocess.run(command, cwd=self.root, capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(result.returncode, code, f"{command}\n{result.stdout}\n{result.stderr}")
+        self.assertFalse(result.stderr, result.stderr)
+        return json.loads(result.stdout)
+
+    def put(self, name, value):
+        path = f".agents/orchestration/runtime/{self.workflow}-evidence/{name}.json"
+        self.ws.write(path, json.dumps(value, sort_keys=True))
+        return {"ref": path, "sha256": self.digest(path)}
+
+    def digest(self, path):
+        return sha256((self.root / path).read_bytes())
+
+    def persist(self):
+        self.ws.write(self.state_ref, json.dumps(self.state, sort_keys=True))
+
+    def enroll(self, workflow_name):
+        model = (self.root / ".agents/orchestration" / workflow_name / "state-model.md").read_text(encoding="utf-8")
+        self.state = json.loads(re.search(r"## Runtime state template[\s\S]*?"+r"\x60\x60\x60json\n([\s\S]*?)\n\x60\x60\x60", model)[1])
+        self.state_ref = f".agents/orchestration/runtime/{self.workflow}.json"
+        self.state["workflow_id"] = self.workflow
+        self.state["metadata"]["updated_at"] = "2026-11-24T00:00:00Z"
+        self.state["metadata"]["additional_context"]["notes"].append("project_knowledge=v2_pilot; approval_ref=pilot-approval")
+        policy = self.run_cli(SCRIPT, "status", "--contract", "v2")["policy_snapshot"]
+        self.k = {"mode": "knowledge-v2-pilot", "adoption_ref": "pilot-approval",
+                  "policy": self.put("policy", policy), "plan_check": None,
+                  "intent": None, "results": [], "review": None, "completion": None}
+        self.state["execution"]["project_knowledge"] = self.k
+        self.state["artifacts"]["implementation_plan"] = PLAN
+        self.persist()
+
+    def move(self, state, agent, approval=False):
+        self.state["previous_state"] = self.state["current_state"]
+        self.state["current_state"] = state
+        self.state["active_agent"] = agent
+        self.state["approval"]["required"] = approval
+        if state == "COMPLETED":
+            self.state["status"] = "completed"
+        self.persist()
+
+    def gate(self, phase, *args, code=0):
+        self.persist()
+        result = self.run_cli(ADAPTER, "--state", self.state_ref, "--phase", phase, *args, code=code)
+        self.assertIs(result["transition_authorized"], False)
+        return result
+
+    def plan(self, *extra, code=0):
+        args = ["--implementation-plan", PLAN]
+        for path in self.paths:
+            args.extend(("--planned-path", path))
+        return self.gate("plan", *args, *extra, code=code)
+
+    def approve(self, *, stage=None, previous=None, opt_in=False):
+        plan_check = self.plan(*(("--propose-opt-in-bootstrap",) if opt_in else ()))
+        self.assertIn(plan_check["outcome"], ("passed", "not_enabled", "enabled_no_capture_required"))
+        self.k["plan_check"] = self.put("plan-check-" + str(len(self.k["results"])), plan_check)
+        approval_ref = "approval-" + str(len(self.k["results"]))
+        self.state["approval"]["knowledge_approval_ref"] = approval_ref
+        self.state["approval"]["approved_scope"] = self.paths
+        self.state["approval"]["approved_verification_scope"] = []
+        if previous is None:
+            self.baseline = self.ws.capture("aggregate-" + self.workflow)
+        args = ["intent", "--contract", "v2", "--workflow-id", self.workflow,
+                "--implementation-plan", PLAN, "--approved-plan-sha256", self.digest(PLAN),
+                "--approval-ref", approval_ref, "--baseline", self.baseline,
+                "--baseline-sha256", self.digest(self.baseline), "--control-path", PLAN,
+                "--policy-snapshot", self.k["policy"]["ref"],
+                "--policy-snapshot-sha256", self.k["policy"]["sha256"]]
+        if stage:
+            args.extend(("--staging-ref", stage))
+        if previous:
+            args.extend(("--previous-intent", previous["ref"], "--previous-intent-sha256", previous["sha256"]))
+        if opt_in:
+            args.append("--propose-opt-in-bootstrap")
+        for path in self.paths:
+            args.extend(("--planned-path", path))
+        receipt = self.run_cli(SCRIPT, *args)["knowledge_intent"]
+        self.k["intent"] = self.put("intent-" + str(len(self.k["results"])), receipt)
+        self.k["review"] = self.k["completion"] = None
+        self.move("IMPLEMENTATION", "implementer")
+        self.assertIn(self.gate("preflight")["outcome"], ("ready", "not_enabled"))
+
+    def result(self, *, pending=False, code=0):
+        dispatch = "dispatch-" + str(len(self.k["results"]))
+        args = ["--dispatch-id", dispatch, "--dispatch-baseline", self.baseline,
+                "--dispatch-baseline-sha256", self.digest(self.baseline)]
+        if pending:
+            args.append("--allow-pending")
+        result = self.gate("result", *args, code=code)
+        if code == 0:
+            self.k["results"].append({"dispatch_id": dispatch, "evidence": self.put(dispatch, result)})
+            self.persist()
+        return result
+
+    def write_feature(self):
+        self.ws.write(SOURCE, "def refund(): return True\n")
+        self.ws.write(INDEX, INDEX_HEAD + ROW_REFUND)
+        self.ws.write(DOC, "# Refund\n\nRefund is idempotent.\n\n" + LINK_REF)
+
+    def accept_review(self):
+        self.move("TESTING", "tester")
+        ready = self.gate("review")
+        self.move("CODE_REVIEW", "code_reviewer")
+        report = self.put("accepted-review-report", {"accepted": True})
+        self.state["artifacts"]["review_report"] = report["ref"]
+        self.state["execution"]["review_cycle"] += 1
+        self.k["review"] = {"cycle": self.state["execution"]["review_cycle"],
+                            "evidence": self.put("review-ready", ready),
+                            "report_ref": report["ref"], "report_sha256": report["sha256"]}
+        self.persist()
+
+    def complete(self):
+        result = self.gate("complete")
+        self.k["completion"] = self.put("completion", result)
+        self.move("COMPLETED", "main")
+        return result
+
+    def validate_state(self, expected=0):
+        self.persist()
+        result = subprocess.run([sys.executable, str(VALIDATOR), "--root", str(self.root), "--state", self.state_ref],
+                                capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+        return result.stdout + result.stderr
+
+    def test_greenfield_bootstrap_and_cross_workflow_consume(self):
+        self.validate_state()
+        self.approve()
+        self.write_feature()
+        self.assertEqual(self.result()["outcome"], "passed")
+        self.accept_review()
+        self.assertEqual(self.complete()["outcome"], "passed")
+        self.validate_state()
+        self.ws.commit("deliver refund")
+        self.workflow = "wf-second"
+        self.enroll("wf_quick_update")
+        select = self.run_cli(RESOLVER, "select", "--contract", "v2", "--workflow-id", self.workflow,
+                              "--role", "planner", "--session-id", "planner-session", "--dispatch-id", "planner-1",
+                              "--source-path", SOURCE, "--policy-snapshot", self.k["policy"]["ref"],
+                              "--policy-snapshot-sha256", self.k["policy"]["sha256"])
+        self.assertEqual([item["path"] for item in select["references"]], [DOC])
+        manifest = self.put("selection", select)
+        report = self.put("read-report", {"contract": "knowledge-read-report/v1", "binding": select["binding"],
+                          "selection_sha256": manifest["sha256"],
+                          "reads": [{"path": DOC, "sha256": self.digest(DOC)}]})
+        receipt = self.run_cli(RESOLVER, "record", "--contract", "v2", "--workflow-id", self.workflow,
+                               "--role", "planner", "--session-id", "planner-session", "--dispatch-id", "planner-1",
+                               "--selection", manifest["ref"], "--selection-sha256", manifest["sha256"],
+                               "--report", report["ref"], "--report-sha256", report["sha256"])
+        self.assertEqual(receipt["reported_reads"][0]["path"], DOC)
+        self.assertEqual(receipt["read_provenance"], "agent_report_only")
+
+    def test_pending_and_post_review_drift(self):
+        self.approve(stage=PLAN)
+        self.ws.write(SOURCE, "new behavior\n")
+        self.assertEqual(self.result(pending=True)["outcome"], "pending")
+        self.move("TESTING", "tester")
+        self.gate("review", code=2)
+        self.move("IMPLEMENTATION", "implementer")
+        self.write_feature()
+        self.result()
+        self.accept_review()
+        self.ws.touch(SOURCE)
+        self.assertIn("review_snapshot_mismatch", {x["code"] for x in self.gate("complete", code=1)["findings"]})
+
+    def test_missing_and_tampered_evidence_and_scope(self):
+        self.approve()
+        self.state["approval"]["approved_scope"] = [SOURCE]
+        self.gate("preflight", code=2)
+        self.state["approval"]["approved_scope"] = self.paths
+        self.state["approval"]["knowledge_approval_ref"] = "different"
+        self.gate("preflight", code=2)
+        self.state["approval"]["knowledge_approval_ref"] = "approval-0"
+        self.write_feature()
+        self.ws.touch(SRC_MISC)
+        self.assertIn("actual_path_unapproved", {x["code"] for x in self.result(code=1)["findings"]})
+        self.ws.touch(self.k["intent"]["ref"])
+        self.assertIn("project_knowledge", self.validate_state(1))
+
+    def test_terminal_missing_receipt_and_historical_stability(self):
+        self.approve()
+        self.write_feature()
+        self.result()
+        self.accept_review()
+        self.complete()
+        self.ws.touch(DOC, "\nA later workflow changed this doc.\n")
+        self.validate_state()
+        self.k["completion"] = None
+        self.assertIn("project_knowledge", self.validate_state(1))
+
+    def test_legacy_deferral_without_empty_index(self):
+        self.paths = [SRC_MISC]
+        self.ws.declare(fence("knowledge_bootstrap: false\nknowledge_targets: []\n"
+                              "no_knowledge_rationale:\n  - capability: unmapped\n"
+                              "    code: legacy_deferred\n    capture_class: legacy\n"
+                              f"    paths: [{SRC_MISC}]\n    note: Evidence not yet sufficient.\n"))
+        self.approve()
+        self.ws.touch(SRC_MISC)
+        self.assertEqual(self.result()["outcome"], "enabled_no_capture_required")
+        self.accept_review()
+        self.assertEqual(self.complete()["outcome"], "enabled_no_capture_required")
+        self.validate_state()
+        self.assertFalse((self.root / INDEX).exists())
+
+    def test_legacy_v1_and_code_review_excluded(self):
+        self.state["execution"].pop("project_knowledge")
+        self.state["metadata"]["additional_context"]["notes"] = []
+        self.validate_state()
+        self.gate("plan", code=2)
+        self.enroll("wf_code_review")
+        self.assertIn("project_knowledge", self.validate_state(1))
+
+    def test_marker_without_state_blocks(self):
+        self.state["execution"].pop("project_knowledge")
+        self.assertIn("project_knowledge", self.validate_state(1))
+
+    def test_revision_candidate_and_rebind(self):
+        self.approve()
+        self.write_feature()
+        self.result()
+        previous = self.k["intent"]
+        self.move("PLANNING", "planner")
+        self.paths = self.paths + [SRC_MISC]
+        self.ws.declare(fence(BODY + "no_knowledge_rationale:\n  - capability: unmapped\n"
+                              "    code: no_capability\n    capture_class: mechanical\n"
+                              f"    paths: [{SRC_MISC}]\n    note: Mechanical addition.\n"))
+        self.approve(previous=previous)
+        self.ws.touch(SRC_MISC)
+        self.result()
+        self.accept_review()
+        self.complete()
+        self.validate_state()
+
+
+if __name__ == "__main__":
+    unittest.main()

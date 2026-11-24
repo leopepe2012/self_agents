@@ -15,6 +15,7 @@ _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 from advisor_reconciliation_runtime import advisor_reconciliation_errors
+from knowledge_runtime import knowledge_runtime_errors
 
 DEFAULT_ROOT = Path(__file__).resolve().parents[2]
 ROOT = DEFAULT_ROOT
@@ -575,6 +576,8 @@ def validate_semantics(
         validate_agent_output_entries(state, source_path)
         for issue in advisor_reconciliation_errors(ROOT, state):
             fail(source_path, f"$.execution.advisor_reconciliation: {issue}")
+        for issue in knowledge_runtime_errors(ROOT, state):
+            fail(source_path, f"$.execution.project_knowledge: {issue}")
 
     if state.get("workflow_name") != workflow_name:
         fail(

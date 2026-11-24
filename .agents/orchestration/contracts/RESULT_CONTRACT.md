@@ -101,11 +101,11 @@ Codes:
 
 ### Project knowledge result check
 
-In `wf_feature_development`, `wf_bug_resolving`, and `wf_quick_update`, after accepting each `implementer.change` result or legacy implementer or delegated-worker production result, run `python .agents/scripts/check_knowledge_targets.py result --root . --implementation-plan <path> --baseline <dispatch-baseline>`. Use that dispatch's own baseline, including for remediation. Exit 0 permits normal routing; a nonzero exit stops acceptance of further work on that scope and requires plan revision and user approval before continuing. Unusable input or evidence is a blocker, not a pass. Keep reported deviations for the final report. The result schema and `documentation_updates` are unchanged; the checker derives deviations from the verified delta instead.
+For v1 instances of `wf_feature_development`, `wf_bug_resolving`, and `wf_quick_update`, after accepting each `implementer.change` result or legacy implementer or delegated-worker production result, run `python .agents/scripts/check_knowledge_targets.py result --root . --implementation-plan <path> --baseline <dispatch-baseline>`. Use that dispatch's own baseline, including for remediation. Exit 0 permits normal routing; a nonzero exit stops acceptance of further work on that scope and requires plan revision and user approval before continuing. Unusable input or evidence is a blocker, not a pass. Keep reported deviations for the final report. The result schema and `documentation_updates` are unchanged; the checker derives deviations from the verified delta instead.
 
 The dispatch baseline must use the [project knowledge baseline format](./RUNTIME_CONTRACT.md#project-knowledge-checkpoints).
 
-For an explicit inactive v2 rehearsal only, apply the [intent/reconcile protocol](./RUNTIME_CONTRACT.md#project-knowledge-v2-enforcement-rehearsal-inactive) to each verified mutating return, including preparation and tester writes. Retain dispatch baseline and receipt identity; pending is phase-specific, never a final pass. Continue active v1 routing until release activation.
+For an explicitly enrolled v2 pilot, use the [runtime adapter](./RUNTIME_CONTRACT.md#project-knowledge-v2-runtime-pilot) to apply the [intent/reconcile protocol](./RUNTIME_CONTRACT.md#project-knowledge-v2-enforcement-rehearsal-inactive) to each verified mutating return, including preparation and tester writes. Retain dispatch baseline and receipt identity; pending is phase-specific, never a final pass. V1 instances retain their existing routing; do not substitute v1 checks inside a pilot.
 
 ## Dispatch boundary
 
