@@ -2,11 +2,17 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
+import { fetchForJevBun } from "./bun-fetch.js";
 
 const requireFromExtension = createRequire(new URL("./index.ts", import.meta.url));
 const ts = requireFromExtension("typescript");
 const z = requireFromExtension("@oh-my-pi/omptype/zod");
 const sdk = requireFromExtension("@typesafe-ai/sdk");
+const sdkVersion = JSON.parse(await readFile(
+  new URL("../package.json", pathToFileURL(requireFromExtension.resolve("@typesafe-ai/sdk"))),
+  "utf8",
+)).version;
 
 const SINGLE_PARAMS = {
   state: JSON.stringify({ objective: "offline test" }),
@@ -174,41 +180,77 @@ test("jev_judge rejects invalid timeout budgets before the SDK transport", async
   });
 });
 
+// Model a fetch body that honors its request signal. An arbitrary abort-unaware
+// stream can still stall the pre-SDK Bun buffer; real transport qualification
+// remains separate (FIX-01b).
 async function runDelayedBodyCall() {
   const requests = [];
-  let bodyCancelled = false;
-  let ready;
-  const started = new Promise((resolve) => { ready = resolve; });
+  let bodyTerminated = false;
+  let releaseBody = () => {};
   let observed;
   await withOfflineEnvironment(async (_url, init) => {
     requests.push(init);
     if (requests.length > 1) return errorResponse(401);
-    const response = new Response(new ReadableStream({
+    const signal = init.signal;
+    assert.ok(signal instanceof AbortSignal);
+    let abortBody;
+    const finishBody = () => {
+      if (bodyTerminated) return false;
+      bodyTerminated = true;
+      signal.removeEventListener("abort", abortBody);
+      return true;
+    };
+    return new Response(new ReadableStream({
+      start(controller) {
+        abortBody = () => {
+          if (finishBody()) controller.error(signal.reason);
+        };
+        releaseBody = () => {
+          if (finishBody()) controller.close();
+        };
+        if (signal.aborted) abortBody();
+        else signal.addEventListener("abort", abortBody, { once: true });
+      },
       cancel() {
-        bodyCancelled = true;
+        finishBody();
       },
     }), {
       status: 200,
       headers: { "content-type": "application/json" },
     });
-    ready();
-    return response;
   }, async () => withManualTimers(async (timers) => {
     const { tools } = await registerJevTools();
+    const controller = new AbortController();
     const pending = execute(tools.get("jev_judge"), {
       ...SINGLE_PARAMS,
       request_timeout_ms: 3000,
-    });
-    await started;
-    await new Promise((resolve) => setImmediate(resolve));
-    const timeout = timers.find((candidate) =>
-      !candidate.cleared && !candidate.fired && [3000, 10_000].includes(candidate.delay),
-    );
-    assert.ok(timeout, "the installed SDK should schedule a per-attempt timeout");
-    timeout.fired = true;
-    timeout.callback(...timeout.args);
-    const { value: result } = await settleWithManualBackoffs(pending, timers);
-    observed = { requestCount: requests.length, bodyCancelled, result, timeoutDelay: timeout.delay };
+    }, controller.signal);
+    try {
+      for (let turn = 0; turn < 50 && requests.length === 0; turn += 1) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      assert.equal(requests.length, 1, "the first request should reach the delayed-body fixture");
+      await new Promise((resolve) => setImmediate(resolve));
+      const timeout = timers.find((candidate) =>
+        !candidate.cleared && !candidate.fired && [3000, 10_000].includes(candidate.delay),
+      );
+      assert.ok(timeout, "the installed SDK should schedule a per-attempt timeout");
+      timeout.fired = true;
+      timeout.callback(...timeout.args);
+      const { value: result } = await settleWithManualBackoffs(pending, timers);
+      observed = {
+        requestCount: requests.length,
+        bodyTerminated,
+        transportAborted: requests[0].signal.aborted,
+        result,
+        timeoutDelay: timeout.delay,
+      };
+    } finally {
+      // Cleanup after taking the observation must not satisfy its assertions.
+      controller.abort(new Error("offline delayed-body fixture cleanup"));
+      releaseBody();
+      await settleWithManualBackoffs(pending, timers);
+    }
   }));
   return observed;
 }
@@ -218,9 +260,10 @@ test("jev_judge makes one request for a delayed response body under a 3000ms bud
   assert.equal(observed.requestCount, 1);
 });
 
-test("jev_judge cancels a timed-out delayed response body", async () => {
+test("jev_judge aborts and terminates a timed-out delayed response body", async () => {
   const observed = await runDelayedBodyCall();
-  assert.equal(observed.bodyCancelled, true);
+  assert.equal(observed.transportAborted, true);
+  assert.equal(observed.bodyTerminated, true);
 });
 
 test("jev_judge returns an error envelope for a timed-out delayed response body", async () => {
@@ -254,24 +297,53 @@ for (const status of [429, 500]) {
   });
 }
 
-for (const status of [429, 500]) {
-  test(`supporting: installed SDK makes exactly one request for HTTP ${status} with caller-supplied retry.maxRetries=0`, async () => {
-    const requests = [];
-    await withManualTimers(async (timers) => {
-      const client = new sdk.TypeSafeClient({
-        apiKey: "offline-test-only-not-a-credential",
-        logLevel: "off",
-        fetch(_url, init) {
-          requests.push(init);
-          return Promise.resolve(errorResponse(status));
-        },
-      });
-      const pending = sdkRequest(client, { retry: { maxRetries: 0 } })
-        .then((value) => ({ value }), (error) => ({ error }));
-      const { value: result } = await settleWithManualBackoffs(pending, timers);
-      assert.equal(result.error?.status, status);
-      assert.equal(requests.length, 1);
+async function runSdkHttpError(status, useExtensionTransport) {
+  const requests = [];
+  return withOfflineEnvironment(async (_url, init) => {
+    requests.push(init);
+    return errorResponse(status);
+  }, async () => withManualTimers(async (timers) => {
+    // Match the production client's runtime-dependent fetch selection, while
+    // retaining a separate raw SDK diagnostic that deliberately bypasses it.
+    const client = new sdk.TypeSafeClient({
+      apiKey: "offline-test-only-not-a-credential",
+      logLevel: "off",
+      fetch: useExtensionTransport && typeof process.versions.bun === "string"
+        ? fetchForJevBun
+        : globalThis.fetch,
     });
+    const pending = sdkRequest(client, { retry: { maxRetries: 0 } })
+      .then((value) => ({ value }), (error) => ({ error }));
+    const { value: result } = await settleWithManualBackoffs(pending, timers);
+    return { error: result.error, requestCount: requests.length };
+  }));
+}
+
+function assertTypedHttpError(error, status) {
+  const expectedType = status === 429 ? sdk.RateLimitError : sdk.InternalServerError;
+  assert.ok(error instanceof expectedType, `expected typed SDK HTTP ${status} error`);
+  assert.equal(error.status, status);
+}
+
+for (const status of [429, 500]) {
+  test(`supporting: extension transport preserves HTTP ${status} and exactly one SDK request with maxRetries=0`, async () => {
+    const result = await runSdkHttpError(status, true);
+    assert.equal(result.requestCount, 1);
+    assertTypedHttpError(result.error, status);
+  });
+
+  test(`diagnostic: raw SDK HTTP ${status} behavior without the Bun workaround`, async () => {
+    const result = await runSdkHttpError(status, false);
+    assert.equal(result.requestCount, 1);
+    if (sdkVersion === "0.7.0" && process.versions.bun === "1.4.1") {
+      // EF-009/010: the raw SDK consumes the Bun response before parsing
+      // the HTTP error. This exact known issue is not accepted above.
+      assert.ok(result.error instanceof TypeError);
+      assert.equal(result.error.message, "Body already used");
+      assert.equal(result.error.status ?? null, null);
+    } else {
+      assertTypedHttpError(result.error, status);
+    }
   });
 }
 
