@@ -330,9 +330,21 @@ Impact-aware selector policy:
 
 ## Troubleshooting
 
-### `No API key was provided`
+### Safe errors from `jev_judge` and `jev_judge_batch`
 
-Ensure `TYPESAFE_API_KEY` is exported in the same shell/session used to start OMP.
+Core failures keep the existing `isError: true` and `details: { ok: false, error: string }` envelope. The error string starts with a fixed category followed by a safe message; no raw provider error, request content, body, headers or exception cause is copied into the tool error or extension warning. Categories:
+
+- `INVALID_INPUT`, `CLIENT_INITIALIZATION_FAILED`: check the tool parameters or SDK configuration before retrying.
+- `ABORTED`: caller cancellation; stop cancelled work rather than triggering additional semantic calls or reasoning fallback in that cancelled task.
+- `TIMEOUT`, `RATE_LIMITED`, `PROVIDER_UNAVAILABLE`: unavailable judgment; use the existing authorized fallback when the parent task is still active.
+- `AUTHENTICATION_ERROR`, `PERMISSION_DENIED`, `REQUEST_REJECTED`: check credentials, permissions or request contract as appropriate.
+- `UNKNOWN_ERROR`: no reliable classification; do not infer a provider status from an error string.
+
+The shared SDK client explicitly disables SDK logging (including environment-requested debug/info logs, which can contain payloads or exception causes). Extension warnings carry the fixed failure category. This does not sanitize OMP's native tool-input/result transcripts, successful provider responses or other components' logs; continue to minimize and authorize all state sent to Jev. Timeout/retry options and the separate experimental image/browser result contracts are unchanged.
+
+### `CLIENT_INITIALIZATION_FAILED`
+
+Ensure `TYPESAFE_API_KEY` is exported in the same shell/session used to start OMP, and verify the SDK configuration. The safe error category does not expose or echo configuration values.
 
 ### Jev SDK dependency cannot be resolved
 

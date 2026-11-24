@@ -610,3 +610,195 @@ test("extension factory registers all five tools against the runtime zod facade"
     ["browser_decide", "jev_image_judge", "jev_image_judge_batch", "jev_judge", "jev_judge_batch"],
   );
 });
+
+const SECRET_ERROR_MARKER = "synthetic-sensitive-context-FIX-03a";
+
+function coreParams(toolName) {
+  if (toolName === "jev_judge") return { ...SINGLE_PARAMS, request_timeout_ms: 3000 };
+  return {
+    state: SINGLE_PARAMS.state,
+    questions: {
+      judgment: {
+        type: SINGLE_PARAMS.type,
+        instructions: SINGLE_PARAMS.instructions,
+        criteria: SINGLE_PARAMS.criteria,
+      },
+    },
+  };
+}
+
+function assertSafeCoreFailure(result, warnings, category) {
+  assert.equal(result.isError, true);
+  assert.equal(result.details.ok, false);
+  assert.deepEqual(Object.keys(result.details).sort(), ["error", "ok"]);
+  assert.equal(typeof result.details.error, "string");
+  assert.ok(result.details.error.startsWith(category + ": "));
+  assert.equal(result.content.length, 1);
+  assert.equal(result.content[0].type, "text");
+  assert.ok(result.content[0].text.endsWith(result.details.error));
+  assert.equal(warnings.length, 1);
+  assert.deepEqual(warnings[0][1], { category });
+  assert.ok(!JSON.stringify({ result, warnings }).includes(SECRET_ERROR_MARKER));
+}
+
+for (const toolName of ["jev_judge", "jev_judge_batch"]) {
+  test(`${toolName} sanitizes provider errors and preserves safe status categories`, async () => {
+    const cases = [
+      [400, "REQUEST_REJECTED"], [401, "AUTHENTICATION_ERROR"],
+      [403, "PERMISSION_DENIED"], [422, "REQUEST_REJECTED"],
+      [429, "RATE_LIMITED"], [500, "PROVIDER_UNAVAILABLE"],
+    ];
+    for (const [status, category] of cases) {
+      let calls = 0;
+      await withOfflineEnvironment(async () => {
+        calls += 1;
+        return new Response(JSON.stringify({
+          error: { message: SECRET_ERROR_MARKER, extra: SECRET_ERROR_MARKER },
+        }), {
+          status,
+          headers: { "content-type": "application/json", "x-typesafe-request-id": SECRET_ERROR_MARKER },
+        });
+      }, async () => withManualTimers(async (timers) => {
+        const { tools, warnings } = await registerJevTools();
+        const { value: result } = await settleWithManualBackoffs(
+          execute(tools.get(toolName), coreParams(toolName)), timers,
+        );
+        assertSafeCoreFailure(result, warnings, category);
+        // Preserve single bounded and batch default retry behavior.
+        assert.equal(calls, toolName === "jev_judge_batch" && status >= 429 ? 3 : 1);
+      }));
+    }
+  });
+
+  test(`${toolName} sanitizes invalid input and missing client configuration before transport`, async () => {
+    let calls = 0;
+    await withOfflineEnvironment(async () => {
+      calls += 1;
+      return successResponse();
+    }, async () => {
+      delete process.env.TYPESAFE_API_KEY;
+      const { tools, warnings } = await registerJevTools();
+      const params = coreParams(toolName);
+      if (toolName === "jev_judge") params.criteria = SECRET_ERROR_MARKER;
+      else params.questions.judgment.criteria = SECRET_ERROR_MARKER;
+      assertSafeCoreFailure(await execute(tools.get(toolName), params), warnings, "INVALID_INPUT");
+      warnings.length = 0;
+      assertSafeCoreFailure(
+        await execute(tools.get(toolName), coreParams(toolName)),
+        warnings, "CLIENT_INITIALIZATION_FAILED",
+      );
+      assert.equal(calls, 0);
+    });
+  });
+
+  test(`${toolName} distinguishes parent cancellation from provider failures`, async () => {
+    let calls = 0;
+    let ready;
+    const started = new Promise((resolve) => { ready = resolve; });
+    await withOfflineEnvironment(async (_url, init) => {
+      calls += 1;
+      ready();
+      return new Promise((_resolve, reject) => {
+        const abort = () => reject(init.signal.reason);
+        if (init.signal.aborted) abort();
+        else init.signal.addEventListener("abort", abort, { once: true });
+      });
+    }, async () => {
+      const { tools, warnings } = await registerJevTools();
+      const controller = new AbortController();
+      controller.abort(new Error(SECRET_ERROR_MARKER));
+      assertSafeCoreFailure(
+        await execute(tools.get(toolName), coreParams(toolName), controller.signal),
+        warnings, "ABORTED",
+      );
+      assert.equal(calls, 0);
+      warnings.length = 0;
+      const active = new AbortController();
+      const pending = execute(tools.get(toolName), coreParams(toolName), active.signal);
+      await started;
+      active.abort(new Error(SECRET_ERROR_MARKER));
+      assertSafeCoreFailure(await pending, warnings, "ABORTED");
+      assert.equal(calls, 1);
+    });
+  });
+
+  test(`${toolName} does not return success after parent cancellation races with transport`, async () => {
+    const controller = new AbortController();
+    let calls = 0;
+    await withOfflineEnvironment(async () => {
+      calls += 1;
+      controller.abort(new Error(SECRET_ERROR_MARKER));
+      return successResponse();
+    }, async () => {
+      const { tools, warnings } = await registerJevTools();
+      assertSafeCoreFailure(
+        await execute(tools.get(toolName), coreParams(toolName), controller.signal),
+        warnings, "ABORTED",
+      );
+      assert.equal(calls, 1);
+    });
+  });
+
+  test(`${toolName} sanitizes connection errors even with SDK debug requested in environment`, async () => {
+    const originalLevel = process.env.TYPESAFE_LOG_LEVEL;
+    const captured = [];
+    const methods = ["debug", "info", "warn", "error"];
+    const originals = Object.fromEntries(methods.map((method) => [method, console[method]]));
+    let calls = 0;
+    try {
+      process.env.TYPESAFE_LOG_LEVEL = "debug";
+      for (const method of methods) console[method] = (...args) => captured.push(args);
+      await withOfflineEnvironment(async () => {
+        calls += 1;
+        throw new Error(SECRET_ERROR_MARKER);
+      }, async () => withManualTimers(async (timers) => {
+        const { tools, warnings } = await registerJevTools();
+        const params = coreParams(toolName);
+        params.state = SECRET_ERROR_MARKER;
+        const { value: result } = await settleWithManualBackoffs(
+          execute(tools.get(toolName), params), timers,
+        );
+        assertSafeCoreFailure(result, warnings, "PROVIDER_UNAVAILABLE");
+        assert.equal(calls, toolName === "jev_judge" ? 1 : 3);
+        assert.equal(captured.length, 0, "the shared SDK client must not emit raw debug/info logs");
+      }));
+    } finally {
+      for (const method of methods) console[method] = originals[method];
+      if (originalLevel === undefined) delete process.env.TYPESAFE_LOG_LEVEL;
+      else process.env.TYPESAFE_LOG_LEVEL = originalLevel;
+    }
+  });
+
+  test(`${toolName} returns a safe unknown-error fallback for an unexpected SDK success payload`, async () => {
+    await withOfflineEnvironment(async () => new Response("null", {
+      status: 200, headers: { "content-type": "application/json" },
+    }), async () => {
+      const { tools, warnings } = await registerJevTools();
+      assertSafeCoreFailure(
+        await execute(tools.get(toolName), coreParams(toolName)),
+        warnings, "UNKNOWN_ERROR",
+      );
+    });
+  });
+}
+
+test("jev_judge reports an SDK attempt timeout separately from parent cancellation", async () => {
+  let calls = 0;
+  await withOfflineEnvironment(async (_url, init) => {
+    calls += 1;
+    return new Promise((_resolve, reject) => {
+      const abort = () => reject(new Error(SECRET_ERROR_MARKER));
+      if (init.signal.aborted) abort();
+      else init.signal.addEventListener("abort", abort, { once: true });
+    });
+  }, async () => withManualTimers(async (timers) => {
+    const { tools, warnings } = await registerJevTools();
+    const parent = new AbortController();
+    const { value: result } = await settleWithManualBackoffs(
+      execute(tools.get("jev_judge"), coreParams("jev_judge"), parent.signal), timers,
+    );
+    assertSafeCoreFailure(result, warnings, "TIMEOUT");
+    assert.equal(parent.signal.aborted, false);
+    assert.equal(calls, 1);
+  }));
+});

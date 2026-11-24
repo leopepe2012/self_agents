@@ -9,6 +9,10 @@ import {
   noul,
   score,
   TypeSafeClient,
+  APIError,
+  APIConnectionError,
+  APITimeoutError,
+  APIUserAbortError,
   type ChoiceCriteria,
   type ChoiceResponse,
   type BoxResponse,
@@ -69,14 +73,84 @@ type JevQuestionInput = {
   criteria?: string;
 };
 
+class JevClientInitializationError extends Error {}
+
+const CORE_ERROR_MESSAGES = {
+  ABORTED: "Jev request cancelled by caller.",
+  TIMEOUT: "Jev request timed out.",
+  INVALID_INPUT: "Invalid Jev input; check the tool parameter contract.",
+  CLIENT_INITIALIZATION_FAILED: "Jev client could not be initialized; check SDK configuration and credentials.",
+  AUTHENTICATION_ERROR: "Jev authentication failed; check credentials.",
+  PERMISSION_DENIED: "Jev access denied; check account permissions.",
+  RATE_LIMITED: "Jev rate limit exceeded.",
+  REQUEST_REJECTED: "Jev provider rejected the request.",
+  PROVIDER_UNAVAILABLE: "Jev provider request could not be completed.",
+  UNKNOWN_ERROR: "Jev judgment failed for an unclassified reason.",
+} as const;
+
+type CoreErrorCategory = keyof typeof CORE_ERROR_MESSAGES;
+
+function classifyCoreError(
+  error: unknown,
+  signal: AbortSignal | undefined,
+  validatingInput: boolean,
+): CoreErrorCategory {
+  // Cancellation takes precedence over other failures; callers must not
+  // treat an aborted parent as a recoverable provider failure.
+  if (signal?.aborted || error instanceof APIUserAbortError) return "ABORTED";
+  if (validatingInput) return "INVALID_INPUT";
+  if (error instanceof JevClientInitializationError) return "CLIENT_INITIALIZATION_FAILED";
+  if (error instanceof APITimeoutError) return "TIMEOUT";
+  if (error instanceof APIConnectionError) return "PROVIDER_UNAVAILABLE";
+  if (error instanceof APIError) {
+    if (error.status === 401) return "AUTHENTICATION_ERROR";
+    if (error.status === 403) return "PERMISSION_DENIED";
+    if (error.status === 429) return "RATE_LIMITED";
+    if (error.status >= 500 && error.status <= 599) return "PROVIDER_UNAVAILABLE";
+    if (error.status >= 400 && error.status <= 499) return "REQUEST_REJECTED";
+  }
+  return "UNKNOWN_ERROR";
+}
+
+function coreFailure(
+  pi: ExtensionAPI,
+  label: "Jev judgment failed" | "Jev batch judgment failed",
+  error: unknown,
+  signal: AbortSignal | undefined,
+  validatingInput: boolean,
+): {
+  content: Array<{ type: "text"; text: string }>;
+  isError: true;
+  details: { ok: false; error: string };
+} {
+  const category = classifyCoreError(error, signal, validatingInput);
+  // Never stringify exceptions, causes, response bodies or arbitrary input.
+  // The existing details.error string carries a fixed category and message.
+  const message = category + ": " + CORE_ERROR_MESSAGES[category];
+  pi.logger.warn(label, { category });
+  return {
+    content: [{ type: "text", text: label + ": " + message }],
+    isError: true,
+    details: { ok: false, error: message },
+  };
+}
+
 let client: TypeSafeClient | undefined;
 
 function getClient(): TypeSafeClient {
-  // TypeSafe SDK 0.7.0 consumes Bun response bodies twice without a re-streamed fetch.
-  client ??= new TypeSafeClient(
-    typeof process.versions?.bun === "string" ? { fetch: fetchForJevBun } : {},
-  );
-  return client;
+  try {
+    // SDK debug logs include payloads/error bodies; info can include raw causes.
+    // Keep the shared extension client silent even if the environment enables them.
+    // SDK 0.7.0 also needs re-streamed fetch on Bun.
+    client ??= new TypeSafeClient({
+      logLevel: "off",
+      ...(typeof process.versions?.bun === "string" ? { fetch: fetchForJevBun } : {}),
+    });
+    return client;
+  } catch {
+    // Initialization errors can include environment/configuration values.
+    throw new JevClientInitializationError();
+  }
 }
 
 function parseEntry(value: string): NonNullable<EntryType> {
@@ -240,9 +314,12 @@ export default function jevExtension(pi: ExtensionAPI) {
       _onUpdate,
       _ctx,
     ): Promise<JevToolResult> {
+      let validatingInput = true;
       try {
+        if (signal?.aborted) throw new APIUserAbortError();
         const input = parameterSchema.parse(params);
         const question = buildQuestion(input.type, input.instructions, input.criteria);
+        validatingInput = false;
         const response = await getClient().systemOne(
           {
             state: parseEntry(input.state),
@@ -254,6 +331,9 @@ export default function jevExtension(pi: ExtensionAPI) {
             ? { signal }
             : { signal, timeout: input.request_timeout_ms, retry: { maxRetries: 0 } },
         );
+
+        // A successful response racing with parent cancellation is not usable.
+        if (signal?.aborted) throw new APIUserAbortError();
 
         const payload: JevToolDetails = {
           ok: true,
@@ -267,16 +347,7 @@ export default function jevExtension(pi: ExtensionAPI) {
           details: payload,
         };
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        pi.logger.warn("Jev judgment failed", { message });
-        return {
-          content: [{ type: "text", text: `Jev judgment failed: ${message}` }],
-          isError: true,
-          details: {
-            ok: false,
-            error: message,
-          },
-        };
+        return coreFailure(pi, "Jev judgment failed", error, signal, validatingInput);
       }
     },
   });
@@ -295,9 +366,12 @@ export default function jevExtension(pi: ExtensionAPI) {
       _onUpdate,
       _ctx,
     ): Promise<JevBatchToolResult> {
+      let validatingInput = true;
       try {
+        if (signal?.aborted) throw new APIUserAbortError();
         const input = batchParameterSchema.parse(params);
         const questions = buildQuestionMap(input.questions);
+        validatingInput = false;
         const response = await getClient().systemOne(
           {
             state: parseEntry(input.state),
@@ -306,6 +380,9 @@ export default function jevExtension(pi: ExtensionAPI) {
           },
           { signal },
         );
+
+        // A successful response racing with parent cancellation is not usable.
+        if (signal?.aborted) throw new APIUserAbortError();
 
         const payload: JevBatchToolDetails = {
           ok: true,
@@ -319,16 +396,7 @@ export default function jevExtension(pi: ExtensionAPI) {
           details: payload,
         };
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        pi.logger.warn("Jev batch judgment failed", { message });
-        return {
-          content: [{ type: "text", text: `Jev batch judgment failed: ${message}` }],
-          isError: true,
-          details: {
-            ok: false,
-            error: message,
-          },
-        };
+        return coreFailure(pi, "Jev batch judgment failed", error, signal, validatingInput);
       }
     },
   });
