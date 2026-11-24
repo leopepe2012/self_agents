@@ -210,6 +210,14 @@ class Workspace:
         self.write(relative, json.dumps({"head": git(self.root, "rev-parse", "HEAD"), "hashes": hashes}))
         return relative
 
+    def capture_v2(self, name: str) -> str:
+        relative = f".baselines/{name}.json"
+        result = subprocess.run([sys.executable, str(SCRIPT), "baseline", "--contract", "v2", "--root", str(self.root)],
+                                capture_output=True, text=True, encoding="utf-8")
+        self.case.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.write(relative, json.dumps(json.loads(result.stdout)["baseline"]))
+        return relative
+
     # -- running the checker -----------------------------------------------------------------------------------
     def run(self, mode: str, *, plan: str | None = PLAN, baseline: str | None = None, planned=(),
             workflow_id: str | None = None, capabilities=()) -> Run:
@@ -1154,7 +1162,7 @@ class KnowledgeV2EnforcementTests(unittest.TestCase):
                      "    operation: register\n    sources: [src/refund/**]\n    tasks: [TASK-001]\n")
         self.ws.declare(fence(self.body))
         self.save(self.policy, self.cli("status", "--contract", "v2")["policy_snapshot"])
-        self.baseline = self.ws.capture("aggregate")
+        self.baseline = self.ws.capture_v2("aggregate")
 
     def save(self, path: str, obj: object) -> str:
         self.ws.write(path, json.dumps(obj, sort_keys=True))
@@ -1182,6 +1190,8 @@ class KnowledgeV2EnforcementTests(unittest.TestCase):
 
     def pin(self, *extra: str, paths=None) -> dict:
         result = self.bind(*extra, paths=paths)
+        if "--previous-intent" in extra:
+            self.intent = self.intent.removesuffix(".json") + "-revision.json"
         self.intent_digest = self.save(self.intent, result["knowledge_intent"])
         return result["knowledge_intent"]
 
@@ -1230,21 +1240,21 @@ class KnowledgeV2EnforcementTests(unittest.TestCase):
         self.assertIn("registry_conflict", self.codes(self.result(code=1)))
 
     def test_pending_is_explicit_and_never_review_ready(self) -> None:
-        stage = "plans/p1/tasks.md"
-        self.ws.write(stage, "Approved staged writer task.\n")
-        self.baseline = self.ws.capture("staged")
+        stage = ".baselines/staging.json"
+        self.save(stage, {"writer_dispatch_id": "writer", "before_writer_dispatch_ids": ["early"]})
+        self.baseline = self.ws.capture_v2("staged")
         self.pin("--staging-ref", stage)
         self.ws.write(self.source, "new behavior\n")
-        self.assertEqual(self.result(None, "--allow-pending")["outcome"], "pending")
+        self.assertEqual(self.result(None, "--allow-pending", "--dispatch-id", "early")["outcome"], "pending")
         self.assertIn("registry_operation_pending", self.codes(self.result(code=1)))
         self.assertIn("target_doc_pending", self.codes(self.reconcile("review", code=1)))
         self.write_feature()
         self.assertEqual(self.reconcile("review")["outcome"], "passed")
 
     def test_preflight_and_accepted_result_rollback(self) -> None:
-        stage = "plans/p1/tasks.md"
-        self.ws.write(stage, "Approved staged writer.\n")
-        self.baseline = self.ws.capture("staged")
+        stage = ".baselines/staging.json"
+        self.save(stage, {"writer_dispatch_id": "writer", "before_writer_dispatch_ids": ["early"]})
+        self.baseline = self.ws.capture_v2("staged")
         self.pin("--staging-ref", stage)
         self.assertEqual(self.reconcile("preflight")["outcome"], "ready")
         self.write_feature()
@@ -1252,7 +1262,7 @@ class KnowledgeV2EnforcementTests(unittest.TestCase):
         digest = self.save(previous, self.result())
         self.ws.delete(INDEX)
         self.ws.delete(self.doc)
-        data = self.result(None, "--allow-pending", "--previous-result", previous,
+        data = self.result(None, "--allow-pending", "--dispatch-id", "early", "--previous-result", previous,
                            "--previous-result-sha256", digest, code=1)
         self.assertIn("completed_obligation_rolled_back", self.codes(data))
 
@@ -1267,7 +1277,7 @@ class KnowledgeV2EnforcementTests(unittest.TestCase):
                               f"  - capability: {COUPON}\n    doc: {doc}\n"
                               "    operation: extend_sources\n    sources: [src/refund/**]\n"
                               "    tasks: [TASK-001]\n"))
-        self.baseline = self.ws.capture("extend")
+        self.baseline = self.ws.capture_v2("extend")
         self.pin(paths=[INDEX, doc, self.source])
         self.ws.write(INDEX, INDEX_HEAD + ROW_A.rstrip()[:-1].rstrip() + ", src/refund/** |\n")
         self.ws.write(self.source, "new behavior\n")
@@ -1295,21 +1305,112 @@ class KnowledgeV2EnforcementTests(unittest.TestCase):
         self.pin()
         self.write_feature()
         old = self.intent_digest
+        prior_result = ".baselines/previous-result.json"
+        prior_digest = self.save(prior_result, self.result())
         self.body += ("no_knowledge_rationale:\n  - capability: unmapped\n"
                       "    code: no_capability\n    capture_class: mechanical\n"
                       f"    paths: [{SRC_MISC}]\n    note: Mechanical task.\n")
         self.ws.declare(fence(self.body))
         self.pin("--previous-intent", self.intent, "--previous-intent-sha256", old,
+                 "--previous-result", prior_result, "--previous-result-sha256", prior_digest,
                  paths=self.paths + [SRC_MISC])
         self.ws.touch(SRC_MISC)
         self.assertEqual(self.reconcile("review")["outcome"], "passed")
+        next_result = ".baselines/previous-result-next.json"
+        next_digest = self.save(next_result, self.result())
         self.ws.declare(fence("knowledge_bootstrap: false\nknowledge_targets: []\n"
                               "no_knowledge_rationale:\n  - capability: unmapped\n"
                               "    code: no_capability\n    capture_class: mechanical\n"
                               f"    paths: [{SRC_MISC}]\n    note: Mechanical task.\n"))
         data = self.bind("--previous-intent", self.intent, "--previous-intent-sha256",
-                         self.intent_digest, paths=self.paths + [SRC_MISC], code=1)
+                         self.intent_digest, "--previous-result", next_result, "--previous-result-sha256", next_digest,
+                         paths=self.paths + [SRC_MISC], code=1)
         self.assertIn("revision_obligation_removed", self.codes(data))
+
+    def test_strict_delta_mode_and_hidden_index(self) -> None:
+        self.pin()
+        if os.name != "nt":
+            target = self.root / SRC_MISC
+            target.chmod(target.stat().st_mode | 0o111)
+            self.assertIn("actual_path_unapproved", self.codes(self.result(code=1)))
+            target.chmod(target.stat().st_mode & ~0o111)
+        git(self.root, "update-index", "--assume-unchanged", SRC_MISC)
+        self.ws.touch(SRC_MISC)
+        self.assertIn("baseline_index_unverified", self.codes(self.reconcile("review", code=2)))
+        git(self.root, "update-index", "--no-assume-unchanged", SRC_MISC)
+        git(self.root, "update-index", "--skip-worktree", SRC_MISC)
+        self.assertIn("baseline_index_unverified", self.codes(self.reconcile("review", code=2)))
+
+    def test_v2_dirty_deletion_and_mode_baseline(self) -> None:
+        original = (self.root / SRC_MISC).read_bytes()
+        self.ws.delete(SRC_MISC)
+        self.baseline = self.ws.capture_v2("deleted")
+        self.pin()
+        self.assertEqual(self.reconcile("preflight")["outcome"], "ready")
+        (self.root / SRC_MISC).write_bytes(original)
+        self.assertIn("actual_path_unapproved", self.codes(self.reconcile("preflight", code=1)))
+
+    def test_revision_registry_transition_and_rollback(self) -> None:
+        self.pin()
+        self.write_feature()
+        prior = ".baselines/accepted.json"
+        digest = self.save(prior, self.result())
+        old_intent = self.intent
+        old_digest = self.intent_digest
+        new_source = "src/ledger/a.py"
+        self.ws.declare(fence(self.body.replace("sources: [src/refund/**]", "sources: [src/refund/**, src/ledger/**]")))
+        self.pin("--previous-intent", old_intent, "--previous-intent-sha256", old_digest,
+                 "--previous-result", prior, "--previous-result-sha256", digest,
+                 paths=self.paths + [new_source])
+        self.assertEqual(self.reconcile("preflight")["outcome"], "ready")
+        self.ws.delete(INDEX)
+        self.assertIn("registry_removed", self.codes(self.reconcile("preflight", code=1)))
+        self.ws.write(INDEX, INDEX_HEAD + ROW_REFUND.replace("src/refund/**", "src/refund/**, src/ledger/**"))
+        self.ws.write(new_source, "new ledger behavior\n")
+        self.assertEqual(self.result()["outcome"], "passed")
+        self.ws.delete(self.doc)
+        self.assertIn("completed_obligation_rolled_back", self.codes(self.reconcile("preflight", code=1)))
+
+    def test_revision_explicit_rationale_promotion(self) -> None:
+        initial = ("knowledge_bootstrap: false\nknowledge_targets: []\n"
+                   "no_knowledge_rationale:\n  - capability: unmapped\n"
+                   "    code: legacy_deferred\n    capture_class: legacy\n"
+                   f"    paths: [{self.source}]\n    note: Evidence not yet sufficient.\n")
+        self.ws.declare(fence(initial))
+        self.baseline = self.ws.capture_v2("promotion")
+        receipt = self.pin(paths=[self.source])
+        item = receipt["declaration"]["rationales"][0]
+        digest = sha256(json.dumps(item, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8"))
+        self.ws.write(self.source, "verified new behavior\n")
+        prior = ".baselines/accepted.json"
+        prior_digest = self.save(prior, self.result())
+        self.ws.declare(fence(self.body))
+        args = ("--previous-intent", self.intent, "--previous-intent-sha256", self.intent_digest,
+                "--previous-result", prior, "--previous-result-sha256", prior_digest)
+        self.assertIn("revision_obligation_removed", self.codes(self.bind(*args, code=1)))
+        self.assertIn("revision_approval_required", self.codes(self.bind(*args, "--supersede-rationale", digest, code=1)))
+        self.pin(*args, "--supersede-rationale", digest, "--approval-ref", "approval-2")
+        self.write_feature()
+        self.assertEqual(self.result()["outcome"], "passed")
+
+    def test_revision_rejects_unreconciled_delta(self) -> None:
+        self.pin()
+        self.write_feature()
+        prior = ".baselines/accepted.json"
+        digest = self.save(prior, self.result())
+        self.ws.touch(self.source)
+        self.assertIn("revision_unreconciled_delta", self.codes(self.bind(
+            "--previous-intent", self.intent, "--previous-intent-sha256", self.intent_digest,
+            "--previous-result", prior, "--previous-result-sha256", digest, code=1)))
+
+    def test_staging_rejects_writer_and_unknown_dispatch(self) -> None:
+        stage = ".baselines/staging.json"
+        self.save(stage, {"writer_dispatch_id": "writer", "before_writer_dispatch_ids": ["early"]})
+        self.pin("--staging-ref", stage)
+        for dispatch in ("writer", "unknown"):
+            self.assertIn("staging_deadline_reached", self.codes(self.result(
+                None, "--allow-pending", "--dispatch-id", dispatch, code=1)))
+        self.assertEqual(self.result(None, "--allow-pending", "--dispatch-id", "early")["outcome"], "pending")
 
     def test_removed_existing_registry_cannot_disable(self) -> None:
         self.ws.write(INDEX, INDEX_HEAD + ROW_A)
@@ -1318,7 +1419,7 @@ class KnowledgeV2EnforcementTests(unittest.TestCase):
                               "no_knowledge_rationale:\n"
                               f"  - capability: {COUPON}\n    code: no_behavior_change\n"
                               f"    capture_class: mechanical\n    paths: [{SRC_A}]\n    note: Mechanical.\n"))
-        self.baseline = self.ws.capture("existing")
+        self.baseline = self.ws.capture_v2("existing")
         self.pin(paths=[SRC_A])
         self.ws.delete(INDEX)
         self.assertIn("registry_removed", self.codes(self.reconcile("review", code=1)))
@@ -1328,7 +1429,7 @@ class KnowledgeV2EnforcementTests(unittest.TestCase):
                               "no_knowledge_rationale:\n  - capability: unmapped\n"
                               "    code: no_capability\n    capture_class: mechanical\n"
                               f"    paths: [{SRC_MISC}]\n    note: Mechanical task.\n"))
-        self.baseline = self.ws.capture("no-capture")
+        self.baseline = self.ws.capture_v2("no-capture")
         self.pin(paths=[SRC_MISC])
         self.ws.touch(SRC_MISC)
         result = self.reconcile("review")
@@ -1350,7 +1451,7 @@ class KnowledgeV2EnforcementTests(unittest.TestCase):
                               "no_knowledge_rationale:\n"
                               f"  - capability: {REFUND}\n    code: docs_still_accurate\n"
                               "    capture_class: legacy\n    paths: []\n    note: Verified existing doc.\n"))
-        self.baseline = self.ws.capture("register")
+        self.baseline = self.ws.capture_v2("register")
         self.pin(paths=[INDEX])
         self.ws.write(INDEX, INDEX_HEAD + ROW_REFUND)
         self.assertEqual(self.reconcile("review")["outcome"], "passed")
@@ -1360,7 +1461,7 @@ class KnowledgeV2EnforcementTests(unittest.TestCase):
     def test_explicit_opt_in_approval_and_unexpected_index(self) -> None:
         self.ws.write(".agents/project-knowledge.json", '{"mode":"opt_in"}')
         self.save(self.policy, self.cli("status", "--contract", "v2")["policy_snapshot"])
-        self.baseline = self.ws.capture("opt-in")
+        self.baseline = self.ws.capture_v2("opt-in")
         self.pin()
         self.ws.write(INDEX, INDEX_HEAD + ROW_REFUND)
         self.assertIn("registry_conflict", self.codes(self.reconcile("review", code=1)))

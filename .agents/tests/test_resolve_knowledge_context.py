@@ -261,7 +261,7 @@ class KnowledgeContextTests(unittest.TestCase):
         policy = "evidence/policy.json"
         policy_hash = self.save(policy, run_checker("status", "--contract", "v2")["policy_snapshot"])
         baseline = "evidence/baseline.json"
-        baseline_hash = self.save(baseline, {"head": git("rev-parse", "HEAD"), "hashes": {}})
+        baseline_hash = self.save(baseline, run_checker("baseline", "--contract", "v2")["baseline"])
         args = ["intent", "--contract", "v2", "--workflow-id", "wf-demo",
                 "--implementation-plan", plan, "--approved-plan-sha256", plan_hash,
                 "--approval-ref", "approval-1", "--baseline", baseline, "--baseline-sha256", baseline_hash,

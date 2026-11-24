@@ -149,6 +149,8 @@ def inspect(root: Path, state: dict) -> dict | None:
     latest = None
     latest_value = None
     seen = set()
+    last_by_intent = {}
+    intent_order = []
     for entry in results:
         entry = obj(entry, "Result entry")
         if (set(entry) != {"dispatch_id", "evidence"} or not isinstance(entry["dispatch_id"], str)
@@ -159,11 +161,46 @@ def inspect(root: Path, state: dict) -> dict | None:
         check_result_receipt(value, workflow, sha(value.get("intent_digest")), "result", pending=True)
         if value.get("runtime_gate") != GATE or value.get("dispatch_id") != entry["dispatch_id"]:
             refuse("Result receipt is not bound to this dispatch")
+        key = value["intent_digest"]
+        last = last_by_intent.get(key)
+        if value.get("latest_result_sha256") != (last["sha256"] if last else None):
+            refuse("Result receipt sequence has a missing or reordered predecessor")
+        if not intent_order or intent_order[-1] != key:
+            if key in intent_order:
+                refuse("Result sequence returns to an earlier intent")
+            intent_order.append(key)
+        last_by_intent[key] = entry["evidence"]
         if value.get("intent_digest") == intent_digest:
             latest = entry["evidence"]
             latest_value = value
         elif latest is not None:
             refuse("Current intent result sequence cannot return to an older intent")
+    if intent and "previous_intent_ref" in intent:
+        cursor = intent
+        digest = intent_digest
+        lineage = set()
+        lineage_order = []
+        while digest:
+            if digest in lineage:
+                refuse("Cyclic intent lineage")
+            lineage.add(digest)
+            lineage_order.append(digest)
+            prior_digest = cursor.get("previous_intent_digest")
+            prior_ref = cursor.get("previous_intent_ref")
+            if bool(prior_digest) != bool(prior_ref):
+                refuse("Incomplete previous intent pointer")
+            if not prior_digest:
+                break
+            prior = evidence_ref(root, workflow, {"ref": prior_ref, "sha256": prior_digest})[2]
+            if prior.get("workflow_id") != workflow or prior.get("contract") != INTENT_CONTRACT:
+                refuse("Previous intent belongs to another workflow")
+            last = last_by_intent.get(prior_digest)
+            if (cursor.get("previous_result_ref") != (last["ref"] if last else None)
+                    or cursor.get("previous_result_digest") != (last["sha256"] if last else None)):
+                refuse("Revision does not pin the last accepted result of its predecessor")
+            cursor, digest = prior, prior_digest
+        if intent_order != [item for item in reversed(lineage_order) if item in last_by_intent]:
+            refuse("Results do not follow the approved intent lineage")
     review_value = None
     review = knowledge["review"]
     if review is not None:
@@ -231,6 +268,8 @@ def live(root: Path, args: argparse.Namespace, state: dict, output: dict) -> Non
     if args.phase == "plan":
         if args.dispatch_id or args.dispatch_baseline or args.dispatch_baseline_sha256 or args.allow_pending:
             refuse("Dispatch arguments apply only to result")
+        if args.supersede_rationale and context["intent"] is None:
+            refuse("Supersession requires a prior intent")
         if not args.implementation_plan or not args.planned_path:
             refuse("Plan check requires plan and exact proposed paths")
         if obj(state.get("artifacts"), "Artifacts").get("implementation_plan") != args.implementation_plan:
@@ -250,17 +289,20 @@ def live(root: Path, args: argparse.Namespace, state: dict, output: dict) -> Non
                         baseline=prior["baseline_ref"], baseline_sha256=prior["baseline_digest"],
                         policy_snapshot_sha256=k["policy"]["sha256"],
                         previous_intent=k["intent"]["ref"], previous_intent_sha256=k["intent"]["sha256"],
-                        staging_ref=prior["staging_ref"], control_path=prior["control_paths"]), output)
+                        staging_ref=prior["staging_ref"], control_path=prior["control_paths"],
+                        previous_result=(context["latest"] or {}).get("ref"),
+                        previous_result_sha256=(context["latest"] or {}).get("sha256"),
+                        supersede_rationale=args.supersede_rationale), output)
             output.pop("knowledge_intent", None)
         if output["findings"]:
             return
         output.update(contract=PLAN_CHECK, workflow_id=workflow, policy_digest=context["policy_digest"],
                       plan_ref=args.implementation_plan, plan_digest=digest_bytes(plan_bytes),
                       planned_paths=sorted(paths), previous_intent_digest=context["intent_digest"],
-                      opt_in_proposal=args.propose_opt_in_bootstrap)
+                      opt_in_proposal=args.propose_opt_in_bootstrap, superseded_rationales=sorted(set(args.supersede_rationale)))
         return
 
-    if args.implementation_plan or args.planned_path or args.propose_opt_in_bootstrap:
+    if args.implementation_plan or args.planned_path or args.propose_opt_in_bootstrap or args.supersede_rationale:
         refuse("Plan arguments apply only to plan checks")
     intent = context["intent"]
     plan = context["plan"]
@@ -269,6 +311,7 @@ def live(root: Path, args: argparse.Namespace, state: dict, output: dict) -> Non
     if (plan["plan_ref"] != intent["plan_ref"] or plan["plan_digest"] != intent["plan_digest"]
             or set(plan["planned_paths"]) != set(intent["planned_paths"])
             or plan.get("previous_intent_digest") != intent.get("previous_intent_digest")
+            or plan.get("superseded_rationales") != intent.get("superseded_rationales")
             or (plan.get("outcome") == "not_enabled") == intent["enabled"]
             or (intent.get("previous_intent_digest") is None and context["policy"]["policy_mode"] == "opt_in"
                 and context["policy"]["initial_registry_status"] == "missing"
@@ -289,11 +332,22 @@ def live(root: Path, args: argparse.Namespace, state: dict, output: dict) -> Non
             refuse("Result requires a new actual dispatch ID")
         if not args.dispatch_baseline or not args.dispatch_baseline_sha256:
             refuse("Result requires a hash-pinned dispatch baseline")
+        if args.allow_pending:
+            schedule = intent.get("staging_schedule") or {}
+            writer = schedule.get("writer_dispatch_id")
+            if (state.get("current_state") not in {"PREPARE_CODEBASE", "PRE_IMPLEMENT_TESTING", "IMPLEMENTATION", "REMEDIATION"}
+                    or args.dispatch_id not in schedule.get("before_writer_dispatch_ids", [])
+                    or writer in {x["dispatch_id"] for x in k["results"]}):
+                refuse("Pending is not permitted at this stage or after the writer deadline")
     elif args.dispatch_id or args.dispatch_baseline or args.dispatch_baseline_sha256 or args.allow_pending:
         refuse("Dispatch arguments apply only to result")
     if args.phase in ("review", "complete") and (not context["latest"]
             or context["latest_value"]["outcome"] == "pending"):
         refuse("A current non-pending accepted result is required")
+    if args.phase in ("review", "complete") and intent.get("staging_schedule"):
+        writer = intent["staging_schedule"]["writer_dispatch_id"]
+        if writer not in {x["dispatch_id"] for x in k["results"]}:
+            refuse("Approved writer deadline has no accepted result")
     review = k["review"] if args.phase == "complete" else None
     if args.phase == "complete":
         if (not review or review["cycle"] != state["execution"].get("review_cycle")
@@ -304,7 +358,7 @@ def live(root: Path, args: argparse.Namespace, state: dict, output: dict) -> Non
     reconcile_intent(root, argparse.Namespace(
         workflow_id=workflow, intent=k["intent"]["ref"], intent_sha256=k["intent"]["sha256"],
         phase=args.phase, control_path=[], dispatch_baseline=args.dispatch_baseline,
-        dispatch_baseline_sha256=args.dispatch_baseline_sha256, allow_pending=args.allow_pending,
+        dispatch_baseline_sha256=args.dispatch_baseline_sha256, allow_pending=args.allow_pending, dispatch_id=args.dispatch_id,
         previous_result=latest.get("ref"), previous_result_sha256=latest.get("sha256"),
         review_receipt=review["evidence"]["ref"] if review else None,
         review_receipt_sha256=review["evidence"]["sha256"] if review else None), output)
@@ -322,6 +376,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--implementation-plan")
     parser.add_argument("--planned-path", action="append", default=[])
     parser.add_argument("--propose-opt-in-bootstrap", action="store_true")
+    parser.add_argument("--supersede-rationale", action="append", type=sha_arg, default=[])
     parser.add_argument("--dispatch-id")
     parser.add_argument("--dispatch-baseline")
     parser.add_argument("--dispatch-baseline-sha256", type=sha_arg)

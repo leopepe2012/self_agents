@@ -114,7 +114,7 @@ class KnowledgeRuntimeTests(unittest.TestCase):
         self.state["approval"]["approved_scope"] = self.paths
         self.state["approval"]["approved_verification_scope"] = []
         if previous is None:
-            self.baseline = self.ws.capture("aggregate-" + self.workflow)
+            self.baseline = self.ws.capture_v2("aggregate-" + self.workflow)
         args = ["intent", "--contract", "v2", "--workflow-id", self.workflow,
                 "--implementation-plan", PLAN, "--approved-plan-sha256", self.digest(PLAN),
                 "--approval-ref", approval_ref, "--baseline", self.baseline,
@@ -124,7 +124,9 @@ class KnowledgeRuntimeTests(unittest.TestCase):
         if stage:
             args.extend(("--staging-ref", stage))
         if previous:
-            args.extend(("--previous-intent", previous["ref"], "--previous-intent-sha256", previous["sha256"]))
+            last = self.k["results"][-1]["evidence"]
+            args.extend(("--previous-intent", previous["ref"], "--previous-intent-sha256", previous["sha256"],
+                         "--previous-result", last["ref"], "--previous-result-sha256", last["sha256"]))
         if opt_in:
             args.append("--propose-opt-in-bootstrap")
         for path in self.paths:
@@ -205,7 +207,8 @@ class KnowledgeRuntimeTests(unittest.TestCase):
         self.assertEqual(receipt["read_provenance"], "agent_report_only")
 
     def test_pending_and_post_review_drift(self):
-        self.approve(stage=PLAN)
+        stage = self.put("staging", {"writer_dispatch_id": "dispatch-1", "before_writer_dispatch_ids": ["dispatch-0"]})
+        self.approve(stage=stage["ref"])
         self.ws.write(SOURCE, "new behavior\n")
         self.assertEqual(self.result(pending=True)["outcome"], "pending")
         self.move("TESTING", "tester")
@@ -267,6 +270,12 @@ class KnowledgeRuntimeTests(unittest.TestCase):
     def test_marker_without_state_blocks(self):
         self.state["execution"].pop("project_knowledge")
         self.assertIn("project_knowledge", self.validate_state(1))
+
+    def test_pending_not_allowed_in_final_testing(self):
+        stage = self.put("staging", {"writer_dispatch_id": "dispatch-1", "before_writer_dispatch_ids": ["dispatch-0"]})
+        self.approve(stage=stage["ref"])
+        self.move("TESTING", "tester")
+        self.result(pending=True, code=2)
 
     def test_revision_candidate_and_rebind(self):
         self.approve()

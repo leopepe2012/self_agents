@@ -19,7 +19,7 @@ from check_knowledge_targets import (
     INDEX, CAPABILITY_ID, UNMAPPED, CheckError, ArgumentParser, canonical_digest,
     current_registry, digest_bytes, evidence_bytes, evidence_json, is_domain_doc,
     load_intent, optional_regular_path, registry_reconciliation, registry_from_data,
-    resolve_knowledge_policy, sha_arg, status_preview, valid_workflow_id,
+    resolve_knowledge_policy, sha_arg, status_preview, valid_workflow_id, transition_for,
     workspace_path,
 )
 
@@ -82,10 +82,10 @@ def policy_registry(root: Path, args: argparse.Namespace, output: dict) -> tuple
         if not receipt["enabled"]:
             return {}, None, "not_inspected"
         rows, digest = current_registry(root)
-        before = registry_from_data(root, receipt["baseline_registry"])
+        before, transition_digest = transition_for(root, receipt)
         after = registry_from_data(root, receipt["prospective_registry"])
         conflicts, _ = registry_reconciliation(before, after, rows,
-                                               receipt["initial_registry_digest"], digest)
+                                               transition_digest, digest)
         if conflicts:
             raise CheckError("registry_conflict", "Registry conflicts with pinned intent", INDEX)
         return rows, digest, "ready" if digest is not None else "missing"
