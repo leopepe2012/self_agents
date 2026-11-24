@@ -1,4 +1,4 @@
-# Knowledge lifecycle v2 — Batch E pilot acceptance
+# Knowledge lifecycle v2 — release acceptance
 
 Status: **pilot integration, default activation withheld**. The Git/CLI smoke suite is automated; it is not evidence of actual installed OMP agent execution.
 
@@ -24,7 +24,7 @@ Existing workflow definition v5 and runtime schema v1 remain unchanged for this 
 
 Default production activation (including projects with no existing index) is a separate release decision after actual installed-runtime evidence is reviewed. At that point update all affected shared workflow definition/version checks coherently, explicitly migrate or finish in-flight v1 instances, and preserve approval/history/baseline evidence. Do not invent PRE or knowledge receipts for historical runs. If certification fails, leave default routing unchanged, repair the pilot, and rerun affected smoke cases.
 
-No installed-runtime evidence is supplied by this PR. CI fixtures and simulated approval/read reports prove deterministic plumbing only.
+No installed-runtime evidence is supplied by the implementation batches. CI fixtures and simulated approval/read reports prove deterministic plumbing only.
 
 ## Batch F optional optimization
 
@@ -32,8 +32,24 @@ F-01 scoped audit and F-02 exact-scope freshness are manual/read-only diagnostic
 
 ## Batch G enforcement hardening
 
-New v2 pilots use the metadata-aware sparse baseline and explicit revision lineage. Existing v1 behavior is unchanged. Pre-G nonterminal pilots must finish with their pinned harness or restart; never fabricate historical baseline/lineage data. Verify mode-only mutation, hidden index flags, pre-existing deletion, registry extension after an accepted result, explicit rationale promotion, revision rollback, and pending writer deadlines in CI. Native dispatch identity, actual baseline provenance, context delivery binding and runtime efficiency remain Batch H. Default activation is still withheld.
+New v2 pilots use the metadata-aware sparse baseline and explicit revision lineage. Existing v1 behavior is unchanged. Pre-G nonterminal pilots must finish with their pinned harness or restart; never fabricate historical baseline/lineage data. Verify mode-only mutation, hidden index flags, pre-existing deletion, registry extension after an accepted result, explicit rationale promotion, revision rollback, and pending writer deadlines in CI. Batch H adds the serialized native subpilot and conditional context binding; actual runtime certification remains outstanding. Default activation is still withheld.
 
 ## Batch H runtime assurance
 
 Verify the serialized OMP native subpilot with real main/child session binding, task IDs, native lifecycle, separate baselines, pending deadline, review readiness and completion. Fixture tests are not installed OMP certification. Existing advisor checkpoint must be independently approved; no implicit routing change. Unsupported parallel/nested tasks and absent lifecycle events block this subpilot. Validate byte-assured context against the actual native task prompt where available; do not claim provider delivery or read proof. Verify conservative mutation epoch invalidation and PRE production-only size calculation. The adapter reuses the already loaded intent and avoids duplicate comparison for identical baseline refs; historical receipt walks and full aggregate comparison remain for integrity. Measure cost before attempting more aggressive caching in Batch I. Default activation is withheld.
+
+
+## Batch I — final release acceptance
+
+Use [the installed-runtime runbook](./KNOWLEDGE_V2_SMOKE.md) to collect real evidence on the exact candidate revision. The multi-dispatch regression exercises separate pre-mutation baselines, PRE pending, writer deadline, final testing, failed mutating return, remediation/retest, a fresh review cycle and tampered historical evidence. The cross-workflow regression now completes an enhancement using the same capability without changing its index row. These are simulated journal/approval fixtures, not installed-runtime certification.
+
+| Gate | Acceptance |
+|---|---|
+| I-01 | Full CI on the candidate revision, including multi-dispatch and actual second-workflow enhancement fixtures |
+| I-02 | Real installed OMP native greenfield run, first index/doc and accepted native completion |
+| I-03 | Real second workflow, delivered/reported knowledge use with source verification and unchanged capability identity |
+| I-04 | Real legacy and negative revision/remediation cases, independent approval/test/review guards intact |
+| I-05 | Measured baseline vs native-pilot overhead, including checkpoint counts, context bytes and failures |
+| I-06 | Explicit reviewed release decision on exact certified runner/version/revision and migration scope |
+
+I-02 through I-05 remain unverified until actual evidence is collected. Green CI alone cannot satisfy them. I-06 is a separate adoption decision, not implied by merging Batch I or by the pilot policy being auto. Native mode currently requires independently approved advisor checkpoint enrollment and serialized tasks; other runners and parallel/nested dispatch are not certified by an OMP-only smoke. Do not change the default for uncertified runners or silently migrate existing state. F-03 remains deferred.

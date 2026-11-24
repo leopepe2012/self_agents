@@ -187,6 +187,7 @@ class KnowledgeRuntimeTests(unittest.TestCase):
         self.accept_review()
         self.assertEqual(self.complete()["outcome"], "passed")
         self.validate_state()
+        first_state = self.state_ref
         self.ws.commit("deliver refund")
         self.workflow = "wf-second"
         self.enroll("wf_quick_update")
@@ -205,6 +206,26 @@ class KnowledgeRuntimeTests(unittest.TestCase):
                                "--report", report["ref"], "--report-sha256", report["sha256"])
         self.assertEqual(receipt["reported_reads"][0]["path"], DOC)
         self.assertEqual(receipt["read_provenance"], "agent_report_only")
+        # The second workflow must also deliver an enhancement, not merely
+        # select the first workflow's document. Keep the same capability ID.
+        original_index = (self.root / INDEX).read_bytes()
+        self.paths = [SOURCE, DOC]
+        self.ws.declare(fence(
+            "knowledge_bootstrap: false\nknowledge_targets:\n"
+            f"  - capability: {REFUND}\n    doc: {DOC}\n"
+            "    operation: update\n    capture_class: new_behavior\n    tasks: [TASK-002]\n"))
+        self.approve()
+        self.ws.touch(SOURCE, "\n# enhanced behavior\n")
+        self.ws.touch(DOC, "\nEnhanced rule.\n\n" + LINK_REF)
+        self.assertEqual(self.result()["outcome"], "passed")
+        self.accept_review()
+        self.complete()
+        self.validate_state()
+        self.assertEqual((self.root / INDEX).read_bytes(), original_index)
+        # Old terminal receipts remain valid after the later task changes code/doc.
+        result = subprocess.run([sys.executable, str(VALIDATOR), "--root", str(self.root),
+                                 "--state", first_state], capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_pending_and_post_review_drift(self):
         stage = self.put("staging", {"writer_dispatch_id": "dispatch-1", "before_writer_dispatch_ids": ["dispatch-0"]})
@@ -320,6 +341,105 @@ class KnowledgeRuntimeTests(unittest.TestCase):
         self.validate_state()
         entry["status"] = "failed"
         self.ws.write(ref, json.dumps(journal))
+        self.assertIn("project_knowledge", self.validate_state(1))
+
+    def test_native_multi_dispatch_staging_remediation_and_review(self):
+        """Exercise distinct pre-mutation baselines and real CLI gates.
+
+        Journal events are simulated, not installed OMP lifecycle evidence.
+        """
+        test_path = "src/refund/test_service.py"
+        self.paths.append(test_path)
+        stage = self.put("staging", {"writer_dispatch_id": "writer", "before_writer_dispatch_ids": ["pre"]})
+        self.approve(stage=stage["ref"])
+        ref = f".agents/orchestration/runtime/{self.workflow}-evidence/knowledge-native.json"
+        self.k["native_guard"] = ref
+        journal = {"contract": "knowledge-native/v1", "workflow_id": self.workflow, "entries": []}
+
+        def save_journal():
+            self.ws.write(ref, json.dumps(journal))
+
+        def boundary(dispatch, state, role, phase="result"):
+            self.move(state, role)
+            value = self.gate("preflight", "--capture-boundary") if phase == "result" else self.gate("review")
+            n = len(journal["entries"]) + 1
+            pointer = self.put("native-" + dispatch, value["boundary_baseline"] if phase == "result" else value)
+            item = {"dispatch_id": dispatch, "native_id": "native_" + format(n, "032x"),
+                    "role": role, "phase": phase, "intent_digest": self.k["intent"]["sha256"],
+                    "state": state, "baseline": pointer if phase == "result" else None,
+                    "readiness": pointer if phase == "review" else None,
+                    "status": "expected", "prompt_sha256": format(n, "064x")}
+            journal["entries"].append(item)
+            save_journal()
+            return item
+
+        def reconcile(item, *, pending=False, status="completed"):
+            item["status"] = status
+            save_journal()
+            args = ["--dispatch-id", item["dispatch_id"]]
+            if pending:
+                args.append("--allow-pending")
+            value = self.gate("result", *args)
+            self.assertEqual(value["native_id"], item["native_id"])
+            self.k["results"].append({"dispatch_id": item["dispatch_id"],
+                                      "evidence": self.put("result-" + item["dispatch_id"], value)})
+            self.persist()
+            return value
+
+        def review(dispatch):
+            item = boundary(dispatch, "CODE_REVIEW", "code_reviewer", "review")
+            item["status"] = "completed"
+            save_journal()
+            report = self.put("report-" + dispatch, {"accepted": True})
+            self.state["artifacts"]["review_report"] = report["ref"]
+            self.state["execution"]["review_cycle"] += 1
+            self.k["review"] = {"cycle": self.state["execution"]["review_cycle"],
+                                "evidence": item["readiness"], "report_ref": report["ref"],
+                                "report_sha256": report["sha256"]}
+            self.persist()
+            return item
+
+        save_journal()
+        pre = boundary("pre", "PRE_IMPLEMENT_TESTING", "tester")
+        self.ws.write(test_path, "def test_refund(): pass\n")
+        self.assertEqual(reconcile(pre, pending=True)["outcome"], "pending")
+        self.move("CODE_REVIEW", "code_reviewer")
+        self.gate("review", code=2)
+        writer = boundary("writer", "IMPLEMENTATION", "implementer")
+        self.assertNotEqual(pre["baseline"]["sha256"], writer["baseline"]["sha256"])
+        self.write_feature()
+        writer["status"] = "completed"
+        save_journal()
+        self.gate("result", "--dispatch-id", "writer", "--dispatch-baseline", pre["baseline"]["ref"],
+                  "--dispatch-baseline-sha256", pre["baseline"]["sha256"], code=2)
+        self.assertEqual(reconcile(writer)["outcome"], "passed")
+        final = boundary("final", "TESTING", "tester")
+        self.ws.touch(test_path, "\n# verification update\n")
+        self.assertEqual(reconcile(final)["outcome"], "passed")
+        old_review = review("review-1")
+
+        # Remediation requires invalidating the accepted review and capturing
+        # a new baseline. Even a failed mutating return must be reconciled.
+        self.k["review"] = None
+        repair = boundary("repair", "REMEDIATION", "implementer")
+        self.ws.touch(SOURCE, "\n# remediation\n")
+        self.assertEqual(reconcile(repair, status="failed")["outcome"], "passed")
+        retry = boundary("repair-retry", "REMEDIATION", "implementer")
+        self.ws.touch(SOURCE, "\n# successful retry\n")
+        self.assertEqual(reconcile(retry)["outcome"], "passed")
+        retest = boundary("retest", "TESTING", "tester")
+        self.assertEqual(reconcile(retest)["outcome"], "passed")
+        self.move("CODE_REVIEW", "code_reviewer")
+        self.gate("complete", code=2)
+        new_review = review("review-2")
+        self.assertNotEqual(old_review["readiness"]["sha256"], new_review["readiness"]["sha256"])
+        self.assertEqual(self.complete()["outcome"], "passed")
+        self.validate_state()
+        self.assertEqual(len(self.k["results"]), 6)
+        # Historical validation must fail if the second dispatch baseline
+        # is substituted, despite a valid terminal receipt from before tampering.
+        writer["baseline"] = pre["baseline"]
+        save_journal()
         self.assertIn("project_knowledge", self.validate_state(1))
 
     def test_native_testing_tier_uses_only_verified_production_scope(self):
