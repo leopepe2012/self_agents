@@ -105,6 +105,10 @@ jobs:
         run: python -m unittest discover -s .agents/tests -p "test_knowledge_delivery.py" -v
       - name: Test knowledge v2 runtime integration
         run: python -m unittest discover -s .agents/tests -p "test_knowledge_runtime.py" -v
+      - name: Test staged knowledge v6 bootstrap
+        run: python -m unittest discover -s .agents/tests -p "test_knowledge_bootstrap.py" -v
+      - name: Test staged knowledge v6 scope evidence
+        run: python -m unittest discover -s .agents/tests -p "test_knowledge_scope.py" -v
       - name: Test scoped knowledge diagnostics
         run: python -m unittest discover -s .agents/tests -p "test_audit_knowledge.py" -v
       - name: Validate agent contracts

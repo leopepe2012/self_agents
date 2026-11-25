@@ -19,6 +19,7 @@ from check_knowledge_targets import (
     bind_intent, checked_paths, digest_bytes, evidence_bytes, evidence_json,
     load_intent, prospective_preview, reconcile_intent, sha_arg, strict_json,
     validate_policy_snapshot, valid_workflow_id, canonical_digest, capture_v2_baseline,
+    make_scope_check, ignored_runtime_ref,
 )
 from knowledge_native import journal, verify_history, boundary_for
 from workflow_definition import CURRENT_DEFINITION_VERSION, DELIVERY, TERMINAL, definition_error, requires_default
@@ -416,9 +417,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--root", type=Path, default=Path("."))
     parser.add_argument("--state", required=True)
-    parser.add_argument("--phase", choices=("bootstrap", "plan", "preflight", "result", "review", "complete", "verify"), required=True)
+    parser.add_argument("--phase", choices=("bootstrap", "scope-plan", "plan", "preflight", "result", "review", "complete", "verify"), required=True)
     parser.add_argument("--implementation-plan")
     parser.add_argument("--planned-path", action="append", default=[])
+    parser.add_argument("--control-path", action="append", default=[])
+    parser.add_argument("--staging-ref")
     parser.add_argument("--propose-opt-in-bootstrap", action="store_true")
     parser.add_argument("--supersede-rationale", action="append", type=sha_arg, default=[])
     parser.add_argument("--dispatch-id")
@@ -432,7 +435,29 @@ def main(argv: list[str] | None = None) -> int:
         root = args.root.resolve(strict=True)
         raw = evidence_bytes(root, args.state)
         state = obj(strict_json(raw, args.state, "runtime_knowledge_invalid"), "Runtime state")
-        if args.phase == "bootstrap":
+        if args.phase != "scope-plan" and (args.control_path or args.staging_ref):
+            refuse("Scope arguments apply only to staged scope-plan")
+        if args.phase == "scope-plan":
+            if not requires_default(state) or state.get("current_state") in TERMINAL:
+                refuse("Scope-plan requires nonterminal v6 delivery candidate")
+            if any((args.propose_opt_in_bootstrap, args.supersede_rationale, args.dispatch_id,
+                    args.dispatch_baseline, args.dispatch_baseline_sha256, args.allow_pending, args.capture_boundary)):
+                refuse("Unexpected checkpoint arguments for scope-plan")
+            verify_default_policy(root, state)
+            workflow = state["workflow_id"]
+            if args.state != f".agents/orchestration/runtime/{workflow}.json":
+                refuse("Scope-plan requires canonical state reference")
+            ignored_runtime_ref(root, workflow, args.state)
+            k = state["execution"]["project_knowledge"]
+            ignored_runtime_ref(root, workflow, k["policy"]["ref"])
+            if k.get("outstanding_boundary") is not None or k.get("expected_review") is not None:
+                refuse("Unresolved boundary blocks scope planning")
+            if not args.implementation_plan or not args.planned_path:
+                refuse("Scope-plan requires plan and exact proposed paths")
+            output.update(scope_check=make_scope_check(root, workflow, args.implementation_plan,
+                          k["policy"]["sha256"], args.planned_path, obj(state.get("artifacts"), "Artifacts"),
+                          args.control_path, args.staging_ref), outcome="scope_checked")
+        elif args.phase == "bootstrap":
             if any((args.implementation_plan, args.planned_path, args.propose_opt_in_bootstrap,
                     args.supersede_rationale, args.dispatch_id, args.dispatch_baseline,
                     args.dispatch_baseline_sha256, args.allow_pending, args.capture_boundary)):
