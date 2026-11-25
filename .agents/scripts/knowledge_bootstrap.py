@@ -1,0 +1,207 @@
+"""Read-only v6 bootstrap proposal and orchestrator-owned publication helpers.
+
+B01 only stages initial records; no v6 execution authorization.
+The publication lock coordinates callers of this helper, not arbitrary writers.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import tempfile
+from pathlib import Path
+
+from check_knowledge_targets import (
+    CheckError, digest_bytes, evidence_bytes, read_optional_bytes, strict_json,
+    status_preview, validate_policy_snapshot, valid_workflow_id, optional_regular_path,
+)
+from workflow_definition import DEFAULT_ADOPTION, DEFAULT_MODE, requires_default
+
+RUNTIME = ".agents/orchestration/runtime"
+INITIAL = {"wf_feature_development": "REQUIREMENT_ANALYSIS",
+           "wf_bug_resolving": "BUG_ANALYSIS", "wf_quick_update": "QUICK_ANALYSIS"}
+
+
+def reject(message):
+    raise CheckError("knowledge_bootstrap_invalid", message)
+
+
+def canonical_bytes(value):
+    return (json.dumps(value, sort_keys=True, ensure_ascii=True, separators=(",", ":"),
+                       allow_nan=False) + "\n").encode("utf-8")
+
+
+def policy_ref(workflow):
+    return f"{RUNTIME}/{workflow}-evidence/knowledge-policy.json"
+
+
+def fragment(pointer):
+    return {"mode": DEFAULT_MODE, "adoption_ref": DEFAULT_ADOPTION, "policy": pointer,
+            "plan_check": None, "intent": None, "results": [], "outstanding_boundary": None,
+            "expected_review": None, "review": None, "completion": None}
+
+
+def verify_initial(root, ref, state):
+    workflow = state.get("workflow_id")
+    if not isinstance(workflow, str):
+        reject("Missing workflow ID")
+    valid_workflow_id(workflow)
+    if ref != f"{RUNTIME}/{workflow}.json" or not requires_default(state):
+        reject("Bootstrap requires canonical fresh v6 delivery state")
+    name = state["workflow_name"]
+    if (state.get("runtime_schema_version") != 1 or state.get("current_state") != INITIAL[name]
+            or state.get("previous_state") is not None or state.get("status") != "running"
+            or state.get("active_agent") != "req_analyzer" or state.get("history") != []):
+        reject("Bootstrap requires pristine initial state")
+    # Compare authoritative initial template for stateful slots, not request text.
+    model_ref = f".agents/orchestration/{name}/state-model.md"
+    model = evidence_bytes(root, model_ref).decode("utf-8-sig")
+    match = re.search(r"## Runtime state template[\s\S]*?\x60\x60\x60json\n([\s\S]*?)\n\x60\x60\x60", model.replace("\r\n", "\n"))
+    if match is None:
+        reject("Missing authoritative workflow template")
+    template = json.loads(match[1])
+    for key in ("approval", "testing", "artifacts"):
+        if state.get(key) != template[key]:
+            reject(f"Bootstrap requires pristine {key}")
+    execution = state.get("execution")
+    if not isinstance(execution, dict):
+        reject("Missing execution")
+    expected = {k: v for k, v in template["execution"].items() if k != "project_knowledge"}
+    if {k: v for k, v in execution.items() if k != "project_knowledge"} != expected:
+        reject("Bootstrap requires pristine execution")
+    metadata = state.get("metadata")
+    if not isinstance(metadata, dict) or not metadata.get("updated_at"):
+        reject("Missing materialized metadata")
+    raw = metadata.get("raw_context")
+    additional = metadata.get("additional_context")
+    if (not isinstance(raw, dict) or raw.get("agent_outputs") != []
+            or not isinstance(additional, dict) or not isinstance(additional.get("notes"), list)
+            or any(isinstance(n, str) and n.startswith("project_knowledge=")
+                   for n in additional["notes"])):
+        reject("Prior output or contradictory enrollment marker")
+    return workflow
+
+
+def verify_default_policy(root, state):
+    workflow = state.get("workflow_id")
+    if not isinstance(workflow, str):
+        reject("Missing workflow ID")
+    valid_workflow_id(workflow)
+    k = state.get("execution", {}).get("project_knowledge")
+    if not isinstance(k, dict) or k.get("mode") != DEFAULT_MODE or k.get("adoption_ref") != DEFAULT_ADOPTION:
+        reject("Missing or incompatible default enrollment")
+    pointer = k.get("policy")
+    if (not isinstance(pointer, dict) or set(pointer) != {"ref", "sha256"}
+            or pointer["ref"] != policy_ref(workflow) or not isinstance(pointer["sha256"], str)
+            or not re.fullmatch(r"[0-9a-f]{64}", pointer["sha256"])):
+        reject("Invalid canonical policy pointer")
+    raw = evidence_bytes(root, pointer["ref"], pointer["sha256"])
+    snapshot = validate_policy_snapshot(strict_json(raw, pointer["ref"], "policy_snapshot_invalid"), pointer["ref"])
+    if raw != canonical_bytes(snapshot):
+        reject("Policy snapshot bytes are not canonical")
+    return snapshot
+
+
+def propose(root, ref, state):
+    workflow = verify_initial(root, ref, state)
+    ref_policy = policy_ref(workflow)
+    k = state["execution"].get("project_knowledge")
+    if k is not None and k != fragment(None):
+        snapshot = verify_default_policy(root, state)
+        if k != fragment(k["policy"]):
+            reject("Bootstrap cannot replace initialized execution evidence")
+        raw = canonical_bytes(snapshot)
+        pointer = k["policy"]
+        outcome = "already_initialized"
+    else:
+        # No registry inspection for disabled mode; no disk writes.
+        status = {}
+        status_preview(root, argparse.Namespace(policy_snapshot=None), status)
+        snapshot = status["policy_snapshot"]
+        raw = canonical_bytes(snapshot)
+        pointer = {"ref": ref_policy, "sha256": digest_bytes(raw)}
+        existing = read_optional_bytes(root, ref_policy)
+        if existing is not None and existing != raw:
+            reject("Existing policy differs; reserve a new workflow or review setup")
+        outcome = "ready"
+    # Native journal is never created or accepted by the core bootstrap.
+    if read_optional_bytes(root, f"{RUNTIME}/{workflow}-evidence/knowledge-native.json") is not None:
+        reject("Unexpected native journal")
+    return {"outcome": outcome, "policy_snapshot": snapshot, "policy_bytes": raw.decode("utf-8"),
+            "project_knowledge": fragment(pointer), "transition_authorized": False}
+
+
+def _sync_dir(path):
+    # Windows cannot portably open directories for fsync.
+    if os.name != "nt":
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def _temporary(parent, data):
+    fd, name = tempfile.mkstemp(prefix=".knowledge-bootstrap-", dir=parent)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+    except BaseException:
+        Path(name).unlink(missing_ok=True)
+        raise
+    return Path(name)
+
+
+def publish(root, ref, expected_state_sha256):
+    """Explicit orchestrator helper, not called by read-only bootstrap CLI.
+
+    Requires a pre-existing ignored runtime directory and a single writer.
+    Caller must verify ignore status under the project Git contract before use.
+    A retained lock after process death is a manual setup blocker.
+    """
+    raw_state = evidence_bytes(root, ref, expected_state_sha256)
+    state = strict_json(raw_state, ref, "knowledge_bootstrap_invalid")
+    workflow = verify_initial(root, ref, state)
+    runtime_path = optional_regular_path(root, ref)
+    parent = runtime_path.parent
+    lock = parent / f"{workflow}-bootstrap.lock"
+    # Exclusive creation; never remove another caller's lock.
+    with lock.open("xb"):
+        pass
+    try:
+        evidence_bytes(root, ref, expected_state_sha256)
+        proposal = propose(root, ref, state)
+        if proposal["outcome"] == "already_initialized":
+            return proposal
+        pointer = proposal["project_knowledge"]["policy"]
+        raw = proposal["policy_bytes"].encode("utf-8")
+        target = root / pointer["ref"]
+        target.parent.mkdir(exist_ok=True)
+        # Recheck ancestors after directory creation (stable workspace assumption).
+        existing = read_optional_bytes(root, pointer["ref"])
+        if existing is None:
+            temp = _temporary(target.parent, raw)
+            try:
+                try:
+                    os.link(temp, target)
+                except FileExistsError:
+                    pass
+                _sync_dir(target.parent)
+            finally:
+                temp.unlink(missing_ok=True)
+        evidence_bytes(root, pointer["ref"], pointer["sha256"])
+        state["execution"]["project_knowledge"] = proposal["project_knowledge"]
+        temp = _temporary(parent, canonical_bytes(state))
+        try:
+            evidence_bytes(root, ref, expected_state_sha256)
+            os.replace(temp, runtime_path)
+            _sync_dir(parent)
+        finally:
+            temp.unlink(missing_ok=True)
+        verify_default_policy(root, state)
+        return proposal
+    finally:
+        lock.unlink()

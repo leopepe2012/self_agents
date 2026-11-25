@@ -1,0 +1,9 @@
+# B01 — staged v6 runtime foundation
+
+This batch deliberately leaves the shared active definition at 5 and all four active templates unchanged. The target definition is 6; normal persisted validation and live execution reject staged v6 records. The explicit read-only bootstrap phase is for disposable foundation fixtures only until activation. This resolves B00 CR-B00-01 without silently changing default routing. B04 must review and switch the shared version, templates and route guards together; B02–03 must implement the missing boundary/lineage checks before removing the staged refusal.
+
+Bootstrap emits canonical policy bytes and the proposed state fragment; it does not create an index or write files. The optional orchestrator publication helper performs exclusive lock creation, immutable hard-link publication, raw hash verification and atomic state replacement; it assumes an ignored runtime directory, stable workspace and cooperating single writer. Callers must verify Git ignore/tracked status and full persisted validation before any dispatch. Crash-retained lock, unsupported hard links, unsafe paths or differing bytes are setup blockers; no automatic repair. A policy-only crash can retry identical policy bytes. Existing initialized policy is not re-resolved. Directory fsync is attempted on POSIX, not Windows. Actual cross-platform durability and integration remain verification work.
+
+B01 tests exercise all three fresh delivery templates, disabled/opt-in, invalid config, partial publication, retry and drift, canonical bytes, exclusion and version rejection. They do not establish installed-runtime assurance. Runtime schema 1 is unchanged (execution allows additive properties); full activated record validation and terminal v6 lineage remain B03/B04 work. Historical v5 semantics are unchanged. No native/advisor enrollment changes.
+
+Targeted command: `python -m unittest discover -s .agents/tests -p test_knowledge_bootstrap.py`.

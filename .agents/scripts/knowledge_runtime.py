@@ -21,13 +21,13 @@ from check_knowledge_targets import (
     validate_policy_snapshot, valid_workflow_id, canonical_digest, capture_v2_baseline,
 )
 from knowledge_native import journal, verify_history, boundary_for
+from workflow_definition import CURRENT_DEFINITION_VERSION, DELIVERY, TERMINAL, definition_error, requires_default
+from knowledge_bootstrap import propose, verify_default_policy
 
 PILOT = "knowledge-v2-pilot"
 PLAN_CHECK = "knowledge-plan-check/v2"
 GATE = "knowledge-runtime-gate/v1"
-DELIVERY = {"wf_feature_development", "wf_bug_resolving", "wf_quick_update"}
 MUTATING = {"PREPARE_CODEBASE", "PRE_IMPLEMENT_TESTING", "IMPLEMENTATION", "TESTING", "REMEDIATION"}
-TERMINAL = {"COMPLETED", "DEFERRED", "CANCELLED"}
 PASS = {"passed", "enabled_no_capture_required", "not_enabled"}
 FIELDS = {"mode", "adoption_ref", "policy", "plan_check", "intent", "results", "review", "completion"}
 
@@ -101,6 +101,9 @@ def inspect(root: Path, state: dict) -> dict | None:
     """
     execution = obj(state.get("execution"), "Execution")
     notes = marker(state)
+    if requires_default(state):
+        verify_default_policy(root, state)
+        refuse("Default v6 execution is staged; activation requires later batches")
     if "project_knowledge" not in execution:
         if notes:
             refuse("Pilot marker exists without project_knowledge state")
@@ -255,6 +258,12 @@ def inspect(root: Path, state: dict) -> dict | None:
 def knowledge_runtime_errors(root: Path, state: dict) -> list[str]:
     # Keep legacy validation cheap; no import-time or live Git checks for v1.
     execution = state.get("execution")
+    if requires_default(state):
+        try:
+            verify_default_policy(root, state)
+        except (CheckError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            return [str(exc)]
+        return ["Default v6 execution is staged; activation requires later batches"]
     if not isinstance(execution, dict):
         return []
     if "project_knowledge" not in execution and not marker(state):
@@ -271,6 +280,9 @@ def knowledge_runtime_errors(root: Path, state: dict) -> list[str]:
 
 
 def live(root: Path, args: argparse.Namespace, state: dict, output: dict) -> None:
+    error = definition_error(state, state.get("current_state") in TERMINAL)
+    if error:
+        refuse(error)
     context = inspect(root, state)
     if context is None:
         refuse("No enrolled v2 pilot; use v1 checkpoints")
@@ -404,7 +416,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--root", type=Path, default=Path("."))
     parser.add_argument("--state", required=True)
-    parser.add_argument("--phase", choices=("plan", "preflight", "result", "review", "complete", "verify"), required=True)
+    parser.add_argument("--phase", choices=("bootstrap", "plan", "preflight", "result", "review", "complete", "verify"), required=True)
     parser.add_argument("--implementation-plan")
     parser.add_argument("--planned-path", action="append", default=[])
     parser.add_argument("--propose-opt-in-bootstrap", action="store_true")
@@ -420,7 +432,14 @@ def main(argv: list[str] | None = None) -> int:
         root = args.root.resolve(strict=True)
         raw = evidence_bytes(root, args.state)
         state = obj(strict_json(raw, args.state, "runtime_knowledge_invalid"), "Runtime state")
-        live(root, args, state, output)
+        if args.phase == "bootstrap":
+            if any((args.implementation_plan, args.planned_path, args.propose_opt_in_bootstrap,
+                    args.supersede_rationale, args.dispatch_id, args.dispatch_baseline,
+                    args.dispatch_baseline_sha256, args.allow_pending, args.capture_boundary)):
+                refuse("Unexpected checkpoint arguments for bootstrap")
+            output.update(propose(root, args.state, state))
+        else:
+            live(root, args, state, output)
         code = 1 if output["findings"] else 0
         if code:
             output["outcome"] = "failed"

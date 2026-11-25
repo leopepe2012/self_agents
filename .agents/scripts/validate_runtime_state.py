@@ -16,6 +16,7 @@ if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 from advisor_reconciliation_runtime import advisor_reconciliation_errors
 from knowledge_runtime import knowledge_runtime_errors
+from workflow_definition import CURRENT_DEFINITION_VERSION, definition_error
 
 DEFAULT_ROOT = Path(__file__).resolve().parents[2]
 ROOT = DEFAULT_ROOT
@@ -23,7 +24,7 @@ ORCHESTRATION_DIR = ROOT / ".agents" / "orchestration"
 DRAFT_2020_12 = "https://json-schema.org/draft/2020-12/schema"
 RUNTIME_SCHEMA_VERSION = 1
 # Current workflow definition version: Markdown `schema_version` header and template `workflow_definition_version`.
-WORKFLOW_DEFINITION_VERSION = 5
+WORKFLOW_DEFINITION_VERSION = CURRENT_DEFINITION_VERSION
 PRE_ARTIFACT_SLOTS = ("pre_test_execution_plan", "base_spec_test_manifest", "pre_test_report")
 
 errors: list[str] = []
@@ -352,14 +353,9 @@ def validate_definition_policy(state: dict[str, Any], terminal: bool, source_pat
     current version, so a missing or older one is blocked until explicitly migrated. A migrated record marks
     `legacy_not_run` and must not carry fabricated PRE evidence.
     """
-    version = state.get("workflow_definition_version")
-    if not terminal and version != WORKFLOW_DEFINITION_VERSION:
-        fail(
-            source_path,
-            f"$.workflow_definition_version: nonterminal record has {version!r}, current definition is "
-            f"{WORKFLOW_DEFINITION_VERSION}; resume is blocked until the record is explicitly migrated "
-            "(contracts/RUNTIME_CONTRACT.md, Definition-version resume and migration)",
-        )
+    issue = definition_error(state, terminal, current=WORKFLOW_DEFINITION_VERSION)
+    if issue:
+        fail(source_path, issue)
 
     testing = state.get("testing")
     pre = testing.get("pre_implementation") if isinstance(testing, dict) else None
