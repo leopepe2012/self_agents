@@ -15,6 +15,7 @@ from knowledge_bootstrap import canonical_bytes, verify_default_policy, _tempora
 from knowledge_core import arm, commit_resolution, context, latest, pointer, closed, approved_scope
 from workflow_definition import requires_default, TERMINAL
 import knowledge_worktree as worktree
+from knowledge_recovery import commit_no_start, committed_owner
 
 PLAN_STATES = {"PLANNING", "QUICK_PLANNING", "QUICK_FIX_PLANNING", "FIX_PLANNING",
                "PLAN_REVIEW", "REMEDIATION_APPROVAL"}
@@ -176,14 +177,18 @@ def publish_update(root, state_ref, expected_sha, operation, request):
             "commit": commit_resolution,
             "review-arm": lambda r, s, q: arm(r, s, q, review=True),
             "review-commit": lambda r, s, q: commit_resolution(r, s, q, review=True),
+            "no-start": commit_no_start,
+            "recover-lease": lambda r, s, q: committed_owner(r, s, q["boundary"]),
         }
         if operation not in operations:
             reject("Unsupported state publication operation")
         k = state["execution"]["project_knowledge"]
         arming = operation in ("arm", "review-arm")
-        resolving = operation in ("commit", "review-commit")
+        resolving = operation in ("commit", "review-commit", "no-start", "recover-lease")
         key = "expected_review" if operation.startswith("review-") else "outstanding_boundary"
-        boundary = request.get("boundary") if arming else k.get(key) if resolving else None
+        boundary = request.get("boundary") if arming or operation == "recover-lease" else k.get(key) if resolving else None
+        if operation == "no-start":
+            boundary = k.get("outstanding_boundary") or k.get("expected_review")
         if arming:
             if k.get("outstanding_boundary") or k.get("expected_review"):
                 reject("Cannot acquire another lease with an unresolved boundary")

@@ -421,11 +421,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--state", required=True)
     parser.add_argument("--core-request")
     parser.add_argument("--expected-state-sha256", type=sha_arg)
-    parser.add_argument("--publish-operation", choices=("bind", "arm", "commit", "review-arm", "review-commit"))
+    parser.add_argument("--publish-operation", choices=("bind", "arm", "commit", "review-arm", "review-commit", "no-start", "recover-lease"))
     parser.add_argument("--phase", choices=("bootstrap", "scope-plan", "plan", "preflight", "result", "review", "complete", "verify",
                                          "core-prepare", "core-arm", "core-resolve", "core-commit",
                                          "core-review-prepare", "core-review-arm", "core-review-resolve",
-                                         "core-review-commit", "core-complete", "activation-plan", "activation-intent", "activation-publish"), required=True)
+                                         "core-review-commit", "core-complete", "core-no-start", "core-history", "activation-plan", "activation-intent", "activation-publish"), required=True)
     parser.add_argument("--implementation-plan")
     parser.add_argument("--planned-path", action="append", default=[])
     parser.add_argument("--control-path", action="append", default=[])
@@ -469,6 +469,13 @@ def main(argv: list[str] | None = None) -> int:
                                               args.publish_operation, request))
             else:
                 output.update((plan_check if args.phase == "activation-plan" else bind_checked)(root, state, request))
+        elif args.phase == "core-history":
+            from knowledge_recovery import historical
+            if args.core_request:
+                refuse("Historical audit has no caller-selected evidence")
+            if args.state != f".agents/orchestration/runtime/{state.get('workflow_id')}.json":
+                refuse("Historical audit requires canonical state reference")
+            output.update(historical(root, state))
         elif args.phase.startswith("core-"):
             from knowledge_core import prepare, arm, resolve, commit_resolution, complete
             if args.state != f".agents/orchestration/runtime/{state.get('workflow_id')}.json":
@@ -484,9 +491,15 @@ def main(argv: list[str] | None = None) -> int:
                 ignored_runtime_ref(root, state["workflow_id"], args.core_request)
                 request = obj(strict_json(evidence_bytes(root, args.core_request), args.core_request,
                                           "runtime_knowledge_invalid"), "Core request")
-                operation = args.phase.split("-")[-1]
-                fn = {"prepare": prepare, "arm": arm, "resolve": resolve, "commit": commit_resolution}[operation]
-                output.update(fn(root, state, request, review=args.phase.startswith("core-review-")))
+                if args.phase == "core-no-start":
+                    from knowledge_recovery import no_start
+                    output.update(no_start(root, state, request))
+                    operation = None
+                else:
+                    operation = args.phase.split("-")[-1]
+                if operation is not None:
+                    fn = {"prepare": prepare, "arm": arm, "resolve": resolve, "commit": commit_resolution}[operation]
+                    output.update(fn(root, state, request, review=args.phase.startswith("core-review-")))
             output["transition_authorized"] = False
         elif args.core_request:
             refuse("Core request applies only to staged core phases")

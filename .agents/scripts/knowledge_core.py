@@ -31,13 +31,14 @@ def reject(message):
     raise CheckError("core_boundary_invalid", message)
 
 
-def pointer(root, workflow, value, *, json=True):
+def pointer(root, workflow, value, *, json=True, historical=False):
     if (not isinstance(value, dict) or set(value) != {"ref", "sha256"}
             or not isinstance(value["ref"], str) or not isinstance(value["sha256"], str)
             or not re.fullmatch(r"[0-9a-f]{64}", value["sha256"])
             or not value["ref"].startswith(PREFIX + workflow + "-evidence/")):
         reject("Invalid immutable workflow evidence pointer")
-    ignored_runtime_ref(root, workflow, value["ref"])
+    if not historical:
+        ignored_runtime_ref(root, workflow, value["ref"])
     return (evidence_json if json else evidence_bytes)(root, value["ref"], value["sha256"])
 
 
@@ -87,28 +88,43 @@ def context(root, state):
     return k, intent, workflow
 
 
-def closed(root, workflow, k):
+def closed(root, workflow, k, *, historical=False):
+    def read(value, *, json=True):
+        return pointer(root, workflow, value, json=json, historical=historical)
     history = k.get("boundary_history", [])
     if not isinstance(history, list):
         reject("Invalid boundary history")
     records = []
     seen = set()
     for ref in history:
-        entry = pointer(root, workflow, ref)
+        entry = read(ref)
         if entry.get("contract") != RESOLUTION or entry.get("workflow_id") != workflow:
             reject("Invalid resolution lineage")
-        boundary = pointer(root, workflow, entry["boundary"])
+        boundary = read(entry["boundary"])
         if (boundary.get("workflow_id") != workflow or boundary.get("contract") not in (MUTATION, REVIEW)
                 or boundary["dispatch_id"] in seen or entry.get("dispatch_id") != boundary["dispatch_id"]):
             reject("Repeated or mismatched boundary resolution")
         seen.add(boundary["dispatch_id"])
         if entry.get("outcome") not in ("accepted", "failed", "not_started"):
             reject("Invalid boundary resolution outcome")
-        pointer(root, workflow, entry["diagnostic"])
+        read(entry["diagnostic"])
+        if entry["outcome"] == "not_started":
+            diagnostic = read(entry["diagnostic"])
+            if (diagnostic.get("contract") != "knowledge-core-no-start/v1"
+                    or diagnostic.get("workflow_id") != workflow
+                    or diagnostic.get("boundary") != entry["boundary"]
+                    or diagnostic.get("dispatch_id") != boundary["dispatch_id"]
+                    or diagnostic.get("outcome") != "not_started"
+                    or diagnostic.get("source") != "cooperating-dispatch-owner"
+                    or not isinstance(diagnostic.get("reason"), str) or not diagnostic["reason"].strip()
+                    or any(entry.get(field) is not None for field in ("receipt", "return", "acceptance"))):
+                reject("Invalid no-start diagnostic or fabricated result")
+        elif entry.get("return") is None or entry.get("acceptance") is None:
+            reject("Resolved actual dispatch lacks return/acceptance")
         if entry["outcome"] == "accepted" and entry.get("receipt") is None:
             reject("Accepted resolution lacks receipt")
         if entry.get("receipt") is not None:
-            receipt = pointer(root, workflow, entry["receipt"])
+            receipt = read(entry["receipt"])
             if boundary["contract"] == MUTATION and (
                     receipt.get("boundary") != entry["boundary"]
                     or receipt.get("ordinary_return") != entry.get("return")
@@ -118,17 +134,17 @@ def closed(root, workflow, k):
                     or receipt.get("intent_digest") != boundary["intent_digest"]
                     or receipt.get("ordinary_success") is not (entry["outcome"] == "accepted")):
                 reject("Mutation receipt differs from immutable boundary resolution")
-        pointer(root, workflow, boundary["dispatch"])
+        read(boundary["dispatch"])
         if entry.get("return") is not None:
-            pointer(root, workflow, entry["return"], json=False)
+            read(entry["return"], json=False)
             if entry.get("acceptance") is None:
                 reject("Actual return lacks ordinary acceptance evidence")
-            pointer(root, workflow, entry["acceptance"])
+            read(entry["acceptance"])
         if boundary["contract"] == MUTATION:
-            pointer(root, workflow, boundary["baseline"])
-            pointer(root, workflow, boundary["preflight"])
+            read(boundary["baseline"])
+            read(boundary["preflight"])
         else:
-            pointer(root, workflow, boundary["readiness"])
+            read(boundary["readiness"])
         records.append((boundary, entry))
     accepted = [(b["dispatch_id"], e["receipt"]) for b, e in records
                 if b["contract"] == MUTATION and e["receipt"] is not None]
@@ -330,7 +346,7 @@ def resolve(root, state, request, *, review=False):
                       "CODE_REVIEW": {"review_accepted"}}
     success = verified and payload.get("proposed_event") in success_events[boundary["state"]]
     if review:
-        if not verified or payload.get("proposed_event") not in ("review_accepted", "findings_found"):
+        if not verified or payload.get("proposed_event") not in ("review_accepted", "findings_found", "blocked"):
             reject("Reviewer did not return a verified review result")
         if boundary["cycle"] != state["execution"]["review_cycle"]:
             reject("Review cycle changed")
@@ -338,6 +354,13 @@ def resolve(root, state, request, *, review=False):
         current = reconcile(root, workflow, k, intent, "review")
         if current != readiness or current["snapshot_digest"] != boundary["snapshot_digest"]:
             reject("Review snapshot or latest result changed")
+        if payload.get("proposed_event") == "blocked":
+            # Actual verified blocked reviewer, no synthetic accepted review.
+            return {"review": None, "ordinary_report": report,
+                    "resolution": {"contract": RESOLUTION, "workflow_id": workflow,
+                        "dispatch_id": boundary["dispatch_id"], "boundary": active,
+                        "outcome": "failed", "diagnostic": request["ordinary_evidence"],
+                        "receipt": None, "return": request["return"], "acceptance": request["acceptance"]}}
         report_ref = state["artifacts"].get("review_report")
         if request["review_report"]["ref"] != report_ref:
             reject("Reviewer report differs from current artifact")
