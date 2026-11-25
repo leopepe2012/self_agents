@@ -98,3 +98,8 @@ The preceding I-series procedure remains the existing explicitly enrolled v5 pil
 | C-07 | Optional knowledge selection/delivery/reported reads separately, fallback to source exploration; measured wall time, scans, checkpoints and context bytes |
 
 Record exact installed harness SHA, runner/version, actual workflow/dispatch IDs, approval and evidence refs, independent gate outcomes, observed timings and verdict for each. Native opt-in requires a separate run and approval; it is not necessary for C-series core evidence. Compare ordinary v1 and default core on equivalent fixtures, keeping advisor mode constant. All C-series installed scenarios remain NOT RUN; execution is blocked until the implementation prerequisites are satisfied.
+
+
+### R04 evidence retention and acceptance record
+
+PR #72 CI #569 is a fixture/contract result, not installed certification. Use the C-series record in [release acceptance](./KNOWLEDGE_V2_RELEASE.md) for the current verdicts. For staged terminal v6 evidence, the pruning tool first requires structural historical validation and absence of retained lease/publication locks. It preserves all non-residue candidate evidence (including unlinked diagnostics) and referenced residue. This is conservative protection until a certified retention policy exists. Use dry-run before any apply. Never delete or alter evidence to obtain a pass. R04's temporary Git mutation and deferred-history fixtures do not satisfy any installed C-series acceptance gate.

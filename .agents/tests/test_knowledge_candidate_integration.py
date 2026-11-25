@@ -15,6 +15,8 @@ from knowledge_core import context, prepare, resolve, CLAIM
 from check_result_contract import build_report
 from test_check_result_contract import build_dispatch, build_result, build_evidence, DATA_REL, GATE
 from knowledge_worktree import require_free, require_owner
+from knowledge_recovery import historical
+from check_knowledge_targets import CheckError
 import argparse
 
 
@@ -35,10 +37,9 @@ class CandidateIntegrationTests(unittest.TestCase):
                 plan = ".agents/plans/b07/implementation.md"
                 source = "src/refund/new.py"
                 ws.write(plan, "# mechanical change\n")
-                if name == "wf_feature_development":
-                    shutil.copytree(REPO_ROOT / DATA_REL, root / DATA_REL, dirs_exist_ok=True)
-                    (root / GATE).parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(REPO_ROOT / GATE, root / GATE)
+                shutil.copytree(REPO_ROOT / DATA_REL, root / DATA_REL, dirs_exist_ok=True)
+                (root / GATE).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(REPO_ROOT / GATE, root / GATE)
                 subprocess.run(["git", "add", "-f", "--", plan], cwd=root, check=True, capture_output=True)
                 ws.commit("plan fixture")
                 ws.write(".agents/project-knowledge.json", '{"mode":"disabled"}')
@@ -68,14 +69,14 @@ class CandidateIntegrationTests(unittest.TestCase):
                 persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
                 self.assertEqual(persisted["current_state"], "PLAN_REVIEW")
                 self.assertEqual(context(root, persisted)[1], intent["knowledge_intent"])
-                if name != "wf_feature_development":
-                    continue
-                # Real Git + actual ordinary result checker; the child return
+                # Real Git + actual ordinary result checker for all delivery names; the child return
                 # is a fixture, never a claim of installed agent execution.
                 persisted.update(current_state="IMPLEMENTATION", active_agent="implementer", status="running",
                                  history=[{"sequence": 1, "from_state": "PLAN_REVIEW", "to_state": "IMPLEMENTATION"}])
                 persisted["metadata"] = {"raw_context": {"agent_outputs": []}}
-                dispatch = build_dispatch(workflow_id=workflow)
+                event = "fix_ready" if name == "wf_bug_resolving" else "implementation_ready"
+                dispatch = build_dispatch(workflow_id=workflow,
+                                          allowed_events=[event, "compile_failed", "blocked"])
                 dispatch["agent_config"]["repository_root"] = str(root)
                 dispatch_ref = save(folder+"dispatch.json", dispatch)
                 request = {"dispatch": dispatch_ref, "allowed_paths": [source]}
@@ -101,7 +102,8 @@ class CandidateIntegrationTests(unittest.TestCase):
                 self.assertEqual(claimed["outcome"], "claimed")
                 self.assertFalse(claimed["transition_authorized"])
                 ws.write(source, "approved fixture mutation\n")
-                payload = build_result(root, workflow_id=workflow, changed_paths=[source])
+                payload = build_result(root, workflow_id=workflow, changed_paths=[source],
+                                       proposed_event=event)
                 payload["result"]["impact_handoff"]["changed_files"] = [source]
                 ret = save(folder+"return.json", payload)
                 ordinary = save(folder+"ordinary.json", build_evidence(
@@ -130,6 +132,42 @@ class CandidateIntegrationTests(unittest.TestCase):
                 self.assertIsNone(persisted["execution"]["project_knowledge"]["outstanding_boundary"])
                 self.assertNotIn("dispatch_claim", persisted["execution"]["project_knowledge"])
                 self.assertEqual(persisted["current_state"], "IMPLEMENTATION")
+
+                # Explicit terminal fixture only: this does not simulate an ordinary
+                # authorized transition or certify a completed delivery workflow.
+                persisted.update(current_state="DEFERRED", status="deferred")
+                save(state_ref, persisted)
+                self.assertEqual(historical(root, persisted)["resolution_count"], 1)
+                # Remove only this disposable fixture's Git metadata. Historical
+                # verification must use retained hashes, not current Git replay.
+                shutil.rmtree(root / ".git")
+                self.assertEqual(historical(root, persisted)["intent_count"], 1)
+                if name == "wf_feature_development":
+                    diagnostic = folder+"unlinked-diagnostic.json"
+                    save(diagnostic, {"reason": "retained until certification"})
+                    residue = folder+".venv/cache.txt"
+                    ws.write(residue, "unreferenced disposable residue")
+                    protected = {ref: (root / ref).read_bytes() for ref in (
+                        diagnostic, claim["ref"], request["receipt"]["ref"], request["resolution"]["ref"],
+                        ordinary["ref"], acceptance["ref"], ret["ref"])}
+                    prune = subprocess.run([sys.executable, str(REPO_ROOT / ".agents/scripts/prune_runtime_artifacts.py"),
+                        "--root", str(root), "--workflow-id", workflow, "--apply", "--json"],
+                        capture_output=True, text=True, encoding="utf-8")
+                    self.assertEqual(prune.returncode, 0, prune.stderr+prune.stdout)
+                    self.assertEqual(json.loads(prune.stdout)["retention_mode"], "v6_candidate_conservative")
+                    self.assertFalse((root / residue).exists())
+                    for ref, raw in protected.items():
+                        self.assertEqual((root / ref).read_bytes(), raw)
+                    self.assertEqual(historical(root, persisted)["resolution_count"], 1)
+                    (root / claim["ref"]).write_bytes(b"{}")
+                    with self.assertRaises(CheckError):
+                        historical(root, persisted)
+                    ws.write(residue, "must survive refusal")
+                    refused = subprocess.run([sys.executable, str(REPO_ROOT / ".agents/scripts/prune_runtime_artifacts.py"),
+                        "--root", str(root), "--workflow-id", workflow, "--apply"],
+                        capture_output=True, text=True, encoding="utf-8")
+                    self.assertEqual(refused.returncode, 2, refused.stderr)
+                    self.assertTrue((root / residue).exists())
 
 
 if __name__ == "__main__":

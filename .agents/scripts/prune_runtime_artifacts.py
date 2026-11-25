@@ -32,6 +32,11 @@ import sys
 from pathlib import Path
 from typing import Any, Iterator
 
+# Disable bytecode before importing any harness-local module. A module's own
+# dont_write_bytecode assignment runs too late to prevent caching that module.
+sys.dont_write_bytecode = True
+from workflow_definition import requires_default
+
 TERMINAL_STATES = {"COMPLETED", "DEFERRED", "CANCELLED"}
 RESIDUE_DIR_NAMES = {".venv", "__pycache__", "node_modules"}
 RUNTIME_REL = Path(".agents") / "orchestration" / "runtime"
@@ -185,6 +190,31 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def verify_candidate_retention(root: Path, state_path: Path, state: dict, workflow_id: str) -> None:
+    """Conservative v6 retention until historical semantics are certified.
+
+    Do not destroy diagnostics merely because the structural graph has no edge
+    to them. Refuse a held lease or publication lock (including incomplete ones).
+    Historical validation deliberately does not replay Git or the current registry.
+    """
+    from check_knowledge_targets import optional_regular_path, valid_workflow_id
+    from knowledge_recovery import historical
+    from knowledge_worktree import REF as LEASE_REF
+
+    valid_workflow_id(workflow_id)
+    ref = (RUNTIME_REL / f"{workflow_id}.json").as_posix()
+    if optional_regular_path(root, ref) != state_path or state.get("workflow_id") != workflow_id:
+        raise PruneRefusal("Candidate state identity or path differs")
+    status = {"COMPLETED": "completed", "DEFERRED": "deferred", "CANCELLED": "cancelled"}
+    if state.get("status") != status.get(state.get("current_state")):
+        raise PruneRefusal("Candidate terminal status differs from state")
+    for protected in (LEASE_REF, (RUNTIME_REL / f"{workflow_id}-bootstrap.lock").as_posix(),
+                      (RUNTIME_REL / f"{workflow_id}-core-update.lock").as_posix()):
+        if optional_regular_path(root, protected) is not None:
+            raise PruneRefusal("Candidate retention blocked by unresolved lease/publication lock")
+    historical(root, state)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     errors: list[str] = []
@@ -210,8 +240,28 @@ def main(argv: list[str] | None = None) -> int:
         print(f"refused: workflow is not terminal (current_state: {current_state or 'unknown'})", file=sys.stderr)
         return 2
 
+    candidate_retention = requires_default(state)
+    if candidate_retention:
+        from check_knowledge_targets import CheckError, optional_regular_path
+        try:
+            verify_candidate_retention(root, state_path, state, workflow_id)
+        except (PruneRefusal, CheckError, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            print(f"refused: v6 candidate retention: {exc}", file=sys.stderr)
+            return 2
+
     keep, ignored_outside = collect_keep_set(root, runtime_dir, state_path, warnings, errors)
     scope, evidence_dir = collect_scope(runtime_dir, workflow_id)
+    if candidate_retention:
+        try:
+            for item in scope:
+                # Reject aliases/reparse points before forming deletion candidates.
+                if optional_regular_path(root, item.relative_to(root).as_posix()) != item:
+                    raise PruneRefusal("Candidate evidence path is unsafe or missing")
+            if errors:
+                raise PruneRefusal("Referenced evidence could not be read")
+        except (PruneRefusal, CheckError, OSError, ValueError) as exc:
+            print(f"refused: v6 candidate retention: {exc}", file=sys.stderr)
+            return 2
     if evidence_dir is not None:
         # Unreferenced by design, so the reference walk above cannot find them.
         for name in (METRICS_NAME, CONTEXT_GAPS_NAME, ADVISOR_HTML_NAME):
@@ -229,10 +279,15 @@ def main(argv: list[str] | None = None) -> int:
             size = resolved.stat().st_size
         except OSError:
             size = 0
-        if path in residue:
-            candidates.append((resolved, True, size))
-        elif resolved not in keep:
-            candidates.append((resolved, False, size))
+        # Reachability always wins over a residue directory classification.
+        if resolved in keep:
+            continue
+        if candidate_retention and path not in residue:
+            # Unlinked diagnostics and candidate evidence are not yet certified
+            # pruneable. Keep them until a reviewed retention policy is active.
+            keep.add(resolved)
+            continue
+        candidates.append((resolved, path in residue, size))
 
     deleted: list[str] = []
     bytes_freed = 0
@@ -256,6 +311,7 @@ def main(argv: list[str] | None = None) -> int:
         "workflow_id": workflow_id,
         "terminal_state": current_state,
         "applied": args.apply,
+        **({"retention_mode": "v6_candidate_conservative"} if candidate_retention else {}),
         "kept": sorted(path.relative_to(root).as_posix() for path in keep),
         "prune_candidates": [
             {

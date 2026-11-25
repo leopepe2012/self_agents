@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -89,6 +91,58 @@ class PruneRuntimeArtifactsTest(unittest.TestCase):
         self.assertTrue((evidence / "test-report.json").exists())
         self.assertTrue((evidence / "evidence.json").exists())
         self.assertTrue((runtime / f"{workflow_id}-extra-evidence.json").exists())
+
+    def test_reachable_residue_is_not_deleted(self) -> None:
+        runtime = build_workspace(self.root)
+        evidence = runtime / "wf-1-evidence"
+        pinned = evidence / ".venv" / "Scripts" / "python.exe"
+        state_path = runtime / "wf-1.json"
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        state["artifacts"]["retained_binary"] = pinned.relative_to(self.root).as_posix()
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+        before = pinned.read_bytes()
+        result = run_prune(self.root, "wf-1", "--apply", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(pinned.read_bytes(), before)
+        self.assertNotIn(pinned.relative_to(self.root).as_posix(), json.loads(result.stdout)["deleted"])
+
+    def test_v6_candidate_refuses_unverified_history_and_lease(self) -> None:
+        runtime = build_workspace(self.root)
+        state_path = runtime / "wf-1.json"
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        state.update(workflow_definition_version=6, workflow_name="wf_quick_update")
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+        candidate = runtime / "wf-1-evidence" / "cycle1-selector.log"
+        result = run_prune(self.root, "wf-1", "--apply")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertTrue(candidate.exists())
+        (runtime / ".knowledge-core-worktree-lease.json").write_text("partial", encoding="utf-8")
+        result = run_prune(self.root, "wf-1", "--apply")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("lease/publication lock", result.stderr)
+        self.assertTrue(candidate.exists())
+
+    def test_candidate_prune_imports_leave_no_script_bytecode(self) -> None:
+        # Isolate the script directory so earlier tests cannot hide an import
+        # side effect. Exercise the v6 branch even when history is refused.
+        runtime = build_workspace(self.root)
+        state_path = runtime / "wf-1.json"
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        state.update(workflow_definition_version=6, workflow_name="wf_quick_update")
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+        scripts = self.root / "isolated-scripts"
+        shutil.copytree(SCRIPT.parent, scripts, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        env = {key: value for key, value in os.environ.items()
+               if key not in ("PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX")}
+        result = subprocess.run(
+            [sys.executable, str(scripts / SCRIPT.name), "--root", str(self.root),
+             "--workflow-id", "wf-1", "--apply"],
+            env=env, capture_output=True, text=True, encoding="utf-8",
+        )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("v6 candidate retention", result.stderr)
+        self.assertEqual(list(scripts.rglob("*.pyc")), [])
+        self.assertTrue((runtime / "wf-1-evidence" / "cycle1-selector.log").exists())
 
     def test_nonterminal_workflow_is_refused(self) -> None:
         workflow_id = "wf-1"
