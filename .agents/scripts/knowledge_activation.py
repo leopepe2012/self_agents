@@ -7,12 +7,12 @@ import os
 from pathlib import Path
 
 from check_knowledge_targets import (
-    CheckError, bind_intent, digest_bytes, evidence_bytes, ignored_runtime_ref,
+    CheckError, bind_intent, capture_v2_baseline, digest_bytes, evidence_bytes, ignored_runtime_ref,
     load_intent, make_scope_check, prospective_preview, read_scope_check,
     strict_json, strict_v6_git_boundary,
 )
 from knowledge_bootstrap import canonical_bytes, verify_default_policy, _temporary, _sync_dir
-from knowledge_core import arm, commit_resolution, context, latest, pointer
+from knowledge_core import arm, commit_resolution, context, latest, pointer, closed, approved_scope
 from workflow_definition import requires_default, TERMINAL
 
 PLAN_STATES = {"PLANNING", "QUICK_PLANNING", "QUICK_FIX_PLANNING", "FIX_PLANNING",
@@ -104,15 +104,12 @@ def bind_checked(root, state, request):
         reject("Recorded ordinary approval identity required")
     if approval.get("status") not in ("approved", "granted"):
         reject("Ordinary plan approval is not granted")
-    approved = set()
-    for key in ("approved_scope", "approved_verification_scope",
-                "approved_remediation_scope", "approved_remediation_verification_scope"):
-        approved.update(approval.get(key, []))
+    approved = approved_scope(state)
     if approved != set(plan["planned_paths"]):
         reject("Approval scope differs from checked plan")
     checked = read_scope_check(root, workflow, plan["scope_check"]["ref"], plan["scope_check"]["sha256"])
     baseline = request["baseline"]
-    pointer(root, workflow, baseline)
+    baseline_value = pointer(root, workflow, baseline)
     previous = k.get("intent")
     if previous:
         old = load_intent(root, previous["ref"], previous["sha256"], workflow)
@@ -120,6 +117,10 @@ def bind_checked(root, state, request):
             reject("Revision must preserve original aggregate baseline")
     last, _ = latest(root, workflow, k) if previous else (None, None)
     strict_v6_git_boundary(root)
+    if not previous and baseline_value != capture_v2_baseline(root):
+        reject("Initial aggregate baseline differs from current capture")
+    if previous:
+        closed(root, workflow, k)
     output = {"outcome": "passed", "findings": [], "transition_authorized": False}
     bind_intent(root, argparse.Namespace(workflow_id=workflow, implementation_plan=plan["plan_ref"],
                 approved_plan_sha256=plan["plan_digest"], planned_path=plan["planned_paths"],

@@ -445,6 +445,11 @@ def main(argv: list[str] | None = None) -> int:
         state = obj(strict_json(raw, args.state, "runtime_knowledge_invalid"), "Runtime state")
         if args.phase != "scope-plan" and (args.control_path or args.staging_ref):
             refuse("Scope arguments apply only to staged scope-plan")
+        if (args.phase.startswith(("activation-", "core-")) and any((args.implementation_plan,
+                args.planned_path, args.propose_opt_in_bootstrap, args.supersede_rationale,
+                args.dispatch_id, args.dispatch_baseline, args.dispatch_baseline_sha256,
+                args.allow_pending, args.capture_boundary))):
+            refuse("Unexpected legacy checkpoint arguments for staged operation")
         if args.phase != "activation-publish" and (args.expected_state_sha256 or args.publish_operation):
             refuse("Publication arguments require activation-publish")
         if args.phase.startswith("activation-"):

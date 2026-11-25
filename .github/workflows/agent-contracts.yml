@@ -115,6 +115,8 @@ jobs:
         run: python -m unittest discover -s .agents/tests -p "test_knowledge_activation.py" -v
       - name: Test staged knowledge v6 native enrollment
         run: python -m unittest discover -s .agents/tests -p "test_knowledge_native_enrollment.py" -v
+      - name: Test staged knowledge v6 candidate integration
+        run: python -m unittest discover -s .agents/tests -p "test_knowledge_candidate_integration.py" -v
       - name: Test knowledge documentation hygiene
         run: python -m unittest discover -s .agents/tests -p "test_knowledge_documentation.py" -v
       - name: Test scoped knowledge diagnostics

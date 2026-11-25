@@ -122,3 +122,19 @@ Run full CI on the exact candidate SHA and review the complete V01–V35 matrix 
 KLV2-706: verify no temporary batch notes or intermediate activation ADR remain in active orchestration, no dangling references or conflicting instructions, all canonical contracts match actual behavior, no unnecessary mandatory context, all unresolved concerns resolved or explicitly accepted where safe, and documentation/contract CI passes. Implementation history belongs in PRs. This gate does not permit activation with unresolved correctness blockers.
 
 Current consolidated status: B00–B05 merged; B03–B05 partial staged implementation. B06 is cleanup, not runtime remediation. B07 release decision is withheld pending the blockers above and installed evidence. Roadmap remains eight batches, 39 tasks; KLV2-605–608 cover inventory, consolidation, concern reconciliation and cleanup. No installed certification is claimed.
+
+
+### B07 verification record — release withheld
+
+Baseline after B06: 977bbfdd803de5f638d5e05819d555d1e4cc553c; PR #68 CI run 552 succeeded. Candidate B07 hardens staged initial aggregate baseline freshness, ordinary approval shape/status, immutable mutation resolution linkage and rejects irrelevant legacy flags on staged operations. Adds real temporary-Git planning/intent/CAS integration fixtures for all three delivery workflow names. These fixtures are not actual dispatch, recovery or installed OMP verification. Candidate CI must be checked against its own final SHA.
+
+| Task | Verdict |
+|---|---|
+| KLV2-701 | Baseline CI PASS; candidate CI pending; full acceptance matrix not verified |
+| KLV2-702 | BLOCKED: default routing not activated, installed core runs unavailable |
+| KLV2-703 | BLOCKED: recovery, global serialization, historical and native assurance incomplete |
+| KLV2-704 | NOT RUN: no comparable installed traces; no invented measurements |
+| KLV2-705 | WITHHELD: no activation/release approval or safe version switch |
+| KLV2-706 | Structural hygiene implemented; candidate CI and semantic audit pending; unresolved correctness blockers prevent final gate pass |
+
+Remaining blocker register above remains authoritative. No automatic activation, migration, native certification or risk acceptance. Further engineering remediation is required before closing the original activation objective.

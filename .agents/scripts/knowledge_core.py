@@ -41,6 +41,20 @@ def pointer(root, workflow, value, *, json=True):
     return (evidence_json if json else evidence_bytes)(root, value["ref"], value["sha256"])
 
 
+def approved_scope(state):
+    approval = state.get("approval")
+    if not isinstance(approval, dict):
+        reject("Missing ordinary approval")
+    paths = set()
+    for key in ("approved_scope", "approved_verification_scope",
+                "approved_remediation_scope", "approved_remediation_verification_scope"):
+        values = approval.get(key, [])
+        if not isinstance(values, list) or not all(isinstance(p, str) and p for p in values):
+            reject("Expected exact approved path list: " + key)
+        paths.update(values)
+    return paths
+
+
 def context(root, state):
     if not requires_default(state) or state.get("current_state") in TERMINAL:
         reject("Core operation requires live v6 delivery candidate")
@@ -58,11 +72,9 @@ def context(root, state):
         reject("Strict checked scope and pinned policy are mandatory")
     plan = pointer(root, workflow, k["plan_check"])
     approval = state["approval"]
-    paths = set()
-    for key in ("approved_scope", "approved_verification_scope",
-                "approved_remediation_scope", "approved_remediation_verification_scope"):
-        paths.update(approval.get(key, []))
-    if (plan.get("contract") != "knowledge-plan-check/v2" or plan.get("workflow_id") != workflow
+    paths = approved_scope(state)
+    if (approval.get("status") not in ("approved", "granted")
+            or plan.get("contract") != "knowledge-plan-check/v2" or plan.get("workflow_id") != workflow
             or plan.get("outcome") not in PASS or plan.get("findings") != []
             or plan.get("policy_digest") != k["policy"]["sha256"]
             or plan.get("scope_check") != {"ref": intent["scope_check_ref"], "sha256": intent["scope_check_digest"]}
@@ -96,7 +108,23 @@ def closed(root, workflow, k):
         if entry["outcome"] == "accepted" and entry.get("receipt") is None:
             reject("Accepted resolution lacks receipt")
         if entry.get("receipt") is not None:
-            pointer(root, workflow, entry["receipt"])
+            receipt = pointer(root, workflow, entry["receipt"])
+            if boundary["contract"] == MUTATION and (
+                    receipt.get("boundary") != entry["boundary"]
+                    or receipt.get("ordinary_return") != entry.get("return")
+                    or receipt.get("ordinary_evidence") != entry["diagnostic"]
+                    or receipt.get("dispatch_id") != boundary["dispatch_id"]
+                    or receipt.get("intent_digest") != boundary["intent_digest"]
+                    or receipt.get("ordinary_success") is not (entry["outcome"] == "accepted")):
+                reject("Mutation receipt differs from immutable boundary resolution")
+        pointer(root, workflow, boundary["dispatch"])
+        if entry.get("return") is not None:
+            pointer(root, workflow, entry["return"], json=False)
+        if boundary["contract"] == MUTATION:
+            pointer(root, workflow, boundary["baseline"])
+            pointer(root, workflow, boundary["preflight"])
+        else:
+            pointer(root, workflow, boundary["readiness"])
         records.append((boundary, entry))
     accepted = [(b["dispatch_id"], e["receipt"]) for b, e in records
                 if b["contract"] == MUTATION and e["receipt"] is not None]
