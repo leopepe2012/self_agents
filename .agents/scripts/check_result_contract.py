@@ -355,6 +355,71 @@ def presence_errors(payload: dict[str, Any], dispatch: dict[str, Any], row: dict
     return errors
 
 
+def stage_result_errors(payload, dispatch, result):
+    """Check outcome consistency for the newly declared delivery-stage variants.
+
+    The canonical role reports, actual command evidence and ordinary transition
+    predicates are still checked by their existing owners, not by this projection.
+    A valid failure is not a successful result or transition.
+    """
+    variant, event = dispatch["variant"], payload.get("proposed_event")
+    errors = []
+
+    def bad(detail):
+        errors.append(issue("stage_result_inconsistent", "result", detail))
+
+    def nonblank(value):
+        return isinstance(value, str) and bool(value.strip())
+
+    if variant == "implementer.prepare":
+        compile = result.get("compile_validation")
+        if isinstance(compile, dict):
+            outcome = compile.get("result")
+            if event == "codebase_prepared":
+                if (outcome != "passed" or not compile.get("commands")
+                        or not nonblank(result.get("codebase_preparation_manifest_ref"))):
+                    bad("Preparation success requires executed passed compile and manifest reference")
+            elif event == "preparation_blocked" and outcome == "passed":
+                # A successful compile may coexist with a manifest blocker.
+                gaps = payload.get("gaps")
+                if not isinstance(gaps, list) or not any(isinstance(g, dict) and g.get("blocking") is True for g in gaps):
+                    bad("Blocked preparation with passed compile requires a blocking gap")
+    elif variant in ("tester.pre", "tester.verify"):
+        pre = variant == "tester.pre"
+        report = result.get("pre_test_report" if pre else "test_report")
+        if isinstance(report, dict):
+            success = event == ("baseline_ready" if pre else "tests_passed")
+            status = report.get("status")
+            if not nonblank(report.get("cycle_token")):
+                bad("Tester cycle token is empty")
+            if success and (status != ("ready" if pre else "passed")
+                            or not nonblank(report.get("report_ref"))
+                            or (pre and not nonblank(report.get("manifest_ref")))):
+                bad("Tester success requires matching status and canonical report references")
+            if not success and status in ("ready", "passed"):
+                bad("Tester failure cannot carry successful phase status")
+    elif variant == "reviewer.review":
+        summary = result.get("review_summary")
+        findings = result.get("review_findings")
+        if isinstance(summary, dict) and isinstance(findings, list):
+            assessment = summary.get("assessment")
+            if event == "review_accepted" and (assessment not in ("acceptable with warnings", "no blocking findings")
+                    or any(isinstance(f, dict) and f.get("level") in ("Critical", "High") for f in findings)):
+                bad("Accepted reviewer return contradicts assessment or blocking finding")
+            if event == "findings_found" and not findings:
+                bad("Findings event requires actual findings")
+            if event == "blocked" and assessment != "block":
+                bad("Blocked reviewer requires block assessment")
+            ids = [f.get("id") for f in findings if isinstance(f, dict)]
+            if all(isinstance(i, str) for i in ids) and len(set(ids)) != len(ids):
+                bad("Duplicate review finding identity")
+    if variant in ("implementer.prepare", "tester.pre", "tester.verify", "reviewer.review"):
+        if event in ("codebase_prepared", "baseline_ready", "tests_passed", "review_accepted") and isinstance(payload.get("gaps"), list):
+            if any(isinstance(g, dict) and g.get("blocking") is True for g in payload["gaps"]):
+                bad("Success event cannot carry a blocking gap")
+    return errors
+
+
 def schema_outcome(payload: Any, dispatch: dict[str, Any], row: dict[str, Any], root: Path) -> list[dict[str, str]]:
     if not isinstance(payload, dict):
         return [issue("payload_not_object", "", "the payload must be a JSON object")]
@@ -370,6 +435,8 @@ def schema_outcome(payload: Any, dispatch: dict[str, Any], row: dict[str, Any], 
     result = payload.get("result")
     if isinstance(result, dict):
         validate(result, load_schema(root, row["schema"]), "result", errors)
+    if isinstance(result, dict):
+        errors.extend(stage_result_errors(payload, dispatch, result))
     changed = payload.get("changed_paths")
     handoff = result.get("impact_handoff") if isinstance(result, dict) else None
     files = handoff.get("changed_files") if isinstance(handoff, dict) else None

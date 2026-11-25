@@ -330,11 +330,53 @@ class CheckResultContractTests(unittest.TestCase):
                 self.assert_invalid(dispatch, result, worker_evidence if dispatch["agent"] == "worker"
                                     else build_evidence(), error)
 
-    def test_vp004_data_directory_holds_exactly_the_block_a_files(self) -> None:
+    def test_vp004_data_directory_holds_exactly_the_registered_files(self) -> None:
         directory = REPO_ROOT / DATA_REL
         self.assertTrue(directory.is_dir(), f"{DATA_REL} is missing")
         self.assertEqual(sorted(path.name for path in directory.iterdir()),
-                         ["envelope.schema.json", "implementer-change.schema.json", "registry.json"])
+                         ["envelope.schema.json", "implementer-change.schema.json", "implementer-prepare.schema.json",
+                          "registry.json", "reviewer-review.schema.json", "tester-pre.schema.json", "tester-verify.schema.json"])
+
+    def test_delivery_stage_variants_actual_checker(self):
+        cases = [
+            ("implementer.prepare", "implementer", "PREPARE_CODEBASE", "codebase_prepared", "preparation_blocked",
+             {"codebase_preparation_manifest_ref": "manifest.json",
+              "compile_validation": {"commands": ["compile"], "result": "passed", "mode": "executed"}},
+             {"codebase_preparation_manifest_ref": None,
+              "compile_validation": {"commands": [], "result": "blocked", "mode": "executed"}}),
+            ("tester.pre", "tester", "PRE_IMPLEMENT_TESTING", "baseline_ready", "pre_testing_blocked",
+             {"pre_test_report": {"status": "ready", "cycle_token": "pre-token", "report_ref": "pre.md", "manifest_ref": "manifest.json"}},
+             {"pre_test_report": {"status": "blocked", "cycle_token": "pre-token", "report_ref": None, "manifest_ref": None}}),
+            ("tester.verify", "tester", "TESTING", "tests_passed", "testing_blocked",
+             {"test_report": {"status": "passed", "cycle_token": "test-token", "report_ref": "test.json"}},
+             {"test_report": {"status": "blocked", "cycle_token": "test-token", "report_ref": None}}),
+            ("reviewer.review", "code_reviewer", "CODE_REVIEW", "review_accepted", "blocked",
+             {"review_summary": {"assessment": "no blocking findings"}, "review_findings": [], "documentation_comment_findings": []},
+             {"review_summary": {"assessment": "block"}, "review_findings": [], "documentation_comment_findings": []}),
+        ]
+        for variant, agent, stage, success, failure, good, bad in cases:
+            with self.subTest(stage=stage):
+                review = agent == "code_reviewer"
+                boundary = {"ownership": "review_reports" if review else "test_only" if agent == "tester" else "approved_production",
+                            "write_intent": "none" if review else "test_artifacts" if agent == "tester" else "production",
+                            "baseline_required": not review}
+                dispatch = self.d1(variant=variant, agent=agent, current_state=stage,
+                                   allowed_events=[success, failure], mutation_boundary=boundary)
+                evidence = build_evidence(actual_changed_paths=[], method="tool_history" if review else "baseline_comparison",
+                                          mutation_observed=False)
+                result = self.r1(variant=variant, agent=agent, executor_agent=agent, current_state=stage,
+                                 changed_paths=[], proposed_event=success, result=good)
+                result["context_preflight"]["role_instruction"] = f".agents/agent_instructions/{agent}.md"
+                out = self.assert_valid(dispatch, result, evidence)
+                self.assertFalse(out["transition_authorized"])
+                failed = copy.deepcopy(result)
+                failed.update(proposed_event=failure, result=bad)
+                self.assert_valid(dispatch, failed, evidence)
+                self.assert_invalid(dispatch, {**failed, "proposed_event": success}, evidence, "stage_result_inconsistent")
+                missing = {**result, "result": {}}
+                self.assert_invalid(dispatch, missing, evidence, "schema_violation")
+                other = {**result, "dispatch_id": "different"}
+                self.assert_violated(dispatch, other, evidence, "identity_mismatch")
 
     # --- VP-005 / PRE-O-005 ---------------------------------------------------------------------
 

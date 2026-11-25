@@ -17,7 +17,7 @@ from check_knowledge_targets import (
 from knowledge_bootstrap import verify_default_policy
 import knowledge_worktree as worktree
 from workflow_definition import requires_default, TERMINAL
-from check_result_contract import build_report, dispatch_problems, extract_payload, Refusal
+from check_result_contract import build_report, dispatch_problems, extract_payload, registry_problems, match_row, Refusal
 
 MUTATION = "knowledge-core-boundary/v1"
 REVIEW = "knowledge-core-review-boundary/v1"
@@ -194,6 +194,13 @@ def dispatch_identity(root, workflow, state, request, *, review=False):
             or dispatch.get("invocation_kind") != "workflow" or dispatch.get("workflow_id") != workflow
             or dispatch.get("current_state") != state["current_state"] or dispatch.get("agent") != role):
         reject("Dispatch envelope does not match current role/state")
+    problems, rows = registry_problems(root)
+    if problems:
+        reject("Ordinary result registry invalid: " + "; ".join(problems))
+    try:
+        match_row(dispatch, rows)
+    except Refusal as exc:
+        reject("Ordinary result variant unavailable before dispatch: " + str(exc))
     boundary = dispatch["mutation_boundary"]
     ownership = "review_reports" if review else ("test_only" if role == "tester" else "approved_production")
     if (boundary["ownership"] != ownership or boundary["baseline_required"] != (not review)
@@ -395,6 +402,33 @@ def indexed_acceptance(root, state, workflow, dispatch, request, report):
         reject("Ordinary acceptance index or pinned checker report differs")
 
 
+def verify_stage_projection(root, state, payload):
+    """Bind the declared stage projection to the current ordinary artifact slots.
+
+    This does not evaluate canonical report content or stage-return delivery:
+    the ordinary guard remains authoritative for those checks.
+    """
+    variant = payload["variant"]
+    result = payload["result"]
+    refs = {}
+    if variant == "implementer.prepare":
+        refs["codebase_preparation_manifest"] = result["codebase_preparation_manifest_ref"]
+    elif variant in ("tester.pre", "tester.verify"):
+        pre = variant == "tester.pre"
+        report = result["pre_test_report" if pre else "test_report"]
+        token = state.get("execution", {}).get("dispatch_return", {}).get("cycle_token")
+        if not isinstance(token, str) or not token.strip() or token != report["cycle_token"]:
+            reject("Tester result does not match current ordinary cycle token")
+        refs["pre_test_report" if pre else "test_report"] = report["report_ref"]
+        if pre:
+            refs["base_spec_test_manifest"] = report["manifest_ref"]
+    for slot, ref in refs.items():
+        if ref is not None:
+            if ref != state.get("artifacts", {}).get(slot):
+                reject("Stage result differs from current artifact slot: " + slot)
+            evidence_bytes(root, ref)
+
+
 def actual_return(root, state, workflow, boundary, request):
     dispatch = pointer(root, workflow, boundary["dispatch"])
     raw = pointer(root, workflow, request["return"], json=False)
@@ -411,6 +445,7 @@ def actual_return(root, state, workflow, boundary, request):
     if report["schema"]["outcome"] != "valid":
         reject("Ordinary result schema invalid; retain outstanding boundary")
     indexed_acceptance(root, state, workflow, dispatch, request, report)
+    verify_stage_projection(root, state, payload)
     return payload, evidence, report
 
 
@@ -440,6 +475,11 @@ def resolve(root, state, request, *, review=False):
                       "TESTING": {"tests_passed"}, "REMEDIATION": {"remediation_ready"},
                       "CODE_REVIEW": {"review_accepted"}}
     success = verified and payload.get("proposed_event") in success_events[boundary["state"]]
+    if success and boundary["state"] in ("IMPLEMENTATION", "REMEDIATION"):
+        if payload["result"]["compile_validation"]["result"] != "passed":
+            reject("Successful implementation event contradicts compile validation")
+        if any(gap["blocking"] for gap in payload["gaps"]):
+            reject("Successful implementation event carries blocking gap")
     if review:
         if not verified or payload.get("proposed_event") not in ("review_accepted", "findings_found", "blocked"):
             reject("Reviewer did not return a verified review result")

@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": [
+    "test_report"
+  ],
+  "properties": {
+    "test_report": {
+      "type": "object",
+      "required": [
+        "status",
+        "cycle_token",
+        "report_ref"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "passed",
+            "failed",
+            "blocked"
+          ]
+        },
+        "cycle_token": {
+          "type": "string",
+          "minLength": 1
+        },
+        "report_ref": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

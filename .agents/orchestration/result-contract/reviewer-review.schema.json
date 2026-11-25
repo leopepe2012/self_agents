@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": [
+    "review_summary",
+    "review_findings",
+    "documentation_comment_findings"
+  ],
+  "properties": {
+    "review_summary": {
+      "type": "object",
+      "required": [
+        "assessment"
+      ],
+      "properties": {
+        "assessment": {
+          "enum": [
+            "block",
+            "needs changes",
+            "acceptable with warnings",
+            "no blocking findings"
+          ]
+        }
+      }
+    },
+    "review_findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "level",
+          "title",
+          "issue_description",
+          "side_effect",
+          "position",
+          "evidence",
+          "fix_suggestion",
+          "confidence",
+          "suggested_owner"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "level": {
+            "enum": [
+              "Critical",
+              "High",
+              "Medium",
+              "Low"
+            ]
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "issue_description": {
+            "type": "string",
+            "minLength": 1
+          },
+          "side_effect": {
+            "type": "string",
+            "minLength": 1
+          },
+          "position": {
+            "type": "string",
+            "minLength": 1
+          },
+          "evidence": {
+            "type": "string",
+            "minLength": 1
+          },
+          "fix_suggestion": {
+            "type": "string",
+            "minLength": 1
+          },
+          "confidence": {
+            "enum": [
+              "high",
+              "medium",
+              "low"
+            ]
+          },
+          "suggested_owner": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "documentation_comment_findings": {
+      "type": "array"
+    }
+  }
+}

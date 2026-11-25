@@ -197,3 +197,5 @@ Output discipline:
 - Separate confirmed findings from unresolved warnings. Do not convert uncertainty into a definitive defect.
 - Return a single complete review result to the parent, main agent, or orchestrator only after the selected diff and relevant impact paths have been inspected.
 - Do not implement fixes. The review result is a coordination artifact for subsequent worker assignment and re-review.
+
+For an explicitly declared core v6 `result-contract/v1` reviewer dispatch, return the `reviewer.review` payload defined in `.agents/orchestration/contracts/RESULT_CONTRACT.md`, with structured actual findings and summary, alongside the required review content. Echo dispatch identity and proposed event; omit top-level status. Return-only ownership is unchanged; the orchestrator persists the actual handoff. Unmarked v5 dispatches retain legacy handoff.

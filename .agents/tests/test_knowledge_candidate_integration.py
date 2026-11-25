@@ -170,5 +170,186 @@ class CandidateIntegrationTests(unittest.TestCase):
                     self.assertTrue((root / residue).exists())
 
 
+    def test_all_six_core_stages_accept_verified_success_and_failure(self):
+        # Real Git and checker; deliberate synthetic ordinary stage entries.
+        # This is not an authorized workflow transition or installed agent test.
+        name = "wf_feature_development"
+        ws = Workspace(self, index=False)
+        root = ws.root
+        with (root / ".git/info/exclude").open("a", encoding="utf-8") as handle:
+            handle.write("\n.agents/orchestration/runtime/\n")
+        workflow = WORKFLOW_ID
+        folder = f".agents/orchestration/runtime/{workflow}-evidence/"
+        def save(ref, value):
+            raw = canonical_bytes(value)
+            ws.write(ref, raw.decode("utf-8"))
+            return {"ref": ref, "sha256": sha256(raw)}
+        plan = ".agents/plans/b07/implementation.md"
+        source = "src/refund/new.py"
+        verification = "tests/test_refund.py"
+        ws.write(plan, "# mechanical change\n")
+        shutil.copytree(REPO_ROOT / DATA_REL, root / DATA_REL, dirs_exist_ok=True)
+        (root / GATE).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO_ROOT / GATE, root / GATE)
+        subprocess.run(["git", "add", "-f", "--", plan], cwd=root, check=True, capture_output=True)
+        ws.commit("plan fixture")
+        ws.write(".agents/project-knowledge.json", '{"mode":"disabled"}')
+        status = {}
+        status_preview(root, argparse.Namespace(policy_snapshot=None), status)
+        policy = save(folder+"knowledge-policy.json", status["policy_snapshot"])
+        artifacts = {"implementation_plan": plan}
+        state = {"workflow_id": workflow, "workflow_name": name, "workflow_definition_version": 6,
+                 "current_state": "PLAN_REVIEW", "artifacts": artifacts,
+                 "approval": {"status": "approved", "knowledge_approval_ref": "fixture-approval",
+                              "approved_scope": [source], "approved_verification_scope": [verification]},
+                 "execution": {"project_knowledge": fragment(policy)}}
+        scope = save(folder+"scope.json", make_scope_check(root, workflow, plan, policy["sha256"],
+                     [source, verification], artifacts, [plan], None))
+        semantic = plan_check(root, state, {"scope_check": scope})
+        self.assertEqual(semantic["outcome"], "not_enabled")
+        checked = save(folder+"plan-check.json", semantic)
+        baseline = save(folder+"aggregate.json", capture_v2_baseline(root))
+        req = {"plan_check": checked, "baseline": baseline}
+        intent = bind_checked(root, state, req)
+        self.assertEqual(intent["outcome"], "not_enabled")
+        req["intent"] = save(folder+"intent.json", intent["knowledge_intent"])
+        state_ref = f".agents/orchestration/runtime/{workflow}.json"
+        original = save(state_ref, state)
+        result = publish_update(root, state_ref, original["sha256"], "bind", req)
+        self.assertFalse(result["transition_authorized"])
+        persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
+        self.assertEqual(persisted["current_state"], "PLAN_REVIEW")
+        self.assertEqual(context(root, persisted)[1], intent["knowledge_intent"])
+        stages = [
+            ("PREPARE_CODEBASE", "implementer", "implementer.prepare", "codebase_prepared", "preparation_blocked"),
+            ("PRE_IMPLEMENT_TESTING", "tester", "tester.pre", "baseline_ready", "pre_testing_blocked"),
+            ("IMPLEMENTATION", "implementer", "implementer.change", "implementation_ready", "compile_failed"),
+            ("REMEDIATION", "implementer", "implementer.change", "remediation_ready", "compile_failed"),
+            ("TESTING", "tester", "tester.verify", "tests_passed", "testing_blocked"),
+            ("CODE_REVIEW", "code_reviewer", "reviewer.review", "review_accepted", "blocked"),
+        ]
+        persisted.update(status="running", history=[], metadata={"raw_context": {"agent_outputs": []}})
+        persisted["execution"]["review_cycle"] = 1
+        previous = "PLAN_REVIEW"
+        for stage, agent, variant, passed_event, failed_event in stages:
+            with self.subTest(stage=stage):
+                review = agent == "code_reviewer"
+                persisted.update(current_state=stage, active_agent=agent)
+                persisted["history"].append({"sequence": len(persisted["history"])+1,
+                                             "from_state": previous, "to_state": stage})
+                previous = stage
+                for attempt in (1, 2):
+                    success = attempt == 2
+                    did = f"{stage.lower()}-{attempt}"
+                    prefix = folder+did+"-"
+                    event = passed_event if success else failed_event
+                    dispatch = build_dispatch(workflow_id=workflow, dispatch_id=did, current_state=stage,
+                        agent=agent, variant=variant, allowed_events=[passed_event, failed_event],
+                        mutation_boundary={"ownership": "review_reports" if review else "test_only" if agent == "tester" else "approved_production",
+                            "write_intent": "none" if review else "test_artifacts" if agent == "tester" else "production",
+                            "baseline_required": not review})
+                    dispatch["agent_config"]["repository_root"] = str(root)
+                    dispatch_ref = save(prefix+"dispatch.json", dispatch)
+                    request = {"dispatch": dispatch_ref}
+                    if not review:
+                        request["allowed_paths"] = [verification if agent == "tester" else source]
+                    if agent == "tester":
+                        persisted["execution"]["dispatch_return"] = {"cycle_token": did}
+                    before = save(state_ref, persisted)
+                    if stage == "PREPARE_CODEBASE" and attempt == 1:
+                        bad_dispatch = save(prefix+"wrong-variant.json", {**dispatch, "variant": "implementer.change"})
+                        with self.assertRaises(CheckError):
+                            prepare(root, persisted, {**request, "dispatch": bad_dispatch})
+                    proposal = prepare(root, persisted, request, review=review)
+                    self.assertEqual(proposal["boundary"]["attempt"], attempt)
+                    for key in ("readiness",) if review else ("baseline", "preflight"):
+                        request[key] = save(prefix+key+".json", proposal[key])
+                    boundary = dict(proposal["boundary"])
+                    boundary.update({key: request[key] for key in ("readiness",) if review})
+                    if not review:
+                        boundary.update(baseline=request["baseline"], preflight=request["preflight"])
+                    active = save(prefix+"boundary.json", boundary)
+                    request["boundary"] = active
+                    armed = publish_update(root, state_ref, before["sha256"], "review-arm" if review else "arm", request)
+                    claim = save(prefix+"claim.json", {"contract": CLAIM, "workflow_id": workflow,
+                        "boundary": active, "dispatch_id": did, "intent_digest": req["intent"]["sha256"]})
+                    publish_update(root, state_ref, armed["state_sha256"], "claim", {"boundary": active, "claim": claim})
+                    changed = []
+                    if success and not review:
+                        target = verification if agent == "tester" else source
+                        ws.write(target, did+"\n")
+                        changed = [target]
+                    payload = build_result(root, workflow_id=workflow, dispatch_id=did, agent=agent,
+                        executor_agent=agent, current_state=stage, variant=variant, proposed_event=event, changed_paths=changed)
+                    payload["context_preflight"]["role_instruction"] = f".agents/agent_instructions/{agent}.md"
+                    if variant == "implementer.prepare":
+                        manifest = save(prefix+"manifest.json", {"targets": []}) if success else None
+                        payload["result"] = {"codebase_preparation_manifest_ref": manifest["ref"] if manifest else None,
+                            "compile_validation": {"commands": ["fixture compile"] if success else [],
+                                                   "result": "passed" if success else "blocked", "mode": "executed"}}
+                    elif variant == "tester.pre":
+                        manifest = save(prefix+"manifest.json", {"entries": []}) if success else None
+                        report = save(prefix+"pre-report.json", {"status": "ready"}) if success else None
+                        payload["result"] = {"pre_test_report": {"status": "ready" if success else "blocked",
+                            "cycle_token": did, "report_ref": report["ref"] if report else None,
+                            "manifest_ref": manifest["ref"] if manifest else None}}
+                    elif variant == "tester.verify":
+                        report = save(prefix+"test-report.json", {"status": "passed"}) if success else None
+                        payload["result"] = {"test_report": {"status": "passed" if success else "blocked",
+                            "cycle_token": did, "report_ref": report["ref"] if report else None}}
+                    elif review:
+                        payload["result"] = {"review_summary": {"assessment": "no blocking findings" if success else "block"},
+                            "review_findings": [], "documentation_comment_findings": []}
+                    else:
+                        payload["result"]["compile_validation"]["result"] = "passed" if success else "failed"
+                        payload["result"]["impact_handoff"]["changed_files"] = changed
+                    ret = save(prefix+"return.json", payload)
+                    ordinary = save(prefix+"ordinary.json", build_evidence(dispatch_id=did,
+                        method="tool_history" if review else "baseline_comparison", mutation_observed=False,
+                        baseline_ref=None if review else request["baseline"]["ref"], actual_changed_paths=changed,
+                        gate_paths_read=[GATE]))
+                    code, report, _ = build_report(argparse.Namespace(dispatch=dispatch_ref["ref"], result=ret["ref"],
+                        boundary_evidence=ordinary["ref"]), root)
+                    self.assertEqual(code, 0, report)
+                    acceptance = save(prefix+"acceptance.json", report)
+                    persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
+                    persisted["metadata"]["raw_context"]["agent_outputs"].append({"result_contract":"result-contract/v1",
+                        "dispatch_id": did, "agent": agent, "variant": variant,
+                        "result_ref": ret["ref"], "acceptance_ref": acceptance["ref"]})
+                    resolution_request = {"return": ret, "ordinary_evidence": ordinary, "acceptance": acceptance}
+                    if success and variant == "implementer.prepare":
+                        persisted["artifacts"]["codebase_preparation_manifest"] = payload["result"]["codebase_preparation_manifest_ref"]
+                    elif success and variant == "tester.pre":
+                        persisted["artifacts"]["pre_test_report"] = payload["result"]["pre_test_report"]["report_ref"]
+                        persisted["artifacts"]["base_spec_test_manifest"] = payload["result"]["pre_test_report"]["manifest_ref"]
+                    elif success and variant == "tester.verify":
+                        persisted["artifacts"]["test_report"] = payload["result"]["test_report"]["report_ref"]
+                    if agent == "tester" and success:
+                        wrong_token = {**persisted, "execution": {**persisted["execution"],
+                                       "dispatch_return": {"cycle_token": "superseded"}}}
+                        with self.assertRaisesRegex(CheckError, "cycle token"):
+                            resolve(root, wrong_token, resolution_request)
+                        require_owner(root, workflow, active)
+                    if review and success:
+                        report_ptr = save(prefix+"review-report.json", payload["result"])
+                        persisted["artifacts"]["review_report"] = report_ptr["ref"]
+                        resolution_request["review_report"] = report_ptr
+                    before = save(state_ref, persisted)
+                    resolved = resolve(root, persisted, resolution_request, review=review)
+                    resolution = dict(resolved["resolution"])
+                    if not review:
+                        resolution_request["receipt"] = save(prefix+"receipt.json", resolved["receipt"])
+                        resolution["receipt"] = resolution_request["receipt"]
+                    resolution_request["resolution"] = save(prefix+"resolution.json", resolution)
+                    result = publish_update(root, state_ref, before["sha256"],
+                        "review-commit" if review else "commit", resolution_request)
+                    self.assertIs(result["ordinary_success"], success)
+                    self.assertFalse(result["transition_authorized"])
+                    require_free(root)
+                    persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
+                    self.assertEqual(persisted["current_state"], stage)
+        self.assertEqual(len(persisted["execution"]["project_knowledge"]["boundary_history"]), 12)
+        self.assertIsNotNone(persisted["execution"]["project_knowledge"]["review"])
+
 if __name__ == "__main__":
     unittest.main()

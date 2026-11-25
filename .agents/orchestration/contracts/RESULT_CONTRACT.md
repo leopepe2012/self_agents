@@ -2,11 +2,11 @@
 
 The single normative text for a child result that is machine-addressable, tied to its real dispatch and checked locally before the orchestrator acts on it. It is independent of the runtime's transport: the same payload and the same check apply on OMP, Claude Code and Codex. Load it when declaring or accepting a `result-contract/v1` result.
 
-The contract adds no workflow state, transition, guard or approval rule. The orchestrator keeps workflow state, transitions and approvals; a child performs only its assigned state and proposes an event. Block A registers one variant, `implementer.change`, for the `implementer` and for a delegated `worker` production dispatch. Other roles and states stay on their existing handoffs.
+The contract adds no workflow state, transition, guard or approval rule. The orchestrator keeps workflow state, transitions and approvals; a child performs only its assigned state and proposes an event. Block A registers one variant, `implementer.change`, for the `implementer` and for a delegated `worker` production dispatch. Four additional delivery-stage variants are registered for the staged default v6 candidate (preparation, PRE, final testing and return-only review). Existing v5 rollout and all other roles/states retain their existing handoffs.
 
 ## Declaration and rollout
 
-A dispatch declares the contract by having a **dispatch record**. From landing, a new orchestrated dispatch that matches a registry row declares `result-contract/v1`; a workflow instance that began before landing keeps legacy results. No record means legacy: the existing role handoff and the existing acceptance rules apply unchanged. A declared dispatch never falls back: a legacy-shaped or invalid return is rejected (`contract_marker_missing` or `schema_violation`) and redispatched or blocked, never re-read as legacy.
+A dispatch declares the contract by having a **dispatch record**. From landing, a new orchestrated dispatch matching an original `implementer.change` row declares `result-contract/v1`; the four additional rows are mandatory only for core v6 delivery dispatches (currently staged), not an implicit v5 rollout; a workflow instance that began before landing keeps legacy results. No record means legacy: the existing role handoff and the existing acceptance rules apply unchanged. A declared dispatch never falls back: a legacy-shaped or invalid return is rejected (`contract_marker_missing` or `schema_violation`) and redispatched or blocked, never re-read as legacy.
 
 Dispatch record keys:
 
@@ -57,10 +57,21 @@ A child echoes identity from the dispatch verbatim and never invents it. Presenc
 | `implementer.change` | `worker` | `workflow` | `IMPLEMENTATION`, `REMEDIATION` | `completed`, `needs_escalation`, `blocked` | forbidden | yes |
 | `implementer.change` | `worker` | `direct` | — | same | forbidden | yes |
 | `implementer.change` | `worker` | `nested`, `parent.role: implementer` | — | same | forbidden | yes |
+| `implementer.prepare` | `implementer` | `workflow` | `PREPARE_CODEBASE` | forbidden | required | no |
+| `tester.pre` | `tester` | `workflow` | `PRE_IMPLEMENT_TESTING` | forbidden | required | no |
+| `tester.verify` | `tester` | `workflow` | `TESTING` | forbidden | required | no |
+| `reviewer.review` | `code_reviewer` | `workflow` | `CODE_REVIEW` | forbidden | required | no |
 
 Where a role has no status vocabulary (`implementer`), `status` is forbidden and the outcome is carried by `result.compile_validation.result` and `proposed_event`. A `blocked` or `needs_escalation` result is schema-valid. Violations are `status_not_allowed`, `proposed_event_missing` and `proposed_event_forbidden`; `executor_agent_mismatch` applies when `executor_agent` differs from the dispatched agent.
 
 `implementer-change.schema.json` describes `result`: required `compile_validation {commands, result: passed | failed | blocked, mode: executed | reused}`, `impact_handoff` (the seven array keys of `implementer.md`; optional `structural_completeness: complete | partial | unknown` and `unknowns`), `documentation_updates` and `comment_coverage`. Other keys the role already returns stay allowed and unconstrained. There is no worker-specific schema.
+
+For the additional core v6 delivery rows, reuse the existing envelope and role-specific authoritative report/acceptance rules:
+- `implementer.prepare`: `result.codebase_preparation_manifest_ref` and `compile_validation` (executed only); success requires manifest ref and passed compile with commands.
+- `tester.pre`: `result.pre_test_report {status, cycle_token, report_ref, manifest_ref}`; `baseline_ready` requires ready status and both canonical report/manifest refs.
+- `tester.verify`: `result.test_report {status, cycle_token, report_ref}`; `tests_passed` requires passed status and canonical report ref.
+- `reviewer.review`: `result.review_summary {assessment}`, `review_findings` with the canonical finding fields (including stable id), and `documentation_comment_findings`. Return-only reviewer does not write the report; orchestrator persists actual handoff. `review_accepted` requires nonblocking assessment and no Critical/High findings; `findings_found` requires findings.
+A failure may lack artifact references (null); it is schema-valid only with consistent outcome. No success with a blocking gap. These are result projections, not replacement schemas for canonical preparation/test/review artifacts or ordinary guard validation. Core checks supplied artifact references against current runtime slots and tester cycle token against `execution.dispatch_return.cycle_token`. Orchestrator must still validate canonical report contents, actual delivery/evidence, preparation manifest/compile, review findings and independent transition predicates. `stage_result_inconsistent` is a schema error. No transition authorization. New rows do not change the v5 declaration policy.
 
 ## Transport
 
