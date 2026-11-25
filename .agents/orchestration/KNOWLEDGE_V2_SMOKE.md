@@ -81,3 +81,20 @@ Summarize all I-02–I-05 scenarios with their verdict and retained evidence ref
 After I-01–I-05 are verified, present an explicit release review: candidate commit, supported OMP version/configuration, scope of certified workflows, unresolved limitations, overhead, and migration/rollback plan. Review whether native advisor checkpoint prerequisites and serialized task restrictions are acceptable for default use. Existing v1, manual v2 and non-OMP runners must not be silently switched to an uncertified mode. Keep policy auto semantics separate from lifecycle contract adoption.
 
 Default v2 activation requires a separate user-approved change and coherent workflow definition/version checks where required. Finish existing in-flight workflows on their pinned harness or use explicitly reviewed migration; do not reconstruct historical evidence. Rollback by selecting the prior harness for new runs and resolving in-flight state without bypassing required knowledge obligations. Until approval and a verified activation change, default remains v1.
+
+
+## 7. Default-core target acceptance (currently BLOCKED)
+
+The preceding I-series procedure remains the existing explicitly enrolled v5 pilot/native runbook. Do not use it as evidence that default v6 is active. The default-core candidate is currently staged and rejected by normal live/persisted validators. Before running the following target scenarios, resolve the core blockers recorded in [release acceptance](./KNOWLEDGE_V2_RELEASE.md) and review the coherent activation change. Do not fabricate receipts or edit version guards to run smoke.
+
+| Scenario | Required real evidence |
+|---|---|
+| C-01 | Fresh feature delivery without pilot/native/advisor enrollment, pinned default policy, actual preparation/PRE/implementation/testing/review, conditional first index/doc |
+| C-02 | Fresh bug delivery, existing capability enhancement, same capability ID, source verification and test evidence |
+| C-03 | Fresh quick delivery, no-capture or inactive policy, exact scope enforcement and ordinary approval/test/review retained |
+| C-04 | Supplied/revised plan and contained remediation, original aggregate baseline, current intent and actual reviewer; rejected scope/schedule substitution |
+| C-05 | Failed/aborted mutation, verified no-start vs unknown execution, bounded retry, zero delta vs no dispatch, global shared-worktree exclusion and preserved diagnostics |
+| C-06 | Historical terminal read without live replay, stale version rejection, pruning retention, policy-only crash and stale state publication |
+| C-07 | Optional knowledge selection/delivery/reported reads separately, fallback to source exploration; measured wall time, scans, checkpoints and context bytes |
+
+Record exact installed harness SHA, runner/version, actual workflow/dispatch IDs, approval and evidence refs, independent gate outcomes, observed timings and verdict for each. Native opt-in requires a separate run and approval; it is not necessary for C-series core evidence. Compare ordinary v1 and default core on equivalent fixtures, keeping advisor mode constant. All C-series installed scenarios remain NOT RUN; execution is blocked until the implementation prerequisites are satisfied.

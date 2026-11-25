@@ -53,3 +53,72 @@ Use [the installed-runtime runbook](./KNOWLEDGE_V2_SMOKE.md) to collect real evi
 | I-06 | Explicit reviewed release decision on exact certified runner/version/revision and migration scope |
 
 I-02 through I-05 remain unverified until actual evidence is collected. Green CI alone cannot satisfy them. I-06 is a separate adoption decision, not implied by merging Batch I or by the pilot policy being auto. Native mode currently requires independently approved advisor checkpoint enrollment and serialized tasks; other runners and parallel/nested dispatch are not certified by an OMP-only smoke. Do not change the default for uncertified runners or silently migrate existing state. F-03 remains deferred.
+
+
+## Default v6 candidate — implementation status and release hold
+
+This section is a release record, not an active orchestration contract. Definition **5** remains active; runtime schema remains 1; default knowledge lifecycle remains v1 and the explicit v5 pilot remains available under its existing contract. Definition 6 is a target only. Staged bootstrap, scope-plan, core and activation phases are development fixtures/helpers, not permission to route a live workflow. Native v6 classification likewise refuses execution. Do not remove the staged guard, switch templates, advertise default v2 or infer release approval from CI or a merged PR.
+
+### Durable target decisions (not active instructions)
+
+The frozen design and implementation history are retained in [PR #62](https://github.com/chiendao1808/self_agents/pull/62), [#63](https://github.com/chiendao1808/self_agents/pull/63), [#64](https://github.com/chiendao1808/self_agents/pull/64), [#65](https://github.com/chiendao1808/self_agents/pull/65), [#66](https://github.com/chiendao1808/self_agents/pull/66), and [#67](https://github.com/chiendao1808/self_agents/pull/67). The full frozen specification is also retained at the [pre-consolidation baseline](https://github.com/chiendao1808/self_agents/blob/b7bae022dd2deacab1f17122b0bd46663e6c5dab/.agents/orchestration/KNOWLEDGE_V2_ACTIVATION_DESIGN.md). The design remains a target and must be reconciled with code before activation.
+
+| Decision | Frozen direction |
+|---|---|
+| D-01 | Core v2 default for new feature, bug and quick-update delivery workflows only. |
+| D-02 | Mode `knowledge-v2`; adoption ref `workflow-definition:6/default-knowledge-v2`, not user approval. |
+| D-03 | Shared workflow definition 6 for all four definitions; runtime schema 1 only if additive compatibility is verified. |
+| D-04 | Read-only bootstrap output; orchestrator owns immutable publication and atomic runtime updates. |
+| D-05 | Persist expected mutation and reviewer boundaries before dispatch; retain lineage. |
+| D-06 | Serialize potentially mutating operations in one worktree; allow parallel read-only and attributable parent-owned delegation. |
+| D-07 | Native OMP separately approved; advisor checkpoint separately approved; no routing/permission changes. |
+| D-08 | No automatic migration or evidence reconstruction. |
+| D-09 | CI, installed core smoke, native certification and release approval are independent. |
+| D-10 | Defer semantic/Jev resolution, speculative caching and backfill. |
+| D-11 | Exact approved artifact and schedule identity; no blanket exemptions. |
+| D-12 | Original boundary retained; one bounded retry per logical slot after reconciliation (stricter existing limits win); no synthetic receipts or successful no-dispatch route. |
+| D-13 | Inactive v2 retains strict ordinary scope/Git integrity. |
+
+No new workflow state or role, no empty index, no additional provider calls, no default native or advisor enrollment, no permission expansion. DIRECT and standalone code review are excluded from knowledge activation; code review gets definition version alignment only. Preserve existing PRE, preparation, test, reviewer, advisor and approval guards.
+
+Target version switch is atomic across all four workflow definitions and live/persisted consumers; only feature, bug and quick delivery enroll. Historical terminals remain readable without replay; active old runs finish on pinned harness or separately approved migration/restart. No silent downgrade. Rollback preserves domain documents, registry and in-flight evidence. Existing approval, PRE, test, result, review, advisor and permission guards remain independent.
+
+### Staged implementation inventory
+
+| Batch | Retained implementation | Limitation |
+|---|---|---|
+| B01 | Canonical UTF-8/LF policy snapshot, raw SHA-256, immutable hard-link publication, stale-state check, atomic replacement; partial publication retry only with identical bytes | Ignored runtime prerequisite, cooperating writer, crash-retained lock, unsupported hard link and cross-platform durability remain explicit constraints; no empty registry |
+| B02 | Exact scope and tracked control content/mode/index pinning, canonical ignored untracked own runtime evidence, raw schedule hash and ordered dispatch IDs, original aggregate baseline, strict receipt pairing | Strict candidate blocks staged changes and gitlinks; sparse checkout blocks v2 comparisons; dirty unstaged supported. No broad directory exemption or verification/domain/policy exemption; .agents tracked planning controls restricted to .agents/plans. Actual role/order/deadline must be proved |
+| B03 | Core prepare/arm/resolve/commit, reviewer readiness/cycle, result-contract/v1 identity, immutable boundary_history resolution pointers | No-start and failed reviewer recovery, full history checks and global serialization incomplete. Ordinary success is distinct from accepted delta. No synthetic result/no-dispatch success |
+| B04 | Combined semantic/scope plan receipt, checked intent binding and per-state CAS publication | Cooperating lock covers state update only, not child lifetime. Supplied-plan, direct revision, contained remediation, optional selection and live workflow wiring incomplete |
+| B05 | Separate proposed native and advisor approval references; canonical knowledge-native.json and advisor-concerns.json, existing advisor extension registration, fail-closed native v6 | Approval provenance and actual native execution/terminal behavior incomplete; no automatic journal or advisor opt-in; no takeover of core evidence |
+
+Policy target: absent/auto enables conditional approved capture, disabled skips registry inspection, missing opt_in remains inactive until explicit approved initialization. Invalid config/unsafe enabled registry blocks; inactive capture never waives ordinary scope/Git checks. Selection is bounded and optional, not authority; source verification remains required. No semantic/Jev expansion, backfill, speculative caching, new roles or new states.
+
+### Unresolved release blockers
+
+These are open engineering obligations, not accepted risks. B06 reconciliation preserves them rather than closing them by documentation cleanup.
+
+| ID | Gate | Required evidence or remediation |
+|---|---|---|
+| CR-B01-01–03 | Core | Verify ignored/untracked runtime publication, hard-link and atomic durability on supported platforms, actual stale-writer contract; retain crash diagnostics |
+| CR-B01-04 / CR-B03-05 | Core | Full historical v6 immutable lineage and terminal verification, retention/pruning regression without live Git replay |
+| CR-B01-05 / CR-B04-03 | Core | Atomic version/template switch and audit all consumers; mandatory default enrollment and no fallback |
+| CR-B02-03 / CR-B04-01 | Core | Actual semantic check and approval provenance binding, ordinary transitions for all three routes including supplied/revised plans, PRE and contained remediation |
+| CR-B02-04–05 | Core | Verify writer role, actual ordered dispatches, deadline/retry identities and strict Git before every capture |
+| CR-B02-06 / CR-B03-02 | Core | Retain rejected diagnostics; verified no-start and failed reviewer recovery; original-state BLOCKED routing, no blind redispatch |
+| CR-B03-01 | Core | Integrate CAS publication before every real dispatch and on reconciliation/terminal transition; protect stale state across all cooperating writers |
+| CR-B03-03 | Core | Shared-worktree ownership across workflow instances and child lifetimes; serialize potentially interfering support writes |
+| CR-B03-04 | Core | Actual ordinary failure/return acceptance, role scope and bounded recovery/revision; no accepted knowledge receipt substitutes for ordinary success |
+| CR-B03-06 / CR-B04-02 | Core | Positive CLI and actual installed workflow tests, optional context selection delivery/fallback and overhead |
+| CR-B05-01–03 (remaining native work) | Native | Actual independent approval provenance, unbound-session handling, native lifecycle and terminal verification, positive installed certification |
+
+Core and native release decisions are independent; native remains withheld if not certified. Core blockers must be resolved before a default version switch. No risk acceptance has been recorded. A future activation change must update existing canonical contracts and state models in the same coherent change as the version switch, rather than introducing parallel instructions.
+
+### B07 acceptance and documentation hygiene (KLV2-701–706)
+
+Run full CI on the exact candidate SHA and review the complete V01–V35 matrix from the frozen design. Collect actual installed core evidence for all three delivery routes, first index/doc and second-workflow enhancement, no-capture, failure/recovery, revision, review invalidation, and measured overhead. Native certification is separate. See the installed runbook below. Record PASS/FAIL/BLOCKED/NOT RUN per scenario with original evidence references; absent evidence is not a pass.
+
+KLV2-706: verify no temporary batch notes or intermediate activation ADR remain in active orchestration, no dangling references or conflicting instructions, all canonical contracts match actual behavior, no unnecessary mandatory context, all unresolved concerns resolved or explicitly accepted where safe, and documentation/contract CI passes. Implementation history belongs in PRs. This gate does not permit activation with unresolved correctness blockers.
+
+Current consolidated status: B00–B05 merged; B03–B05 partial staged implementation. B06 is cleanup, not runtime remediation. B07 release decision is withheld pending the blockers above and installed evidence. Roadmap remains eight batches, 39 tasks; KLV2-605–608 cover inventory, consolidation, concern reconciliation and cleanup. No installed certification is claimed.
