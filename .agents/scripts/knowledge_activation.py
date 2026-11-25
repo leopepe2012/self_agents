@@ -14,6 +14,7 @@ from check_knowledge_targets import (
 from knowledge_bootstrap import canonical_bytes, verify_default_policy, _temporary, _sync_dir
 from knowledge_core import arm, commit_resolution, context, latest, pointer, closed, approved_scope
 from workflow_definition import requires_default, TERMINAL
+import knowledge_worktree as worktree
 
 PLAN_STATES = {"PLANNING", "QUICK_PLANNING", "QUICK_FIX_PLANNING", "FIX_PLANNING",
                "PLAN_REVIEW", "REMEDIATION_APPROVAL"}
@@ -153,8 +154,9 @@ def bind_fragment(root, state, request):
 def publish_update(root, state_ref, expected_sha, operation, request):
     """CAS state publication for cooperating staged core callers.
 
-    Lock covers evaluation and replace only, not the child lifetime. It is not
-    a global worktree lease or a native interception guarantee.
+    State lock protects CAS; persistent worktree lease covers cooperating armed
+    mutation/review lifetimes. A crash or failed resolution retains the lease.
+    Neither lock intercepts independent runners or direct filesystem writes.
     """
     raw = evidence_bytes(root, state_ref, expected_sha)
     state = strict_json(raw, state_ref, "activation_integration_invalid")
@@ -177,6 +179,23 @@ def publish_update(root, state_ref, expected_sha, operation, request):
         }
         if operation not in operations:
             reject("Unsupported state publication operation")
+        k = state["execution"]["project_knowledge"]
+        arming = operation in ("arm", "review-arm")
+        resolving = operation in ("commit", "review-commit")
+        key = "expected_review" if operation.startswith("review-") else "outstanding_boundary"
+        boundary = request.get("boundary") if arming else k.get(key) if resolving else None
+        if arming:
+            if k.get("outstanding_boundary") or k.get("expected_review"):
+                reject("Cannot acquire another lease with an unresolved boundary")
+            # Validate pointer before acquiring; recompute baseline under the lease.
+            pointer(root, workflow, boundary)
+            worktree.acquire(root, workflow, boundary)
+        elif resolving:
+            worktree.require_owner(root, workflow, boundary)
+        else:
+            # Binding remains a read/check + state update, not dispatch authority.
+            # It must not proceed while another cooperating dispatch owns the worktree.
+            worktree.require_free(root)
         proposal = operations[operation](root, state, request)
         state["execution"]["project_knowledge"] = proposal["project_knowledge"]
         temp = _temporary(target.parent, canonical_bytes(state))
@@ -187,6 +206,10 @@ def publish_update(root, state_ref, expected_sha, operation, request):
         finally:
             temp.unlink(missing_ok=True)
         proposal.update(state_sha256=digest_bytes(evidence_bytes(root, state_ref)), transition_authorized=False)
+        if resolving:
+            worktree.release(root, workflow, boundary)
+        if arming:
+            proposal["worktree_lease"] = worktree.REF
         return proposal
     finally:
         lock.unlink()

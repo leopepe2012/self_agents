@@ -113,6 +113,7 @@ def closed(root, workflow, k):
                     receipt.get("boundary") != entry["boundary"]
                     or receipt.get("ordinary_return") != entry.get("return")
                     or receipt.get("ordinary_evidence") != entry["diagnostic"]
+                    or receipt.get("ordinary_acceptance") != entry.get("acceptance")
                     or receipt.get("dispatch_id") != boundary["dispatch_id"]
                     or receipt.get("intent_digest") != boundary["intent_digest"]
                     or receipt.get("ordinary_success") is not (entry["outcome"] == "accepted")):
@@ -120,6 +121,9 @@ def closed(root, workflow, k):
         pointer(root, workflow, boundary["dispatch"])
         if entry.get("return") is not None:
             pointer(root, workflow, entry["return"], json=False)
+            if entry.get("acceptance") is None:
+                reject("Actual return lacks ordinary acceptance evidence")
+            pointer(root, workflow, entry["acceptance"])
         if boundary["contract"] == MUTATION:
             pointer(root, workflow, boundary["baseline"])
             pointer(root, workflow, boundary["preflight"])
@@ -262,7 +266,26 @@ def arm(root, state, request, *, review=False):
     return {"project_knowledge": updated, "outcome": "armed"}
 
 
-def actual_return(root, workflow, boundary, request):
+def indexed_acceptance(root, state, workflow, dispatch, request, report):
+    """Require the ordinary persisted result index and its exact checker output."""
+    raw = state.get("metadata", {}).get("raw_context", {}).get("agent_outputs", [])
+    if not isinstance(raw, list):
+        reject("Invalid ordinary result index")
+    matches = [entry for entry in raw if isinstance(entry, dict)
+               and entry.get("dispatch_id") == dispatch["dispatch_id"]]
+    if len(matches) != 1:
+        reject("Expected one indexed actual ordinary return")
+    entry = matches[0]
+    if (entry.get("result_contract") != "result-contract/v1"
+            or entry.get("agent") != dispatch["agent"]
+            or entry.get("variant") != dispatch["variant"]
+            or entry.get("result_ref") != request["return"]["ref"]
+            or entry.get("acceptance_ref") != request["acceptance"]["ref"]
+            or pointer(root, workflow, request["acceptance"]) != report):
+        reject("Ordinary acceptance index or pinned checker report differs")
+
+
+def actual_return(root, state, workflow, boundary, request):
     dispatch = pointer(root, workflow, boundary["dispatch"])
     raw = pointer(root, workflow, request["return"], json=False)
     evidence = pointer(root, workflow, request["ordinary_evidence"])
@@ -277,6 +300,7 @@ def actual_return(root, workflow, boundary, request):
         reject("Ordinary result contract refused: " + str(exc))
     if report["schema"]["outcome"] != "valid":
         reject("Ordinary result schema invalid; retain outstanding boundary")
+    indexed_acceptance(root, state, workflow, dispatch, request, report)
     return payload, evidence, report
 
 
@@ -293,9 +317,11 @@ def resolve(root, state, request, *, review=False):
             or boundary["state"] != state["current_state"]
             or boundary["role"] != state.get("active_agent")):
         reject("Outstanding boundary identity changed")
-    payload, ordinary, report = actual_return(root, workflow, boundary, request)
+    payload, ordinary, report = actual_return(root, state, workflow, boundary, request)
     verified = (report["dispatch_boundary"]["outcome"] == "verified"
                 and report["transition"]["in_allowed_events"] is True)
+    if not verified:
+        reject("Ordinary boundary or allowed event unverified; retain outstanding boundary")
     # Ordinary acceptance remains caller-owned; failed events never become success by reconciliation.
     success_events = {"PREPARE_CODEBASE": {"codebase_prepared"},
                       "PRE_IMPLEMENT_TESTING": {"baseline_ready"},
@@ -321,7 +347,7 @@ def resolve(root, state, request, *, review=False):
                    "boundary": active, "return": request["return"]}
         resolution = {"contract": RESOLUTION, "workflow_id": workflow, "dispatch_id": boundary["dispatch_id"],
                       "boundary": active, "outcome": "accepted" if success else "failed", "diagnostic": request["ordinary_evidence"],
-                      "receipt": boundary["readiness"], "return": request["return"]}
+                      "receipt": boundary["readiness"], "return": request["return"], "acceptance": request["acceptance"]}
         return {"review": receipt if success else None, "resolution": resolution, "ordinary_report": report}
     pointer(root, workflow, boundary["baseline"])
     pointer(root, workflow, boundary["preflight"])
@@ -336,11 +362,11 @@ def resolve(root, state, request, *, review=False):
                and boundary["state"] != "TESTING")
     receipt = reconcile(root, workflow, k, intent, "result", boundary=boundary, pending=pending)
     receipt.update(boundary=active, ordinary_return=request["return"], ordinary_evidence=request["ordinary_evidence"],
-                   ordinary_success=success)
+                   ordinary_acceptance=request["acceptance"], ordinary_success=success)
     return {"receipt": receipt, "ordinary_report": report,
             "resolution": {"contract": RESOLUTION, "workflow_id": workflow, "dispatch_id": boundary["dispatch_id"],
                            "boundary": active, "outcome": "accepted" if success else "failed",
-                           "diagnostic": request["ordinary_evidence"], "return": request["return"]}}
+                           "diagnostic": request["ordinary_evidence"], "return": request["return"], "acceptance": request["acceptance"]}}
 
 
 def commit_resolution(root, state, request, *, review=False):
