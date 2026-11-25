@@ -418,10 +418,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", type=Path, default=Path("."))
     parser.add_argument("--state", required=True)
     parser.add_argument("--core-request")
+    parser.add_argument("--expected-state-sha256", type=sha_arg)
+    parser.add_argument("--publish-operation", choices=("bind", "arm", "commit", "review-arm", "review-commit"))
     parser.add_argument("--phase", choices=("bootstrap", "scope-plan", "plan", "preflight", "result", "review", "complete", "verify",
                                          "core-prepare", "core-arm", "core-resolve", "core-commit",
                                          "core-review-prepare", "core-review-arm", "core-review-resolve",
-                                         "core-review-commit", "core-complete"), required=True)
+                                         "core-review-commit", "core-complete", "activation-plan", "activation-intent", "activation-publish"), required=True)
     parser.add_argument("--implementation-plan")
     parser.add_argument("--planned-path", action="append", default=[])
     parser.add_argument("--control-path", action="append", default=[])
@@ -441,7 +443,26 @@ def main(argv: list[str] | None = None) -> int:
         state = obj(strict_json(raw, args.state, "runtime_knowledge_invalid"), "Runtime state")
         if args.phase != "scope-plan" and (args.control_path or args.staging_ref):
             refuse("Scope arguments apply only to staged scope-plan")
-        if args.phase.startswith("core-"):
+        if args.phase != "activation-publish" and (args.expected_state_sha256 or args.publish_operation):
+            refuse("Publication arguments require activation-publish")
+        if args.phase.startswith("activation-"):
+            from knowledge_activation import plan_check, bind_checked, publish_update
+            if args.state != f".agents/orchestration/runtime/{state.get('workflow_id')}.json":
+                refuse("Activation operation requires canonical state reference")
+            ignored_runtime_ref(root, state["workflow_id"], args.state)
+            if not args.core_request:
+                refuse("Activation operation requires request evidence")
+            ignored_runtime_ref(root, state["workflow_id"], args.core_request)
+            request = obj(strict_json(evidence_bytes(root, args.core_request), args.core_request,
+                                      "runtime_knowledge_invalid"), "Activation request")
+            if args.phase == "activation-publish":
+                if not args.expected_state_sha256 or not args.publish_operation:
+                    refuse("Publication requires expected state digest and operation")
+                output.update(publish_update(root, args.state, args.expected_state_sha256,
+                                              args.publish_operation, request))
+            else:
+                output.update((plan_check if args.phase == "activation-plan" else bind_checked)(root, state, request))
+        elif args.phase.startswith("core-"):
             from knowledge_core import prepare, arm, resolve, commit_resolution, complete
             if args.state != f".agents/orchestration/runtime/{state.get('workflow_id')}.json":
                 refuse("Core operation requires canonical state reference")
