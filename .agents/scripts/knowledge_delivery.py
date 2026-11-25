@@ -21,6 +21,11 @@ def runtime_epoch(root, ref, workflow):
     if not isinstance(k, dict):
         unavailable("Runtime is not a knowledge pilot")
     entries = journal(root, state)
+    if state.get("workflow_definition_version") == 6:
+        from knowledge_bootstrap import verify_default_policy
+        verify_default_policy(root, state)
+        if k.get("outstanding_boundary") or k.get("expected_review") or k.get("dispatch_claim"):
+            return state, None
     results = k.get("results")
     if not isinstance(results, list):
         unavailable("Invalid mutation receipt history")
@@ -40,7 +45,12 @@ def runtime_epoch(root, ref, workflow):
             return state, None
     # Conservative whole-workflow mutation epoch: any accepted mutation
     # invalidates reuse, even if the exact affected capability is unknown.
-    return state, canonical_digest({"intent": k.get("intent"), "results": accepted})
+    epoch = {"intent": k.get("intent"), "results": accepted}
+    if state.get("workflow_definition_version") == 6:
+        from knowledge_core import closed
+        closed(root, workflow, k)
+        epoch.update(policy=k["policy"], history=k.get("boundary_history", []))
+    return state, canonical_digest(epoch)
 
 
 def bound_references(root, args, manifest, state):

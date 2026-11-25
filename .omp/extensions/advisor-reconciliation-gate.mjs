@@ -2,6 +2,7 @@
  * No periodic transcript collection, independent workflow engine or broad shell parsing. */
 import path from 'node:path';
 import { createKnowledgeGuard } from '../../.agents/scripts/knowledge-native-guard.mjs';
+import { createCoreTaskGuard } from '../../.agents/scripts/knowledge-core-task-guard.mjs';
 import {
   bindCheckpointMainSession, findBoundLedger, findBoundChildLedger, loadWorkflowRuntime,
   recordNativeDispatches, recordNativeChildLifecycle, recordReviewerLifecycle, saveLedger
@@ -68,6 +69,7 @@ export default function advisorReconciliationGate(pi) {
   }
 
   const knowledge = createKnowledgeGuard(pi);
+  const coreTask = createCoreTaskGuard();
 
   // Bind main session immediately after the native write/edit of a workflow runtime succeeded.
   // Other transports must use existing explicit inventory registration; no guessed workflow.
@@ -91,7 +93,11 @@ export default function advisorReconciliationGate(pi) {
   });
 
   pi.on('tool_call', (event, ctx) => {
-    if (!['main', 'sub'].includes(ctx?.agent?.kind) || event?.toolName !== 'task') return undefined;
+    if (event?.toolName !== 'task') return undefined;
+    // Core lease guard deliberately runs without an advisor ledger or enrollment.
+    const coreVerdict = coreTask.before(event, ctx);
+    if (coreVerdict) return coreVerdict;
+    if (!['main', 'sub'].includes(ctx?.agent?.kind)) return undefined;
     const sessionFile = ctx.sessionManager?.getSessionFile?.();
     if (!sessionFile || !ctx.cwd) return undefined; // DIRECT/unbound: do not infer.
     let ledger, runtime;

@@ -421,8 +421,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--state", required=True)
     parser.add_argument("--core-request")
     parser.add_argument("--expected-state-sha256", type=sha_arg)
-    parser.add_argument("--publish-operation", choices=("bind", "arm", "commit", "review-arm", "review-commit", "no-start", "recover-lease"))
-    parser.add_argument("--phase", choices=("bootstrap", "scope-plan", "plan", "preflight", "result", "review", "complete", "verify",
+    parser.add_argument("--publish-operation", choices=("bind", "arm", "commit", "review-arm", "review-commit", "no-start", "recover-lease", "claim", "complete"))
+    parser.add_argument("--phase", choices=("bootstrap", "bootstrap-publish", "scope-plan", "plan", "preflight", "result", "review", "complete", "verify",
                                          "core-prepare", "core-arm", "core-resolve", "core-commit",
                                          "core-review-prepare", "core-review-arm", "core-review-resolve",
                                          "core-review-commit", "core-complete", "core-no-start", "core-history", "activation-plan", "activation-intent", "activation-publish"), required=True)
@@ -450,8 +450,8 @@ def main(argv: list[str] | None = None) -> int:
                 args.dispatch_id, args.dispatch_baseline, args.dispatch_baseline_sha256,
                 args.allow_pending, args.capture_boundary))):
             refuse("Unexpected legacy checkpoint arguments for staged operation")
-        if args.phase != "activation-publish" and (args.expected_state_sha256 or args.publish_operation):
-            refuse("Publication arguments require activation-publish")
+        if args.phase not in ("activation-publish", "bootstrap-publish") and (args.expected_state_sha256 or args.publish_operation):
+            refuse("Publication arguments require an explicit publication phase")
         if args.phase.startswith("activation-"):
             from knowledge_activation import plan_check, bind_checked, publish_update
             if args.state != f".agents/orchestration/runtime/{state.get('workflow_id')}.json":
@@ -523,12 +523,18 @@ def main(argv: list[str] | None = None) -> int:
             output.update(scope_check=make_scope_check(root, workflow, args.implementation_plan,
                           k["policy"]["sha256"], args.planned_path, obj(state.get("artifacts"), "Artifacts"),
                           args.control_path, args.staging_ref), outcome="scope_checked")
-        elif args.phase == "bootstrap":
+        elif args.phase in ("bootstrap", "bootstrap-publish"):
             if any((args.implementation_plan, args.planned_path, args.propose_opt_in_bootstrap,
                     args.supersede_rationale, args.dispatch_id, args.dispatch_baseline,
                     args.dispatch_baseline_sha256, args.allow_pending, args.capture_boundary)):
                 refuse("Unexpected checkpoint arguments for bootstrap")
-            output.update(propose(root, args.state, state))
+            if args.phase == "bootstrap-publish":
+                from knowledge_bootstrap import publish_checked
+                if not args.expected_state_sha256 or args.publish_operation:
+                    refuse("Bootstrap publication requires expected state digest only")
+                output.update(publish_checked(root, args.state, args.expected_state_sha256))
+            else:
+                output.update(propose(root, args.state, state))
         else:
             live(root, args, state, output)
         code = 1 if output["findings"] else 0

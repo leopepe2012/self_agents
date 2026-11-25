@@ -56,6 +56,8 @@ def no_start(root, state, request):
     else:
         if boundary["cycle"] != state["execution"]["review_cycle"] or reconcile(root, workflow, k, intent, "review") != pointer(root, workflow, boundary["readiness"]):
             reject("Reviewer readiness changed")
+    if k.get("dispatch_claim") is not None:
+        reject("Claimed execution is uncertain; no-start recovery requires authenticated runner evidence")
     resolution = {"contract": RESOLUTION, "workflow_id": workflow,
                   "dispatch_id": boundary["dispatch_id"], "boundary": active,
                   "outcome": "not_started", "diagnostic": request["diagnostic"],
@@ -80,8 +82,8 @@ def committed_owner(root, state, boundary):
     """Recover only a lease whose exact boundary is already durably resolved."""
     k, _, workflow = context(root, state)
     worktree.require_owner(root, workflow, boundary)
-    if k.get("outstanding_boundary") or k.get("expected_review"):
-        reject("Cannot release lease with outstanding boundary")
+    if k.get("outstanding_boundary") or k.get("expected_review") or k.get("dispatch_claim"):
+        reject("Cannot release lease with outstanding boundary or claim")
     records = closed(root, workflow, k)
     if not records or records[-1][1]["boundary"] != boundary:
         reject("No matching latest committed resolution; lease retained")
@@ -100,8 +102,8 @@ def historical(root, state):
     k = state["execution"]["project_knowledge"]
     if "native_guard" in k or "native_adoption_ref" in k:
         reject("Native history uses separate verification")
-    if k.get("outstanding_boundary") or k.get("expected_review"):
-        reject("Terminal candidate retains unresolved boundary")
+    if k.get("outstanding_boundary") or k.get("expected_review") or k.get("dispatch_claim"):
+        reject("Terminal candidate retains unresolved boundary or claim")
     records = closed(root, workflow, k, historical=True)
     current = k.get("intent")
     intents = {}

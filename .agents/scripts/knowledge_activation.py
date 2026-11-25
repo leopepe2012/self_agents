@@ -12,7 +12,7 @@ from check_knowledge_targets import (
     strict_json, strict_v6_git_boundary,
 )
 from knowledge_bootstrap import canonical_bytes, verify_default_policy, _temporary, _sync_dir
-from knowledge_core import arm, commit_resolution, context, latest, pointer, closed, approved_scope
+from knowledge_core import arm, commit_resolution, context, latest, pointer, closed, approved_scope, claim_dispatch, complete
 from workflow_definition import requires_default, TERMINAL
 import knowledge_worktree as worktree
 from knowledge_recovery import commit_no_start, committed_owner
@@ -40,7 +40,7 @@ def plan_check(root, state, request):
     k, workflow = candidate(root, state)
     if state["current_state"] not in PLAN_STATES:
         reject("Plan check requires planning or approval state")
-    if k.get("outstanding_boundary") or k.get("expected_review"):
+    if k.get("outstanding_boundary") or k.get("expected_review") or k.get("dispatch_claim"):
         reject("Resolve outstanding boundary before planning")
     scope_pointer = request["scope_check"]
     pointer(root, workflow, scope_pointer)
@@ -90,7 +90,7 @@ def bind_checked(root, state, request):
     k, workflow = candidate(root, state)
     if state["current_state"] not in PLAN_STATES:
         reject("Binding requires planning/approval state")
-    if k.get("outstanding_boundary") or k.get("expected_review"):
+    if k.get("outstanding_boundary") or k.get("expected_review") or k.get("dispatch_claim"):
         reject("Unresolved boundary blocks intent binding")
     plan_ptr = request["plan_check"]
     plan = pointer(root, workflow, plan_ptr)
@@ -152,6 +152,17 @@ def bind_fragment(root, state, request):
     return {"outcome": "bound", "project_knowledge": updated}
 
 
+def completion_fragment(root, state, request):
+    result = complete(root, state)
+    k, _, workflow = context(root, state)
+    if pointer(root, workflow, request["completion"]) != result:
+        reject("Completion evidence differs from current review reconciliation")
+    updated = copy.deepcopy(k)
+    updated["completion"] = request["completion"]
+    # Ordinary transition must still pass its independent guards.
+    return {"outcome": "completion_pinned", "project_knowledge": updated}
+
+
 def publish_update(root, state_ref, expected_sha, operation, request):
     """CAS state publication for cooperating staged core callers.
 
@@ -173,6 +184,8 @@ def publish_update(root, state_ref, expected_sha, operation, request):
         evidence_bytes(root, state_ref, expected_sha)
         operations = {
             "bind": bind_fragment,
+            "claim": claim_dispatch,
+            "complete": completion_fragment,
             "arm": arm,
             "commit": commit_resolution,
             "review-arm": lambda r, s, q: arm(r, s, q, review=True),
@@ -197,11 +210,21 @@ def publish_update(root, state_ref, expected_sha, operation, request):
             worktree.acquire(root, workflow, boundary)
         elif resolving:
             worktree.require_owner(root, workflow, boundary)
+        elif operation == "claim":
+            worktree.require_owner(root, workflow, request["boundary"])
         else:
             # Binding remains a read/check + state update, not dispatch authority.
             # It must not proceed while another cooperating dispatch owns the worktree.
             worktree.require_free(root)
-        proposal = operations[operation](root, state, request)
+        try:
+            proposal = operations[operation](root, state, request)
+        except (CheckError, OSError, ValueError, TypeError, KeyError, AttributeError):
+            # A rejected arm before state publication never admits a cooperating task.
+            # Only release our exact lease if the original state is still unchanged.
+            if arming:
+                evidence_bytes(root, state_ref, expected_sha)
+                worktree.release(root, workflow, boundary)
+            raise
         state["execution"]["project_knowledge"] = proposal["project_knowledge"]
         temp = _temporary(target.parent, canonical_bytes(state))
         try:

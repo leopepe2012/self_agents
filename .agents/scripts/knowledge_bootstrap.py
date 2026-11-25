@@ -205,3 +205,20 @@ def publish(root, ref, expected_state_sha256):
         return proposal
     finally:
         lock.unlink()
+
+
+def publish_checked(root, ref, expected_state_sha256):
+    """Orchestrator entry: validate canonical ignored storage before publication."""
+    from check_knowledge_targets import ignored_runtime_ref
+    raw = evidence_bytes(root, ref, expected_state_sha256)
+    state = strict_json(raw, ref, "knowledge_bootstrap_invalid")
+    workflow = verify_initial(root, ref, state)
+    ignored_runtime_ref(root, workflow, ref)
+    ignored_runtime_ref(root, workflow, policy_ref(workflow))
+    proposal = publish(root, ref, expected_state_sha256)
+    persisted = strict_json(evidence_bytes(root, ref), ref, "knowledge_bootstrap_invalid")
+    verify_default_policy(root, persisted)
+    ignored_runtime_ref(root, workflow, policy_ref(workflow))
+    proposal.update(state_sha256=digest_bytes(evidence_bytes(root, ref)),
+                    transition_authorized=False)
+    return proposal

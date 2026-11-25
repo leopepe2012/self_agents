@@ -15,6 +15,7 @@ from check_knowledge_targets import (
     reconcile_intent, scope_matches_intent, strict_v6_git_boundary,
 )
 from knowledge_bootstrap import verify_default_policy
+import knowledge_worktree as worktree
 from workflow_definition import requires_default, TERMINAL
 from check_result_contract import build_report, dispatch_problems, extract_payload, Refusal
 
@@ -119,8 +120,13 @@ def closed(root, workflow, k, *, historical=False):
                     or not isinstance(diagnostic.get("reason"), str) or not diagnostic["reason"].strip()
                     or any(entry.get(field) is not None for field in ("receipt", "return", "acceptance"))):
                 reject("Invalid no-start diagnostic or fabricated result")
-        elif entry.get("return") is None or entry.get("acceptance") is None:
-            reject("Resolved actual dispatch lacks return/acceptance")
+        elif entry.get("return") is None or entry.get("acceptance") is None or entry.get("claim") is None:
+            reject("Resolved actual dispatch lacks return/acceptance/claim")
+        if entry.get("claim") is not None:
+            claim = read(entry["claim"])
+            if claim != {"contract": CLAIM, "workflow_id": workflow, "boundary": entry["boundary"],
+                         "dispatch_id": boundary["dispatch_id"], "intent_digest": boundary["intent_digest"]}:
+                reject("Historical dispatch claim differs from resolution")
         if entry["outcome"] == "accepted" and entry.get("receipt") is None:
             reject("Accepted resolution lacks receipt")
         if entry.get("receipt") is not None:
@@ -130,6 +136,7 @@ def closed(root, workflow, k, *, historical=False):
                     or receipt.get("ordinary_return") != entry.get("return")
                     or receipt.get("ordinary_evidence") != entry["diagnostic"]
                     or receipt.get("ordinary_acceptance") != entry.get("acceptance")
+                    or receipt.get("dispatch_claim") != entry.get("claim")
                     or receipt.get("dispatch_id") != boundary["dispatch_id"]
                     or receipt.get("intent_digest") != boundary["intent_digest"]
                     or receipt.get("ordinary_success") is not (entry["outcome"] == "accepted")):
@@ -195,19 +202,48 @@ def dispatch_identity(root, workflow, state, request, *, review=False):
     return dispatch, role, ownership
 
 
+def logical_slot(state, intent_digest):
+    """Derive the stage slot from persisted entry history, not a caller-chosen name.
+
+    Self-loops and BLOCKED resumes retain the originating stage entry.
+    Ordinary topology/approval validation remains independently required.
+    """
+    history = state.get("history")
+    stage = state.get("current_state")
+    if not isinstance(history, list) or not history:
+        reject("Core dispatch requires persisted transition history")
+    entry = None
+    previous = None
+    for index, event in enumerate(history, 1):
+        if (not isinstance(event, dict) or event.get("sequence") != index
+                or not isinstance(event.get("from_state"), str) or not isinstance(event.get("to_state"), str)
+                or (previous is not None and event["from_state"] != previous)):
+            reject("Invalid ordinary transition history")
+        previous = event["to_state"]
+        if previous == stage and event["from_state"] not in (stage, "BLOCKED"):
+            entry = index
+    if previous != stage or entry is None:
+        reject("No persisted entry into current dispatch stage")
+    return canonical_digest({"workflow_id": state["workflow_id"], "state": stage,
+                             "entry_sequence": entry, "intent_digest": intent_digest})
+
+
 def prepare(root, state, request, *, review=False):
     k, intent, workflow = context(root, state)
-    if k.get("outstanding_boundary") is not None or k.get("expected_review") is not None:
-        reject("Outstanding boundary must be resolved first")
+    if k.get("outstanding_boundary") is not None or k.get("expected_review") is not None or k.get("dispatch_claim") is not None:
+        reject("Outstanding boundary or dispatch claim must be resolved first")
     records = closed(root, workflow, k)
     dispatch, role, ownership = dispatch_identity(root, workflow, state, request, review=review)
     did = dispatch["dispatch_id"]
     if any(b["dispatch_id"] == did for b, _ in records):
         reject("Dispatch identity already used")
-    slot, attempt = request["slot_id"], request["attempt"]
-    if not isinstance(slot, str) or not slot.strip() or type(attempt) is not int or attempt not in (1, 2):
-        reject("Expected logical slot and bounded attempt")
+    slot = logical_slot(state, k["intent"]["sha256"])
     prior = [(b, e) for b, e in records if b["slot_id"] == slot]
+    attempt = len(prior) + 1
+    if attempt not in (1, 2):
+        reject("Logical stage slot exhausted its bounded attempts")
+    if request.get("slot_id", slot) != slot or type(request.get("attempt", attempt)) is not int or request.get("attempt", attempt) != attempt:
+        reject("Caller cannot substitute the derived slot or attempt")
     if (len(prior) != attempt - 1 or (prior and (prior[-1][1]["outcome"] == "accepted"
             or prior[-1][0]["state"] != state["current_state"] or prior[-1][0]["role"] != role
             or prior[-1][0]["intent_digest"] != k["intent"]["sha256"]))):
@@ -220,6 +256,9 @@ def prepare(root, state, request, *, review=False):
             reject("Designated writer must be implementer")
         if did in earlier and any(b["dispatch_id"] == writer for b, _ in records):
             reject("Earlier dispatch after writer deadline")
+        if did in earlier and any(b["dispatch_id"] in earlier and earlier.index(b["dispatch_id"]) >= earlier.index(did)
+                                  for b, _ in records):
+            reject("Earlier dispatch order differs from approved schedule")
         if attempt > 1 and did not in earlier:
             reject("Scheduled retry requires reserved earlier ID or explicit reapproval")
     common = {"workflow_id": workflow, "dispatch_id": did, "slot_id": slot, "attempt": attempt,
@@ -282,6 +321,61 @@ def arm(root, state, request, *, review=False):
     return {"project_knowledge": updated, "outcome": "armed"}
 
 
+CLAIM = "knowledge-core-dispatch-claim/v1"
+
+
+def claim_dispatch(root, state, request):
+    """Claim the exact persisted boundary once immediately before a cooperating spawn.
+
+    Claim records an attempted dispatch, not proof that a child started. A crash
+    after claim is uncertain execution and cannot justify automatic redispatch.
+    """
+    k, intent, workflow = context(root, state)
+    closed(root, workflow, k)
+    active = [(key, k[key]) for key in ("outstanding_boundary", "expected_review") if k.get(key)]
+    if len(active) != 1 or k.get("dispatch_claim") is not None:
+        reject("Exactly one unclaimed armed boundary required")
+    key, ref = active[0]
+    worktree.require_owner(root, workflow, ref)
+    boundary = pointer(root, workflow, ref)
+    if (request.get("boundary") != ref
+            or boundary.get("contract") != (REVIEW if key == "expected_review" else MUTATION)
+            or boundary.get("workflow_id") != workflow or boundary.get("intent_digest") != k["intent"]["sha256"]
+            or boundary.get("state") != state.get("current_state")
+            or boundary.get("role") != state.get("active_agent") or state.get("status") != "running"):
+        reject("Dispatch claim differs from armed role/state/intent")
+    dispatch, _, _ = dispatch_identity(root, workflow, state, {"dispatch": boundary["dispatch"]},
+                                       review=key == "expected_review")
+    if dispatch["dispatch_id"] != boundary["dispatch_id"]:
+        reject("Claim dispatch identity differs from armed boundary")
+    strict_v6_git_boundary(root)
+    if key == "outstanding_boundary":
+        if (capture_v2_baseline(root) != pointer(root, workflow, boundary["baseline"])
+                or reconcile(root, workflow, k, intent, "preflight") != pointer(root, workflow, boundary["preflight"])):
+            reject("Armed mutation evidence is no longer current")
+    elif (state["execution"]["review_cycle"] != boundary["cycle"]
+          or reconcile(root, workflow, k, intent, "review") != pointer(root, workflow, boundary["readiness"])):
+        reject("Armed reviewer readiness is no longer current")
+    value = {"contract": CLAIM, "workflow_id": workflow, "boundary": ref,
+             "dispatch_id": boundary["dispatch_id"], "intent_digest": boundary["intent_digest"]}
+    if pointer(root, workflow, request["claim"]) != value:
+        reject("Claim evidence differs from original boundary")
+    updated = copy.deepcopy(k)
+    updated["dispatch_claim"] = request["claim"]
+    return {"outcome": "claimed", "project_knowledge": updated, "dispatch_authorized": False}
+
+
+def require_claim(root, workflow, k, active, boundary):
+    ref = k.get("dispatch_claim")
+    if ref is None:
+        reject("Actual return requires prior durable dispatch claim")
+    value = pointer(root, workflow, ref)
+    if value != {"contract": CLAIM, "workflow_id": workflow, "boundary": active,
+                 "dispatch_id": boundary["dispatch_id"], "intent_digest": boundary["intent_digest"]}:
+        reject("Persisted claim does not match outstanding boundary")
+    return ref
+
+
 def indexed_acceptance(root, state, workflow, dispatch, request, report):
     """Require the ordinary persisted result index and its exact checker output."""
     raw = state.get("metadata", {}).get("raw_context", {}).get("agent_outputs", [])
@@ -333,6 +427,7 @@ def resolve(root, state, request, *, review=False):
             or boundary["state"] != state["current_state"]
             or boundary["role"] != state.get("active_agent")):
         reject("Outstanding boundary identity changed")
+    claim = require_claim(root, workflow, k, active, boundary)
     payload, ordinary, report = actual_return(root, state, workflow, boundary, request)
     verified = (report["dispatch_boundary"]["outcome"] == "verified"
                 and report["transition"]["in_allowed_events"] is True)
@@ -360,7 +455,7 @@ def resolve(root, state, request, *, review=False):
                     "resolution": {"contract": RESOLUTION, "workflow_id": workflow,
                         "dispatch_id": boundary["dispatch_id"], "boundary": active,
                         "outcome": "failed", "diagnostic": request["ordinary_evidence"],
-                        "receipt": None, "return": request["return"], "acceptance": request["acceptance"]}}
+                        "receipt": None, "return": request["return"], "acceptance": request["acceptance"], "claim": claim}}
         report_ref = state["artifacts"].get("review_report")
         if request["review_report"]["ref"] != report_ref:
             reject("Reviewer report differs from current artifact")
@@ -370,7 +465,7 @@ def resolve(root, state, request, *, review=False):
                    "boundary": active, "return": request["return"]}
         resolution = {"contract": RESOLUTION, "workflow_id": workflow, "dispatch_id": boundary["dispatch_id"],
                       "boundary": active, "outcome": "accepted" if success else "failed", "diagnostic": request["ordinary_evidence"],
-                      "receipt": boundary["readiness"], "return": request["return"], "acceptance": request["acceptance"]}
+                      "receipt": boundary["readiness"], "return": request["return"], "acceptance": request["acceptance"], "claim": claim}
         return {"review": receipt if success else None, "resolution": resolution, "ordinary_report": report}
     pointer(root, workflow, boundary["baseline"])
     pointer(root, workflow, boundary["preflight"])
@@ -385,11 +480,11 @@ def resolve(root, state, request, *, review=False):
                and boundary["state"] != "TESTING")
     receipt = reconcile(root, workflow, k, intent, "result", boundary=boundary, pending=pending)
     receipt.update(boundary=active, ordinary_return=request["return"], ordinary_evidence=request["ordinary_evidence"],
-                   ordinary_acceptance=request["acceptance"], ordinary_success=success)
+                   ordinary_acceptance=request["acceptance"], ordinary_success=success, dispatch_claim=claim)
     return {"receipt": receipt, "ordinary_report": report,
             "resolution": {"contract": RESOLUTION, "workflow_id": workflow, "dispatch_id": boundary["dispatch_id"],
                            "boundary": active, "outcome": "accepted" if success else "failed",
-                           "diagnostic": request["ordinary_evidence"], "return": request["return"], "acceptance": request["acceptance"]}}
+                           "diagnostic": request["ordinary_evidence"], "return": request["return"], "acceptance": request["acceptance"], "claim": claim}}
 
 
 def commit_resolution(root, state, request, *, review=False):
@@ -408,6 +503,7 @@ def commit_resolution(root, state, request, *, review=False):
         reject("Resolution evidence differs from actual result")
     updated.setdefault("boundary_history", []).append(request["resolution"])
     updated["expected_review" if review else "outstanding_boundary"] = None
+    updated.pop("dispatch_claim", None)
     closed(root, workflow, updated)
     return {"outcome": "resolved", "project_knowledge": updated,
             "ordinary_success": resolution["outcome"] == "accepted"}
@@ -417,7 +513,7 @@ def complete(root, state):
     k, intent, workflow = context(root, state)
     records = closed(root, workflow, k)
     review = k.get("review")
-    if (state["current_state"] != "CODE_REVIEW" or k.get("outstanding_boundary") or k.get("expected_review")
+    if (state["current_state"] != "CODE_REVIEW" or k.get("outstanding_boundary") or k.get("expected_review") or k.get("dispatch_claim")
             or not review or review["cycle"] != state["execution"]["review_cycle"]
             or not records or records[-1][0]["contract"] != REVIEW or records[-1][1]["outcome"] != "accepted"
             or records[-1][1]["boundary"] != review["boundary"]):

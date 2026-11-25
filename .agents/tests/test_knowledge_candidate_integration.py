@@ -1,5 +1,6 @@
 """Real Git/CLI candidate planning and intent publication, not installed OMP."""
 import json
+import shutil
 import subprocess
 import sys
 import unittest
@@ -10,7 +11,10 @@ sys.path.insert(0, str(REPO_ROOT / ".agents/scripts"))
 from check_knowledge_targets import capture_v2_baseline, make_scope_check, status_preview
 from knowledge_bootstrap import canonical_bytes, fragment
 from knowledge_activation import plan_check, bind_checked, publish_update
-from knowledge_core import context
+from knowledge_core import context, prepare, resolve, CLAIM
+from check_result_contract import build_report
+from test_check_result_contract import build_dispatch, build_result, build_evidence, DATA_REL, GATE
+from knowledge_worktree import require_free, require_owner
 import argparse
 
 
@@ -31,6 +35,10 @@ class CandidateIntegrationTests(unittest.TestCase):
                 plan = ".agents/plans/b07/implementation.md"
                 source = "src/refund/new.py"
                 ws.write(plan, "# mechanical change\n")
+                if name == "wf_feature_development":
+                    shutil.copytree(REPO_ROOT / DATA_REL, root / DATA_REL, dirs_exist_ok=True)
+                    (root / GATE).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(REPO_ROOT / GATE, root / GATE)
                 subprocess.run(["git", "add", "-f", "--", plan], cwd=root, check=True, capture_output=True)
                 ws.commit("plan fixture")
                 ws.write(".agents/project-knowledge.json", '{"mode":"disabled"}')
@@ -60,6 +68,68 @@ class CandidateIntegrationTests(unittest.TestCase):
                 persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
                 self.assertEqual(persisted["current_state"], "PLAN_REVIEW")
                 self.assertEqual(context(root, persisted)[1], intent["knowledge_intent"])
+                if name != "wf_feature_development":
+                    continue
+                # Real Git + actual ordinary result checker; the child return
+                # is a fixture, never a claim of installed agent execution.
+                persisted.update(current_state="IMPLEMENTATION", active_agent="implementer", status="running",
+                                 history=[{"sequence": 1, "from_state": "PLAN_REVIEW", "to_state": "IMPLEMENTATION"}])
+                persisted["metadata"] = {"raw_context": {"agent_outputs": []}}
+                dispatch = build_dispatch(workflow_id=workflow)
+                dispatch["agent_config"]["repository_root"] = str(root)
+                dispatch_ref = save(folder+"dispatch.json", dispatch)
+                request = {"dispatch": dispatch_ref, "allowed_paths": [source]}
+                original = save(state_ref, persisted)
+                prepared = prepare(root, persisted, request)
+                self.assertEqual(prepared["boundary"]["attempt"], 1)
+                request["baseline"] = save(folder+"dispatch-baseline.json", prepared["baseline"])
+                request["preflight"] = save(folder+"preflight.json", prepared["preflight"])
+                boundary = {**prepared["boundary"], "baseline": request["baseline"], "preflight": request["preflight"]}
+                request["boundary"] = save(folder+"boundary.json", boundary)
+                armed = publish_update(root, state_ref, original["sha256"], "arm", request)
+                require_owner(root, workflow, request["boundary"])
+                claim = save(folder+"claim.json", {"contract": CLAIM, "workflow_id": workflow,
+                             "boundary": request["boundary"], "dispatch_id": dispatch["dispatch_id"],
+                             "intent_digest": req["intent"]["sha256"]})
+                claim_req = save(folder+"claim-request.json", {"boundary": request["boundary"], "claim": claim})
+                proc = subprocess.run([sys.executable, str(REPO_ROOT / ".agents/scripts/knowledge_runtime.py"),
+                    "--root", str(root), "--state", state_ref, "--phase", "activation-publish",
+                    "--publish-operation", "claim", "--expected-state-sha256", armed["state_sha256"],
+                    "--core-request", claim_req["ref"]], capture_output=True, text=True, encoding="utf-8")
+                self.assertEqual(proc.returncode, 0, proc.stdout+proc.stderr)
+                claimed = json.loads(proc.stdout)
+                self.assertEqual(claimed["outcome"], "claimed")
+                self.assertFalse(claimed["transition_authorized"])
+                ws.write(source, "approved fixture mutation\n")
+                payload = build_result(root, workflow_id=workflow, changed_paths=[source])
+                payload["result"]["impact_handoff"]["changed_files"] = [source]
+                ret = save(folder+"return.json", payload)
+                ordinary = save(folder+"ordinary.json", build_evidence(
+                    baseline_ref=request["baseline"]["ref"], actual_changed_paths=[source],
+                    gate_paths_read=[GATE]))
+                code, report, _ = build_report(argparse.Namespace(dispatch=dispatch_ref["ref"], result=ret["ref"],
+                                boundary_evidence=ordinary["ref"]), root)
+                self.assertEqual(code, 0, report)
+                acceptance = save(folder+"acceptance.json", report)
+                persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
+                persisted["metadata"]["raw_context"]["agent_outputs"].append({
+                    "result_contract": "result-contract/v1", "dispatch_id": dispatch["dispatch_id"],
+                    "agent": dispatch["agent"], "variant": dispatch["variant"],
+                    "result_ref": ret["ref"], "acceptance_ref": acceptance["ref"]})
+                before = save(state_ref, persisted)
+                request = {"return": ret, "ordinary_evidence": ordinary, "acceptance": acceptance}
+                proposal = resolve(root, persisted, request)
+                request["receipt"] = save(folder+"receipt.json", proposal["receipt"])
+                resolution = {**proposal["resolution"], "receipt": request["receipt"]}
+                request["resolution"] = save(folder+"resolution.json", resolution)
+                committed = publish_update(root, state_ref, before["sha256"], "commit", request)
+                self.assertTrue(committed["ordinary_success"])
+                self.assertFalse(committed["transition_authorized"])
+                require_free(root)
+                persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
+                self.assertIsNone(persisted["execution"]["project_knowledge"]["outstanding_boundary"])
+                self.assertNotIn("dispatch_claim", persisted["execution"]["project_knowledge"])
+                self.assertEqual(persisted["current_state"], "IMPLEMENTATION")
 
 
 if __name__ == "__main__":

@@ -154,9 +154,16 @@ def select(root: Path, args: argparse.Namespace, output: dict) -> None:
     max_bytes = args.max_bytes
     if not (0 <= max_docs <= MAX_DOCS and 0 <= max_bytes <= MAX_TOTAL_BYTES):
         raise CheckError("input_unreadable", "Invalid context budget")
+    state, epoch = runtime_epoch(root, args.runtime_state, args.workflow_id)
+    if state is not None and state.get("workflow_definition_version") == 6:
+        k = state["execution"]["project_knowledge"]
+        if k.get("intent"):
+            if {"ref": args.intent, "sha256": args.intent_sha256} != k["intent"] or args.policy_snapshot:
+                raise CheckError("knowledge_delivery_unverified", "Selection must use current pinned intent")
+        elif {"ref": args.policy_snapshot, "sha256": args.policy_snapshot_sha256} != k["policy"] or args.intent:
+            raise CheckError("knowledge_delivery_unverified", "Selection must use current pinned policy")
     rows, registry_digest, status = policy_registry(root, args, output)
     output.update(registry_status=status, registry_digest=registry_digest)
-    _, epoch = runtime_epoch(root, args.runtime_state, args.workflow_id)
     output["mutation_epoch"] = epoch
     output["runtime_state"] = args.runtime_state
     output["scope_digest"] = canonical_digest({
