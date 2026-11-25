@@ -417,7 +417,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--root", type=Path, default=Path("."))
     parser.add_argument("--state", required=True)
-    parser.add_argument("--phase", choices=("bootstrap", "scope-plan", "plan", "preflight", "result", "review", "complete", "verify"), required=True)
+    parser.add_argument("--core-request")
+    parser.add_argument("--phase", choices=("bootstrap", "scope-plan", "plan", "preflight", "result", "review", "complete", "verify",
+                                         "core-prepare", "core-arm", "core-resolve", "core-commit",
+                                         "core-review-prepare", "core-review-arm", "core-review-resolve",
+                                         "core-review-commit", "core-complete"), required=True)
     parser.add_argument("--implementation-plan")
     parser.add_argument("--planned-path", action="append", default=[])
     parser.add_argument("--control-path", action="append", default=[])
@@ -437,7 +441,28 @@ def main(argv: list[str] | None = None) -> int:
         state = obj(strict_json(raw, args.state, "runtime_knowledge_invalid"), "Runtime state")
         if args.phase != "scope-plan" and (args.control_path or args.staging_ref):
             refuse("Scope arguments apply only to staged scope-plan")
-        if args.phase == "scope-plan":
+        if args.phase.startswith("core-"):
+            from knowledge_core import prepare, arm, resolve, commit_resolution, complete
+            if args.state != f".agents/orchestration/runtime/{state.get('workflow_id')}.json":
+                refuse("Core operation requires canonical state reference")
+            ignored_runtime_ref(root, state["workflow_id"], args.state)
+            if args.phase == "core-complete":
+                if args.core_request:
+                    refuse("Completion has no caller-selected evidence")
+                output.update(complete(root, state))
+            else:
+                if not args.core_request:
+                    refuse("Core operation requires request evidence")
+                ignored_runtime_ref(root, state["workflow_id"], args.core_request)
+                request = obj(strict_json(evidence_bytes(root, args.core_request), args.core_request,
+                                          "runtime_knowledge_invalid"), "Core request")
+                operation = args.phase.split("-")[-1]
+                fn = {"prepare": prepare, "arm": arm, "resolve": resolve, "commit": commit_resolution}[operation]
+                output.update(fn(root, state, request, review=args.phase.startswith("core-review-")))
+            output["transition_authorized"] = False
+        elif args.core_request:
+            refuse("Core request applies only to staged core phases")
+        elif args.phase == "scope-plan":
             if not requires_default(state) or state.get("current_state") in TERMINAL:
                 refuse("Scope-plan requires nonterminal v6 delivery candidate")
             if any((args.propose_opt_in_bootstrap, args.supersede_rationale, args.dispatch_id,

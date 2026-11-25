@@ -122,3 +122,7 @@ Remaining implementation checks, not claims of completed verification:
 - B07: no installed runtime or tests executed at B00; release remains unapproved.
 
 B00 source review: pinned knowledge_runtime.py (pilot-only FIELDS, live entry, mutating states), validate_runtime_state.py (shared definition 5), DISPATCH_CONTRACT.md (role ownership/baselines), three delivery state models (revision/approval and BLOCKED resume routes), prune_runtime_artifacts.py (reference resolution). Existing contracts are unchanged. This ADR is the target specification, not proof of executable enforcement.
+
+## 7. Temporary documentation lifecycle (approved follow-up)
+
+Batch notes are temporary, non-authoritative handoff material, never mandatory context or active instructions. B06 adds KLV2-605 inventory of temporary notes/ADR; KLV2-606 consolidate durable decisions into existing canonical runtime, dispatch, planning, workflow, smoke and release contracts; KLV2-607 reconcile outstanding concerns; KLV2-608 remove temporary notes and check dangling/duplicate references. B07 adds KLV2-706 final documentation hygiene gate (no temporary notes, conflicting instructions, stale activation rules or unresolved unaccepted concerns; verify CI and mandatory context). Eight batches, 39 tasks. Development history stays in PRs. The ADR itself is reviewed for removal at B06 after durable content is consolidated.
