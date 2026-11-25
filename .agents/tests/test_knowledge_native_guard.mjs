@@ -4,9 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { createKnowledgeGuard } from '../scripts/knowledge-native-guard.mjs';
-import { newLedger, registerInventory, saveLedger } from '../scripts/advisor-reconciliation-core.mjs';
+import { newLedger, registerInventory, saveLedger, loadLedger, recordNativeDispatches, recordNativeChildLifecycle } from '../scripts/advisor-reconciliation-core.mjs';
 
-function fixture(t) {
+function fixture(t, beforePreflight = null) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'knowledge-native-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const id = 'WF_H';
@@ -26,14 +26,28 @@ function fixture(t) {
   let tool; const phases=[];
   const guard = createKnowledgeGuard({zod:z,registerTool:t=>tool=t}, (_root,_id,phase)=>{
     phases.push(phase);
-    if (phase === 'preflight') return {outcome:'ready',boundary_baseline:{contract:'knowledge-baseline/v2',head:'a'.repeat(40),entries:{}}};
+    if (phase === 'preflight') {
+      beforePreflight?.(root, rel);
+      return {outcome:'ready',boundary_baseline:{contract:'knowledge-baseline/v2',head:'a'.repeat(40),entries:{}}};
+    }
     return {outcome:'verified',findings:[]};
   });
   const arm = () => tool.execute('tool',{workflow_id:id,dispatch_id:'d1',role:'implementer'},null,null,ctx);
   const call = (items=[{agent:'implementer',task:'Implement'}]) =>
     guard.before({toolCallId:'tool-1',input:{tasks:items}},ctx,ledger,state);
   const journal = () => JSON.parse(fs.readFileSync(path.join(root,rel),'utf8'));
-  return {guard,root,id,state,ledger,ctx,arm,call,journal,phases};
+  const childFile = path.join(root, 'child.jsonl');
+  fs.writeFileSync(childFile, '{}\n');
+  const lifecycle = (status, changes={}) => ({parentToolCallId:'tool-1',index:0,agent:'implementer',
+    id:'child-1',status,sessionFile:childFile,...changes});
+  const corroborate = event => {
+    const current = loadLedger(root,id);
+    recordNativeDispatches(current,'tool-1',[{agent:'implementer'}]);
+    const result = recordNativeChildLifecycle(current,event);
+    saveLedger(root,current);
+    return result;
+  };
+  return {guard,root,id,state,ledger,ctx,arm,call,journal,phases,lifecycle,corroborate,rel};
 }
 
 test('native serialized boundary requires arm, captures before dispatch, records terminal lifecycle', async t=>{
@@ -48,7 +62,17 @@ test('native serialized boundary requires arm, captures before dispatch, records
   assert.equal(entry.dispatch_id,'d1');
   assert.match(entry.native_id,/^native_[0-9a-f]{32}$/);
   assert.ok(fs.existsSync(path.join(f.root,entry.baseline.ref)));
-  f.guard.lifecycle({parentToolCallId:'tool-1',index:0,agent:'implementer',id:'child-1',status:'completed'});
+  const terminal=f.lifecycle('completed');
+  f.guard.lifecycle(terminal);
+  assert.equal(f.journal().entries[0].status,'expected'); // no durable inventory yet
+  const started=f.lifecycle('started');
+  assert.equal(f.corroborate(started).status,'registered');
+  f.guard.lifecycle(started);
+  assert.equal(f.journal().entries[0].status,'started');
+  assert.equal(f.corroborate(terminal).status,'registered');
+  f.guard.lifecycle({...terminal,id:'other-child'});
+  assert.equal(f.journal().entries[0].status,'started');
+  f.guard.lifecycle(terminal);
   assert.equal(f.journal().entries[0].status,'completed');
   assert.equal(f.call().block,true);
 });
@@ -80,6 +104,9 @@ test('v6 native adoption is separately approved, staged and never initializes a 
   assert.equal((await f.arm()).isError,true);
   assert.equal(f.phases.length,0);
   assert.equal(fs.existsSync(path.join(f.root,k.native_guard)),false);
+  k.dispatch_claim = {ref:'core-claim'};
+  assert.match(f.call().reason,/no core takeover/);
+  delete k.dispatch_claim;
   f.state.execution.advisor_reconciliation.approval_ref = 'native-approved';
   assert.equal(f.call().block,true);
 });
@@ -94,4 +121,69 @@ test('default v6 core does not opt into native or advisor', t => {
   delete f.state.execution.advisor_reconciliation;
   assert.equal(f.call(),undefined);
   assert.deepEqual(f.phases,[]);
+});
+
+test('armed native intent cannot be substituted or lose its binding silently', async t => {
+  const f=fixture(t);
+  assert.equal((await f.arm()).isError,undefined);
+  assert.equal((await f.arm()).isError,true);
+  f.state.execution.project_knowledge.intent.sha256='b'.repeat(64);
+  assert.equal(f.call().block,true);
+  assert.equal(f.journal().entries.length,0);
+  f.state.execution.project_knowledge.intent.sha256='a'.repeat(64);
+  fs.unlinkSync(path.join(f.root,'.agents/orchestration/runtime',f.id+'-evidence/advisor-concerns.json'));
+  assert.equal(f.guard.unbound({toolName:'task'},f.ctx).block,true);
+  assert.equal(f.call().block,true);
+});
+
+test('conflicted inventory and held journal lock retain original lifecycle evidence', async t => {
+  const f=fixture(t);
+  await f.arm();
+  assert.equal(f.call(),undefined);
+  const terminal=f.lifecycle('completed');
+  f.corroborate(terminal);
+  const ledger=loadLedger(f.root,f.id);
+  ledger.inventory.native_gaps.push('native_terminal_status_conflict:'+f.journal().entries[0].native_id);
+  saveLedger(f.root,ledger);
+  f.guard.lifecycle(terminal);
+  assert.equal(f.journal().entries[0].status,'expected');
+  const repaired=loadLedger(f.root,f.id);
+  repaired.inventory.native_gaps=[];
+  saveLedger(f.root,repaired);
+  const lock=path.join(f.root,f.rel+'.lock');
+  fs.writeFileSync(lock,'retained lock');
+  f.guard.lifecycle(terminal);
+  assert.equal(f.journal().entries[0].status,'expected');
+  assert.equal(fs.readFileSync(lock,'utf8'),'retained lock');
+  fs.unlinkSync(lock);
+  f.guard.lifecycle(terminal);
+  assert.equal(f.journal().entries[0].status,'completed');
+});
+
+test('stale journal writer refuses without overwriting intervening bytes', async t => {
+  let concurrent;
+  const f=fixture(t,(root,rel)=>{
+    const file=path.join(root,rel);
+    const value=JSON.parse(fs.readFileSync(file,'utf8'));
+    // Simulate another cooperating writer changing the journal during preflight.
+    concurrent=JSON.stringify(value,null,2)+'\n';
+    fs.writeFileSync(file,concurrent);
+  });
+  assert.equal((await f.arm()).isError,undefined);
+  const verdict=f.call();
+  assert.equal(verdict.block,true);
+  assert.match(verdict.reason,/stale native journal/);
+  assert.equal(fs.readFileSync(path.join(f.root,f.rel),'utf8'),concurrent);
+  assert.equal(f.journal().entries.length,0);
+});
+
+test('outstanding native dispatch retains known binding obligation', async t => {
+  const f=fixture(t);
+  assert.equal((await f.arm()).isError,undefined);
+  assert.equal(f.call(),undefined);
+  assert.equal(f.guard.unbound({toolName:'task'},f.ctx).block,true);
+  const terminal=f.lifecycle('completed');
+  f.corroborate(terminal);
+  f.guard.lifecycle(terminal);
+  assert.equal(f.guard.unbound({toolName:'task'},f.ctx),undefined);
 });

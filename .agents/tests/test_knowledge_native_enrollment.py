@@ -31,9 +31,12 @@ class NativeEnrollmentTests(unittest.TestCase):
         self.assertEqual(native_enrollment(s), "staged-native")
         with self.assertRaises(CheckError):
             journal(Path("."), s)
-        k["outstanding_boundary"] = {"ref": "fixture"}
-        with self.assertRaises(CheckError):
-            native_enrollment(s)
+        for key in ("outstanding_boundary", "expected_review", "dispatch_claim"):
+            with self.subTest(key=key):
+                k[key] = {"ref": "fixture"}
+                with self.assertRaises(CheckError):
+                    native_enrollment(s)
+                del k[key]
 
     def test_historical_v5_shape(self):
         s = state()

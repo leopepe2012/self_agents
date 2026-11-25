@@ -29,14 +29,33 @@ function safeFile(root, ref, missing = false) {
   }
   return current;
 }
-function store(root, ref, value, replace = false) {
+function store(root, ref, value, expected = null) {
   const file = safeFile(root, ref, true);
   const bytes = Buffer.from(JSON.stringify(value) + '\n');
-  if (!replace) fs.writeFileSync(file, bytes, { flag: 'wx' });
-  else {
-    const tmp = file + '.tmp-' + crypto.randomBytes(8).toString('hex');
-    try { fs.writeFileSync(tmp, bytes, { flag: 'wx' }); fs.renameSync(tmp, file); }
-    finally { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); }
+  // The caller owns the original raw digest. Never overwrite an intervening
+  // journal update, including a lifecycle event from another process.
+  const lock = safeFile(root, ref + '.lock', true);
+  const fd = fs.openSync(lock, 'wx', 0o600);
+  const tmp = file + '.tmp-' + crypto.randomBytes(8).toString('hex');
+  try {
+    const current = fs.existsSync(file) ? hash(fs.readFileSync(safeFile(root, ref))) : null;
+    if (current !== expected) throw new Error('stale native journal; reload before recovery');
+    if (expected === null) {
+      const out = fs.openSync(file, 'wx', 0o600);
+      try { fs.writeFileSync(out, bytes); fs.fsyncSync(out); }
+      finally { fs.closeSync(out); }
+    } else {
+      const out = fs.openSync(tmp, 'wx', 0o600);
+      try { fs.writeFileSync(out, bytes); fs.fsyncSync(out); }
+      finally { fs.closeSync(out); }
+      if (hash(fs.readFileSync(safeFile(root, ref))) !== expected)
+        throw new Error('stale native journal before replace');
+      fs.renameSync(tmp, file);
+    }
+  } finally {
+    if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+    fs.closeSync(fd);
+    fs.unlinkSync(lock);
   }
   return { ref, sha256: hash(bytes) };
 }
@@ -60,7 +79,7 @@ export function nativeEnrollment(runtime) {
       k.native_adoption_ref !== approval.knowledge_native_approval_ref ||
       advisor.approval_ref !== approval.advisor_checkpoint_approval_ref ||
       advisor.mode !== 'checkpoint' || advisor.ledger_ref !== '.agents/orchestration/runtime/' + id + '-evidence/advisor-concerns.json' ||
-      k.outstanding_boundary || k.expected_review || k.boundary_history?.length || k.results?.length || k.review || k.completion)
+      k.outstanding_boundary || k.expected_review || k.dispatch_claim || k.boundary_history?.length || k.results?.length || k.review || k.completion)
     throw new Error('independent native and advisor checkpoint approvals required; no core takeover');
   return 'staged-native';
 }
@@ -78,10 +97,11 @@ function readJournal(root, id, runtime) {
   if (!configured && !fs.existsSync(file)) return null;
   if (configured !== ref || runtime.execution?.project_knowledge?.mode !== 'knowledge-v2-pilot')
     throw new Error('native enrollment removed or invalid');
-  const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const raw = fs.readFileSync(file);
+  const data = JSON.parse(raw.toString('utf8'));
   if (data.contract !== 'knowledge-native/v1' || data.workflow_id !== id || !Array.isArray(data.entries))
     throw new Error('invalid native journal');
-  return { ref, data };
+  return { ref, data, sha256: hash(raw) };
 }
 function python(root, id, phase, extra = []) {
   // Python is a harness prerequisite. No shell and no user-controlled executable.
@@ -131,7 +151,11 @@ export function createKnowledgeGuard(pi, run = python) {
         run(ctx.cwd, ledger.workflow_id, 'verify');
         const journal = readJournal(ctx.cwd, ledger.workflow_id, runtime);
         if (journal.data.entries.some(e => e.dispatch_id === params.dispatch_id)) throw new Error('dispatch ID already used');
-        armed.set(session, { ...params });
+        // Pin the state and intent at arm. A subsequent revision/role change
+        // requires a new arm; no silent transfer to another workspace.
+        if (armed.has(session)) throw new Error('previous native arm still pending');
+        armed.set(session, { ...params, root: fs.realpathSync(ctx.cwd),
+          state: runtime.current_state, intent_digest: k.intent?.sha256 });
         return { content: [{ type: 'text', text: JSON.stringify({ status: 'armed', dispatch_id: params.dispatch_id }) }] };
       } catch (error) { return { isError: true, content: [{ type: 'text', text: error.message }] }; }
     }
@@ -141,7 +165,10 @@ export function createKnowledgeGuard(pi, run = python) {
     try {
       rejectStagedNative(runtime);
       const configured = runtime.execution?.project_knowledge?.native_guard;
-      if (!configured && !fs.existsSync(path.join(ctx.cwd, canonicalRef(ledger.workflow_id)))) return undefined;
+      if (!configured && !fs.existsSync(path.join(ctx.cwd, canonicalRef(ledger.workflow_id)))) {
+        const known = unbound({toolName:'task'}, ctx);
+        return known || undefined;
+      }
       if (runtime.execution?.advisor_reconciliation?.mode !== 'checkpoint') return fail('native session inventory unavailable');
       const j = readJournal(ctx.cwd, ledger.workflow_id, runtime);
       if (!j) return fail('native journal unavailable');
@@ -156,10 +183,15 @@ export function createKnowledgeGuard(pi, run = python) {
       if (items.length !== 1) return fail('parallel/mixed mutation or review task is not certified');
       const session = ctx.sessionManager?.getSessionFile?.();
       const arm = armed.get(session);
+      const owner = findBoundLedger(ctx.cwd, session);
+      if (!owner || owner.workflow_id !== ledger.workflow_id) return fail('native main session binding changed');
       const role = items[0].agent;
       const allowed = { PREPARE_CODEBASE: 'implementer', IMPLEMENTATION: 'implementer', REMEDIATION: 'implementer', PRE_IMPLEMENT_TESTING: 'tester', TESTING: 'tester', CODE_REVIEW: 'code_reviewer' };
       if (allowed[runtime.current_state] !== role) return fail('role does not own current workflow stage');
-      if (!arm || arm.workflow_id !== ledger.workflow_id || arm.role !== role) return fail('arm the exact next dispatch');
+      if (!arm || arm.workflow_id !== ledger.workflow_id || arm.role !== role ||
+          arm.root !== fs.realpathSync(ctx.cwd) || arm.state !== runtime.current_state ||
+          arm.intent_digest !== runtime.execution.project_knowledge.intent?.sha256)
+        return fail('arm the exact next dispatch under the current state and intent');
       if (j.data.entries.some(e => e.dispatch_id === arm.dispatch_id)) return fail('dispatch ID already used');
       const nativeId = nativeDispatchId(ledger.workflow_id, event.toolCallId, 0, role);
       const prompt = items[0].task;
@@ -175,9 +207,9 @@ export function createKnowledgeGuard(pi, run = python) {
         baseline: phase === 'result' ? pointer : null, readiness: phase === 'review' ? pointer : null,
         status: 'expected', prompt_sha256: hash(Buffer.from(prompt, 'utf8')) };
       j.data.entries.push(entry);
-      store(ctx.cwd, j.ref, j.data, true);
+      store(ctx.cwd, j.ref, j.data, j.sha256);
       armed.delete(session);
-      calls.set(event.toolCallId, { root: ctx.cwd, id: ledger.workflow_id, nativeId, role });
+      calls.set(event.toolCallId, { root: fs.realpathSync(ctx.cwd), id: ledger.workflow_id, nativeId, role, session });
       return undefined;
     } catch (error) { return fail(error.message); }
   }
@@ -187,6 +219,22 @@ export function createKnowledgeGuard(pi, run = python) {
     try {
       if (event.index !== 0 || event.agent !== call.role || typeof event.id !== 'string' || !event.id.trim() || !['started','completed','failed','aborted'].includes(event.status))
         throw new Error('native child identity mismatch');
+      // The persisted advisor inventory is the independent corroborating
+      // evidence. A callback alone is insufficient, even with a known call ID.
+      const owner = findBoundLedger(call.root, call.session);
+      if (!owner || owner.workflow_id !== call.id ||
+          nativeDispatchId(call.id, event.parentToolCallId, event.index, event.agent) !== call.nativeId ||
+          !owner.inventory.expected_dispatch_ids?.includes(call.nativeId) ||
+          owner.inventory.native_gaps?.some(gap => typeof gap === 'string' && gap.includes(call.nativeId)))
+        throw new Error('native lifecycle inventory unavailable or conflicted');
+      const matches = owner.inventory.sessions.filter(child => child.kind === 'sub' &&
+        (child.dispatch_ids || [child.dispatch_id]).includes(call.nativeId));
+      if (matches.length !== 1 || matches[0].agent_id !== event.id || matches[0].role !== call.role ||
+          matches[0].lifecycle_status !== event.status || typeof event.sessionFile !== 'string' ||
+          !path.isAbsolute(event.sessionFile) ||
+          fs.realpathSync(path.dirname(event.sessionFile)) !== fs.realpathSync(matches[0].source_root || owner.inventory.sessions_root) ||
+          path.basename(event.sessionFile) !== matches[0].session_file)
+        throw new Error('native lifecycle does not match persisted child session');
       const runtime = loadWorkflowRuntime(call.root, call.id);
       const j = readJournal(call.root, call.id, runtime);
       const entry = j.data.entries.find(e => e.native_id === call.nativeId);
@@ -196,7 +244,7 @@ export function createKnowledgeGuard(pi, run = python) {
         return;
       }
       entry.status = event.status;
-      store(call.root, j.ref, j.data, true);
+      store(call.root, j.ref, j.data, j.sha256);
       if (event.status !== 'started') calls.delete(event.parentToolCallId);
     } catch (error) { console.warn('knowledge-native lifecycle refused: ' + error.message); }
   }
@@ -211,5 +259,14 @@ export function createKnowledgeGuard(pi, run = python) {
       return undefined;
     } catch (error) { return { decision: 'block', reason: 'Knowledge native completion: ' + error.message }; }
   }
-  return { before, lifecycle, terminal };
+  function unbound(event, ctx) {
+    // DIRECT/unbound sessions are not guessed from workspace state. Only a
+    // session with an existing explicit arm is known to require its binding.
+    const session = ctx?.sessionManager?.getSessionFile?.();
+    if (event?.toolName === 'task' && session &&
+        (armed.has(session) || [...calls.values()].some(call => call.session === session)))
+      return fail('armed or outstanding native session lost its workflow binding');
+    return undefined;
+  }
+  return { before, lifecycle, terminal, unbound };
 }

@@ -47,7 +47,7 @@ def native_enrollment(state):
             or independent != approval.get("advisor_checkpoint_approval_ref")
             or advisor.get("ledger_ref") != f".agents/orchestration/runtime/{workflow}-evidence/advisor-concerns.json"):
         refuse("Independent recorded native and advisor checkpoint approvals required")
-    if k.get("outstanding_boundary") or k.get("expected_review") or k.get("boundary_history") or k.get("results") or k.get("review") or k.get("completion"):
+    if k.get("outstanding_boundary") or k.get("expected_review") or k.get("dispatch_claim") or k.get("boundary_history") or k.get("results") or k.get("review") or k.get("completion"):
         refuse("Staged native enrollment cannot take over existing core evidence")
     return "staged-native"
 

@@ -106,6 +106,8 @@ export default function advisorReconciliationGate(pi) {
         ? findBoundLedger(ctx.cwd, sessionFile)
         : findBoundChildLedger(ctx.cwd, ctx.agent.id, sessionFile);
       if (!ledger) {
+        const nativeVerdict = knowledge.unbound(event, ctx);
+        if (nativeVerdict) return nativeVerdict;
         if (ctx.agent.kind === 'main' && targetsReviewer(event.input))
           console.warn('advisor-reconciliation: reviewer_workflow_binding_unknown');
         return undefined;
