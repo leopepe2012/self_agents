@@ -17,7 +17,7 @@ from check_result_contract import extract_payload
 from workflow_definition import requires_default, TERMINAL
 import knowledge_worktree as worktree
 from runtime_state_publication import state_lock, replace_locked
-from knowledge_recovery import commit_no_start, committed_owner
+from knowledge_recovery import commit_no_start, committed_owner, commit_interrupted, recover_parent, recover_writer, commit_partial
 
 PLAN_STATES = {"PLANNING", "QUICK_PLANNING", "QUICK_FIX_PLANNING", "FIX_PLANNING",
                "PLAN_REVIEW", "REMEDIATION_APPROVAL"}
@@ -227,6 +227,8 @@ def bind_fragment(root, state, request):
     candidate_state = copy.deepcopy(state)
     candidate_state["execution"]["project_knowledge"] = updated
     context(root, candidate_state)
+    from knowledge_provenance import capture
+    updated.setdefault("intent_provenance",[]).append(capture(root,state,request))
     return {"outcome": "bound", "project_knowledge": updated}
 
 
@@ -242,6 +244,22 @@ def completion_fragment(root, state, request):
 
 
 def publish_update(root, state_ref, expected_sha, operation, request):
+    """Preserve a rejection diagnostic without granting retry or transition authority."""
+    try:
+        if operation in ("recover-owner","recover-owner-cleanup"):
+            from knowledge_owner_recovery import publish
+            return publish(root,state_ref,expected_sha,operation,request)
+        if operation in ("recover-lock","recover-binding"):
+            from knowledge_recovery_control import recover_lock,recover_binding
+            return {"recover-lock":recover_lock,"recover-binding":recover_binding}[operation](root,state_ref,expected_sha,request)
+        return _publish_update(root,state_ref,expected_sha,operation,request)
+    except (CheckError,OSError,ValueError,TypeError,KeyError,AttributeError) as error:
+        from knowledge_recovery import attach_publication_failure
+        attach_publication_failure(root,state_ref,expected_sha,operation,error)
+        raise
+
+
+def _publish_update(root, state_ref, expected_sha, operation, request):
     """CAS state publication for cooperating staged core callers.
 
     State lock protects CAS; persistent worktree lease covers cooperating armed
@@ -255,9 +273,11 @@ def publish_update(root, state_ref, expected_sha, operation, request):
         reject("Expected canonical state reference")
     ignored_runtime_ref(root, workflow, state_ref)
     target = root / state_ref
-    with state_lock(target, expected_sha):
+    with state_lock(target, expected_sha,operation=operation,boundary=request.get("boundary")) as guard:
         evidence_bytes(root, state_ref, expected_sha)
+        from knowledge_owner_recovery import enroll
         operations = {
+            "enroll-recovery-authority": enroll,
             "bind": bind_fragment,
             "claim": claim_dispatch,
             "complete": completion_fragment,
@@ -266,18 +286,29 @@ def publish_update(root, state_ref, expected_sha, operation, request):
             "review-arm": lambda r, s, q: arm(r, s, q, review=True),
             "review-commit": lambda r, s, q: commit_resolution(r, s, q, review=True),
             "no-start": commit_no_start,
+            "interrupted": commit_interrupted,
+            "record-partial": commit_partial,
             "recover-lease": lambda r, s, q: committed_owner(r, s, q["boundary"]),
         }
+        if operation=="recover-orphan-arm":
+            from knowledge_recovery_control import recover_orphan_arm
+            return recover_orphan_arm(root,state,request,guard=guard)
+        if operation=="recover-writer":
+            return recover_writer(root,state,request)
+        if operation=="recover-parent":
+            # No state transition or lease release. The durable exact terminal
+            # and pre-persisted recovery diagnostic authorize marker cleanup.
+            return recover_parent(root,state,request)
         if operation not in operations:
             reject("Unsupported state publication operation")
         if operation != "claim":
             worktree.require_parent_idle(root, workflow)
         k = state["execution"]["project_knowledge"]
         arming = operation in ("arm", "review-arm")
-        resolving = operation in ("commit", "review-commit", "no-start", "recover-lease")
+        resolving = operation in ("commit", "review-commit", "no-start", "interrupted", "recover-lease")
         key = "expected_review" if operation.startswith("review-") else "outstanding_boundary"
         boundary = request.get("boundary") if arming or operation == "recover-lease" else k.get(key) if resolving else None
-        if operation == "no-start":
+        if operation in ("no-start","interrupted"):
             boundary = k.get("outstanding_boundary") or k.get("expected_review")
         if arming:
             if k.get("outstanding_boundary") or k.get("expected_review"):
@@ -289,6 +320,8 @@ def publish_update(root, state_ref, expected_sha, operation, request):
             worktree.require_owner(root, workflow, boundary)
         elif operation == "claim":
             worktree.require_owner(root, workflow, request["boundary"])
+        elif operation == "record-partial":
+            worktree.require_owner(root,workflow,k.get("outstanding_boundary"))
         else:
             # Binding remains a read/check + state update, not dispatch authority.
             # It must not proceed while another cooperating dispatch owns the worktree.

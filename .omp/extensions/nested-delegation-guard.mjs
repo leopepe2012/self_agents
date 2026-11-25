@@ -9,7 +9,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { coreNestedReason, reserveCoreWriter, releaseCoreWriter } from "../../.agents/scripts/knowledge-core-task-guard.mjs";
+import { coreNestedReason, reserveCoreWriter, releaseCoreWriter, attachedCoreRoot } from "../../.agents/scripts/knowledge-core-task-guard.mjs";
 import { classifyMcpToolName, isSafeInspectionBash, isAllowedWorkerBash } from "./enforce-agent-boundaries.mjs";
 
 export const NESTED_POLICY = Object.freeze({
@@ -359,10 +359,17 @@ export default function nestedDelegationGuard(pi) {
   let nestedEnvelope = null;
   let nestedTurnFinished = false;
   const coreWriterRoots=new Map();
+  let attachedRoot=null;
+  pi.on("session_start",(_event,ctx)=>{
+    if(ctx?.agent?.kind!=="main") return;
+    attachedRoot=null;
+    try { attachedRoot=attachedCoreRoot(ctx); }
+    catch(error) { console.warn("core writer attach refused: "+error.message); }
+  });
   // Event bus is documented as shared; missing or unmatched terminal events
   // intentionally retain reservations (fail closed, never guessed cleanup).
   pi.events?.on?.("task:subagent:lifecycle", event => {
-    const root=coreWriterRoots.get(event?.id);
+    const root=coreWriterRoots.get(event?.id)||attachedRoot;
     if(root && ["completed","failed","aborted"].includes(event?.status)) {
       try {
         if(releaseCoreWriter(root,event)) coreWriterRoots.delete(event.id);

@@ -1,0 +1,115 @@
+"""Staged ordinary transition provenance, without replay of today's workflow model."""
+from __future__ import annotations
+import copy
+
+from check_knowledge_targets import CheckError, canonical_digest
+from check_result_contract import extract_payload
+from knowledge_core import pointer, ROLES, logical_slot
+from knowledge_provenance import store
+
+CORE=set(ROLES)|{"CODE_REVIEW"}
+
+
+def reject(message):
+    raise CheckError("core_transition_history_invalid",message)
+
+
+def capture(root,state,result,request,audit):
+    k=state["execution"]["project_knowledge"]
+    value={"contract":"knowledge-core-transition-provenance/v1","workflow_id":state["workflow_id"],
+           "entry":result["history"][-1],"previous_history_digest":canonical_digest(state["history"]),
+           "approval":copy.deepcopy(state["approval"]),"intent":k.get("intent"),
+           "plan_check":k.get("plan_check"),"blocker":copy.deepcopy(state["execution"].get("blocker")),
+           "testing_source":state["testing"].get("source_state"),
+           "resolution":audit.get("resolution"),"advisor":audit.get("advisor"),
+           "advisor_mode":state["execution"].get("advisor_reconciliation",{}).get("mode"),
+           "completion":request.get("completion")}
+    return store(root,state["workflow_id"],"transition-provenance",value)
+
+
+def verify(root,state,intents,records):
+    k=state["execution"]["project_knowledge"]
+    workflow=state["workflow_id"]
+    history=state.get("history",[])
+    entries=[(i,h) for i,h in enumerate(history) if h.get("ordinary_decision")]
+    # An actual bound intent, or successful completed delivery, requires the
+    # complete ordinary decision chain. Unbound diagnostic-only fixtures may
+    # retain synthetic entry history, but cannot establish completion.
+    bound=any(pointer(root,workflow,p,historical=True).get("native_owner") is not None
+              for p in k.get("intent_provenance",[]))
+    if (bound or state["current_state"]=="COMPLETED") and (not entries or len(entries)!=len(history) or history[-1].get("to_state")!=state["current_state"]):
+        reject("Historical bound/completed workflow lacks complete ordinary transition chain")
+    refs=k.get("transition_provenance",[])
+    if not isinstance(refs,list) or len(refs)!=len(entries):
+        reject("Historical ordinary transition provenance coverage differs")
+    resolutions=k.get("boundary_history",[])
+    for (i,h),ref in zip(entries,refs):
+        v=pointer(root,workflow,ref,historical=True)
+        if (v.get("contract")!="knowledge-core-transition-provenance/v1" or v.get("workflow_id")!=workflow
+                or v.get("entry")!=h or h.get("sequence")!=i+1
+                or v.get("previous_history_digest")!=canonical_digest(history[:i])
+                or (i and history[i-1].get("to_state")!=h.get("from_state"))):
+            reject("Historical ordinary transition entry differs")
+        d=pointer(root,workflow,h["ordinary_decision"],historical=True)
+        if (d.get("contract")!="orchestrator-transition-decision/v1" or d.get("workflow_id")!=workflow
+                or any(d.get(key)!=h.get(key) for key in ("from_state","event","to_state","guard"))
+                or not isinstance(d.get("rationale"),str) or not d["rationale"].strip()
+                or not isinstance(d.get("evidence"),list) or not d["evidence"]):
+            reject("Historical ordinary decision differs from transition")
+        for p in d["evidence"]:
+            pointer(root,workflow,p,json=False,historical=True)
+        source,event,target=h["from_state"],h["event"],h["to_state"]
+        approval=v["approval"]
+        if "explicit_user" in h["guard"]:
+            key,status={"DESIGN_REVIEW":("design_approval_ref","status"),
+                        "REMEDIATION_APPROVAL":("remediation_approval_ref","remediation_status")}.get(source,("knowledge_approval_ref","status"))
+            if approval.get(status) not in ("approved","granted") or not d.get("approval_ref") or d["approval_ref"]!=approval.get(key):
+                reject("Historical explicit approval differs from ordinary decision")
+            if source in ("PLAN_REVIEW","REMEDIATION_APPROVAL") and event=="approved" and v["plan_check"] not in d["evidence"]:
+                reject("Historical approval lacks bound plan check")
+        if target=="BLOCKED" or (source=="BLOCKED" and event.startswith("resume_")):
+            blocker=v.get("blocker")
+            if not isinstance(blocker,dict) or not blocker.get("resume_target") or (source=="BLOCKED" and target!=blocker["resume_target"]):
+                reject("Historical blocked/resume identity differs")
+        if source=="TESTING" and event=="production_failure" and target!={"IMPLEMENTATION":"IMPLEMENTATION","REMEDIATION":"REMEDIATION","TEST_REMEDIATION":"REMEDIATION"}.get(v.get("testing_source")):
+            reject("Historical testing production route differs")
+        if source in CORE:
+            p=v.get("resolution")
+            if p not in resolutions:
+                reject("Historical core transition lacks exact resolution")
+            b,e=records[resolutions.index(p)]
+            if b["state"]!=source or b["entry_sequence"]>i or not v.get("intent") or b["intent_digest"]!=v["intent"]["sha256"]:
+                reject("Historical core transition differs from resolved stage")
+            slot=logical_slot({**state,"history":history[:i],"current_state":source},b["intent_digest"])
+            if slot!=b["slot_id"]:
+                reject("Historical transition uses a different logical slot")
+            eligible=[j for j,(other,_) in enumerate(records) if other["entry_sequence"]<=i]
+            if not eligible or resolutions[eligible[-1]]!=p:
+                reject("Historical transition does not use latest resolution")
+            if e["outcome"] in ("not_started","interrupted"):
+                if (target!="BLOCKED" or d.get("recovery_resolution")!=p or p not in d["evidence"]
+                        or v.get("blocker",{}).get("resume_target")!=source or e.get("return") is not None):
+                    reject("Historical recovery transition differs from original BLOCKED route")
+                continue
+            if d.get("recovery_resolution") is not None or e.get("return") is None:
+                reject("Historical ordinary transition substitutes recovery evidence")
+            payload,issues=extract_payload(pointer(root,workflow,e["return"],json=False,historical=True).decode("utf-8-sig"))
+            advisor_route=source=="CODE_REVIEW" and event=="findings_found" and "advisor_check" in d
+            if issues or (payload.get("proposed_event")!=event and not (advisor_route and payload.get("proposed_event")=="review_accepted" and e["outcome"]=="accepted")):
+                reject("Historical core transition differs from ordinary return")
+            advisor=v.get("advisor")
+            needs_advisor=source=="CODE_REVIEW" and (event in ("review_accepted","findings_found") or (event=="blocked" and "completed_review_cycle" in e)) and v.get("advisor_mode") in ("checkpoint","enforce")
+            if needs_advisor:
+                allowed={"pass"} if event=="review_accepted" else {"pass","needs_resolution"}
+                if not isinstance(advisor,dict) or advisor.get("workflow_id")!=workflow or advisor.get("status") not in allowed or advisor.get("problems")!=[]:
+                    reject("Historical advisor check differs from review route")
+            if advisor_route:
+                pinned=pointer(root,workflow,d["advisor_check"],historical=True)
+                if d["advisor_check"] not in d["evidence"] or not isinstance(advisor,dict) or advisor.get("status")!="needs_resolution" or pinned.get("outstanding")!=advisor.get("outstanding") or d.get("advisor_concern_ids")!=advisor.get("outstanding"):
+                    reject("Historical advisor remediation evidence differs")
+            if target=="COMPLETED" and (e["outcome"]!="accepted" or v.get("completion")!=k.get("completion")):
+                reject("Historical terminal transition lacks accepted review/completion")
+        elif v.get("resolution") is not None:
+            reject("Non-core historical transition cannot claim a core resolution")
+    if entries and state["current_state"]=="COMPLETED" and (entries[-1][0]!=len(history)-1 or entries[-1][1]["to_state"]!="COMPLETED"):
+        reject("Completed history lacks ordinary terminal transition")

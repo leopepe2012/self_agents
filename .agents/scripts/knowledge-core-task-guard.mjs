@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import { verifyRetirement } from './knowledge_recovery_signature.mjs';
 
 const ROOT = '.agents/orchestration/runtime/';
 const LEASE = ROOT + '.knowledge-core-worktree-lease.json';
@@ -44,8 +45,37 @@ function binding(root) {
   if (value === undefined) return null;
   if (value?.contract !== 'knowledge-core-session-binding/v1' || !ID.test(value.workflow_id ?? '') ||
       value.workspace !== fs.realpathSync(root) || !SHA.test(value.session_sha256 ?? '') ||
-      value.state_ref !== ROOT + value.workflow_id + '.json')
+      value.state_ref !== ROOT + value.workflow_id + '.json' ||
+      (value.recovery_public_key_sha256!==undefined && !SHA.test(value.recovery_public_key_sha256)))
     throw new Error('invalid durable core session binding');
+  const state=read(root,value.state_ref).value,k=state.execution?.project_knowledge;
+  if(k?.recovery_authority || k?.owner_transfers) {
+    const a=evidence(root,value.workflow_id,k.recovery_authority);
+    if(a.contract!=='knowledge-core-recovery-authority/v1'||a.workflow_id!==value.workflow_id||
+       a.initial_owner!==value.session_sha256||a.binding_sha256!==hash(read(root,BINDING).raw)||
+       value.recovery_public_key_sha256!==hash(Buffer.from(a.public_key,'utf8')))
+      throw new Error('recovery authority differs from original binding');
+    let owner=value.session_sha256,previous=null,end=0;
+    const seen=new Set([owner]);
+    for(const ref of k.owner_transfers||[]) {
+      const v=verifyRetirement(a.public_key,evidence(root,value.workflow_id,ref));
+      if(v.contract!=='knowledge-core-owner-retirement/v1'||v.workflow_id!==value.workflow_id||
+         !samePointer(v.authority,k.recovery_authority)||v.binding_sha256!==a.binding_sha256||
+         (previous===null?v.previous_transfer!==null:!samePointer(v.previous_transfer,previous))||
+         v.old_owner!==owner||!SHA.test(v.new_owner)||seen.has(v.new_owner)||
+         !Number.isInteger(v.boundary_count)||v.boundary_count<end||
+         v.boundary_count>(k.boundary_history||[]).length||v.all_execution_stopped!==true||v.restart_prevented!==true)
+        throw new Error('invalid signed owner recovery lineage');
+      if(v.boundary!==null) {
+        const e=evidence(root,value.workflow_id,k.boundary_history[v.boundary_count]);
+        if(!samePointer(e.external_cessation,ref)||!samePointer(e.boundary,v.boundary)||!samePointer(e.claim,v.claim)||e.outcome!=='interrupted')
+          throw new Error('owner recovery lacks exact abandoned claim');
+      }
+      end=v.boundary_count+(v.boundary===null?0:1);
+      owner=v.new_owner;seen.add(owner);previous=ref;
+    }
+    return {...value,session_sha256:owner};
+  }
   return value;
 }
 function hasUnboundCandidate(root) {
@@ -159,6 +189,40 @@ function verifyTerminal(root, workflow) {
 }
 
 const PARENT_ROLES = new Set(['planner','implementer','code_reviewer']);
+function lifecycleRef(workflow,boundary,phase) {
+  if(!SHA.test(boundary?.sha256??'') || !['admitted','started','terminal','vetoed'].includes(phase))
+    throw new Error('invalid core lifecycle identity');
+  return ROOT+workflow+'-evidence/core-lifecycle-'+boundary.sha256+'-'+phase+'.json';
+}
+function writeLifecycle(root,workflow,boundary,phase,value) {
+  return writeImmutable(root,lifecycleRef(workflow,boundary,phase),value);
+}
+function writeImmutable(root,ref,value) {
+  const bytes=Buffer.from(JSON.stringify(value)+'\n');
+  const previous=read(root,ref,true);
+  if(previous) {
+    if(!previous.raw.equals(bytes)) throw new Error('conflicting immutable core evidence '+ref);
+    return {ref,sha256:hash(bytes)};
+  }
+  const ignored=spawnSync('git',['check-ignore','-q','--',ref],{cwd:root,windowsHide:true});
+  const tracked=spawnSync('git',['ls-files','--',ref],{cwd:root,encoding:'utf8',windowsHide:true});
+  if(ignored.status!==0||tracked.status!==0||tracked.stdout.trim()!=='')
+    throw new Error('native lifecycle storage must be ignored and untracked');
+  const file=path.join(fs.realpathSync(root),ref);
+  const fd=fs.openSync(file,'wx',0o600);
+  try {fs.writeFileSync(fd,bytes);fs.fsyncSync(fd);}
+  finally {fs.closeSync(fd);}
+  if(process.platform!=='win32') {
+    const dir=fs.openSync(path.dirname(file),'r');
+    try {fs.fsyncSync(dir);} finally {fs.closeSync(dir);}
+  }
+  return {ref,sha256:hash(bytes)};
+}
+function lifecyclePointer(root,workflow,boundary,phase) {
+  const ref=lifecycleRef(workflow,boundary,phase);
+  const data=read(root,ref,true);
+  return data ? {ref,sha256:hash(data.raw)} : null;
+}
 const parentRef = workflow => ROOT + workflow + '-evidence/core-parent-live.json';
 const writerRef = workflow => ROOT + workflow + '-evidence/core-delegated-writer-live.json';
 function samePointer(a,b) {
@@ -280,34 +344,123 @@ export function releaseCoreWriter(root,event) {
   const value=read(root,ref,true)?.value;
   if(value?.contract!=='knowledge-core-delegated-writer/v1'||value.workflow_id!==owner.workflow_id||
      value.child_id!==event.id||value.parent_tool_call_id!==event.parentToolCallId) return false;
+  const raw=read(root,ref).raw;
+  const marker={ref,sha256:hash(raw)};
+  const terminalRef=ROOT+owner.workflow_id+'-evidence/core-writer-terminal-'+marker.sha256+'.json';
+  writeImmutable(root,terminalRef,{contract:'knowledge-core-writer-terminal/v1',
+    workflow_id:owner.workflow_id,marker,reservation:value,status:event.status});
+  if(!read(root,ref).raw.equals(raw)) throw new Error('delegated writer reservation changed');
   fs.unlinkSync(safeFile(root,ref));
   return true;
 }
 
-export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, locate = bindingLocation, audit = verifyTerminal) {
+function publishBindingRelease(root,workflow,expected,diagnostic) {
+  const ptr=store(root,workflow,'binding-recovery',diagnostic);
+  const request=store(root,workflow,'request',{diagnostic:ptr});
+  const args=['.agents/scripts/knowledge_runtime.py','--root','.','--state',ROOT+workflow+'.json',
+    '--phase','activation-publish','--publish-operation','recover-binding',
+    '--expected-state-sha256',expected,'--core-request',request.ref];
+  let result=spawnSync('python',args,{cwd:root,encoding:'utf8',windowsHide:true,timeout:45000});
+  if(result.error?.code==='ENOENT' && process.platform!=='win32')
+    result=spawnSync('python3',args,{cwd:root,encoding:'utf8',timeout:45000});
+  if(result.error||result.status!==0) throw new Error('terminal binding release refused: '+(result.stdout||result.error?.message||'').slice(0,800));
+  const output=JSON.parse(result.stdout);
+  if(output.outcome!=='binding_recovered'||output.transition_authorized!==false)
+    throw new Error('unexpected binding release result');
+}
+
+export function attachedCoreRoot(ctx) {
+  if(ctx?.agent?.kind!=='main'||!ctx.cwd) return null;
+  const root=fs.realpathSync(ctx.cwd), owner=binding(root);
+  return owner && sessionIdentity(ctx)===owner.session_sha256 ? root : null;
+}
+
+export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, locate = bindingLocation, audit = verifyTerminal, releaseBinding = publishBindingRelease) {
   const parentCalls=new Map();
+  let attached=null;
+  function attach(ctx) {
+    if(ctx?.agent?.kind!=='main') return;
+    attached=null;
+    try {
+      const root=attachedCoreRoot(ctx);
+      if(root) attached={root,owner:sessionIdentity(ctx)};
+    } catch(error) { console.warn('knowledge-core attach refused: '+error.message); }
+  }
+  function restoreExpected(event) {
+    if(!attached) return null;
+    const {root}=attached, owner=binding(root);
+    if(!owner || owner.session_sha256!==attached.owner) return null;
+    const workflow=owner.workflow_id,state=read(root,owner.state_ref).value;
+    const k=pinnedPolicy(root,workflow,state), boundary=k.outstanding_boundary||k.expected_review,claim=k.dispatch_claim;
+    if(!boundary||!claim) return null;
+    const admission=lifecyclePointer(root,workflow,boundary,'admitted');
+    if(!admission) return null;
+    const a=evidence(root,workflow,admission),b=evidence(root,workflow,boundary);
+    if(a.tool_call_id!==event?.parentToolCallId) return null;
+    const expected={contract:'knowledge-core-native-admission/v1',workflow_id:workflow,boundary,claim,
+      dispatch_id:b.dispatch_id,role:b.role,state:b.state,owner:owner.session_sha256,tool_call_id:event.parentToolCallId,index:0};
+    try {
+      if(Object.keys(a).length!==Object.keys(expected).length ||
+          Object.entries(expected).some(([key,value])=>key==='boundary'||key==='claim' ? !samePointer(a[key],value) : a[key]!==value) ||
+          state.current_state!==b.state || state.active_agent!==b.role)
+        throw new Error('retained admission differs from current claim or owner');
+      const lease=read(root,LEASE).value;
+      if(lease.workflow_id!==workflow||!samePointer(lease.boundary,boundary)) throw new Error('retained admission lease mismatch');
+      return {root,workflow,owner:owner.session_sha256,state:b.state,role:b.role,entry:entryDigest(state),claim,boundary,admission};
+    } catch(error) {
+      store(root,workflow,'lifecycle-rejected',{contract:'knowledge-core-lifecycle-rejection/v1',
+        workflow_id:workflow,boundary,claim,call_id:event.parentToolCallId,role:event.agent,
+        status:event.status,child_id:event.id,reason:String(error.message).slice(0,500)});
+      throw error;
+    }
+  }
   function expectParent(event,ctx,owner,state,claim=null,boundary=null) {
-    if(!PARENT_ROLES.has(state.active_agent)) return;
+    if(!claim && !PARENT_ROLES.has(state.active_agent)) return;
     if(typeof event.toolCallId!=='string' || !event.toolCallId.trim()) throw new Error('parent tool call identity required');
     const root=fs.realpathSync(ctx.cwd);
-    parentCalls.set(event.toolCallId,{root,workflow:owner.workflow_id,owner:owner.session_sha256,
-      state:state.current_state,role:state.active_agent,entry:entryDigest(state),claim,boundary});
+    attached={root,owner:owner.session_sha256};
+    const expected={root,workflow:owner.workflow_id,owner:owner.session_sha256,
+      state:state.current_state,role:state.active_agent,entry:entryDigest(state),claim,boundary};
+    if(claim) {
+      const b=evidence(root,owner.workflow_id,boundary);
+      expected.admission=writeLifecycle(root,owner.workflow_id,boundary,'admitted',{
+        contract:'knowledge-core-native-admission/v1',workflow_id:owner.workflow_id,
+        boundary,claim,dispatch_id:b.dispatch_id,role:b.role,state:b.state,
+        owner:owner.session_sha256,tool_call_id:event.toolCallId,index:0});
+    }
+    parentCalls.set(event.toolCallId,expected);
   }
   function lifecycle(event) {
-    const expected=parentCalls.get(event?.parentToolCallId);
-    if(!expected || event.index!==0 || event.agent!==expected.role || typeof event.id!=='string' || !event.id) return;
+    let expected=parentCalls.get(event?.parentToolCallId);
+    if(!expected) {
+      try { expected=restoreExpected(event); }
+      catch(error) { console.warn('knowledge-core lifecycle restore refused: '+error.message); return; }
+    }
+    if(!expected) return;
     const {root,workflow}=expected;
     try {
+      if(event.index!==0 || event.agent!==expected.role || typeof event.id!=='string' || !event.id)
+        throw new Error('native lifecycle event differs from expected child identity');
       const ref=parentRef(workflow);
       const previous=read(root,ref,true)?.value;
       const owner=binding(root);
-      if(!owner||owner.workflow_id!==workflow||owner.session_sha256!==expected.owner) return;
+      if(!owner||owner.workflow_id!==workflow||owner.session_sha256!==expected.owner) throw new Error('native lifecycle binding differs from expected owner');
       if(event.status==='started') {
         const state=read(root,owner.state_ref).value;
         const k=pinnedPolicy(root,workflow,state);
         if(state.current_state!==expected.state||entryDigest(state)!==expected.entry||
            (expected.claim && (!samePointer(k.dispatch_claim,expected.claim)||
-             !samePointer(k.outstanding_boundary||k.expected_review,expected.boundary)))) return;
+             !samePointer(k.outstanding_boundary||k.expected_review,expected.boundary)))) throw new Error('native started event differs from current stage/claim');
+        if(expected.claim) {
+          if(lifecyclePointer(root,workflow,expected.boundary,'vetoed'))
+            throw new Error('started event contradicts native pre-start veto');
+          if(lifecyclePointer(root,workflow,expected.boundary,'terminal'))
+            throw new Error('started event after terminal observation');
+          writeLifecycle(root,workflow,expected.boundary,'started',{
+            contract:'knowledge-core-native-start/v1',admission:expected.admission,
+            child_id:event.id,session_sha256:sessionPathDigest(event.sessionFile)});
+        }
+        if(!PARENT_ROLES.has(expected.role)) return;
         const record={contract:'knowledge-core-parent/v1',workflow_id:workflow,owner:expected.owner,
           state:expected.state,role:expected.role,entry:expected.entry,claim:expected.claim,boundary:expected.boundary,
           id:event.id,session_sha256:sessionPathDigest(event.sessionFile),call_id:event.parentToolCallId};
@@ -325,13 +478,39 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
         try {fs.writeFileSync(fd,JSON.stringify(record)+'\n');fs.fsyncSync(fd);}
         finally {fs.closeSync(fd);}
       } else if(['completed','failed','aborted'].includes(event.status)) {
+        const session=sessionPathDigest(event.sessionFile);
+        if(expected.claim) {
+          const current=read(root,owner.state_ref).value;
+          const k=pinnedPolicy(root,workflow,current);
+          if(!samePointer(k.dispatch_claim,expected.claim) ||
+             !samePointer(k.outstanding_boundary||k.expected_review,expected.boundary))
+            throw new Error('terminal event differs from active core claim');
+          const start=lifecyclePointer(root,workflow,expected.boundary,'started');
+          if(!start) throw new Error('terminal without verified started event remains uncertain');
+          const actual=evidence(root,workflow,start);
+          if(actual.child_id!==event.id || actual.session_sha256!==session ||
+             !samePointer(actual.admission,expected.admission))
+            throw new Error('terminal child differs from started invocation');
+          writeLifecycle(root,workflow,expected.boundary,'terminal',{
+            contract:'knowledge-core-native-terminal/v1',admission:expected.admission,
+            started:start,child_id:event.id,session_sha256:session,status:event.status});
+        }
         if(previous?.call_id===event.parentToolCallId && previous.id===event.id &&
-            previous.session_sha256===sessionPathDigest(event.sessionFile))
+            previous.session_sha256===session)
           fs.unlinkSync(safeFile(root,ref));
         parentCalls.delete(event.parentToolCallId);
       }
     } catch(error) {
       // No parent authority is fabricated on missing/conflicting lifecycle.
+      // Preserve the rejection as diagnostic, never as authority to retry.
+      try {
+        store(root,workflow,'lifecycle-rejected',{contract:'knowledge-core-lifecycle-rejection/v1',
+          workflow_id:workflow,boundary:expected.boundary,claim:expected.claim,
+          call_id:event.parentToolCallId,role:expected.role,status:event.status,
+          child_id:event.id,reason:String(error.message).slice(0,500)});
+      } catch(diagnosticError) {
+        console.warn('knowledge-core-lifecycle diagnostic unavailable: '+diagnosticError.message);
+      }
       console.warn('knowledge-core-parent: '+error.message);
     }
   }
@@ -346,6 +525,7 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
       throw new Error('binding requires live v6 delivery candidate');
     if (existing) {
       pinnedPolicy(root,workflow,current.value);
+      attach(ctx);
       return {status:'already_bound',workflow_id:workflow};
     }
     if (read(root, LEASE, true)) throw new Error('cannot bind over existing lease');
@@ -354,9 +534,16 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
     pinnedPolicy(root,workflow,read(root,ROOT+workflow+'.json').value);
     const value = {contract:'knowledge-core-session-binding/v1',workflow_id:workflow,
       state_ref:ROOT+workflow+'.json',workspace:root,session_sha256:session};
+    // Provision only at original bind from the operator's startup environment.
+    const recoveryKey=process.env.KNOWLEDGE_CORE_RECOVERY_PUBLIC_KEY;
+    if(recoveryKey) {
+      verifyRetirement(recoveryKey,null);
+      value.recovery_public_key_sha256=hash(Buffer.from(recoveryKey,'utf8'));
+    }
     const fd=fs.openSync(file,'wx',0o600);
     try {fs.writeFileSync(fd,JSON.stringify(value)+'\n');fs.fsyncSync(fd);}
     finally {fs.closeSync(fd);}
+    attach(ctx);
     return {status:'bound',workflow_id:workflow};
   }
   function release(workflow, ctx) {
@@ -372,16 +559,16 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
        k.outstanding_boundary || k.expected_review || k.dispatch_claim || read(root,LEASE,true) || read(root,parentRef(workflow),true) || read(root,writerRef(workflow),true))
       throw new Error('verified terminal state and no outstanding core work required');
     const file=locate(root), original=fs.readFileSync(file);
-    const lock=path.join(root,ROOT+workflow+'-core-update.lock');
-    const fd=fs.openSync(lock,'wx',0o600);
-    try {
-      if(safeFile(root,ROOT+workflow+'-bootstrap.lock',true)) throw new Error('retained bootstrap lock');
-      audit(root,workflow);
-      if(hash(read(root,owner.state_ref).raw)!==hash(current.raw) ||
-          !fs.readFileSync(file).equals(original) || read(root,LEASE,true))
-        throw new Error('binding or terminal state changed during release');
-      fs.unlinkSync(file);
-    } finally {fs.closeSync(fd);fs.unlinkSync(lock);}
+    if(safeFile(root,ROOT+workflow+'-bootstrap.lock',true)) throw new Error('retained bootstrap lock');
+    audit(root,workflow);
+    if(hash(read(root,owner.state_ref).raw)!==hash(current.raw) ||
+        !fs.readFileSync(file).equals(original) || read(root,LEASE,true))
+      throw new Error('binding or terminal state changed during release');
+    // The shared Python publisher owns the OS advisory guard and CAS check.
+    releaseBinding(root,workflow,hash(current.raw),{contract:'knowledge-core-binding-recovery/v1',
+      workflow_id:workflow,state_sha256:hash(current.raw),
+      binding:{ref:BINDING,sha256:hash(original)},owner:owner.session_sha256});
+    if(read(root,BINDING,true)) throw new Error('binding release not durably observed');
     return {status:'released',workflow_id:workflow};
   }
   function guardWrite(event,ctx) {
@@ -389,6 +576,10 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
     try {
       const root=fs.realpathSync(ctx.cwd), owner=binding(root);
       if(!owner) return undefined;
+      const recovery=read(root,owner.state_ref).value.execution?.project_knowledge?.owner_transfers;
+      if(recovery?.length && ctx.agent?.kind==='main' && sessionIdentity(ctx)!==owner.session_sha256 &&
+         !['read','grep','glob','find','ls'].includes(event?.toolName))
+        return fail('retired main session cannot use mutating tools');
       const reservation=read(root,writerRef(owner.workflow_id),true);
       const writer=reservation?.value;
       if(reservation && (!writer || writer.contract!=='knowledge-core-delegated-writer/v1' ||
@@ -405,7 +596,15 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
       if(!['write','edit'].includes(event?.toolName) || typeof event.input?.path!=='string')
         return undefined;
       const ref=path.relative(root,path.resolve(root,event.input.path)).split(path.sep).join('/');
-      if([owner.state_ref,BINDING,LEASE,ROOT+owner.workflow_id+'-core-update.lock',parentRef(owner.workflow_id),writerRef(owner.workflow_id)].includes(ref))
+      if([owner.state_ref,BINDING,LEASE,ROOT+owner.workflow_id+'-core-update.lock',ROOT+owner.workflow_id+'-core-update.guard',parentRef(owner.workflow_id),writerRef(owner.workflow_id)].includes(ref) ||
+         ref.startsWith(ROOT+owner.workflow_id+'-evidence/core-lifecycle-') ||
+         ref.startsWith(ROOT+owner.workflow_id+'-evidence/core-writer-terminal-') ||
+         ref.startsWith(ROOT+owner.workflow_id+'-evidence/core-intent-provenance-') ||
+         ref.startsWith(ROOT+owner.workflow_id+'-evidence/core-publication-rejected-') ||
+         ref.startsWith(ROOT+owner.workflow_id+'-evidence/core-artifact-') ||
+         ref.startsWith(ROOT+owner.workflow_id+'-evidence/core-transition-') ||
+         ref.startsWith(ROOT+owner.workflow_id+'-evidence/core-recovery-authority-') ||
+         ref.startsWith(ROOT+owner.workflow_id+'-evidence/core-owner-'))
         return fail('bound runtime writes must use guarded publication, not direct write/edit');
     } catch(error) {return fail(error.message);}
     return undefined;
@@ -436,6 +635,8 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
       if (!liveCandidate(boundState) || boundState.workflow_id !== owner.workflow_id || boundState.status !== 'running')
         return fail('bound workflow is not running; explicit terminal/recovery review required');
       const boundKnowledge = pinnedPolicy(ctx.cwd,owner.workflow_id,boundState);
+      if(owner.recovery_public_key_sha256 && !boundKnowledge.recovery_authority)
+        return fail('operator-provisioned recovery authority must be enrolled before first task');
       if (['PRE_IMPLEMENT_TESTING','TESTING'].includes(boundState.current_state)) {
         const token=boundState.execution?.dispatch_return?.cycle_token;
         const stage=boundState.execution?.stage_clock;
@@ -493,6 +694,7 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
           k[key === 'expected_review' ? 'outstanding_boundary' : 'expected_review'] ||
           boundary.workflow_id !== workflow || boundary.state !== state.current_state ||
           boundary.role !== state.active_agent || boundary.intent_digest !== k.intent?.sha256 ||
+          (k.recovery_authority && (boundary.native_owner!==owner.session_sha256 || boundary.owner_epoch!==(k.owner_transfers||[]).length)) ||
           !DISPATCH.test(boundary.dispatch_id ?? ''))
         return fail('lease and current outstanding boundary differ');
       const item = items[0];
@@ -505,14 +707,36 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
         workflow_id: workflow, boundary: active, dispatch_id: boundary.dispatch_id,
         intent_digest: boundary.intent_digest });
       const request = store(ctx.cwd, workflow, 'request', { boundary: active, claim });
-      run(ctx.cwd, workflow, hash(current.raw), request);
-      // Verify publication independently, not only the subprocess outcome.
-      const persisted = read(ctx.cwd, ROOT + workflow + '.json').value.execution?.project_knowledge?.dispatch_claim;
-      if (persisted?.ref !== claim.ref || persisted?.sha256 !== claim.sha256)
-        return fail('durable claim publication unavailable');
-      expectParent(event,ctx,owner,state,claim,active);
-      return undefined;
+      try {
+        run(ctx.cwd, workflow, hash(current.raw), request);
+        const persisted = read(ctx.cwd, ROOT + workflow + '.json').value.execution?.project_knowledge?.dispatch_claim;
+        if (!samePointer(persisted,claim)) throw new Error('durable claim publication unavailable');
+        expectParent(event,ctx,owner,state,claim,active);
+        return undefined;
+      } catch(error) {
+        // Only this synchronous admission veto is positive pre-start evidence.
+        // A later hook denial or absent callback remains uncertain.
+        try {
+          const now=read(ctx.cwd,ROOT+workflow+'.json').value;
+          const nk=pinnedPolicy(ctx.cwd,workflow,now);
+          if(samePointer(nk.dispatch_claim,claim) && samePointer(nk.outstanding_boundary||nk.expected_review,active) &&
+             !lifecyclePointer(ctx.cwd,workflow,active,'admitted') &&
+             !lifecyclePointer(ctx.cwd,workflow,active,'started') &&
+             !lifecyclePointer(ctx.cwd,workflow,active,'terminal')) {
+            writeLifecycle(ctx.cwd,workflow,active,'vetoed',{
+              contract:'knowledge-core-native-veto/v1',workflow_id:workflow,boundary:active,claim,
+              dispatch_id:boundary.dispatch_id,role:boundary.role,state:boundary.state,
+              owner:owner.session_sha256,tool_call_id:event.toolCallId,index:0,
+              reason:String(error.message).slice(0,500)});
+          }
+          store(ctx.cwd,workflow,'claim-rejected',{contract:'knowledge-core-claim-rejection/v1',
+            workflow_id:workflow,boundary:active,claim,reason:String(error.message).slice(0,500)});
+        } catch(diagnosticError) {
+          console.warn('knowledge-core claim diagnostic unavailable: '+diagnosticError.message);
+        }
+        return fail(error.message);
+      }
     } catch (error) { return fail(error.message); }
   }
-  return { before, bind, release, guardWrite, lifecycle };
+  return { before, bind, release, guardWrite, lifecycle, attach };
 }

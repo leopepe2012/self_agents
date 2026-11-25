@@ -198,12 +198,24 @@ def stage_candidate(root: Path, state_path: Path, candidate: dict[str, Any], *, 
 
 
 def commit_candidate(staged: Path, state_path: Path, expected_sha: str) -> list[str]:
+    operation=None
     try:
-        with state_lock(state_path, expected_sha):
+        candidate=json.loads(staged.read_text(encoding="utf-8"))
+        operation="tester-stage" if requires_default(candidate) else None
+        with state_lock(state_path, expected_sha,operation=operation):
             replace_locked(staged, state_path, expected_sha)
     except OSError as exc:
         staged.unlink(missing_ok=True)
-        return [f"runtime state write failed: {exc}"]
+        detail=f"runtime state write failed: {exc}"
+        if operation:
+            from knowledge_recovery import attach_publication_failure
+            root=state_path.parents[3]
+            attach_publication_failure(root,state_path.relative_to(root).as_posix(),expected_sha,operation,exc)
+            if getattr(exc,"publication_diagnostic",None):
+                detail+="; diagnostic: "+exc.publication_diagnostic["ref"]
+            elif getattr(exc,"publication_diagnostic_error",None):
+                detail+="; diagnostic unavailable: "+exc.publication_diagnostic_error
+        return [detail]
     return []
 
 

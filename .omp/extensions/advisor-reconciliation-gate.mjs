@@ -70,6 +70,7 @@ export default function advisorReconciliationGate(pi) {
 
   const knowledge = createKnowledgeGuard(pi);
   const coreTask = createCoreTaskGuard();
+  pi.on('session_start', (_event,ctx) => { coreTask.attach(ctx); });
   if (typeof pi.registerTool === 'function' && pi.zod) {
     pi.registerTool({
       name: 'knowledge_core_bind', label: 'Bind Knowledge Core Workflow',

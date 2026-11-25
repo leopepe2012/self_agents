@@ -243,6 +243,27 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     candidate_retention = requires_default(state)
+    if candidate_retention and args.apply:
+        from runtime_state_publication import publication_guard, check_expected, digest
+        try:
+            expected=digest(state_path.read_bytes())
+            # Acquire the same stable guard as staged publishers, then reload and
+            # hold it across the entire validation/collection/deletion operation.
+            with publication_guard(state_path):
+                check_expected(state_path,expected)
+                fresh=json.loads(state_path.read_text(encoding="utf-8"))
+                if fresh!=state:
+                    raise PruneRefusal("Candidate state changed before pruning")
+                return _prune(args,root,runtime_dir,state_path,state,workflow_id,warnings,errors)
+        except (PruneRefusal,OSError,ValueError) as exc:
+            print(f"refused: v6 candidate retention: {exc}",file=sys.stderr)
+            return 2
+    return _prune(args,root,runtime_dir,state_path,state,workflow_id,warnings,errors)
+
+
+def _prune(args,root,runtime_dir,state_path,state,workflow_id,warnings,errors):
+    current_state = str(state.get("current_state", "")).upper()
+    candidate_retention = requires_default(state)
     if candidate_retention:
         from check_knowledge_targets import CheckError, optional_regular_path
         try:

@@ -54,6 +54,8 @@ function fixture(t) {
 
 test('core task consumes one claim independent of advisor ledger', t => {
   const f = fixture(t);
+  execFileSync('git',['init','-q'],{cwd:f.root});
+  fs.writeFileSync(path.join(f.root,'.git/info/exclude'),'.agents/orchestration/runtime/\n');
   let calls = 0;
   const guard = createCoreTaskGuard((root, workflow, expected, request) => {
     calls++;
@@ -70,6 +72,25 @@ test('core task consumes one claim independent of advisor ledger', t => {
   assert.equal(guard.before(f.event, f.ctx), undefined);
   assert.equal(guard.before(f.event, f.ctx).block, true);
   assert.equal(calls, 1);
+  const prefix='.agents/orchestration/runtime/'+f.workflow+'-evidence/core-lifecycle-'+f.boundary.sha256;
+  const admitted=JSON.parse(fs.readFileSync(path.join(f.root,prefix+'-admitted.json'),'utf8'));
+  assert.equal(admitted.tool_call_id,'call-1');
+  assert.deepEqual(admitted.claim,f.state.execution.project_knowledge.dispatch_claim);
+  const sessionFile=path.join(f.root,'actual-child.jsonl');fs.writeFileSync(sessionFile,'{}\n');
+  const evt={parentToolCallId:'call-1',index:0,agent:'implementer',id:'actual-child',sessionFile};
+  guard.lifecycle({...evt,status:'completed'});
+  assert.equal(fs.existsSync(path.join(f.root,prefix+'-terminal.json')),false);
+  guard.lifecycle({...evt,status:'started'});
+  assert.equal(fs.existsSync(path.join(f.root,prefix+'-started.json')),true);
+  guard.lifecycle({...evt,id:'foreign',status:'completed'});
+  assert.equal(fs.existsSync(path.join(f.root,prefix+'-terminal.json')),false);
+  const restarted=createCoreTaskGuard();
+  restarted.attach(f.ctx);
+  restarted.lifecycle({...evt,status:'aborted'});
+  const terminal=JSON.parse(fs.readFileSync(path.join(f.root,prefix+'-terminal.json'),'utf8'));
+  assert.equal(terminal.status,'aborted');
+  assert.equal(terminal.child_id,'actual-child');
+  assert.equal(guard.guardWrite({toolName:'write',input:{path:prefix+'-terminal.json'}},f.ctx).block,true);
 });
 
 test('missing marker, wrong role, nested or mixed task fail closed', t => {
@@ -134,7 +155,11 @@ test('binding release requires same owner, verified terminal history and free le
   const f=fixture(t);
   let audits=0;
   const guard=createCoreTaskGuard(()=>assert.fail('must not claim'),()=>assert.fail('must not bootstrap'),
-    root=>path.join(root,f.bindingRef),()=>{audits++});
+    root=>path.join(root,f.bindingRef),()=>{audits++},(root,workflow,expected,diagnostic)=>{
+      assert.equal(diagnostic.state_sha256,expected);
+      assert.equal(diagnostic.binding.sha256,hash(fs.readFileSync(path.join(root,f.bindingRef))));
+      fs.unlinkSync(path.join(root,f.bindingRef));
+    });
   assert.throws(()=>guard.release(f.workflow,f.ctx),/terminal/);
   fs.unlinkSync(path.join(f.root,f.leaseRef));
   f.state.current_state='DEFERRED';f.state.status='deferred';
@@ -196,6 +221,68 @@ test('native started parent permits only scoped nested delegation, never a forei
   assert.match(coreNestedReason(f.root,child,null,envelope),/started core parent required/);
   const terminal={agent:'worker',id:child.id,parentToolCallId:'nested-call',status:'completed'};
   assert.equal(releaseCoreWriter(f.root,{...terminal,parentToolCallId:'foreign'}),false);
+  const markerRef='.agents/orchestration/runtime/'+f.workflow+'-evidence/core-delegated-writer-live.json';
+  const markerHash=hash(fs.readFileSync(path.join(f.root,markerRef)));
   assert.equal(releaseCoreWriter(f.root,terminal),true);
+  const receiptRef='.agents/orchestration/runtime/'+f.workflow+'-evidence/core-writer-terminal-'+markerHash+'.json';
+  const receipt=JSON.parse(fs.readFileSync(path.join(f.root,receiptRef),'utf8'));
+  assert.equal(receipt.status,'completed');
+  assert.equal(receipt.marker.sha256,markerHash);
+  assert.equal(receipt.reservation.child_id,child.id);
   assert.equal(releaseCoreWriter(f.root,terminal),false);
+});
+
+test('synchronous admission veto after durable claim records positive no-start evidence',t=>{
+  const f=fixture(t);
+  execFileSync('git',['init','-q'],{cwd:f.root});
+  fs.writeFileSync(path.join(f.root,'.git/info/exclude'),'.agents/orchestration/runtime/\n');
+  const guard=createCoreTaskGuard((root,workflow,expected,request)=>{
+    f.state.execution.project_knowledge.dispatch_claim=JSON.parse(fs.readFileSync(path.join(root,request.ref),'utf8')).claim;
+    f.put(f.stateRef,f.state);
+    throw new Error('simulated publication reply failure');
+  });
+  assert.equal(guard.before(f.event,f.ctx).block,true);
+  const prefix='.agents/orchestration/runtime/'+f.workflow+'-evidence/core-lifecycle-'+f.boundary.sha256;
+  const veto=JSON.parse(fs.readFileSync(path.join(f.root,prefix+'-vetoed.json'),'utf8'));
+  assert.deepEqual(veto.claim,f.state.execution.project_knowledge.dispatch_claim);
+  assert.equal(veto.tool_call_id,'call-1');
+  assert.equal(fs.existsSync(path.join(f.root,prefix+'-admitted.json')),false);
+  assert.equal(guard.before(f.event,f.ctx).block,true);
+});
+
+test('externally signed owner transfer revokes original task admission', t => {
+  const f=fixture(t),folder='.agents/orchestration/runtime/'+f.workflow+'-evidence/';
+  const original=JSON.parse(fs.readFileSync(path.join(f.root,f.bindingRef),'utf8'));
+  const pair=crypto.generateKeyPairSync('ed25519');
+  const publicKey=pair.publicKey.export({format:'der',type:'spki'}).toString('base64');
+  original.recovery_public_key_sha256=hash(Buffer.from(publicKey));
+  f.put(f.bindingRef,original);
+  const next=path.join(f.root,'new-main.jsonl');
+  fs.writeFileSync(next,'{}\n');
+  const newOwner=hash(Buffer.from(fs.realpathSync(next)));
+  const k=f.state.execution.project_knowledge;
+  k.recovery_authority=f.put(folder+'authority.json',{contract:'knowledge-core-recovery-authority/v1',
+    workflow_id:f.workflow,initial_owner:original.session_sha256,
+    binding_sha256:hash(fs.readFileSync(path.join(f.root,f.bindingRef))),
+    public_key:publicKey});
+  const statement={contract:'knowledge-core-owner-retirement/v1',workflow_id:f.workflow,
+    authority:k.recovery_authority,binding_sha256:hash(fs.readFileSync(path.join(f.root,f.bindingRef))),
+    previous_transfer:null,old_owner:original.session_sha256,new_owner:newOwner,boundary_count:0,
+    boundary:null,all_execution_stopped:true,restart_prevented:true};
+  const raw=Buffer.from(JSON.stringify(statement));
+  const env={statement:raw.toString('base64'),signature:crypto.sign(null,raw,pair.privateKey).toString('base64')};
+  k.owner_transfers=[f.put(folder+'retirement.json',env)];
+  const originalBoundary=JSON.parse(fs.readFileSync(path.join(f.root,f.boundary.ref),'utf8'));
+  const nextBoundary=f.put(folder+'new-boundary.json',{...originalBoundary,native_owner:newOwner,owner_epoch:1});
+  k.outstanding_boundary=nextBoundary;
+  f.put(f.leaseRef,{contract:'knowledge-core-worktree-lease/v1',workflow_id:f.workflow,boundary:nextBoundary});
+  f.event.input.tasks[0].task='Assignment\nKNOWLEDGE_CORE_BOUNDARY d1 '+nextBoundary.sha256;
+  f.put(f.stateRef,f.state);
+  const guard=createCoreTaskGuard();
+  assert.match(guard.before(f.event,f.ctx,{commit:false}).reason,/not the bound core owner/);
+  assert.equal(guard.before(f.event,{...f.ctx,sessionManager:{getSessionFile:()=>next}},{commit:false}),undefined);
+  assert.equal(guard.guardWrite({toolName:'write',input:{path:'src/a.py'}},f.ctx).block,true);
+  k.owner_transfers=[f.put(folder+'forged.json',{...env,signature:Buffer.alloc(64).toString('base64')})];
+  f.put(f.stateRef,f.state);
+  assert.match(guard.before(f.event,{...f.ctx,sessionManager:{getSessionFile:()=>next}},{commit:false}).reason,/signature invalid/);
 });

@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from runtime_state_publication import digest, state_lock, replace_locked
+from runtime_state_publication import digest, state_lock, replace_locked, publication_guard, guard_path, lock_path
 
 
 class StatePublicationTests(unittest.TestCase):
@@ -25,6 +25,24 @@ class StatePublicationTests(unittest.TestCase):
                 with state_lock(target, expected):
                     self.fail("stale writer acquired state")
             self.assertFalse(target.with_name("wf-core-update.lock").exists())
+
+    def test_staged_guard_refuses_concurrent_recovery_and_persists_identity(self):
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            target=Path(tmp)/"wf.json"
+            target.write_bytes(b"old")
+            expected=digest(b"old")
+            with state_lock(target,expected,operation="claim",boundary={"ref":"fixture"}) as guard:
+                lock=json.loads(lock_path(target).read_text(encoding="utf-8"))
+                self.assertEqual(lock["guard_token"],guard)
+                self.assertEqual(lock["expected_state_sha256"],expected)
+                with self.assertRaises(FileExistsError):
+                    with publication_guard(target,create=False):
+                        self.fail("recovery overlapped live publisher")
+            self.assertFalse(lock_path(target).exists())
+            self.assertTrue(guard_path(target).exists())
+            with publication_guard(target,create=False) as same:
+                self.assertEqual(same,guard)
 
     def test_changed_state_after_lock_is_not_overwritten(self):
         with tempfile.TemporaryDirectory() as tmp:

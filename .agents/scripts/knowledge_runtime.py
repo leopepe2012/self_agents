@@ -266,6 +266,13 @@ def knowledge_runtime_errors(root: Path, state: dict) -> list[str]:
             native_enrollment(state)
         except (CheckError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
             return [str(exc)]
+        if state.get("current_state") in TERMINAL:
+            try:
+                from knowledge_recovery import historical
+                historical(root,state)
+                return []
+            except (CheckError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+                return [str(exc)]
         return ["Default v6 execution is staged; activation requires later batches"]
     if not isinstance(execution, dict):
         return []
@@ -421,11 +428,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--state", required=True)
     parser.add_argument("--core-request")
     parser.add_argument("--expected-state-sha256", type=sha_arg)
-    parser.add_argument("--publish-operation", choices=("bind", "arm", "commit", "review-arm", "review-commit", "no-start", "recover-lease", "claim", "complete"))
+    parser.add_argument("--publish-operation", choices=("bind", "arm", "commit", "review-arm", "review-commit", "no-start", "interrupted", "record-partial", "recover-parent", "recover-writer", "recover-lease", "recover-lock", "recover-binding", "recover-orphan-arm", "enroll-recovery-authority", "recover-owner", "recover-owner-cleanup", "claim", "complete"))
     parser.add_argument("--phase", choices=("bootstrap", "bootstrap-publish", "scope-plan", "plan", "preflight", "result", "review", "complete", "verify",
                                          "core-prepare", "core-arm", "core-resolve", "core-commit",
                                          "core-review-prepare", "core-review-arm", "core-review-resolve",
-                                         "core-review-commit", "core-complete", "core-no-start", "core-history", "activation-plan", "activation-intent", "activation-publish", "transition-publish", "ordinary-publish"), required=True)
+                                         "core-review-commit", "core-complete", "core-no-start", "core-recovery-status", "core-interrupted", "core-record-partial", "core-recover-parent", "core-recover-writer", "core-recover-lock", "core-recover-binding", "core-recover-orphan-arm", "core-observe-owner-recovery", "core-history", "activation-plan", "activation-intent", "activation-publish", "transition-publish", "ordinary-publish"), required=True)
     parser.add_argument("--implementation-plan")
     parser.add_argument("--planned-path", action="append", default=[])
     parser.add_argument("--control-path", action="append", default=[])
@@ -489,7 +496,12 @@ def main(argv: list[str] | None = None) -> int:
             if args.state != f".agents/orchestration/runtime/{state.get('workflow_id')}.json":
                 refuse("Core operation requires canonical state reference")
             ignored_runtime_ref(root, state["workflow_id"], args.state)
-            if args.phase == "core-complete":
+            if args.phase == "core-recovery-status":
+                from knowledge_recovery import recovery_status
+                if args.core_request:
+                    refuse("Recovery status has no caller-selected evidence")
+                output.update(recovery_status(root,state))
+            elif args.phase == "core-complete":
                 if args.core_request:
                     refuse("Completion has no caller-selected evidence")
                 output.update(complete(root, state))
@@ -499,9 +511,19 @@ def main(argv: list[str] | None = None) -> int:
                 ignored_runtime_ref(root, state["workflow_id"], args.core_request)
                 request = obj(strict_json(evidence_bytes(root, args.core_request), args.core_request,
                                           "runtime_knowledge_invalid"), "Core request")
-                if args.phase == "core-no-start":
-                    from knowledge_recovery import no_start
-                    output.update(no_start(root, state, request))
+                if args.phase=="core-observe-owner-recovery":
+                    from knowledge_owner_recovery import observe
+                    output.update({"retirement_observation":observe(root,state,request)})
+                    operation=None
+                elif args.phase in ("core-recover-lock","core-recover-binding","core-recover-orphan-arm"):
+                    from knowledge_recovery_control import retained_lock,retained_binding,orphan_arm
+                    output.update({"core-recover-lock":retained_lock,"core-recover-binding":retained_binding,
+                                   "core-recover-orphan-arm":orphan_arm}[args.phase](root,state,request))
+                    operation=None
+                elif args.phase in ("core-no-start","core-interrupted","core-record-partial","core-recover-parent","core-recover-writer"):
+                    from knowledge_recovery import no_start, interrupted, retained_parent, retained_writer, partial_mutation
+                    output.update({"core-no-start":no_start,"core-interrupted":interrupted,
+                                   "core-record-partial":partial_mutation,"core-recover-parent":retained_parent,"core-recover-writer":retained_writer}[args.phase](root,state,request))
                     operation = None
                 else:
                     operation = args.phase.split("-")[-1]
@@ -553,6 +575,10 @@ def main(argv: list[str] | None = None) -> int:
         output.update(outcome="failed" if code == 1 else "error",
                       findings=[{"code": exc.code if isinstance(exc, CheckError) else "input_unreadable",
                                  "detail": str(exc)}])
+        if getattr(exc,"publication_diagnostic",None):
+            output["publication_diagnostic"]=exc.publication_diagnostic
+        if getattr(exc,"publication_diagnostic_error",None):
+            output["publication_diagnostic_error"]=exc.publication_diagnostic_error
     print(json.dumps(output, sort_keys=True))
     return code
 

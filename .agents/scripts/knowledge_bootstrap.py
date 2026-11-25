@@ -179,7 +179,7 @@ def publish(root, ref, expected_state_sha256):
     parent = runtime_path.parent
     if (parent / f"{workflow}-bootstrap.lock").exists():
         reject("Retained bootstrap lock; review before retry")
-    with state_lock(runtime_path, expected_state_sha256):
+    with state_lock(runtime_path, expected_state_sha256,operation="bootstrap-publish"):
         evidence_bytes(root, ref, expected_state_sha256)
         proposal = propose(root, ref, state)
         if proposal["outcome"] == "already_initialized":
@@ -214,6 +214,15 @@ def publish(root, ref, expected_state_sha256):
 
 
 def publish_checked(root, ref, expected_state_sha256):
+    try:
+        return _publish_checked(root,ref,expected_state_sha256)
+    except (CheckError,OSError,ValueError,TypeError,KeyError,AttributeError) as error:
+        from knowledge_recovery import attach_publication_failure
+        attach_publication_failure(root,ref,expected_state_sha256,"bootstrap-publish",error)
+        raise
+
+
+def _publish_checked(root, ref, expected_state_sha256):
     """Orchestrator entry: validate canonical ignored storage before publication."""
     from check_knowledge_targets import ignored_runtime_ref
     raw = evidence_bytes(root, ref, expected_state_sha256)

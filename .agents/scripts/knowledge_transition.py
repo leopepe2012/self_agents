@@ -60,7 +60,7 @@ def current_return(root, state, event, *, advisor_route=False):
     if (boundary["slot_id"] != logical_slot(state, k["intent"]["sha256"])
             or boundary["state"] != state["current_state"]
             or boundary["intent_digest"] != k["intent"]["sha256"]
-            or resolution["outcome"] == "not_started"):
+            or resolution["outcome"] in ("not_started","interrupted")):
         reject("Latest resolution does not belong to current stage slot")
     raw = pointer(root, workflow, resolution["return"], json=False)
     payload, issues = extract_payload(raw.decode("utf-8-sig"))
@@ -179,7 +179,9 @@ def advisor_routing(root,state,decision):
     return report
 
 
-def proposal(root, state, request):
+def proposal(root, state, request, *, audit=None):
+    if audit is None:
+        audit={}
     if not requires_default(state) or state["current_state"] in TERMINAL:
         reject("Only live staged v6 delivery can publish")
     k = state["execution"]["project_knowledge"]
@@ -216,6 +218,8 @@ def proposal(root, state, request):
         if (approval.get(status_key) not in ("approved","granted")
                 or not decision.get("approval_ref") or decision["approval_ref"] != approval.get(ref_key)):
             reject("Recorded stage-specific approval identity must match ordinary decision")
+        if source in ("PLAN_REVIEW","REMEDIATION_APPROVAL") and event=="approved" and k.get("plan_check") not in decision["evidence"]:
+            reject("Ordinary approval must reference the bound plan check")
     if source == "BLOCKED" and event.startswith("resume_"):
         blocker = state["execution"].get("blocker")
         if not isinstance(blocker, dict) or blocker.get("resume_target") != target:
@@ -247,8 +251,23 @@ def proposal(root, state, request):
     if source in CORE:
         advisor_route=source=="CODE_REVIEW" and event=="findings_found" and "advisor_check" in decision
         if advisor_route:
-            advisor_routing(root,state,decision)
-        _, resolution, payload = current_return(root, state, event, advisor_route=advisor_route)
+            audit["advisor"]=advisor_routing(root,state,decision)
+        recovery_ref=decision.get("recovery_resolution")
+        if recovery_ref is not None:
+            # A recovered attempt is not an ordinary agent return. Only the
+            # existing stage-specific BLOCKED edge may consume this evidence.
+            if target!="BLOCKED" or recovery_ref not in decision["evidence"] or not k.get("boundary_history") or recovery_ref!=k["boundary_history"][-1]:
+                reject("Recovery decision requires latest resolved attempt and original BLOCKED edge")
+            records=closed(root,workflow,k)
+            b,resolution=records[-1]
+            if (resolution["outcome"] not in ("not_started","interrupted") or b["state"]!=source
+                    or b["intent_digest"]!=k["intent"]["sha256"] or b["slot_id"]!=logical_slot(state,k["intent"]["sha256"])
+                    or state["execution"].get("blocker",{}).get("resume_target")!=source):
+                reject("Recovery BLOCKED decision differs from original logical slot or blocker")
+            payload=None
+        else:
+            _, resolution, payload = current_return(root, state, event, advisor_route=advisor_route)
+        audit["resolution"]=k["boundary_history"][-1]
         if source=="PREPARE_CODEBASE" and event=="codebase_prepared":
             from knowledge_stage_evidence import verify_preparation, dependent_evidence
             verify_preparation(root,state,payload)
@@ -256,9 +275,9 @@ def proposal(root, state, request):
             if receipt.get("stage_dependencies")!=dependent_evidence(root,state,payload):
                 reject("Preparation dependencies changed since resolution")
         if source=="CODE_REVIEW" and event in ("review_accepted","findings_found") and not advisor_route:
-            verify_advisor_after_review(root,state,allow_outstanding=event=="findings_found")
+            audit["advisor"]=verify_advisor_after_review(root,state,allow_outstanding=event=="findings_found")
         if source=="CODE_REVIEW" and event=="blocked" and "completed_review_cycle" in resolution:
-            verify_advisor_after_review(root,state,allow_outstanding=True)
+            audit["advisor"]=verify_advisor_after_review(root,state,allow_outstanding=True)
         if resolution["outcome"] == "accepted" and source in ("PRE_IMPLEMENT_TESTING", "TESTING"):
             delivered = delivered_report(root,state,payload)
             from knowledge_stage_evidence import tester_plan, dependent_evidence
@@ -268,6 +287,8 @@ def proposal(root, state, request):
                 reject("Tester evidence differs from accepted resolution")
         if target == "COMPLETED" and resolution["outcome"] != "accepted":
             reject("Failed resolution cannot authorize completion")
+    elif decision.get("recovery_resolution") is not None:
+        reject("Only an original core stage may consume recovery resolution")
     result = copy.deepcopy(state)
     if event=="plan_revision_ready" and target=="PRE_IMPLEMENT_TESTING":
         result["execution"]["project_knowledge"].pop("direct_revision",None)
@@ -356,15 +377,29 @@ def ordinary_update(root,state,request):
 
 
 def publish(root, ref, expected, request, *, update=False):
+    try:
+        return _publish(root,ref,expected,request,update=update)
+    except (CheckError,OSError,ValueError,TypeError,KeyError,AttributeError) as error:
+        from knowledge_recovery import attach_publication_failure
+        attach_publication_failure(root,ref,expected,"ordinary-publish" if update else "transition-publish",error)
+        raise
+
+
+def _publish(root, ref, expected, request, *, update=False):
     state = strict_json(evidence_bytes(root,ref,expected),ref,"candidate_transition_invalid")
     workflow = state["workflow_id"]
     if ref != f".agents/orchestration/runtime/{workflow}.json":
         reject("Expected canonical runtime state")
     ignored_runtime_ref(root,workflow,ref)
     target = root / ref
-    with state_lock(target,expected):
+    with state_lock(target,expected,operation="ordinary-publish" if update else "transition-publish"):
         validate(root,state,target)
-        updated = ordinary_update(root,state,request) if update else proposal(root,state,request)
+        audit={}
+        updated = ordinary_update(root,state,request) if update else proposal(root,state,request,audit=audit)
+        if not update:
+            from knowledge_transition_history import capture
+            proof=capture(root,state,updated,request,audit)
+            updated["execution"]["project_knowledge"].setdefault("transition_provenance",[]).append(proof)
         validate(root,updated,target)
         staged = _temporary(target.parent,canonical_bytes(updated))
         try:

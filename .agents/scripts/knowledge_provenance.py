@@ -1,0 +1,197 @@
+"""Immutable staged intent provenance; recorded ordinary decisions, not user attestation."""
+from __future__ import annotations
+
+import copy
+import os
+
+from check_knowledge_targets import (CheckError, canonical_digest, digest_bytes,
+    evidence_bytes, ignored_runtime_ref, direct_plan_content_only)
+from knowledge_bootstrap import canonical_bytes, _temporary, _sync_dir
+from knowledge_core import pointer, approved_scope, PASS
+from knowledge_lifecycle import current_binding
+
+SCOPE_KEYS=("approved_scope","approved_verification_scope",
+            "approved_remediation_scope","approved_remediation_verification_scope")
+
+
+def reject(message):
+    raise CheckError("core_provenance_invalid",message)
+
+
+def scope_identity(approval):
+    approved_scope({"approval":approval})
+    return {key:sorted(approval.get(key,[])) for key in SCOPE_KEYS}
+
+
+def store(root,workflow,kind,value):
+    """Content-addressed, no-clobber publication in canonical evidence storage."""
+    raw=canonical_bytes(value)
+    digest=digest_bytes(raw)
+    ref=f".agents/orchestration/runtime/{workflow}-evidence/core-{kind}-{digest}.json"
+    ignored_runtime_ref(root,workflow,ref)
+    target=root/ref
+    temp=_temporary(target.parent,raw)
+    try:
+        try:
+            os.link(temp,target)
+        except FileExistsError:
+            pass
+        evidence_bytes(root,ref,digest)
+        _sync_dir(target.parent)
+    finally:
+        temp.unlink(missing_ok=True)
+    return {"ref":ref,"sha256":digest}
+
+
+def capture(root,state,request):
+    workflow=state["workflow_id"]
+    k=state["execution"]["project_knowledge"]
+    history=state.get("history",[])
+    binding=current_binding(root,workflow)
+    value={"contract":"knowledge-core-intent-provenance/v1","workflow_id":workflow,
+           "intent":request["intent"],"plan_check":request["plan_check"],
+           "previous_intent":k.get("intent"),"approval":copy.deepcopy(state["approval"]),
+           "source_state":state["current_state"],"entry_sequence":len(history),
+           "history_digest":canonical_digest(history),"revision_decision":request.get("revision_decision"),
+           "native_owner":binding["session_sha256"] if binding else None}
+    if k.get("recovery_authority"):
+        value["owner_epoch"]=len(k.get("owner_transfers",[]))
+    return store(root,workflow,"intent-provenance",value)
+
+
+def check_live(root,state,intent):
+    workflow=state["workflow_id"]
+    k=state["execution"]["project_knowledge"]
+    chain=k.get("intent_provenance")
+    if not isinstance(chain,list) or not chain:
+        reject("Current intent lacks immutable approval provenance")
+    ref=chain[-1]
+    value=pointer(root,workflow,ref)
+    if (value.get("contract")!="knowledge-core-intent-provenance/v1"
+            or value.get("workflow_id")!=workflow or value.get("intent")!=k["intent"]
+            or value.get("plan_check")!=k["plan_check"]
+            or value.get("approval",{}).get("knowledge_approval_ref")!=intent["approval_ref"]
+            or scope_identity(value["approval"])!=scope_identity(state["approval"])):
+        reject("Current intent approval provenance differs from role-specific scope")
+    binding=current_binding(root,workflow)
+    owner=binding["session_sha256"] if binding else None
+    if k.get("recovery_authority"):
+        from knowledge_owner_recovery import owner_for_boundary
+        if owner_for_boundary(root,workflow,k,len(k.get("owner_transfers",[])),len(k.get("boundary_history",[])))!=owner:
+            reject("Current owner differs from recovery lineage")
+    elif value.get("native_owner") is not None and value["native_owner"]!=owner:
+        reject("Bound intent owner is missing or differs from actual session")
+    return ref,owner
+
+
+def verify(root,state,intents,intent_refs,ordered,records):
+    """Rebuild recorded approval/revision lineage without current Git or schema."""
+    workflow=state["workflow_id"]
+    k=state["execution"]["project_knowledge"]
+    history=state.get("history",[])
+    refs=k.get("intent_provenance",[])
+    if not isinstance(refs,list) or len(refs)!=len(ordered):
+        reject("Historical intent provenance coverage differs from intent chain")
+    values={}
+    prior=None
+    previous_end=0
+    for i,(digest,ref) in enumerate(zip(ordered,refs)):
+        value=pointer(root,workflow,ref,historical=True)
+        intent=intents[digest]
+        approval=value.get("approval",{})
+        entry=value.get("entry_sequence")
+        if (value.get("contract")!="knowledge-core-intent-provenance/v1"
+                or value.get("workflow_id")!=workflow or value.get("intent")!=intent_refs[digest]
+                or value.get("previous_intent")!=(intent_refs[ordered[i-1]] if i else None)
+                or not isinstance(approval,dict) or approval.get("status") not in ("approved","granted")
+                or approval.get("knowledge_approval_ref")!=intent["approval_ref"]
+                or approved_scope({"approval":approval})!=set(intent["planned_paths"])
+                or type(entry) is not int or not previous_end<=entry<=len(history)
+                or canonical_digest(history[:entry])!=value.get("history_digest")
+                or (entry and history[entry-1].get("to_state")!=value.get("source_state"))):
+            reject("Historical intent approval or stage lineage differs")
+        previous_end=entry
+        plan=pointer(root,workflow,value["plan_check"],historical=True)
+        if (plan.get("contract")!="knowledge-plan-check/v2" or plan.get("workflow_id")!=workflow
+                or plan.get("policy_digest")!=k["policy"]["sha256"]
+                or plan.get("findings")!=[] or plan.get("outcome") not in PASS
+                or (plan.get("outcome")=="not_enabled")==intent["enabled"]
+                or plan.get("scope_check")!={"ref":intent["scope_check_ref"],"sha256":intent["scope_check_digest"]}
+                or any(plan.get(field)!=intent.get(field) for field in
+                       ("plan_ref","plan_digest","planned_paths","previous_intent_digest"))):
+            reject("Historical plan-check provenance differs from intent")
+        associated=[(b,e) for b,e in records if b["intent_digest"]==digest]
+        first=min((b["entry_sequence"] for b,e in associated),default=len(history)+1)
+        if first<=entry:
+            reject("Historical dispatch predates intent binding")
+        actual_bound=value.get("native_owner") is not None
+        if actual_bound and (not isinstance(value["native_owner"],str) or len(value["native_owner"])!=64):
+            reject("Invalid historical session owner")
+        revision=value.get("revision_decision")
+        same_approval=prior is not None and prior["approval"]["knowledge_approval_ref"]==intent["approval_ref"]
+        if revision:
+            if not same_approval or not i:
+                reject("Historical direct revision lacks predecessor approval")
+            old=intents[ordered[i-1]]
+            old_scope=pointer(root,workflow,{"ref":old["scope_check_ref"],"sha256":old["scope_check_digest"]},historical=True)
+            new_scope=pointer(root,workflow,plan["scope_check"],historical=True)
+            decision=pointer(root,workflow,revision,historical=True)
+            if (not direct_plan_content_only(old_scope,new_scope)
+                    or old["declaration"]!=intent["declaration"] or intent.get("superseded_rationales")
+                    or scope_identity(prior["approval"])!=scope_identity(approval)
+                    or decision.get("contract")!="orchestrator-transition-decision/v1"
+                    or decision.get("workflow_id")!=workflow or decision.get("event")!="plan_revision_ready"
+                    or decision.get("from_state")!=value["source_state"] or decision.get("to_state")!="PRE_IMPLEMENT_TESTING"
+                    or decision.get("entry_sequence")!=entry or decision.get("approval_ref")!=intent["approval_ref"]
+                    or not isinstance(decision.get("rationale"),str) or not decision["rationale"].strip()
+                    or not isinstance(decision.get("evidence"),list)
+                    or prior["intent"] not in decision["evidence"] or value["plan_check"] not in decision["evidence"]):
+                reject("Historical direct revision differs from retained ordinary decision")
+            if associated and (entry>=len(history) or history[entry].get("ordinary_decision")!=revision
+                    or history[entry].get("event")!="plan_revision_ready"):
+                reject("Historical revision transition does not use bound decision")
+            for ptr in decision["evidence"]:
+                pointer(root,workflow,ptr,json=False,historical=True)
+        elif same_approval:
+            old=intents[ordered[i-1]]
+            old_scope=pointer(root,workflow,{"ref":old["scope_check_ref"],"sha256":old["scope_check_digest"]},historical=True)
+            new_scope=pointer(root,workflow,plan["scope_check"],historical=True)
+            if (old_scope!=new_scope or scope_identity(prior["approval"])!=scope_identity(approval)
+                    or old["declaration"]!=intent["declaration"] or intent.get("superseded_rationales")):
+                reject("Historical same approval cannot silently revise scope/plan")
+        elif associated:
+            # A real bound execution must have a recorded ordinary approval
+            # transition. Unbound synthetic fixtures deliberately omit it.
+            approval_entries=[h for h in history[entry:first] if h.get("event")=="approved"
+                              and h.get("from_state") in ("PLAN_REVIEW","REMEDIATION_APPROVAL")]
+            for h in approval_entries:
+                decision=pointer(root,workflow,h["ordinary_decision"],historical=True)
+                expected=approval.get("remediation_approval_ref") if h["from_state"]=="REMEDIATION_APPROVAL" else intent["approval_ref"]
+                if (decision.get("contract")!="orchestrator-transition-decision/v1"
+                        or decision.get("workflow_id")!=workflow or decision.get("approval_ref")!=expected
+                        or not expected or any(decision.get(key)!=h.get(key) for key in ("from_state","event","to_state","guard"))
+                        or "explicit_user" not in h.get("guard","")
+                        or not isinstance(decision.get("rationale"),str) or not decision["rationale"].strip()
+                        or not isinstance(decision.get("evidence"),list)
+                        or value["plan_check"] not in decision["evidence"]):
+                    reject("Historical ordinary approval decision differs")
+                for ptr in decision["evidence"]:
+                    pointer(root,workflow,ptr,json=False,historical=True)
+            if actual_bound and len(approval_entries)!=1:
+                reject("Bound historical intent lacks unique ordinary approval transition")
+        for b,e in associated:
+            if (b.get("intent_provenance")!=ref
+                    or scope_identity(b["approval_snapshot"])!=scope_identity(approval)
+                    or (actual_bound and not k.get("recovery_authority") and b.get("native_owner")!=value["native_owner"])):
+                reject("Historical boundary differs from immutable intent approval")
+        if k.get("recovery_authority"):
+            from knowledge_owner_recovery import authority,transfers
+            chain=transfers(root,workflow,k,historical=True)
+            epoch=value.get("owner_epoch")
+            if type(epoch) is not int or not 0<=epoch<=len(chain) or value["native_owner"]!=(chain[epoch-1][1]["new_owner"] if epoch else authority(root,workflow,k,historical=True)["initial_owner"]):
+                reject("Historical intent owner differs from recovery epoch")
+        values[digest]=value
+        prior=value
+    if ordered and k.get("plan_check")!=values[ordered[-1]]["plan_check"]:
+        reject("Historical current plan-check differs from intent provenance")
+    return values

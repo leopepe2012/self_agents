@@ -143,3 +143,17 @@ jobs:
         run: python .agents/scripts/audit_runtime_compatibility.py
       - name: Validate result contract registry
         run: python .agents/scripts/check_result_contract.py --validate-registry --root .
+
+  windows-knowledge-publication:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Test Windows shared publication locking
+        run: python -m unittest discover -s .agents/tests -p test_runtime_state_publication.py -v
+      - name: Test Windows core worktree lease
+        run: python -m unittest discover -s .agents/tests -p test_knowledge_worktree.py -v
+      - name: Test Windows native core lifecycle receipts
+        run: node --test .agents/tests/test_knowledge_core_task_guard.mjs

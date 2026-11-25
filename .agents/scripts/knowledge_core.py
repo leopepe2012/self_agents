@@ -106,9 +106,11 @@ def closed(root, workflow, k, *, historical=False):
                 or boundary["dispatch_id"] in seen or entry.get("dispatch_id") != boundary["dispatch_id"]):
             reject("Repeated or mismatched boundary resolution")
         seen.add(boundary["dispatch_id"])
-        if entry.get("outcome") not in ("accepted", "failed", "not_started"):
+        if entry.get("outcome") not in ("accepted", "failed", "not_started","interrupted"):
             reject("Invalid boundary resolution outcome")
         read(entry["diagnostic"])
+        if entry.get("partial_recovery") is not None and entry["outcome"]!="interrupted":
+            reject("Partial mutation cannot be attached to an ordinary/no-start resolution")
         if entry["outcome"] == "not_started":
             diagnostic = read(entry["diagnostic"])
             if (diagnostic.get("contract") != "knowledge-core-no-start/v1"
@@ -116,10 +118,37 @@ def closed(root, workflow, k, *, historical=False):
                     or diagnostic.get("boundary") != entry["boundary"]
                     or diagnostic.get("dispatch_id") != boundary["dispatch_id"]
                     or diagnostic.get("outcome") != "not_started"
-                    or diagnostic.get("source") != "cooperating-dispatch-owner"
+                    or diagnostic.get("source") not in ("cooperating-dispatch-owner","native-pre-start-veto")
                     or not isinstance(diagnostic.get("reason"), str) or not diagnostic["reason"].strip()
                     or any(entry.get(field) is not None for field in ("receipt", "return", "acceptance"))):
                 reject("Invalid no-start diagnostic or fabricated result")
+            native=diagnostic["source"]=="native-pre-start-veto"
+            if native:
+                if (entry.get("claim") is None or diagnostic.get("native_lifecycle")!=entry.get("native_lifecycle")
+                        or (entry.get("native_lifecycle") or {}).get("status")!="vetoed"):
+                    reject("Claimed no-start lacks exact native veto")
+            elif entry.get("claim") is not None or entry.get("native_lifecycle") is not None:
+                reject("Unclaimed declaration cannot close a native claim")
+        elif entry["outcome"]=="interrupted":
+            diagnostic=read(entry["diagnostic"])
+            if (diagnostic.get("contract")!="knowledge-core-interrupted/v1"
+                    or diagnostic.get("workflow_id")!=workflow or diagnostic.get("boundary")!=entry["boundary"]
+                    or diagnostic.get("dispatch_id")!=boundary["dispatch_id"]
+                    or diagnostic.get("native_lifecycle")!=entry.get("native_lifecycle")
+                    or (not entry.get("external_cessation") and (entry.get("native_lifecycle") or {}).get("status") not in ("completed","failed","aborted"))
+                    or diagnostic.get("outcome")!="interrupted"
+                    or entry.get("claim") is None
+                    or any(entry.get(field) is not None for field in ("receipt","return","acceptance"))):
+                reject("Invalid interrupted execution diagnostic")
+            if diagnostic.get("external_cessation")!=entry.get("external_cessation"):
+                reject("Interrupted cessation evidence differs")
+            if diagnostic.get("partial_recovery")!=entry.get("partial_recovery"):
+                reject("Interrupted resolution differs from partial mutation diagnostic")
+            if entry.get("partial_recovery"):
+                from knowledge_recovery import validate_partial
+                if boundary["contract"]!=MUTATION:
+                    reject("Partial recovery requires mutation boundary")
+                validate_partial(root,workflow,boundary,entry,entry["partial_recovery"],historical=historical)
         elif entry.get("return") is None or entry.get("acceptance") is None or entry.get("claim") is None:
             reject("Resolved actual dispatch lacks return/acceptance/claim")
         if entry.get("claim") is not None:
@@ -127,6 +156,29 @@ def closed(root, workflow, k, *, historical=False):
             if claim != {"contract": CLAIM, "workflow_id": workflow, "boundary": entry["boundary"],
                          "dispatch_id": boundary["dispatch_id"], "intent_digest": boundary["intent_digest"]}:
                 reject("Historical dispatch claim differs from resolution")
+        if boundary.get("native_owner") is not None and entry.get("claim") is not None and entry.get("native_lifecycle") is None:
+            reject("Bound historical claim lacks native lifecycle")
+        if entry.get("external_cessation") is not None:
+            if entry["outcome"]!="interrupted" or entry.get("partial_recovery") is not None:
+                reject("External cessation cannot establish ordinary/no-start result")
+            from knowledge_owner_recovery import verify_abandoned
+            verify_abandoned(root,workflow,k,boundary,entry,historical=historical)
+        elif entry.get("native_lifecycle") is not None:
+            from knowledge_lifecycle import verify_retained
+            verify_retained(root,workflow,entry["boundary"],boundary,entry.get("claim"),
+                            entry["native_lifecycle"],historical=historical)
+            chain=entry["native_lifecycle"]
+            if boundary.get("native_owner") is not None:
+                identity=read(chain["veto"] if chain["status"]=="vetoed" else chain["admission"])
+                if identity.get("owner")!=boundary["native_owner"]:
+                    reject("Historical native owner differs from dispatch")
+            if chain["status"]=="vetoed":
+                if entry["outcome"]!="not_started":
+                    reject("Native veto cannot establish an actual return")
+                if diagnostic.get("reason")!=read(chain["veto"]).get("reason"):
+                    reject("Historical no-start reason differs from native veto")
+            if entry["outcome"]=="accepted" and entry["native_lifecycle"]["status"]!="completed":
+                reject("Historical accepted result lacks completed native invocation")
         if entry["outcome"] == "accepted" and entry.get("receipt") is None:
             reject("Accepted resolution lacks receipt")
         if entry.get("receipt") is not None:
@@ -172,6 +224,8 @@ def closed(root, workflow, k, *, historical=False):
                         or not isinstance(ref["ref"], str) or not ref["ref"].startswith(PREFIX+workflow+"-evidence/")
                         or not re.fullmatch(r"[0-9a-f]{64}", ref.get("sha256", ""))):
                     reject("Invalid completed review report pointer")
+        from knowledge_artifact_history import verify as verify_artifacts
+        verify_artifacts(root,workflow,boundary,entry,receipt if entry.get("receipt") is not None and boundary["contract"]==MUTATION else None,historical=historical)
         records.append((boundary, entry))
     accepted = [(b["dispatch_id"], e["receipt"]) for b, e in records
                 if b["contract"] == MUTATION and e["receipt"] is not None]
@@ -289,9 +343,15 @@ def prepare(root, state, request, *, review=False):
             reject("Earlier dispatch order differs from approved schedule")
         if attempt > 1 and did not in earlier:
             reject("Scheduled retry requires reserved earlier ID or explicit reapproval")
+    from knowledge_provenance import check_live
+    provenance,owner=check_live(root,state,intent)
     common = {"workflow_id": workflow, "dispatch_id": did, "slot_id": slot, "attempt": attempt,
               "role": role, "state": state["current_state"], "intent_digest": k["intent"]["sha256"],
-              "dispatch": request["dispatch"]}
+              "dispatch": request["dispatch"], "entry_sequence": len(state["history"]),
+              "approval_snapshot": copy.deepcopy(state["approval"]),
+              "intent_provenance":provenance,"native_owner":owner}
+    if k.get("recovery_authority"):
+        common["owner_epoch"]=len(k.get("owner_transfers",[]))
     if review:
         if state["current_state"] != "CODE_REVIEW":
             reject("Reviewer requires CODE_REVIEW")
@@ -378,6 +438,10 @@ def claim_dispatch(root, state, request):
             or boundary.get("state") != state.get("current_state")
             or boundary.get("role") != state.get("active_agent") or state.get("status") != "running"):
         reject("Dispatch claim differs from armed role/state/intent")
+    from knowledge_provenance import check_live
+    provenance,owner=check_live(root,state,intent)
+    if boundary.get("intent_provenance")!=provenance or boundary.get("native_owner")!=owner:
+        reject("Claim differs from bound approval provenance or session")
     dispatch, _, _ = dispatch_identity(root, workflow, state, {"dispatch": boundary["dispatch"]},
                                        review=key == "expected_review")
     if dispatch["dispatch_id"] != boundary["dispatch_id"]:
@@ -502,7 +566,17 @@ def completed_blocked_review(root,state,boundary):
     return marker["state"]=="pending"
 
 
-def resolve(root, state, request, *, review=False):
+def resolve(root,state,request,*,review=False):
+    proposal=_resolve(root,state,request,review=review)
+    workflow=state["workflow_id"]
+    resolution=proposal["resolution"]
+    boundary=pointer(root,workflow,resolution["boundary"])
+    from knowledge_artifact_history import manifest
+    resolution["artifact_snapshots"]=manifest(workflow,boundary,resolution,None if review else proposal["receipt"])
+    return proposal
+
+
+def _resolve(root, state, request, *, review=False):
     k, intent, workflow = context(root, state)
     worktree.require_parent_idle(root,workflow)
     closed(root, workflow, k)
@@ -516,7 +590,11 @@ def resolve(root, state, request, *, review=False):
             or boundary["state"] != state["current_state"]
             or boundary["role"] != state.get("active_agent")):
         reject("Outstanding boundary identity changed")
+    if k.get("partial_recovery"):
+        reject("Recorded partial mutation requires explicit interrupted recovery")
     claim = require_claim(root, workflow, k, active, boundary)
+    from knowledge_lifecycle import for_resolution
+    lifecycle = for_resolution(root,workflow,active,boundary,claim)
     payload, ordinary, report = actual_return(root, state, workflow, boundary, request)
     verified = (report["dispatch_boundary"]["outcome"] == "verified"
                 and report["transition"]["in_allowed_events"] is True)
@@ -529,6 +607,9 @@ def resolve(root, state, request, *, review=False):
                       "TESTING": {"tests_passed"}, "REMEDIATION": {"remediation_ready"},
                       "CODE_REVIEW": {"review_accepted"}}
     success = verified and payload.get("proposed_event") in success_events[boundary["state"]]
+    if lifecycle and lifecycle["status"]!="completed" and (success or (review and payload.get("proposed_event")=="findings_found")):
+        reject("Noncompleted native invocation cannot authorize ordinary success/findings")
+    lifecycle_fields={"native_lifecycle":lifecycle} if lifecycle else {}
     if success and boundary["state"] in ("IMPLEMENTATION", "REMEDIATION"):
         if payload["result"]["compile_validation"]["result"] != "passed":
             reject("Successful implementation event contradicts compile validation")
@@ -543,13 +624,15 @@ def resolve(root, state, request, *, review=False):
         current = reconcile(root, workflow, k, intent, "review")
         if current != readiness or current["snapshot_digest"] != boundary["snapshot_digest"]:
             reject("Review snapshot or latest result changed")
-        if payload.get("proposed_event") == "blocked" and not completed_blocked_review(root,state,boundary):
+        if payload.get("proposed_event") == "blocked" and not (
+                lifecycle["status"]=="completed" if lifecycle else completed_blocked_review(root,state,boundary)):
             # Actual verified blocked reviewer, no synthetic accepted review.
             return {"review": None, "ordinary_report": report,
                     "resolution": {"contract": RESOLUTION, "workflow_id": workflow,
                         "dispatch_id": boundary["dispatch_id"], "boundary": active,
                         "outcome": "failed", "diagnostic": request["ordinary_evidence"],
-                        "receipt": None, "return": request["return"], "acceptance": request["acceptance"], "claim": claim}}
+                        "receipt": None, "return": request["return"], "acceptance": request["acceptance"], "claim": claim,
+                        **lifecycle_fields}}
         report_ref = state["artifacts"].get("review_report")
         if request["review_report"]["ref"] != report_ref:
             reject("Reviewer report differs from current artifact")
@@ -562,7 +645,7 @@ def resolve(root, state, request, *, review=False):
         resolution = {"contract": RESOLUTION, "workflow_id": workflow, "dispatch_id": boundary["dispatch_id"],
                       "boundary": active, "outcome": "accepted" if success else "failed", "diagnostic": request["ordinary_evidence"],
                       "receipt": boundary["readiness"], "return": request["return"], "acceptance": request["acceptance"], "claim": claim,
-                      "completed_review_cycle": boundary["cycle"] + 1, "review_report": request["review_report"]}
+                      "completed_review_cycle": boundary["cycle"] + 1, "review_report": request["review_report"], **lifecycle_fields}
         return {"review": receipt if success else None, "resolution": resolution, "ordinary_report": report}
     pointer(root, workflow, boundary["baseline"])
     pointer(root, workflow, boundary["preflight"])
@@ -594,7 +677,8 @@ def resolve(root, state, request, *, review=False):
     return {"receipt": receipt, "ordinary_report": report,
             "resolution": {"contract": RESOLUTION, "workflow_id": workflow, "dispatch_id": boundary["dispatch_id"],
                            "boundary": active, "outcome": "accepted" if success else "failed",
-                           "diagnostic": request["ordinary_evidence"], "return": request["return"], "acceptance": request["acceptance"], "claim": claim}}
+                           "diagnostic": request["ordinary_evidence"], "return": request["return"], "acceptance": request["acceptance"], "claim": claim,
+                           **lifecycle_fields}}
 
 
 def commit_resolution(root, state, request, *, review=False):
@@ -611,6 +695,9 @@ def commit_resolution(root, state, request, *, review=False):
         updated["results"].append({"dispatch_id": resolution["dispatch_id"], "evidence": request["receipt"]})
     if pointer(root, workflow, request["resolution"]) != resolution:
         reject("Resolution evidence differs from actual result")
+    from knowledge_artifact_history import publish as publish_artifacts
+    boundary=pointer(root,workflow,resolution["boundary"])
+    publish_artifacts(root,workflow,boundary,resolution,None if review else proposal["receipt"])
     updated.setdefault("boundary_history", []).append(request["resolution"])
     updated["expected_review" if review else "outstanding_boundary"] = None
     updated.pop("dispatch_claim", None)

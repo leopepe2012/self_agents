@@ -3,9 +3,13 @@ from __future__ import annotations
 
 import copy
 
-from check_knowledge_targets import CheckError, changed_paths_v2, strict_v6_git_boundary
+from check_knowledge_targets import CheckError, changed_paths_v2, strict_v6_git_boundary, optional_regular_path, evidence_bytes, digest_bytes, strict_json, ignored_runtime_ref
+from knowledge_bootstrap import _sync_dir
+from knowledge_lifecycle import current_binding, inspect_lifecycle, lifecycle_ref
 from knowledge_core import (pointer, closed, context, reconcile, MUTATION, REVIEW,
-                            RESOLUTION, PASS)
+                            RESOLUTION, PASS, ROLES)
+from check_result_contract import extract_payload
+from check_knowledge_targets import canonical_digest, RECONCILE_CONTRACT
 from knowledge_bootstrap import verify_default_policy
 from workflow_definition import requires_default, TERMINAL
 import knowledge_worktree as worktree
@@ -36,8 +40,28 @@ def no_start(root, state, request):
             or boundary["role"] != state.get("active_agent")
             or boundary["intent_digest"] != k["intent"]["sha256"]):
         reject("Original boundary state or intent changed")
-    diagnostic = pointer(root, workflow, request["diagnostic"])
-    if (set(diagnostic) != {"contract", "workflow_id", "boundary", "dispatch_id", "outcome", "source", "reason"}
+    claim=k.get("dispatch_claim")
+    binding=current_binding(root,workflow)
+    chain=inspect_lifecycle(root,workflow,active,boundary,claim,
+                            owner=binding["session_sha256"] if binding else None)
+    if claim:
+        from knowledge_core import require_claim
+        require_claim(root,workflow,k,active,boundary)
+        if not binding or chain["status"]!="vetoed":
+            reject("Claimed execution is uncertain; exact native pre-start veto required")
+        diagnostic={"contract":"knowledge-core-no-start/v1","workflow_id":workflow,
+                    "boundary":active,"dispatch_id":boundary["dispatch_id"],"outcome":"not_started",
+                    "source":"native-pre-start-veto","reason":pointer(root,workflow,chain["veto"])["reason"],
+                    "native_lifecycle":chain}
+        if "diagnostic" not in request:
+            return {"diagnostic":diagnostic,"transition_authorized":False}
+        if pointer(root,workflow,request["diagnostic"])!=diagnostic:
+            reject("No-start diagnostic differs from native veto")
+    else:
+        if chain["status"]!="unclaimed":
+            reject("Native lifecycle exists; cannot declare unclaimed no-start")
+        diagnostic=pointer(root,workflow,request["diagnostic"])
+    if not claim and (set(diagnostic) != {"contract", "workflow_id", "boundary", "dispatch_id", "outcome", "source", "reason"}
             or diagnostic["contract"] != "knowledge-core-no-start/v1"
             or diagnostic["workflow_id"] != workflow or diagnostic["boundary"] != active
             or diagnostic["dispatch_id"] != boundary["dispatch_id"]
@@ -56,12 +80,12 @@ def no_start(root, state, request):
     else:
         if boundary["cycle"] != state["execution"]["review_cycle"] or reconcile(root, workflow, k, intent, "review") != pointer(root, workflow, boundary["readiness"]):
             reject("Reviewer readiness changed")
-    if k.get("dispatch_claim") is not None:
-        reject("Claimed execution is uncertain; no-start recovery requires authenticated runner evidence")
     resolution = {"contract": RESOLUTION, "workflow_id": workflow,
                   "dispatch_id": boundary["dispatch_id"], "boundary": active,
                   "outcome": "not_started", "diagnostic": request["diagnostic"],
                   "receipt": None, "return": None, "acceptance": None}
+    if claim:
+        resolution.update(claim=claim,native_lifecycle=chain)
     return {"resolution": resolution, "transition_authorized": False}
 
 
@@ -74,8 +98,296 @@ def commit_no_start(root, state, request):
     updated.setdefault("boundary_history", []).append(request["resolution"])
     updated["outstanding_boundary"] = updated["expected_review"] = None
     updated["review"] = updated["completion"] = None
+    updated.pop("dispatch_claim",None)
     closed(root, workflow, updated)
     return {"outcome": "resolved", "project_knowledge": updated, "ordinary_success": False}
+
+
+def recovery_status(root,state):
+    """Read-only classification. Never change ownership or authorize a transition."""
+    k,_,workflow=context(root,state)
+    active=k.get("outstanding_boundary") or k.get("expected_review")
+    result={"outcome":"recovery_status","workflow_id":workflow,"transition_authorized":False}
+    if not active:
+        result.update(status="no_outstanding_boundary")
+        binding=current_binding(root,workflow)
+        if binding:
+            result["binding_owner"]=binding["session_sha256"]
+            result["recovery_guidance"]="Resume original session or use signed owner retirement with a pre-provisioned independent authority; otherwise use verified terminal closure. Do not directly rebind a live workflow."
+            result["external_recovery_available"]=bool(k.get("recovery_authority"))
+        return result
+    worktree.require_owner(root,workflow,active)
+    b=pointer(root,workflow,active)
+    binding=current_binding(root,workflow)
+    chain=inspect_lifecycle(root,workflow,active,b,k.get("dispatch_claim"),
+                           owner=binding["session_sha256"] if binding else None)
+    result.update(status=chain["status"],boundary=active,claim=k.get("dispatch_claim"),native_lifecycle=chain)
+    if chain["status"] in ("unknown","admitted","started"):
+        result["recovery_guidance"]="Resume exact original session, or use independently signed retirement when the original recovery authority was provisioned. Without positive cessation evidence, quarantine and retain ownership."
+        result["external_recovery_available"]=bool(k.get("recovery_authority"))
+    folder=f".agents/orchestration/runtime/{workflow}-evidence/"
+    result["retained_markers"]=[]
+    for name in ("core-parent-live.json","core-delegated-writer-live.json"):
+        ref=folder+name
+        if optional_regular_path(root,ref) is not None:
+            result["retained_markers"].append({"ref":ref,"sha256":digest_bytes(evidence_bytes(root,ref))})
+    if b["contract"]==MUTATION:
+        pointer(root,workflow,b["baseline"])
+        try:
+            strict_v6_git_boundary(root)
+            result["unreconciled_paths"]=sorted(changed_paths_v2(root,b["baseline"]["ref"]))
+        except (CheckError,OSError) as exc:
+            result["unreconciled_paths"]=None
+            result["delta_error"]=str(exc)
+        result["partial_recovery"]=k.get("partial_recovery")
+    return result
+
+
+def retained_writer(root,state,request):
+    """Only retire the exact reservation after durable worker terminal observation."""
+    k,_,workflow=context(root,state)
+    status=recovery_status(root,state)
+    chain=status.get("native_lifecycle") or {}
+    if chain.get("status") not in ("completed","failed","aborted"):
+        reject("Writer recovery requires observed terminal parent")
+    active=status["boundary"]
+    b=pointer(root,workflow,active)
+    from knowledge_core import require_claim
+    claim=require_claim(root,workflow,k,active,b)
+    ref=f".agents/orchestration/runtime/{workflow}-evidence/core-delegated-writer-live.json"
+    ignored_runtime_ref(root,workflow,ref)
+    raw=evidence_bytes(root,ref)
+    marker={"ref":ref,"sha256":digest_bytes(raw)}
+    writer=strict_json(raw,ref,"core_recovery_invalid")
+    start=pointer(root,workflow,chain["started"])
+    if (not isinstance(writer,dict) or writer.get("contract")!="knowledge-core-delegated-writer/v1"
+            or writer.get("workflow_id")!=workflow or writer.get("claim")!=claim
+            or writer.get("parent_id")!=start["child_id"] or b["role"]!="implementer"
+            or not isinstance(writer.get("child_id"),str)
+            or not writer["child_id"].startswith(start["child_id"]+".")
+            or not isinstance(writer.get("parent_tool_call_id"),str) or not writer["parent_tool_call_id"]
+            or not isinstance(writer.get("allowed_paths"),list)
+            or not set(writer["allowed_paths"])<=set(b["allowed_paths"])):
+        reject("Retained writer differs from actual parent/claim/scope")
+    terminal_ref=f".agents/orchestration/runtime/{workflow}-evidence/core-writer-terminal-{marker['sha256']}.json"
+    ignored_runtime_ref(root,workflow,terminal_ref)
+    terminal_raw=evidence_bytes(root,terminal_ref)
+    terminal={"ref":terminal_ref,"sha256":digest_bytes(terminal_raw)}
+    value=pointer(root,workflow,terminal)
+    if (value!={"contract":"knowledge-core-writer-terminal/v1","workflow_id":workflow,
+               "marker":marker,"reservation":writer,"status":value.get("status")}
+            or value["status"] not in ("completed","failed","aborted")):
+        reject("Retained writer terminal differs from exact reservation")
+    diagnostic={"contract":"knowledge-core-writer-recovery/v1","workflow_id":workflow,
+                "boundary":active,"claim":claim,"marker":marker,"terminal":terminal,
+                "native_lifecycle":chain}
+    if "diagnostic" in request and pointer(root,workflow,request["diagnostic"])!=diagnostic:
+        reject("Writer recovery diagnostic differs from actual evidence")
+    return {"diagnostic":diagnostic,"transition_authorized":False}
+
+
+def recover_writer(root,state,request):
+    proposal=retained_writer(root,state,request)
+    if "diagnostic" not in request:
+        reject("Persist exact writer recovery diagnostic before cleanup")
+    marker=proposal["diagnostic"]["marker"]
+    evidence_bytes(root,marker["ref"],marker["sha256"])
+    target=root/marker["ref"]
+    target.unlink()
+    _sync_dir(target.parent)
+    return {"outcome":"writer_marker_recovered","diagnostic":request["diagnostic"],
+            "transition_authorized":False}
+
+
+def retained_parent(root,state,request):
+    """Recover only a marker already superseded by matching durable terminal."""
+    k,_,workflow=context(root,state)
+    status=recovery_status(root,state)
+    chain=status.get("native_lifecycle") or {}
+    if chain.get("status") not in ("completed","failed","aborted"):
+        reject("Parent marker recovery requires exact observed terminal")
+    folder=f".agents/orchestration/runtime/{workflow}-evidence/"
+    ref=folder+"core-parent-live.json"
+    if optional_regular_path(root,folder+"core-delegated-writer-live.json") is not None:
+        reject("Delegated writer still retained; cannot clear parent")
+    ignored_runtime_ref(root,workflow,ref)
+    raw=evidence_bytes(root,ref)
+    marker=strict_json(raw,ref,"core_recovery_invalid")
+    admission=pointer(root,workflow,chain["admission"])
+    start=pointer(root,workflow,chain["started"])
+    if (marker.get("contract")!="knowledge-core-parent/v1" or marker.get("workflow_id")!=workflow
+            or marker.get("owner")!=admission["owner"] or marker.get("boundary")!=status["boundary"]
+            or marker.get("claim")!=status["claim"] or marker.get("state")!=admission["state"]
+            or marker.get("role")!=admission["role"] or marker.get("id")!=start["child_id"]
+            or marker.get("call_id")!=admission["tool_call_id"] or marker.get("session_sha256")!=start["session_sha256"]):
+        reject("Retained parent differs from observed invocation")
+    diagnostic={"contract":"knowledge-core-parent-recovery/v1","workflow_id":workflow,
+                "marker":{"ref":ref,"sha256":digest_bytes(raw)},"native_lifecycle":chain,
+                "boundary":status["boundary"],"claim":status["claim"]}
+    if "diagnostic" in request and pointer(root,workflow,request["diagnostic"])!=diagnostic:
+        reject("Retained parent diagnostic differs from current evidence")
+    return {"diagnostic":diagnostic,"transition_authorized":False}
+
+
+def recover_parent(root,state,request):
+    """Called only under the canonical state CAS lock, with durable diagnostic."""
+    proposal=retained_parent(root,state,request)
+    if "diagnostic" not in request:
+        reject("Persist exact parent recovery diagnostic before cleanup")
+    marker=proposal["diagnostic"]["marker"]
+    evidence_bytes(root,marker["ref"],marker["sha256"])
+    target=root/marker["ref"]
+    target.unlink()
+    _sync_dir(target.parent)
+    return {"outcome":"parent_marker_recovered","diagnostic":request["diagnostic"],
+            "transition_authorized":False}
+
+
+def validate_partial(root,workflow,boundary,resolution,ref,*,historical=False):
+    """Validate captured partial mutation against original baseline without Git replay."""
+    value=pointer(root,workflow,ref,historical=historical)
+    baseline=pointer(root,workflow,boundary["baseline"],historical=historical)
+    observed=value.get("observed_snapshot")
+    if (not isinstance(observed,dict) or set(observed)!={"contract","head","entries"}
+            or observed["contract"]!=baseline["contract"] or observed["head"]!=baseline["head"]
+            or not isinstance(observed["entries"],dict)):
+        reject("Partial mutation snapshot differs from original baseline identity")
+    before=baseline["entries"]
+    after=observed["entries"]
+    delta=sorted(path for path in set(before)|set(after)
+                 if path not in before or path not in after or before[path]!=after[path])
+    if (not delta or value!={"contract":"knowledge-core-partial-mutation/v1","workflow_id":workflow,
+                 "boundary":resolution["boundary"],"claim":resolution["claim"],
+                 "native_lifecycle":resolution["native_lifecycle"],"baseline":boundary["baseline"],
+                 "observed_snapshot":observed,"changed_paths":delta}):
+        reject("Partial mutation diagnostic differs from retained boundary or delta")
+    return value
+
+
+def partial_mutation(root,state,request):
+    """Record terminal mutation without ordinary return before operator restores the baseline."""
+    k,_,workflow=context(root,state)
+    closed(root,workflow,k)
+    worktree.require_parent_idle(root,workflow)
+    status=recovery_status(root,state)
+    if status["status"] not in ("completed","failed","aborted") or not k.get("outstanding_boundary"):
+        reject("Partial mutation recording requires terminal native mutation")
+    active=k["outstanding_boundary"]
+    b=pointer(root,workflow,active)
+    from knowledge_core import require_claim
+    claim=require_claim(root,workflow,k,active,b)
+    if b["contract"]!=MUTATION or b["state"]!=state["current_state"] or b["role"]!=state["active_agent"]:
+        reject("Partial mutation boundary differs from current stage")
+    outputs=state.get("metadata",{}).get("raw_context",{}).get("agent_outputs")
+    if not isinstance(outputs,list) or any(isinstance(e,dict) and e.get("dispatch_id")==b["dispatch_id"] for e in outputs):
+        reject("Indexed ordinary return requires ordinary reconciliation")
+    strict_v6_git_boundary(root)
+    from check_knowledge_targets import capture_v2_baseline
+    observed=capture_v2_baseline(root)
+    before=pointer(root,workflow,b["baseline"])
+    if observed["head"]!=before["head"]:
+        reject("Partial mutation capture requires unchanged Git HEAD")
+    changed=sorted(changed_paths_v2(root,b["baseline"]["ref"]))
+    delta=sorted(path for path in set(before["entries"])|set(observed["entries"])
+                 if path not in before["entries"] or path not in observed["entries"]
+                 or before["entries"][path]!=observed["entries"][path])
+    if not changed or changed!=delta:
+        reject("Partial mutation capture requires exact nonempty current delta")
+    diagnostic={"contract":"knowledge-core-partial-mutation/v1","workflow_id":workflow,
+                "boundary":active,"claim":claim,"native_lifecycle":status["native_lifecycle"],
+                "baseline":b["baseline"],"observed_snapshot":observed,"changed_paths":changed}
+    if "diagnostic" in request and pointer(root,workflow,request["diagnostic"])!=diagnostic:
+        reject("Partial mutation diagnostic differs from actual capture")
+    return {"diagnostic":diagnostic,"transition_authorized":False}
+
+
+def commit_partial(root,state,request):
+    partial_mutation(root,state,request)
+    if "diagnostic" not in request:
+        reject("Persist exact partial mutation diagnostic before recording")
+    k,_,workflow=context(root,state)
+    if k.get("partial_recovery") not in (None,request["diagnostic"]):
+        reject("Existing partial mutation record cannot be replaced")
+    updated=copy.deepcopy(k)
+    updated["partial_recovery"]=request["diagnostic"]
+    return {"outcome":"partial_mutation_recorded","project_knowledge":updated,
+            "transition_authorized":False}
+
+
+def interrupted(root,state,request):
+    """Close an observed terminal dispatch without an indexed ordinary result.
+
+    A missing terminal, indexed ordinary return, changed
+    workspace or live delegation needs ordinary reconciliation/manual review.
+    Never manufacture a return, receipt or no-start declaration.
+    """
+    k,intent,workflow=context(root,state)
+    worktree.require_parent_idle(root,workflow)
+    closed(root,workflow,k)
+    status=recovery_status(root,state)
+    active=status.get("boundary")
+    if status["status"] not in ("completed","failed","aborted"):
+        reject("Interrupted recovery requires observed native terminal; missing callbacks are not proof")
+    b=pointer(root,workflow,active)
+    claim=k.get("dispatch_claim")
+    from knowledge_core import require_claim
+    require_claim(root,workflow,k,active,b)
+    if b["state"]!=state["current_state"] or b["role"]!=state["active_agent"] or b["intent_digest"]!=k["intent"]["sha256"]:
+        reject("Interrupted boundary differs from current stage/intent")
+    outputs=state.get("metadata",{}).get("raw_context",{}).get("agent_outputs")
+    if not isinstance(outputs,list) or any(isinstance(x,dict) and x.get("dispatch_id")==b["dispatch_id"] for x in outputs):
+        reject("Indexed ordinary return requires ordinary reconciliation")
+    strict_v6_git_boundary(root)
+    if b["contract"]==MUTATION:
+        pointer(root,workflow,b["baseline"])
+        if changed_paths_v2(root,b["baseline"]["ref"]):
+            reject("Interrupted mutation has unresolved workspace delta")
+    elif b["contract"]==REVIEW:
+        if b["cycle"]!=state["execution"]["review_cycle"] or reconcile(root,workflow,k,intent,"review")!=pointer(root,workflow,b["readiness"]):
+            reject("Interrupted reviewer readiness changed")
+        # Existing advisor native failure requires its own recovery, do not
+        # bypass or consume an unresolved checkpoint.
+        if state["execution"].get("advisor_reconciliation",{}).get("mode") in ("checkpoint","enforce"):
+            reject("Interrupted enrolled reviewer requires advisor recovery")
+    else:
+        reject("Unknown interrupted boundary type")
+    diagnostic={"contract":"knowledge-core-interrupted/v1","workflow_id":workflow,
+                "boundary":active,"dispatch_id":b["dispatch_id"],"outcome":"interrupted",
+                "native_lifecycle":status["native_lifecycle"]}
+    partial=k.get("partial_recovery")
+    if partial:
+        from check_knowledge_targets import capture_v2_baseline
+        if b["contract"]!=MUTATION or capture_v2_baseline(root)!=pointer(root,workflow,b["baseline"]):
+            reject("Recorded partial mutation requires exact original baseline restoration")
+        validate_partial(root,workflow,b,{"boundary":active,"claim":claim,
+                         "native_lifecycle":status["native_lifecycle"]},partial)
+        diagnostic["partial_recovery"]=partial
+    if "diagnostic" not in request:
+        return {"diagnostic":diagnostic,"transition_authorized":False}
+    if pointer(root,workflow,request["diagnostic"])!=diagnostic:
+        reject("Interrupted diagnostic differs from actual native lifecycle")
+    resolution={"contract":RESOLUTION,"workflow_id":workflow,"dispatch_id":b["dispatch_id"],
+                "boundary":active,"outcome":"interrupted","diagnostic":request["diagnostic"],
+                "receipt":None,"return":None,"acceptance":None,"claim":claim,
+                "native_lifecycle":status["native_lifecycle"]}
+    if partial:
+        resolution["partial_recovery"]=partial
+    return {"diagnostic":diagnostic,"resolution":resolution,"transition_authorized":False}
+
+
+def commit_interrupted(root,state,request):
+    proposal=interrupted(root,state,request)
+    k,_,workflow=context(root,state)
+    if pointer(root,workflow,request["resolution"])!=proposal["resolution"]:
+        reject("Interrupted resolution differs from current evidence")
+    updated=copy.deepcopy(k)
+    updated.setdefault("boundary_history",[]).append(request["resolution"])
+    updated["outstanding_boundary"]=updated["expected_review"]=None
+    updated["review"]=updated["completion"]=None
+    updated.pop("dispatch_claim",None)
+    updated.pop("partial_recovery",None)
+    closed(root,workflow,updated)
+    return {"outcome":"resolved","project_knowledge":updated,"ordinary_success":False}
 
 
 def committed_owner(root, state, boundary):
@@ -90,6 +402,152 @@ def committed_owner(root, state, boundary):
     return {"outcome": "lease_recovered", "project_knowledge": copy.deepcopy(k)}
 
 
+def historical_stage(root,state,intent,boundary,resolution,previous):
+    """Verify retained semantic relationships, not current Git or today's schema.
+
+    The actual checker report remains the recorded evidence of schema and
+    boundary verification at execution time. Never re-run it against later
+    repository bytes or treat it as an ordinary guard decision.
+    """
+    workflow=state["workflow_id"]
+    def read(ref, *, json=True):
+        return pointer(root,workflow,ref,json=json,historical=True)
+    dispatch=read(boundary["dispatch"])
+    stage=boundary["state"]
+    role="code_reviewer" if boundary["contract"]==REVIEW else ROLES.get(stage)
+    if (not role or boundary["role"]!=role or dispatch.get("result_contract")!="result-contract/v1"
+            or dispatch.get("invocation_kind")!="workflow" or dispatch.get("workflow_id")!=workflow
+            or dispatch.get("current_state")!=stage or dispatch.get("agent")!=role
+            or dispatch.get("dispatch_id")!=boundary["dispatch_id"]):
+        reject("Historical dispatch envelope differs from boundary")
+    mutation=dispatch.get("mutation_boundary",{})
+    ownership="review_reports" if role=="code_reviewer" else ("test_only" if role=="tester" else "approved_production")
+    if (mutation.get("ownership")!=ownership or mutation.get("baseline_required")!=(role!="code_reviewer")
+            or mutation.get("write_intent")!=("none" if role=="code_reviewer" else ("test_artifacts" if role=="tester" else "production"))):
+        reject("Historical dispatch ownership differs from role")
+    entry=boundary.get("entry_sequence")
+    history=state.get("history",[])
+    if type(entry) is not int or not 1<=entry<=len(history):
+        reject("Historical boundary lacks exact stage entry")
+    from knowledge_core import logical_slot
+    stage_state={**state,"history":history[:entry],"current_state":stage}
+    if logical_slot(stage_state,boundary["intent_digest"])!=boundary["slot_id"]:
+        reject("Historical slot differs from ordinary stage entry")
+    approval=boundary.get("approval_snapshot")
+    if (not isinstance(approval,dict) or approval.get("knowledge_approval_ref")!=intent["approval_ref"]
+            or approval.get("status") not in ("approved","granted")):
+        reject("Historical dispatch lacks recorded approval identity")
+    from knowledge_core import approved_scope
+    if approved_scope({"approval":approval})!=set(intent["planned_paths"]):
+        reject("Historical approval scope differs from intent")
+    if boundary["contract"]==MUTATION:
+        paths=boundary.get("allowed_paths")
+        keys=("approved_verification_scope","approved_remediation_verification_scope") if role=="tester" else ("approved_scope","approved_remediation_scope")
+        role_paths=set().union(*(set(approval.get(key,[])) for key in keys))
+        if not isinstance(paths,list) or not set(paths)<=role_paths:
+            reject("Historical dispatch exceeds role-specific approved scope")
+        if (boundary.get("approval_ref")!=intent["approval_ref"]
+                or boundary.get("scope_digest")!=canonical_digest(sorted(intent["planned_paths"]))
+                or boundary.get("ownership")!=ownership or not isinstance(paths,list)
+                or any(not isinstance(path,str) for path in paths) or len(paths)!=len(set(paths))
+                or not set(paths)<=set(intent["planned_paths"])):
+            reject("Historical mutation scope differs from approved intent")
+        phase="preflight"
+        readiness=read(boundary["preflight"])
+        allowed_outcomes={"ready","not_enabled"}
+    else:
+        if stage!="CODE_REVIEW":
+            reject("Historical reviewer boundary has wrong state")
+        phase="review"
+        readiness=read(boundary["readiness"])
+        allowed_outcomes=PASS
+        if not previous or boundary.get("latest_result_sha256")!=previous["sha256"]:
+            reject("Historical reviewer does not reference latest result")
+    prior_sha=(previous or {}).get("sha256")
+    def receipt_identity(value,expected_phase,outcomes):
+        if (value.get("reconcile_contract")!=RECONCILE_CONTRACT
+                or value.get("runtime_gate")!="knowledge-runtime-gate/v1"
+                or value.get("phase")!=expected_phase or value.get("workflow_id")!=workflow
+                or value.get("intent_digest")!=boundary["intent_digest"]
+                or value.get("enabled")!=intent["enabled"] or value.get("findings")!=[]
+                or value.get("staging_schedule")!=intent["staging_schedule"]
+                or value.get("latest_result_sha256")!=prior_sha
+                or value.get("outcome") not in outcomes
+                or value.get("transition_authorized") is not False):
+            reject("Historical reconciliation receipt identity differs")
+    receipt_identity(readiness,phase,allowed_outcomes)
+    if resolution["outcome"] in ("not_started","interrupted"):
+        outputs=state.get("metadata",{}).get("raw_context",{}).get("agent_outputs",[])
+        if not isinstance(outputs,list) or any(isinstance(e,dict) and e.get("dispatch_id")==boundary["dispatch_id"] for e in outputs):
+            reject("Historical recovery contradicts ordinary result index")
+        return
+    raw=read(resolution["return"],json=False)
+    payload,errors=extract_payload(raw.decode("utf-8-sig"))
+    if (errors or not isinstance(payload,dict) or any(payload.get(key)!=dispatch.get(key)
+            for key in ("result_contract","variant","invocation_kind","workflow_id","current_state","agent","dispatch_id"))
+            or payload.get("executor_agent")!=role):
+        reject("Historical ordinary return differs from exact dispatch")
+    event=payload.get("proposed_event")
+    report=read(resolution["acceptance"])
+    if (report.get("result_contract")!="result-contract/v1" or report.get("dispatch_id")!=boundary["dispatch_id"]
+            or report.get("variant")!=dispatch["variant"] or report.get("schema")!={"outcome":"valid","errors":[]}
+            or report.get("dispatch_boundary")!={"outcome":"verified","reasons":[]}
+            or report.get("transition")!={"outcome":"not_evaluated","proposed_event":event,"in_allowed_events":True}
+            or event not in dispatch["allowed_events"] or report.get("transition_authorized") is not False):
+        reject("Historical ordinary acceptance differs from verified return")
+    outputs=state.get("metadata",{}).get("raw_context",{}).get("agent_outputs",[])
+    matches=[entry for entry in outputs if isinstance(entry,dict) and entry.get("dispatch_id")==boundary["dispatch_id"]]
+    if (len(matches)!=1 or any(matches[0].get(key)!=dispatch.get(key)
+                for key in ("result_contract","agent","variant"))
+            or matches[0].get("result_ref")!=resolution["return"]["ref"]
+            or matches[0].get("acceptance_ref")!=resolution["acceptance"]["ref"]):
+        reject("Historical result index differs from committed return")
+    success={"PREPARE_CODEBASE":"codebase_prepared","PRE_IMPLEMENT_TESTING":"baseline_ready",
+             "IMPLEMENTATION":"fix_ready" if state["workflow_name"]=="wf_bug_resolving" else "implementation_ready",
+             "TESTING":"tests_passed","REMEDIATION":"remediation_ready","CODE_REVIEW":"review_accepted"}.get(stage)
+    if (resolution["outcome"]=="accepted")!=(event==success):
+        reject("Historical resolution outcome contradicts ordinary event")
+    if boundary["contract"]==MUTATION:
+        ordinary=read(resolution["diagnostic"])
+        changed=ordinary.get("actual_changed_paths")
+        if (ordinary.get("baseline_ref")!=boundary["baseline"]["ref"] or not isinstance(changed,list)
+                or any(not isinstance(path,str) for path in changed)
+                or not set(changed)<=set(boundary["allowed_paths"])):
+            reject("Historical ordinary mutation exceeds boundary")
+        receipt=read(resolution["receipt"])
+        receipt_identity(receipt,"result",PASS|{"pending"})
+        if receipt.get("dispatch_id")!=boundary["dispatch_id"]:
+            reject("Historical result receipt dispatch differs")
+        schedule=intent["staging_schedule"] or {}
+        if receipt["outcome"]=="pending" and (stage=="TESTING" or boundary["dispatch_id"] not in schedule.get("before_writer_dispatch_ids",[])):
+            reject("Historical pending result violates approved schedule")
+        if not set(receipt.get("changed_paths",[]))<=set(intent["planned_paths"]):
+            reject("Historical aggregate mutation exceeds intent")
+    elif resolution.get("receipt") is not None and resolution["receipt"]!=boundary["readiness"]:
+        reject("Historical review receipt differs from readiness")
+    if resolution.get("review_report"):
+        from knowledge_stage_evidence import verify_review_report
+        snapshot=next(p["snapshot"] for p in resolution["artifact_snapshots"] if p["original"]==resolution["review_report"])
+        verify_review_report(read(snapshot,json=False),payload["result"])
+    if (boundary["contract"]==MUTATION and boundary.get("tester_plan") and resolution["outcome"]=="accepted"
+            and (not receipt.get("tester_delivery") or receipt.get("tester_plan")!=boundary["tester_plan"] or not receipt.get("stage_dependencies"))):
+        reject("Historical accepted tester lacks exact plan, delivery or dependencies")
+    if boundary["contract"]==MUTATION and receipt.get("tester_delivery"):
+        snapshots={p["original"]["ref"]:p["snapshot"] for p in resolution["artifact_snapshots"]}
+        raw_report=read(snapshots[receipt["tester_delivery"]["ref"]],json=False)
+        if stage=="TESTING":
+            data=strict_json(raw_report,receipt["tester_delivery"]["ref"],"core_recovery_invalid")
+            projected=payload["result"]["test_report"]
+            if data.get("status")!=projected["status"] or data.get("cycle_token")!=projected["cycle_token"]:
+                reject("Historical final test report differs from accepted return")
+        elif stage=="PRE_IMPLEMENT_TESTING":
+            from knowledge_stage_evidence import pre_projection
+            data=pre_projection(raw_report)
+            projected=payload["result"]["pre_test_report"]
+            if data.get("status")!=projected["status"] or data.get("cycle_token")!=projected["cycle_token"] or data.get("manifest_ref")!=projected["manifest_ref"]:
+                reject("Historical PRE report differs from accepted return")
+
+
 def historical(root, state):
     """Read retained core resolution graph without Git replay.
 
@@ -97,16 +555,28 @@ def historical(root, state):
     """
     if not requires_default(state) or state.get("current_state") not in TERMINAL:
         reject("Historical audit requires terminal v6 delivery candidate")
+    if state.get("status")!={"COMPLETED":"completed","DEFERRED":"deferred","CANCELLED":"cancelled"}[state["current_state"]]:
+        reject("Historical terminal state/status differ")
     verify_default_policy(root, state)
     workflow = state["workflow_id"]
     k = state["execution"]["project_knowledge"]
     if "native_guard" in k or "native_adoption_ref" in k:
         reject("Native history uses separate verification")
-    if k.get("outstanding_boundary") or k.get("expected_review") or k.get("dispatch_claim"):
-        reject("Terminal candidate retains unresolved boundary or claim")
+    if k.get("outstanding_boundary") or k.get("expected_review") or k.get("dispatch_claim") or k.get("partial_recovery"):
+        reject("Terminal candidate retains unresolved boundary, claim or partial mutation")
     records = closed(root, workflow, k, historical=True)
+    if k.get("recovery_authority") or k.get("owner_transfers"):
+        from knowledge_owner_recovery import authority,transfers,owner_for_boundary
+        authority(root,workflow,k,historical=True)
+        for _,v,_ in transfers(root,workflow,k,historical=True):
+            if v["history_count"]>len(state.get("history",[])) or canonical_digest(state["history"][:v["history_count"]])!=v["history_digest"]:
+                reject("Historical owner transfer differs from ordinary history prefix")
+        for ordinal,(b,e) in enumerate(records):
+            if b.get("native_owner")!=owner_for_boundary(root,workflow,k,b.get("owner_epoch"),ordinal,historical=True):
+                reject("Historical boundary owner differs from signed recovery epoch")
     current = k.get("intent")
     intents = {}
+    intent_refs={}
     aggregate = None
     while current is not None:
         value = pointer(root, workflow, current, historical=True)
@@ -114,6 +584,7 @@ def historical(root, state):
         if digest in intents or value.get("workflow_id") != workflow:
             reject("Cyclic or foreign intent lineage")
         intents[digest] = value
+        intent_refs[digest]=current
         baseline = {"ref": value["baseline_ref"], "sha256": value["baseline_digest"]}
         if aggregate is not None and baseline != aggregate:
             reject("Aggregate baseline changed across intent revisions")
@@ -125,7 +596,12 @@ def historical(root, state):
                        ("plan_ref", "plan_digest", "planned_paths", "staging_ref", "staging_digest", "staging_schedule"))):
             reject("Historical scope and intent differ")
         if value.get("staging_ref") is not None:
-            pointer(root, workflow, {"ref": value["staging_ref"], "sha256": value["staging_digest"]}, historical=True)
+            schedule=pointer(root, workflow, {"ref": value["staging_ref"], "sha256": value["staging_digest"]}, historical=True)
+            from check_knowledge_targets import read_staging_schedule
+            if schedule!=value.get("staging_schedule") or schedule!=read_staging_schedule(root,value["staging_ref"],value["staging_digest"]):
+                reject("Historical schedule bytes differ from approved schedule")
+        elif value.get("staging_schedule") is not None:
+            reject("Historical intent contains unbound schedule")
         prior = value.get("previous_intent_ref")
         prior_digest = value.get("previous_intent_digest")
         if (prior is None) != (prior_digest is None):
@@ -138,9 +614,63 @@ def historical(root, state):
             if {"ref": previous_result, "sha256": previous_digest} not in [r["evidence"] for r in k["results"]]:
                 reject("Revision references unknown result")
         current = {"ref": prior, "sha256": prior_digest} if prior is not None else None
+    ordered=list(reversed(list(intents)))
+    rank={digest:index for index,digest in enumerate(ordered)}
+    last_rank=-1
+    by_slot={}
+    latest_result={}
+    seen=[]
+    last_entry=0
     for boundary, resolution in records:
-        if boundary["intent_digest"] not in intents:
-            reject("Historical dispatch references unknown intent")
+        digest=boundary["intent_digest"]
+        if digest not in intents or rank[digest]<last_rank:
+            reject("Historical dispatch references unknown or superseded intent")
+        last_rank=rank[digest]
+        prior=by_slot.setdefault(boundary["slot_id"],[])
+        if (boundary["attempt"]!=len(prior)+1 or len(prior)>=2
+                or (prior and (prior[-1][1]["outcome"]=="accepted"
+                    or prior[-1][0]["intent_digest"]!=digest
+                    or prior[-1][0]["role"]!=boundary["role"]
+                    or prior[-1][0]["state"]!=boundary["state"]))):
+            reject("Historical slot attempt or retry lineage differs")
+        entry=boundary.get("entry_sequence")
+        if type(entry) is not int or entry<last_entry:
+            reject("Historical stage entry order differs")
+        last_entry=entry
+        schedule=intents[digest].get("staging_schedule") or {}
+        if schedule:
+            writer=schedule["writer_dispatch_id"]
+            earlier=schedule["before_writer_dispatch_ids"]
+            did=boundary["dispatch_id"]
+            if did==writer and boundary["role"]!="implementer":
+                reject("Historical designated writer is not implementer")
+            if did in earlier and (any(b["dispatch_id"]==writer for b,e in seen)
+                    or any(b["dispatch_id"] in earlier and earlier.index(b["dispatch_id"])>=earlier.index(did) for b,e in seen)):
+                reject("Historical dispatch order violates approved schedule")
+            if boundary["attempt"]>1 and did not in earlier:
+                reject("Historical retry lacks reserved schedule ID")
+            if boundary["contract"]==MUTATION and boundary.get("staging_slot")!=(did if did in [writer,*earlier] else None):
+                reject("Historical staging slot differs from schedule")
+            if boundary["contract"]==REVIEW and not any(b["dispatch_id"]==writer and e["outcome"]=="accepted" for b,e in seen):
+                reject("Historical review lacks successful designated writer")
+        seen.append((boundary,resolution))
+        prior.append((boundary,resolution))
+        historical_stage(root,state,intents[digest],boundary,resolution,latest_result.get(digest))
+        if boundary["contract"]==MUTATION and resolution.get("receipt"):
+            latest_result[digest]=resolution["receipt"]
+    for index,digest in enumerate(ordered):
+        value=intents[digest]
+        prior_digest=ordered[index-1] if index else None
+        if value.get("previous_intent_digest")!=prior_digest:
+            reject("Historical intent predecessor differs")
+        previous=latest_result.get(prior_digest)
+        if (value.get("previous_result_ref"),value.get("previous_result_digest"))!=(
+                (previous or {}).get("ref"),(previous or {}).get("sha256")):
+            reject("Historical revision does not reference latest predecessor result")
+    from knowledge_provenance import verify as verify_provenance
+    verify_provenance(root,state,intents,intent_refs,ordered,records)
+    from knowledge_transition_history import verify as verify_transitions
+    verify_transitions(root,state,intents,records)
     if k.get("plan_check"):
         plan = pointer(root, workflow, k["plan_check"], historical=True)
         current_intent = intents.get((k.get("intent") or {}).get("sha256"))
@@ -153,9 +683,21 @@ def historical(root, state):
                 or records[-1][1]["outcome"] != "accepted" or records[-1][1]["boundary"] != review["boundary"]
                 or review["cycle"] != state["execution"]["review_cycle"]):
             reject("Completed candidate lacks current accepted reviewer")
-        from check_knowledge_targets import evidence_bytes
-        evidence_bytes(root, review["report_ref"], review["report_sha256"])
+        # The exact accepted report bytes were checked via the immutable snapshot
+        # in historical_stage; do not replay a later mutable canonical report.
         receipt = pointer(root, workflow, completion, historical=True)
+        b,e=records[-1]
+        readiness=pointer(root,workflow,b["readiness"],historical=True)
+        current_intent=intents[k["intent"]["sha256"]]
+        if (review.get("evidence")!=b["readiness"] or review.get("return")!=e["return"]
+                or review.get("dispatch_cycle")!=b["cycle"] or e.get("completed_review_cycle")!=review["cycle"]
+                or e.get("review_report")!={"ref":review["report_ref"],"sha256":review["report_sha256"]}
+                or state.get("approval",{}).get("knowledge_approval_ref")!=current_intent["approval_ref"]
+                or state.get("artifacts",{}).get("review_report")!=review["report_ref"]
+                or receipt.get("snapshot_digest")!=readiness.get("snapshot_digest")
+                or receipt.get("latest_result_sha256")!=(latest_result.get(k["intent"]["sha256"]) or {}).get("sha256")
+                or receipt.get("findings")!=[] or receipt.get("pending")!=[]):
+            reject("Historical completion lineage differs from retained review")
         if (receipt.get("phase") != "complete" or receipt.get("outcome") not in PASS
                 or receipt.get("intent_digest") != k["intent"]["sha256"]
                 or receipt.get("review_boundary") != review["boundary"]
@@ -164,3 +706,41 @@ def historical(root, state):
             reject("Historical completion differs from current accepted review")
     return {"outcome": "history_checked", "resolution_count": len(records),
             "intent_count": len(intents), "transition_authorized": False}
+
+
+def record_publication_failure(root,state_ref,expected,operation,error):
+    """Write an immutable observation, never a resolution or recovery authorization."""
+    import os
+    import uuid
+    from knowledge_bootstrap import canonical_bytes
+    from check_knowledge_targets import valid_workflow_id
+    state_raw=evidence_bytes(root,state_ref)
+    state=strict_json(state_raw,state_ref,"core_recovery_invalid")
+    workflow=state["workflow_id"]
+    valid_workflow_id(workflow)
+    if not requires_default(state) or state_ref!=f".agents/orchestration/runtime/{workflow}.json":
+        reject("Publication diagnostic requires canonical staged state")
+    k=state.get("execution",{}).get("project_knowledge",{})
+    ref=f".agents/orchestration/runtime/{workflow}-evidence/core-publication-rejected-{uuid.uuid4().hex}.json"
+    ignored_runtime_ref(root,workflow,ref)
+    value={"contract":"knowledge-core-publication-rejection/v1","workflow_id":workflow,
+           "operation":operation,"expected_state_sha256":expected,"observed_state_sha256":digest_bytes(state_raw),
+           "boundary":k.get("outstanding_boundary") or k.get("expected_review"),
+           "claim":k.get("dispatch_claim"),"reason":str(error)[:500]}
+    target=root/ref
+    target.parent.mkdir(exist_ok=True)
+    ignored_runtime_ref(root,workflow,ref)
+    with target.open("xb") as handle:
+        handle.write(canonical_bytes(value))
+        handle.flush()
+        os.fsync(handle.fileno())
+    _sync_dir(target.parent)
+    return {"ref":ref,"sha256":digest_bytes(canonical_bytes(value))}
+
+
+def attach_publication_failure(root,state_ref,expected,operation,error):
+    """Attach evidence or diagnostic-storage failure without hiding the primary error."""
+    try:
+        error.publication_diagnostic=record_publication_failure(root,state_ref,expected,operation,error)
+    except (CheckError,OSError,ValueError,TypeError,KeyError,AttributeError) as diagnostic_error:
+        error.publication_diagnostic_error=str(diagnostic_error)
