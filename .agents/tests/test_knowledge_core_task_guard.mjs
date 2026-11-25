@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { createCoreTaskGuard } from '../scripts/knowledge-core-task-guard.mjs';
+import { execFileSync } from 'node:child_process';
+import { createCoreTaskGuard, coreNestedReason, reserveCoreWriter, releaseCoreWriter } from '../scripts/knowledge-core-task-guard.mjs';
 
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 function fixture(t) {
@@ -22,20 +23,33 @@ function fixture(t) {
   };
   const boundary = put(dir + workflow + '-evidence/boundary.json', {
     contract: 'knowledge-core-boundary/v1', workflow_id: workflow, dispatch_id: 'd1',
-    role: 'implementer', state: 'IMPLEMENTATION', intent_digest: 'a'.repeat(64)
+    role: 'implementer', state: 'IMPLEMENTATION', intent_digest: 'a'.repeat(64),
+    allowed_paths:['src/a.py'],baseline:{ref:dir+workflow+'-evidence/baseline.json',sha256:'b'.repeat(64)}
   });
+  const policy = put(dir + workflow + '-evidence/knowledge-policy.json', {fixture:true});
   const state = { workflow_id: workflow, workflow_definition_version: 6, workflow_name: 'wf_quick_update',
     status: 'running', current_state: 'IMPLEMENTATION', active_agent: 'implementer',
     execution: { project_knowledge: { mode: 'knowledge-v2', adoption_ref: 'workflow-definition:6/default-knowledge-v2',
-      intent: { sha256: 'a'.repeat(64) }, outstanding_boundary: boundary } } };
+      policy, intent: { sha256: 'a'.repeat(64) }, outstanding_boundary: boundary } } };
+  const decision=put(dir+workflow+'-evidence/decision.json',{contract:'orchestrator-transition-decision/v1',
+    workflow_id:workflow,from_state:'PRE_IMPLEMENT_TESTING',to_state:'IMPLEMENTATION',
+    event:'baseline_ready',guard:'fixture-guard'});
+  state.history=[{from_state:'PRE_IMPLEMENT_TESTING',to_state:'IMPLEMENTATION',
+    event:'baseline_ready',guard:'fixture-guard',ordinary_decision:decision}];
   put(stateRef, state);
   const lease = { contract: 'knowledge-core-worktree-lease/v1', workflow_id: workflow, boundary };
   put(leaseRef, lease);
-  const ctx = { cwd: root, agent: { kind: 'main' }, sessionManager: { getSessionFile: () => 'main.jsonl' } };
+  const sessionFile=path.join(root,'main.jsonl');
+  fs.writeFileSync(sessionFile,'{}\n');
+  const ctx = { cwd: root, agent: { kind: 'main' }, sessionManager: { getSessionFile: () => sessionFile } };
+  const bindingRef=dir+'.knowledge-core-session-binding.json';
+  const bind=()=>put(bindingRef,{contract:'knowledge-core-session-binding/v1',workflow_id:workflow,
+    state_ref:stateRef,workspace:fs.realpathSync(root),session_sha256:hash(Buffer.from(fs.realpathSync(sessionFile)))});
+  bind();
   const event = { toolName: 'task', toolCallId: 'call-1', input: { tasks: [
     { agent: 'implementer', task: 'Assignment\nKNOWLEDGE_CORE_BOUNDARY d1 ' + boundary.sha256 }
   ] } };
-  return { root, state, stateRef, leaseRef, put, ctx, event, boundary, workflow };
+  return { root, state, stateRef, leaseRef, put, ctx, event, boundary, workflow, bindingRef, bind, sessionFile };
 }
 
 test('core task consumes one claim independent of advisor ledger', t => {
@@ -50,6 +64,9 @@ test('core task consumes one claim independent of advisor ledger', t => {
     f.state.execution.project_knowledge.dispatch_claim = req.claim;
     f.put(f.stateRef, f.state);
   });
+  assert.equal(guard.before(f.event, f.ctx, {commit:false}), undefined);
+  assert.equal(calls,0);
+  assert.equal(f.state.execution.project_knowledge.dispatch_claim,undefined);
   assert.equal(guard.before(f.event, f.ctx), undefined);
   assert.equal(guard.before(f.event, f.ctx).block, true);
   assert.equal(calls, 1);
@@ -66,12 +83,44 @@ test('missing marker, wrong role, nested or mixed task fail closed', t => {
   assert.equal(attempt([item, item]).block, true);
 });
 
-test('no lease leaves ordinary task alone; marked task refuses', t => {
+test('missing arm and marker cannot bypass bound or unbound candidate', t => {
   const f = fixture(t);
   fs.unlinkSync(path.join(f.root, f.leaseRef));
   const guard = createCoreTaskGuard(() => assert.fail('must not claim'));
-  assert.equal(guard.before({ ...f.event, input: { agent: 'implementer', task: 'ordinary task' } }, f.ctx), undefined);
-  assert.equal(guard.before(f.event, f.ctx).block, true);
+  const ordinary={...f.event,input:{agent:'implementer',task:'ordinary task'}};
+  assert.equal(guard.before(ordinary,f.ctx).block,true);
+  fs.unlinkSync(path.join(f.root,f.bindingRef));
+  assert.equal(guard.before(ordinary,f.ctx).block,true);
+  f.state.workflow_definition_version=5;
+  f.put(f.stateRef,f.state);
+  assert.equal(guard.before(ordinary,f.ctx),undefined);
+  assert.equal(guard.before(f.event,f.ctx).block,true);
+});
+test('different actual main session cannot consume another workflow lease', t=>{
+  const f=fixture(t);
+  const other=path.join(f.root,'other.jsonl');
+  fs.writeFileSync(other,'{}\n');
+  const guard=createCoreTaskGuard(()=>assert.fail('must not claim'));
+  assert.equal(guard.before(f.event,{...f.ctx,sessionManager:{getSessionFile:()=>other}}).block,true);
+});
+test('fresh explicit bind calls bootstrap and admits only current support role', t=>{
+  const f=fixture(t);
+  fs.unlinkSync(path.join(f.root,f.bindingRef));
+  fs.unlinkSync(path.join(f.root,f.leaseRef));
+  f.state.current_state='QUICK_ANALYSIS';
+  f.state.active_agent='req_analyzer';
+  delete f.state.execution.project_knowledge.intent;
+  delete f.state.execution.project_knowledge.outstanding_boundary;
+  f.put(f.stateRef,f.state);
+  let boot=0;
+  const guard=createCoreTaskGuard(()=>assert.fail('must not claim'),()=>{boot++},root=>path.join(root,f.bindingRef));
+  assert.equal(guard.bind(f.workflow,f.ctx).status,'bound');
+  assert.equal(guard.bind(f.workflow,f.ctx).status,'already_bound');
+  assert.equal(boot,1);
+  assert.equal(guard.before({...f.event,input:{agent:'req_analyzer',task:'analysis'}},f.ctx),undefined);
+  assert.equal(guard.before({...f.event,input:{agent:'worker',task:'write'}},f.ctx).block,true);
+  const restarted=createCoreTaskGuard(()=>assert.fail('must not claim'));
+  assert.equal(restarted.before({...f.event,input:{agent:'req_analyzer',task:'analysis'}},f.ctx),undefined);
 });
 
 test('claim publication failure remains blocked and preserves lease', t => {
@@ -79,4 +128,74 @@ test('claim publication failure remains blocked and preserves lease', t => {
   const guard = createCoreTaskGuard(() => { throw new Error('CAS refused'); });
   assert.equal(guard.before(f.event, f.ctx).block, true);
   assert.ok(fs.existsSync(path.join(f.root, f.leaseRef)));
+});
+
+test('binding release requires same owner, verified terminal history and free lease',t=>{
+  const f=fixture(t);
+  let audits=0;
+  const guard=createCoreTaskGuard(()=>assert.fail('must not claim'),()=>assert.fail('must not bootstrap'),
+    root=>path.join(root,f.bindingRef),()=>{audits++});
+  assert.throws(()=>guard.release(f.workflow,f.ctx),/terminal/);
+  fs.unlinkSync(path.join(f.root,f.leaseRef));
+  f.state.current_state='DEFERRED';f.state.status='deferred';
+  assert.throws(()=>guard.release(f.workflow,f.ctx));
+  delete f.state.execution.project_knowledge.outstanding_boundary;
+  f.put(f.stateRef,f.state);
+  const other=path.join(f.root,'other.jsonl');fs.writeFileSync(other,'{}\n');
+  assert.throws(()=>guard.release(f.workflow,{...f.ctx,sessionManager:{getSessionFile:()=>other}}),/bound main/);
+  assert.equal(guard.release(f.workflow,f.ctx).status,'released');
+  assert.equal(audits,1);
+  assert.equal(fs.existsSync(path.join(f.root,f.bindingRef)),false);
+  assert.equal(guard.before({...f.event,input:{agent:'implementer',task:'DIRECT'}},f.ctx),undefined);
+});
+
+test('bound ordinary direct writes are refused without blocking unrelated artifact writes',t=>{
+  const f=fixture(t);
+  const guard=createCoreTaskGuard();
+  for(const ref of [f.stateRef,f.bindingRef,f.leaseRef])
+    assert.equal(guard.guardWrite({toolName:'write',input:{path:ref}},f.ctx).block,true);
+  assert.equal(guard.guardWrite({toolName:'edit',input:{path:'src/a.py'}},f.ctx),undefined);
+});
+
+test('native started parent permits only scoped nested delegation, never a foreign or ended parent',t=>{
+  const f=fixture(t);
+  execFileSync('git',['init','-q'],{cwd:f.root});
+  fs.writeFileSync(path.join(f.root,'.git/info/exclude'),'.agents/orchestration/runtime/\n');
+  const guard=createCoreTaskGuard((root,workflow,expected,request)=>{
+    f.state.execution.project_knowledge.dispatch_claim=JSON.parse(fs.readFileSync(path.join(root,request.ref),'utf8')).claim;
+    f.put(f.stateRef,f.state);
+  });
+  assert.equal(guard.before(f.event,f.ctx),undefined);
+  const sessionFile=path.join(f.root,'parent.jsonl');fs.writeFileSync(sessionFile,'{}\n');
+  const agent={kind:'sub',depth:1,name:'implementer',id:'actual-parent'};
+  const ctx={...f.ctx,agent,sessionManager:{getSessionFile:()=>sessionFile}};
+  const nested={toolName:'task',toolCallId:'nested-call',input:{tasks:[{agent:'worker'}]}};
+  assert.equal(guard.before(nested,ctx).block,true);
+  const started={parentToolCallId:'call-1',index:0,agent:'implementer',id:agent.id,sessionFile,status:'started'};
+  guard.lifecycle({...started,parentToolCallId:'foreign'});
+  assert.equal(guard.before(nested,ctx).block,true);
+  guard.lifecycle(started);
+  assert.equal(guard.before(nested,ctx),undefined);
+  assert.equal(guard.before(nested,{...ctx,agent:{...agent,id:'foreign'}}).block,true);
+  const envelope={delegation_id:'worker1',parent:{id:agent.id,role:agent.name},child:{role:'worker'},runtime_state_ref:f.stateRef,
+    mutation_boundary:{write_intent:'production',ownership:'approved_production',baseline_required:true,
+      workspace_baseline_ref:'.agents/orchestration/runtime/wf-test-evidence/baseline.json',allowed_paths:['src/a.py']}};
+  assert.equal(coreNestedReason(f.root,agent,sessionFile,envelope),undefined);
+  assert.match(coreNestedReason(f.root,agent,sessionFile,{...envelope,mutation_boundary:{...envelope.mutation_boundary,allowed_paths:['src/other.py']}}),/not inside/);
+  const child={kind:'sub',depth:2,id:'actual-parent.worker1',parentId:agent.id,name:'worker'};
+  assert.match(coreNestedReason(f.root,child,null,envelope),/reservation required/);
+  assert.equal(reserveCoreWriter(f.root,agent,sessionFile,envelope,child.id,'nested-call'),true);
+  assert.equal(coreNestedReason(f.root,child,null,envelope),undefined);
+  for(const toolName of ['write','edit','bash','mcp_mutate','task'])
+    assert.equal(guard.guardWrite({toolName,input:{path:'src/a.py'}},ctx).block,true);
+  assert.equal(guard.guardWrite({toolName:'read',input:{path:'src/a.py'}},ctx),undefined);
+  assert.equal(guard.guardWrite({toolName:'edit',input:{path:'src/a.py'}},{...ctx,agent:child}),undefined);
+  assert.throws(()=>reserveCoreWriter(f.root,agent,sessionFile,envelope,child.id,'another-call'),/remains reserved/);
+  guard.lifecycle({...started,status:'completed'});
+  assert.equal(guard.before(nested,ctx).block,true);
+  assert.match(coreNestedReason(f.root,child,null,envelope),/started core parent required/);
+  const terminal={agent:'worker',id:child.id,parentToolCallId:'nested-call',status:'completed'};
+  assert.equal(releaseCoreWriter(f.root,{...terminal,parentToolCallId:'foreign'}),false);
+  assert.equal(releaseCoreWriter(f.root,terminal),true);
+  assert.equal(releaseCoreWriter(f.root,terminal),false);
 });

@@ -125,6 +125,8 @@ jobs:
         run: python -m unittest discover -s .agents/tests -p "test_knowledge_candidate_routing.py" -v
       - name: Test OMP core task admission hook (fixture)
         run: node --test .agents/tests/test_knowledge_core_task_guard.mjs
+      - name: Test shared runtime state publication
+        run: python -m unittest discover -s .agents/tests -p test_runtime_state_publication.py -v
       - name: Test knowledge documentation hygiene
         run: python -m unittest discover -s .agents/tests -p "test_knowledge_documentation.py" -v
       - name: Test scoped knowledge diagnostics

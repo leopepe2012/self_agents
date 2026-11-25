@@ -425,7 +425,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--phase", choices=("bootstrap", "bootstrap-publish", "scope-plan", "plan", "preflight", "result", "review", "complete", "verify",
                                          "core-prepare", "core-arm", "core-resolve", "core-commit",
                                          "core-review-prepare", "core-review-arm", "core-review-resolve",
-                                         "core-review-commit", "core-complete", "core-no-start", "core-history", "activation-plan", "activation-intent", "activation-publish"), required=True)
+                                         "core-review-commit", "core-complete", "core-no-start", "core-history", "activation-plan", "activation-intent", "activation-publish", "transition-publish", "ordinary-publish"), required=True)
     parser.add_argument("--implementation-plan")
     parser.add_argument("--planned-path", action="append", default=[])
     parser.add_argument("--control-path", action="append", default=[])
@@ -450,9 +450,17 @@ def main(argv: list[str] | None = None) -> int:
                 args.dispatch_id, args.dispatch_baseline, args.dispatch_baseline_sha256,
                 args.allow_pending, args.capture_boundary))):
             refuse("Unexpected legacy checkpoint arguments for staged operation")
-        if args.phase not in ("activation-publish", "bootstrap-publish") and (args.expected_state_sha256 or args.publish_operation):
+        if args.phase not in ("activation-publish", "bootstrap-publish", "transition-publish", "ordinary-publish") and (args.expected_state_sha256 or args.publish_operation):
             refuse("Publication arguments require an explicit publication phase")
-        if args.phase.startswith("activation-"):
+        if args.phase in ("transition-publish","ordinary-publish"):
+            from knowledge_transition import publish
+            if not args.expected_state_sha256 or not args.core_request or args.publish_operation:
+                refuse("Transition publication requires expected state digest and immutable request")
+            ignored_runtime_ref(root, state["workflow_id"], args.core_request)
+            request = obj(strict_json(evidence_bytes(root,args.core_request),args.core_request,
+                                      "candidate_transition_invalid"),"Transition request")
+            output.update(publish(root,args.state,args.expected_state_sha256,request,update=args.phase=="ordinary-publish"))
+        elif args.phase.startswith("activation-"):
             from knowledge_activation import plan_check, bind_checked, publish_update
             if args.state != f".agents/orchestration/runtime/{state.get('workflow_id')}.json":
                 refuse("Activation operation requires canonical state reference")

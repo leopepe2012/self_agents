@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { test } from 'node:test';
 import advisorReconciliationGate from '../../.omp/extensions/advisor-reconciliation-gate.mjs';
 import { findBoundLedger, loadLedger } from '../scripts/advisor-reconciliation-core.mjs';
@@ -41,21 +42,49 @@ function setup(t, { mode = 'checkpoint', workflowId = 'F1_WF', withAdvisor = tru
   });
   const context = { cwd: root, agent: { kind: 'main' }, sessionManager: { getSessionFile: () => mainFile } };
   const bind = (id = workflowId, ctx = context, signal) =>
-    registered[0].execute('bind-call', { workflow_id: id }, signal, () => {}, ctx);
+    registered.find(tool => tool.name === 'advisor_checkpoint_bind')
+      .execute('bind-call', { workflow_id: id }, signal, () => {}, ctx);
   const ledgerFile = path.join(root, ledgerRef);
   return { root, sessions, mainFile, runtime, runtimeFile, saveRuntime, workflowId, ledgerRef,
     registered, handlers, bus, context, bind, ledgerFile };
 }
 
-test('F1 preserves its essential role-bound bootstrap alongside the knowledge arm tool', t => {
+test('F1 preserves its essential role-bound bootstrap alongside native and core knowledge tools', t => {
   const f = setup(t);
-  assert.equal(f.registered.length, 2);
-  assert.equal(f.registered[1].name, 'knowledge_dispatch_arm');
-  assert.deepEqual(Object.keys(f.registered[1].parameters.shape), ['workflow_id', 'dispatch_id', 'role']);
-  assert.equal(f.registered[0].name, 'advisor_checkpoint_bind');
-  assert.equal(f.registered[0].loadMode, 'essential');
-  assert.deepEqual(Object.keys(f.registered[0].parameters.shape), ['workflow_id']);
+  const tools = new Map(f.registered.map(tool => [tool.name, tool]));
+  assert.equal(f.registered.length, 4);
+  assert.deepEqual([...tools.keys()].sort(), [
+    'advisor_checkpoint_bind', 'knowledge_core_bind', 'knowledge_core_release', 'knowledge_dispatch_arm'
+  ]);
+  const native = tools.get('knowledge_dispatch_arm');
+  assert.deepEqual(Object.keys(native.parameters.shape), ['workflow_id', 'dispatch_id', 'role']);
+  for (const name of ['advisor_checkpoint_bind', 'knowledge_core_bind', 'knowledge_core_release']) {
+    const tool = tools.get(name);
+    assert.equal(tool.loadMode, 'essential');
+    assert.deepEqual(Object.keys(tool.parameters.shape), ['workflow_id']);
+  }
+  assert.equal(tools.get('knowledge_core_bind').approval, 'exec');
   assert.equal(fs.existsSync(f.ledgerFile), false, 'tool registration must be side-effect free');
+  assert.equal(fs.existsSync(path.join(f.root, '.agents/orchestration/runtime/.knowledge-core-session-binding.json')), false);
+});
+
+test('core binding tool refuses legacy workflows and non-main sessions without advisor enrollment', async t => {
+  const f = setup(t);
+  const core = f.registered.find(tool => tool.name === 'knowledge_core_bind');
+  const before = fs.readFileSync(f.runtimeFile);
+  const call = (ctx, signal) => core.execute('core-bind-call', {workflow_id:f.workflowId}, signal, () => {}, ctx);
+  const legacy = await call(f.context);
+  assert.equal(legacy.isError, true);
+  assert.match(legacy.content[0].text, /live v6 delivery candidate/);
+  const sub = await call({...f.context, agent:{kind:'sub'}});
+  assert.equal(sub.isError, true);
+  assert.match(sub.content[0].text, /actual main session file required/);
+  const cancelled = await call(f.context, {aborted:true});
+  assert.equal(cancelled.isError, true);
+  assert.match(cancelled.content[0].text, /cancelled/);
+  assert.deepEqual(fs.readFileSync(f.runtimeFile), before);
+  assert.equal(fs.existsSync(f.ledgerFile), false);
+  assert.equal(fs.existsSync(path.join(f.root, '.agents/orchestration/runtime/.knowledge-core-session-binding.json')), false);
 });
 
 test('F1 external runtime persistence binds the real main session without inventory manifest', async t => {
@@ -202,4 +231,44 @@ test('F1 DIRECT session does not register workflow until explicitly called', asy
   }, f.context);
   assert.equal(result, undefined);
   assert.equal(fs.existsSync(f.ledgerFile), false);
+});
+
+test('advisor rejects pending reviewer before consuming armed core dispatch claim', async t=>{
+  const f=setup(t);
+  assert.equal((await f.bind()).details.status,'bound');
+  const call=f.handlers.get('tool_call');
+  assert.equal(call({toolName:'task',toolCallId:'old-review',input:{agent:'code_reviewer',task:'review'}},f.context),undefined);
+  f.bus.get('task:subagent:lifecycle')({agent:'code_reviewer',status:'completed',id:'reviewer-1',
+    parentToolCallId:'old-review',index:0,sessionFile:path.join(f.sessions,'reviewer.jsonl')});
+  assert.equal(loadLedger(f.root,f.workflowId).pending_review.state,'pending');
+  const root='.agents/orchestration/runtime/',prefix=root+f.workflowId+'-evidence/';
+  const hash=raw=>crypto.createHash('sha256').update(raw).digest('hex');
+  const put=(ref,value)=>{
+    const raw=Buffer.from(JSON.stringify(value));
+    fs.mkdirSync(path.dirname(path.join(f.root,ref)),{recursive:true});
+    fs.writeFileSync(path.join(f.root,ref),raw);
+    return {ref,sha256:hash(raw)};
+  };
+  const policy=put(prefix+'knowledge-policy.json',{fixture:true});
+  const boundary=put(prefix+'boundary.json',{contract:'knowledge-core-review-boundary/v1',
+    workflow_id:f.workflowId,dispatch_id:'next-review',role:'code_reviewer',state:'CODE_REVIEW',intent_digest:'a'.repeat(64)});
+  const decision=put(prefix+'decision.json',{contract:'orchestrator-transition-decision/v1',
+    workflow_id:f.workflowId,from_state:'TESTING',to_state:'CODE_REVIEW',event:'tests_passed',guard:'fixture'});
+  f.runtime.workflow_definition_version=6;
+  f.runtime.active_agent='code_reviewer';
+  f.runtime.history=[{from_state:'TESTING',to_state:'CODE_REVIEW',event:'tests_passed',guard:'fixture',ordinary_decision:decision}];
+  f.runtime.execution.project_knowledge={mode:'knowledge-v2',adoption_ref:'workflow-definition:6/default-knowledge-v2',
+    policy,intent:{sha256:'a'.repeat(64)},expected_review:boundary};
+  f.saveRuntime();
+  put(root+'.knowledge-core-session-binding.json',{contract:'knowledge-core-session-binding/v1',
+    workflow_id:f.workflowId,state_ref:root+f.workflowId+'.json',workspace:fs.realpathSync(f.root),
+    session_sha256:hash(Buffer.from(fs.realpathSync(f.mainFile)))});
+  put(root+'.knowledge-core-worktree-lease.json',{contract:'knowledge-core-worktree-lease/v1',workflow_id:f.workflowId,boundary});
+  const before=fs.readFileSync(f.runtimeFile), beforeFiles=fs.readdirSync(path.join(f.root,prefix)).sort();
+  const verdict=call({toolName:'task',toolCallId:'next-review-tool',input:{agent:'code_reviewer',
+    task:'Review\nKNOWLEDGE_CORE_BOUNDARY next-review '+boundary.sha256}},f.context);
+  assert.equal(verdict.block,true);
+  assert.match(verdict.reason,/previous reviewer completion is still pending/);
+  assert.deepEqual(fs.readFileSync(f.runtimeFile),before);
+  assert.deepEqual(fs.readdirSync(path.join(f.root,prefix)).sort(),beforeFiles);
 });

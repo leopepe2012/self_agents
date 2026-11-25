@@ -12,7 +12,7 @@ import re
 from check_knowledge_targets import (
     CheckError, canonical_digest, capture_v2_baseline, changed_paths_v2,
     evidence_bytes, evidence_json, ignored_runtime_ref, load_intent,
-    reconcile_intent, scope_matches_intent, strict_v6_git_boundary,
+    reconcile_intent, scope_matches_intent, strict_v6_git_boundary, strict_json,
 )
 from knowledge_bootstrap import verify_default_policy
 import knowledge_worktree as worktree
@@ -141,6 +141,16 @@ def closed(root, workflow, k, *, historical=False):
                     or receipt.get("intent_digest") != boundary["intent_digest"]
                     or receipt.get("ordinary_success") is not (entry["outcome"] == "accepted")):
                 reject("Mutation receipt differs from immutable boundary resolution")
+        if entry.get("receipt") is not None and boundary["contract"] == MUTATION:
+            delivery = receipt.get("tester_delivery")
+            if delivery is not None:
+                # Canonical report is mutable across later cycles. Its digest
+                # is checked at transition time, not replayed historically.
+                if (not isinstance(delivery,dict) or set(delivery) != {"ref","sha256"}
+                        or not isinstance(delivery["sha256"],str) or not re.fullmatch(r"[0-9a-f]{64}",delivery["sha256"])
+                        or delivery["ref"] not in (f"{PREFIX}{workflow}-evidence/pre-test-report.md",
+                                                    f"{PREFIX}{workflow}-evidence/test-report.json")):
+                    reject("Invalid tester delivery pointer")
         read(boundary["dispatch"])
         if entry.get("return") is not None:
             read(entry["return"], json=False)
@@ -152,6 +162,16 @@ def closed(root, workflow, k, *, historical=False):
             read(boundary["preflight"])
         else:
             read(boundary["readiness"])
+            if "completed_review_cycle" in entry:
+                if entry["completed_review_cycle"] != boundary["cycle"] + 1:
+                    reject("Completed reviewer cycle differs from dispatch cycle")
+                # Review report is a mutable ordinary artifact; verify its
+                # pointer shape here, and actual bytes at resolve/completion.
+                ref = entry.get("review_report")
+                if (not isinstance(ref, dict) or set(ref) != {"ref", "sha256"}
+                        or not isinstance(ref["ref"], str) or not ref["ref"].startswith(PREFIX+workflow+"-evidence/")
+                        or not re.fullmatch(r"[0-9a-f]{64}", ref.get("sha256", ""))):
+                    reject("Invalid completed review report pointer")
         records.append((boundary, entry))
     accepted = [(b["dispatch_id"], e["receipt"]) for b, e in records
                 if b["contract"] == MUTATION and e["receipt"] is not None]
@@ -237,6 +257,7 @@ def logical_slot(state, intent_digest):
 
 def prepare(root, state, request, *, review=False):
     k, intent, workflow = context(root, state)
+    worktree.require_parent_idle(root,workflow)
     if k.get("outstanding_boundary") is not None or k.get("expected_review") is not None or k.get("dispatch_claim") is not None:
         reject("Outstanding boundary or dispatch claim must be resolved first")
     records = closed(root, workflow, k)
@@ -290,6 +311,9 @@ def prepare(root, state, request, *, review=False):
         cycle = state["execution"]["review_cycle"]
         if type(cycle) is not int or cycle < 0:
             reject("Invalid existing review cycle")
+        limit=state["execution"].get("max_review_cycles",3)
+        if type(limit) is not int or limit<1 or cycle>=limit:
+            reject("Review cycle limit exhausted")
         return {"boundary": {**common, "contract": REVIEW, "cycle": cycle,
                              "latest_result_sha256": last["sha256"],
                              "snapshot_digest": readiness["snapshot_digest"]},
@@ -301,6 +325,9 @@ def prepare(root, state, request, *, review=False):
     allowed = set().union(*(set(approval.get(key, [])) for key in keys))
     if not isinstance(scope, list) or not all(isinstance(p, str) for p in scope) or len(set(scope)) != len(scope) or not set(scope) <= allowed:
         reject("Dispatch scope exceeds role-specific approved paths")
+    if role == "tester" and state["execution"].get("stage_clock"):
+        from knowledge_stage_evidence import tester_plan
+        common["tester_plan"] = tester_plan(root, state)
     preflight = reconcile(root, workflow, k, intent, "preflight")
     strict_v6_git_boundary(root)
     baseline = capture_v2_baseline(root)
@@ -357,6 +384,10 @@ def claim_dispatch(root, state, request):
         reject("Claim dispatch identity differs from armed boundary")
     strict_v6_git_boundary(root)
     if key == "outstanding_boundary":
+        if "tester_plan" in boundary:
+            from knowledge_stage_evidence import tester_plan
+            if tester_plan(root, state) != boundary["tester_plan"]:
+                reject("Tester plan changed after arm")
         if (capture_v2_baseline(root) != pointer(root, workflow, boundary["baseline"])
                 or reconcile(root, workflow, k, intent, "preflight") != pointer(root, workflow, boundary["preflight"])):
             reject("Armed mutation evidence is no longer current")
@@ -449,8 +480,31 @@ def actual_return(root, state, workflow, boundary, request):
     return payload, evidence, report
 
 
+def completed_blocked_review(root,state,boundary):
+    """For an enrolled workflow use the existing persisted native marker.
+    No marker is inferred from a structured blocked return alone.
+    """
+    advisor=state["execution"].get("advisor_reconciliation",{})
+    if advisor.get("mode") not in ("checkpoint","enforce"):
+        return False
+    workflow=state["workflow_id"]
+    ref=advisor.get("ledger_ref")
+    if ref!=f"{PREFIX}{workflow}-evidence/advisor-concerns.json":
+        reject("Canonical advisor ledger required for blocked reviewer")
+    ledger=strict_json(evidence_bytes(root,ref),ref,"candidate_review_invalid")
+    marker=ledger.get("pending_review") or {}
+    if (ledger.get("workflow_id")!=workflow or marker.get("review_state")!="CODE_REVIEW"
+            or marker.get("dispatch_cycle")!=boundary["cycle"]
+            or not isinstance(marker.get("invocation_key"),str) or not marker["invocation_key"]):
+        reject("Blocked reviewer lacks matching native completion/failure marker")
+    if marker.get("state") not in ("pending","failed"):
+        reject("Blocked reviewer marker is ambiguous or already consumed")
+    return marker["state"]=="pending"
+
+
 def resolve(root, state, request, *, review=False):
     k, intent, workflow = context(root, state)
+    worktree.require_parent_idle(root,workflow)
     closed(root, workflow, k)
     key = "expected_review" if review else "outstanding_boundary"
     active = k.get(key)
@@ -489,7 +543,7 @@ def resolve(root, state, request, *, review=False):
         current = reconcile(root, workflow, k, intent, "review")
         if current != readiness or current["snapshot_digest"] != boundary["snapshot_digest"]:
             reject("Review snapshot or latest result changed")
-        if payload.get("proposed_event") == "blocked":
+        if payload.get("proposed_event") == "blocked" and not completed_blocked_review(root,state,boundary):
             # Actual verified blocked reviewer, no synthetic accepted review.
             return {"review": None, "ordinary_report": report,
                     "resolution": {"contract": RESOLUTION, "workflow_id": workflow,
@@ -499,13 +553,16 @@ def resolve(root, state, request, *, review=False):
         report_ref = state["artifacts"].get("review_report")
         if request["review_report"]["ref"] != report_ref:
             reject("Reviewer report differs from current artifact")
-        pointer(root, workflow, request["review_report"], json=False)
-        receipt = {"cycle": boundary["cycle"], "evidence": boundary["readiness"],
+        raw_report = pointer(root, workflow, request["review_report"], json=False)
+        from knowledge_stage_evidence import verify_review_report
+        verify_review_report(raw_report, payload["result"])
+        receipt = {"cycle": boundary["cycle"] + 1, "dispatch_cycle": boundary["cycle"], "evidence": boundary["readiness"],
                    "report_ref": report_ref, "report_sha256": request["review_report"]["sha256"],
                    "boundary": active, "return": request["return"]}
         resolution = {"contract": RESOLUTION, "workflow_id": workflow, "dispatch_id": boundary["dispatch_id"],
                       "boundary": active, "outcome": "accepted" if success else "failed", "diagnostic": request["ordinary_evidence"],
-                      "receipt": boundary["readiness"], "return": request["return"], "acceptance": request["acceptance"], "claim": claim}
+                      "receipt": boundary["readiness"], "return": request["return"], "acceptance": request["acceptance"], "claim": claim,
+                      "completed_review_cycle": boundary["cycle"] + 1, "review_report": request["review_report"]}
         return {"review": receipt if success else None, "resolution": resolution, "ordinary_report": report}
     pointer(root, workflow, boundary["baseline"])
     pointer(root, workflow, boundary["preflight"])
@@ -521,6 +578,19 @@ def resolve(root, state, request, *, review=False):
     receipt = reconcile(root, workflow, k, intent, "result", boundary=boundary, pending=pending)
     receipt.update(boundary=active, ordinary_return=request["return"], ordinary_evidence=request["ordinary_evidence"],
                    ordinary_acceptance=request["acceptance"], ordinary_success=success, dispatch_claim=claim)
+    if boundary["state"]=="PREPARE_CODEBASE" and success and state.get("execution",{}).get("max_review_cycles") is not None:
+        from knowledge_stage_evidence import verify_preparation, dependent_evidence
+        verify_preparation(root,state,payload)
+        receipt["stage_dependencies"]=dependent_evidence(root,state,payload)
+    if boundary["role"] == "tester" and state["execution"].get("stage_clock"):
+        from knowledge_stage_evidence import tester_plan, dependent_evidence
+        if tester_plan(root, state) != boundary.get("tester_plan"):
+            reject("Tester plan differs from pinned dispatch")
+        receipt["tester_plan"] = boundary["tester_plan"]
+        if success:
+            from knowledge_transition import delivered_report
+            receipt["tester_delivery"] = delivered_report(root,state,payload)
+            receipt["stage_dependencies"]=dependent_evidence(root,state,payload)
     return {"receipt": receipt, "ordinary_report": report,
             "resolution": {"contract": RESOLUTION, "workflow_id": workflow, "dispatch_id": boundary["dispatch_id"],
                            "boundary": active, "outcome": "accepted" if success else "failed",
@@ -545,8 +615,11 @@ def commit_resolution(root, state, request, *, review=False):
     updated["expected_review" if review else "outstanding_boundary"] = None
     updated.pop("dispatch_claim", None)
     closed(root, workflow, updated)
-    return {"outcome": "resolved", "project_knowledge": updated,
-            "ordinary_success": resolution["outcome"] == "accepted"}
+    result = {"outcome": "resolved", "project_knowledge": updated,
+              "ordinary_success": resolution["outcome"] == "accepted"}
+    if review and "completed_review_cycle" in resolution:
+        result["completed_review_cycle"] = resolution["completed_review_cycle"]
+    return result
 
 
 def complete(root, state):
@@ -558,6 +631,12 @@ def complete(root, state):
             or not records or records[-1][0]["contract"] != REVIEW or records[-1][1]["outcome"] != "accepted"
             or records[-1][1]["boundary"] != review["boundary"]):
         reject("Completion requires current actual accepted reviewer and no outstanding boundary")
+    final_boundary, final_resolution = records[-1]
+    if "completed_review_cycle" in final_resolution and (
+            final_resolution["completed_review_cycle"] != review["cycle"]
+            or review.get("dispatch_cycle") != final_boundary["cycle"]
+            or final_resolution.get("review_report") != {"ref":review["report_ref"],"sha256":review["report_sha256"]}):
+        reject("Current accepted review differs from committed completed cycle/report")
     evidence_bytes(root, review["report_ref"], review["report_sha256"])
     output = reconcile(root, workflow, k, intent, "complete", review=review["evidence"])
     output.update(review_boundary=review["boundary"], review_cycle=review["cycle"],

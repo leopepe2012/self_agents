@@ -67,6 +67,16 @@ class BootstrapTests(unittest.TestCase):
                 self.assertFalse((self.root / out["project_knowledge"]["policy"]["ref"]).exists())
                 self.assertNotEqual(self.cli("plan")[0], 0)
 
+    def test_independent_initial_advisor_opt_in_is_preserved(self):
+        self.state["execution"]["advisor_reconciliation"]={
+            "mode":"checkpoint","ledger_ref":".agents/orchestration/runtime/fixture-evidence/advisor-concerns.json"}
+        self.persist()
+        result=publish(self.root,self.ref,self.digest())
+        self.assertEqual(result["outcome"],"ready")
+        saved=json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["execution"]["advisor_reconciliation"],self.state["execution"]["advisor_reconciliation"])
+        self.assertFalse((self.root/self.state["execution"]["advisor_reconciliation"]["ledger_ref"]).exists())
+
     def test_publish_retry_and_drift(self):
         initial = self.digest()
         result = publish(self.root, self.ref, initial)

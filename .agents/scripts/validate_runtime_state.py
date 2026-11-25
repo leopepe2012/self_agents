@@ -16,7 +16,7 @@ if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 from advisor_reconciliation_runtime import advisor_reconciliation_errors
 from knowledge_runtime import knowledge_runtime_errors
-from workflow_definition import CURRENT_DEFINITION_VERSION, definition_error
+from workflow_definition import CURRENT_DEFINITION_VERSION, DEFAULT_DEFINITION_VERSION, definition_error, requires_default
 
 DEFAULT_ROOT = Path(__file__).resolve().parents[2]
 ROOT = DEFAULT_ROOT
@@ -346,14 +346,14 @@ def validate_template_definition(template: dict[str, Any], model_path: Path) -> 
         )
 
 
-def validate_definition_policy(state: dict[str, Any], terminal: bool, source_path: Path) -> None:
+def validate_definition_policy(state: dict[str, Any], terminal: bool, source_path: Path, *, candidate_v6=False) -> None:
     """Enforce the resume policy for persisted records against the current definition version.
 
     Terminal records stay readable (historical/read-only) at any version. A nonterminal record must carry the
     current version, so a missing or older one is blocked until explicitly migrated. A migrated record marks
     `legacy_not_run` and must not carry fabricated PRE evidence.
     """
-    issue = definition_error(state, terminal, current=WORKFLOW_DEFINITION_VERSION)
+    issue = definition_error(state, terminal, current=DEFAULT_DEFINITION_VERSION if candidate_v6 else WORKFLOW_DEFINITION_VERSION)
     if issue:
         fail(source_path, issue)
 
@@ -517,6 +517,7 @@ def validate_semantics(
     source_path: Path,
     *,
     persisted: bool,
+    candidate_v6: bool = False,
 ) -> None:
     current = state.get("current_state")
     previous = state.get("previous_state")
@@ -556,7 +557,7 @@ def validate_semantics(
         )
 
     if persisted:
-        validate_definition_policy(state, terminal, source_path)
+        validate_definition_policy(state, terminal, source_path, candidate_v6=candidate_v6)
         workflow_id = state.get("workflow_id")
         if not isinstance(workflow_id, str) or not workflow_id.strip():
             fail(source_path, "$.workflow_id: persisted runtime state requires a non-empty string")
@@ -572,7 +573,12 @@ def validate_semantics(
         validate_agent_output_entries(state, source_path)
         for issue in advisor_reconciliation_errors(ROOT, state):
             fail(source_path, f"$.execution.advisor_reconciliation: {issue}")
-        for issue in knowledge_runtime_errors(ROOT, state):
+        if candidate_v6:
+            from knowledge_candidate_validation import candidate_errors
+            knowledge_issues = candidate_errors(ROOT, state)
+        else:
+            knowledge_issues = knowledge_runtime_errors(ROOT, state)
+        for issue in knowledge_issues:
             fail(source_path, f"$.execution.project_knowledge: {issue}")
 
     if state.get("workflow_name") != workflow_name:
@@ -582,7 +588,7 @@ def validate_semantics(
         )
 
 
-def validate_persisted_state(path: Path) -> None:
+def validate_persisted_state(path: Path, *, candidate_v6=False) -> None:
     state = load_json(path)
     if state is None:
         return
@@ -608,7 +614,7 @@ def validate_persisted_state(path: Path) -> None:
         return
 
     validate_value(state, schema, schema_path, "$")
-    validate_semantics(state, workflow_name, states, path, persisted=True)
+    validate_semantics(state, workflow_name, states, path, persisted=True, candidate_v6=candidate_v6)
 
 
 def configure_root(root: Path) -> None:
@@ -634,16 +640,18 @@ def parse_args() -> argparse.Namespace:
         default=[],
         help="Persisted runtime-state JSON file to validate. May be supplied multiple times.",
     )
+    parser.add_argument("--candidate-v6", action="store_true",
+                        help="Explicit staged v6 delivery evidence validation; not default resume authority.")
     return parser.parse_args()
 
 
-def main(root: Path = DEFAULT_ROOT, state_paths: list[Path] | None = None) -> int:
+def main(root: Path = DEFAULT_ROOT, state_paths: list[Path] | None = None, *, candidate_v6=False) -> int:
     configure_root(root)
     validate_schema_contracts()
 
     for supplied in state_paths or []:
         path = supplied if supplied.is_absolute() else ROOT / supplied
-        validate_persisted_state(path.resolve())
+        validate_persisted_state(path.resolve(), candidate_v6=candidate_v6)
 
     if errors:
         print("Runtime-state validation FAILED:", file=sys.stderr)
@@ -662,4 +670,4 @@ def main(root: Path = DEFAULT_ROOT, state_paths: list[Path] | None = None) -> in
 
 if __name__ == "__main__":
     args = parse_args()
-    raise SystemExit(main(args.root, args.state))
+    raise SystemExit(main(args.root, args.state, candidate_v6=args.candidate_v6))

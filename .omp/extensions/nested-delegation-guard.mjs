@@ -9,6 +9,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { coreNestedReason, reserveCoreWriter, releaseCoreWriter } from "../../.agents/scripts/knowledge-core-task-guard.mjs";
 import { classifyMcpToolName, isSafeInspectionBash, isAllowedWorkerBash } from "./enforce-agent-boundaries.mjs";
 
 export const NESTED_POLICY = Object.freeze({
@@ -357,9 +358,16 @@ export default function nestedDelegationGuard(pi) {
   const ledger = createNestedLedger();
   let nestedEnvelope = null;
   let nestedTurnFinished = false;
+  const coreWriterRoots=new Map();
   // Event bus is documented as shared; missing or unmatched terminal events
   // intentionally retain reservations (fail closed, never guessed cleanup).
   pi.events?.on?.("task:subagent:lifecycle", event => {
+    const root=coreWriterRoots.get(event?.id);
+    if(root && ["completed","failed","aborted"].includes(event?.status)) {
+      try {
+        if(releaseCoreWriter(root,event)) coreWriterRoots.delete(event.id);
+      } catch(error) { console.warn("core delegated writer retained: "+error.message); }
+    }
     ledger.lifecycle(event);
   });
 
@@ -409,6 +417,8 @@ export default function nestedDelegationGuard(pi) {
     if (agent?.kind !== "sub") return undefined; // preserve root dispatch
     if (agent.depth === 2 && ["explorer", "worker"].includes(agent.name)) {
       if (!nestedEnvelope) return deny("nested child has no verified dispatch envelope");
+      const coreReason=coreNestedReason(ctx.cwd,agent,ctx.sessionManager?.getSessionFile?.(),nestedEnvelope);
+      if(coreReason) return deny(coreReason);
       const boundary = nestedEnvelope.mutation_boundary;
       const reason = agent.name === "explorer"
         ? evaluateNestedExplorerTool(event?.toolName, event?.input, boundary, ctx.cwd)
@@ -426,6 +436,8 @@ export default function nestedDelegationGuard(pi) {
     for (const item of items) {
       const reason = validateNestedTask(item, agent, ctx.cwd);
       if (reason) return deny(reason);
+      const coreReason=coreNestedReason(ctx.cwd,agent,ctx.sessionManager?.getSessionFile?.(),parseNestedEnvelope(item.task));
+      if(coreReason) return deny(coreReason);
       const id = nestedChildId(agent.id, item.name);
       if (!id || seen.has(id) || ledger.authorized.has(id) || ledger.slots.has(id)) return deny("duplicate nested child id");
       seen.add(id);
@@ -442,10 +454,22 @@ export default function nestedDelegationGuard(pi) {
     if (!nonempty(event.spawnKey) || !ledger.authorized.has(event.spawnKey)) return deny("missing validated named task dispatch");
     const authorized = ledger.authorized.get(event.spawnKey)?.envelope;
     if (authorized?.child?.role !== event.agent) return deny("requested role differs from authorized task");
+    const coreReason=coreNestedReason(ctx.cwd,agent,ctx.sessionManager?.getSessionFile?.(),authorized);
+    if(coreReason) return deny(coreReason);
     if (event.agent === "worker" && authorized?.mutation_boundary?.write_intent === "production" &&
         !validateWorkerAuthorization(ctx.cwd, authorized)) return deny("worker production approval failed revalidation");
     if (!ledger.admit(event.spawnKey)) return deny("parent already has two active/reserved explorers");
-    const boundary = ledger.slots.get(event.spawnKey)?.envelope?.mutation_boundary;
+    const slot=ledger.slots.get(event.spawnKey);
+    const boundary = slot?.envelope?.mutation_boundary;
+    if(boundary?.write_intent==="production") {
+      try {
+        if(reserveCoreWriter(ctx.cwd,agent,ctx.sessionManager?.getSessionFile?.(),slot.envelope,
+            event.spawnKey,slot.parentToolCallId)) coreWriterRoots.set(event.spawnKey,ctx.cwd);
+      } catch(error) {
+        ledger.slots.delete(event.spawnKey);
+        return deny("core delegated writer: "+error.message);
+      }
+    }
     if (boundary?.write_intent === "support_artifacts") {
       try {
         if (!prepareSupportDirectory(ctx.cwd, boundary.allowed_paths[0])) throw new Error("unsafe support directory");

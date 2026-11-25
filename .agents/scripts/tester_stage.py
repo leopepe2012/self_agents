@@ -73,6 +73,10 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+sys.dont_write_bytecode = True
+from runtime_state_publication import state_lock, replace_locked
+from workflow_definition import requires_default
+
 # Sibling imports resolve because the script directory is sys.path[0] for standalone execution.
 from check_stage_clock import DEFAULT_SLO_MINUTES  # noqa: E402
 from validate_subagent_dispatch import FOUR, validate  # noqa: E402
@@ -133,17 +137,18 @@ def resolve_now(value: str | None) -> str:
     return value
 
 
-def load_state(root: Path, workflow_id: str) -> tuple[Path, dict[str, Any]]:
+def load_state(root: Path, workflow_id: str) -> tuple[Path, dict[str, Any], str]:
     state_path = root / RUNTIME_REL / f"{workflow_id}.json"
     if not state_path.is_file():
         raise Refusal(f"runtime state not found: {state_path}")
     try:
-        state = json.loads(state_path.read_text(encoding="utf-8"))
+        raw = state_path.read_bytes()
+        state = json.loads(raw.decode("utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise Refusal(f"cannot parse runtime state: {exc}") from exc
     if not isinstance(state, dict):
         raise Refusal("runtime state must be a JSON object")
-    return state_path, state
+    return state_path, state, hashlib.sha256(raw).hexdigest()
 
 
 def tester_phase(state: dict[str, Any]) -> str:
@@ -170,13 +175,14 @@ def block(state: dict[str, Any], name: str) -> dict[str, Any]:
 # Runtime-state persistence.
 
 
-def stage_candidate(root: Path, state_path: Path, candidate: dict[str, Any]) -> tuple[Path | None, list[str]]:
+def stage_candidate(root: Path, state_path: Path, candidate: dict[str, Any], *, candidate_v6=False) -> tuple[Path | None, list[str]]:
     """Write the candidate beside the state and validate it; the caller commits or discards it."""
     staged = state_path.with_name(f"{state_path.name}.{os.getpid()}.tmp")
     try:
         staged.write_text(json.dumps(candidate, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
         result = subprocess.run(
-            [sys.executable, str(SCRIPTS_DIR / "validate_runtime_state.py"), "--root", str(root), "--state", str(staged)],
+            [sys.executable, str(SCRIPTS_DIR / "validate_runtime_state.py"), "--root", str(root), "--state", str(staged)]
+            + (["--candidate-v6"] if candidate_v6 else []),
             capture_output=True, text=True, encoding="utf-8", check=False,
         )
     except OSError as exc:
@@ -191,9 +197,10 @@ def stage_candidate(root: Path, state_path: Path, candidate: dict[str, Any]) -> 
     return staged, []
 
 
-def commit_candidate(staged: Path, state_path: Path) -> list[str]:
+def commit_candidate(staged: Path, state_path: Path, expected_sha: str) -> list[str]:
     try:
-        os.replace(staged, state_path)
+        with state_lock(state_path, expected_sha):
+            replace_locked(staged, state_path, expected_sha)
     except OSError as exc:
         staged.unlink(missing_ok=True)
         return [f"runtime state write failed: {exc}"]
@@ -476,6 +483,34 @@ def slo_arguments(args: argparse.Namespace, phase: str) -> tuple[int, str]:
     return args.slo_minutes, args.slo_scope_reason
 
 
+def verify_candidate_stage(root, state, *, opening, explicit):
+    if not explicit:
+        if requires_default(state):
+            raise Refusal("Staged v6 tester requires --candidate-v6")
+        return
+    from knowledge_candidate_validation import candidate_errors
+    from knowledge_core import pointer
+    from check_knowledge_targets import CheckError
+    import knowledge_worktree as worktree
+    try:
+        issues = candidate_errors(root, state)
+        if issues:
+            raise Refusal("; ".join(issues))
+        k = state["execution"]["project_knowledge"]
+        if opening:
+            if any(k.get(key) for key in ("outstanding_boundary", "expected_review", "dispatch_claim")):
+                raise Refusal("Resolve previous core dispatch before opening a new tester cycle")
+            worktree.require_free(root)
+        else:
+            if not k.get("outstanding_boundary") or not k.get("dispatch_claim"):
+                raise Refusal("Staged tester close requires claimed core boundary")
+            boundary = pointer(root, state["workflow_id"], k["outstanding_boundary"])
+            if boundary.get("role") != "tester" or boundary.get("state") != state["current_state"]:
+                raise Refusal("Staged tester boundary differs from current phase")
+    except (CheckError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise Refusal(str(exc)) from exc
+
+
 def open_stage(args: argparse.Namespace) -> int:
     output: dict[str, Any] = {
         "action": "open", "valid": False, "dispatch_authorized": False, "errors": [], "cycle_token": None,
@@ -485,9 +520,10 @@ def open_stage(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     try:
         require_safe_id(args.workflow_id)
-        state_path, state = load_state(root, args.workflow_id)
+        state_path, state, expected_sha = load_state(root, args.workflow_id)
         now = resolve_now(args.now)
         phase = tester_phase(state)
+        verify_candidate_stage(root, state, opening=True, explicit=args.candidate_v6)
         slo_minutes, slo_reason = slo_arguments(args, phase)
     except Refusal as exc:
         output["errors"] = [str(exc)]
@@ -559,8 +595,16 @@ def open_stage(args: argparse.Namespace) -> int:
     candidate["execution"]["dispatch_return"] = {
         "cycle_token": token, "handle": args.handle, "wait_started_at": now, "status": "waiting", "triage": [],
     }
+    if args.candidate_v6:
+        from knowledge_stage_evidence import artifact_pointer, tester_inputs
+        from check_knowledge_targets import CheckError
+        try:
+            candidate["execution"]["dispatch_return"]["plan"] = artifact_pointer(root, state, PLAN_SLOT[phase])
+            candidate["execution"]["dispatch_return"]["inputs"] = tester_inputs(root,state)
+        except (CheckError, OSError, ValueError, TypeError, KeyError) as exc:
+            return failed([str(exc)])
     candidate["metadata"]["updated_at"] = now
-    staged, errors = stage_candidate(root, state_path, candidate)
+    staged, errors = stage_candidate(root, state_path, candidate, candidate_v6=args.candidate_v6)
     if staged is None:
         return failed(errors)
 
@@ -602,7 +646,7 @@ def open_stage(args: argparse.Namespace) -> int:
         staged.unlink(missing_ok=True)
         discard_staged_envelope()
         return failed([f"dispatch envelope write failed: {exc}"])
-    errors = commit_candidate(staged, state_path)
+    errors = commit_candidate(staged, state_path, expected_sha)
     if errors:
         discard_staged_envelope()
         return failed(errors)
@@ -666,9 +710,10 @@ def close_stage(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     try:
         require_safe_id(args.workflow_id)
-        state_path, state = load_state(root, args.workflow_id)
+        state_path, state, expected_sha = load_state(root, args.workflow_id)
         now = resolve_now(args.now)
         phase = tester_phase(state)
+        verify_candidate_stage(root, state, opening=False, explicit=args.candidate_v6)
         token = block(state, "dispatch_return").get("cycle_token")
         if not isinstance(token, str) or not token.strip():
             raise Refusal("no execution.dispatch_return.cycle_token; run open before close")
@@ -695,6 +740,19 @@ def close_stage(args: argparse.Namespace) -> int:
     if clock_code != 0 or clock is None:
         return failed([f"check_stage_clock.py did not complete (exit {clock_code}): {clock_stderr}"])
     delivered = return_code == 0 and stage_return.get("verdict") == "delivered"
+    report_pointer = None
+    if args.candidate_v6 and delivered:
+        from check_knowledge_targets import evidence_bytes, ignored_runtime_ref, CheckError
+        filename = "pre-test-report.md" if phase == PRE_STATE else "test-report.json"
+        slot = "pre_test_report" if phase == PRE_STATE else "test_report"
+        ref = f"{RUNTIME_REL}/{args.workflow_id}-evidence/{filename}"
+        if stage_return.get("report", {}).get("delivered_by") != filename or state["artifacts"].get(slot) != ref:
+            return failed(["Staged tester delivery must match the current phase and canonical report slot"])
+        try:
+            ignored_runtime_ref(root, args.workflow_id, ref)
+            report_pointer = {"ref": ref, "sha256": hashlib.sha256(evidence_bytes(root, ref)).hexdigest()}
+        except (CheckError, OSError, ValueError) as exc:
+            return failed([str(exc)])
     output["delivered"] = delivered
 
     candidate = copy.deepcopy(state)
@@ -719,13 +777,19 @@ def close_stage(args: argparse.Namespace) -> int:
         stage_clock.update(elapsed_minutes=clock.get("elapsed_minutes"), status=clock.get("status"))
     stage_clock["checked_at"] = now
     execution["dispatch_return"].update(checked_at=now, last_verdict=stage_return.get("verdict"))
+    if args.candidate_v6:
+        old = execution["dispatch_return"].get("delivered_report")
+        if old is not None and old != report_pointer:
+            return failed(["Current cycle report changed after delivery; reconcile before retry"])
+        if report_pointer is not None:
+            execution["dispatch_return"]["delivered_report"] = report_pointer
     if not isinstance(candidate.get("metadata"), dict):
         return failed(["runtime state requires a metadata object"])
     candidate["metadata"]["updated_at"] = now
-    staged, errors = stage_candidate(root, state_path, candidate)
+    staged, errors = stage_candidate(root, state_path, candidate, candidate_v6=args.candidate_v6)
     if staged is None:
         return failed(errors)
-    errors = commit_candidate(staged, state_path)
+    errors = commit_candidate(staged, state_path, expected_sha)
     if errors:
         return failed(errors)
     output["runtime_updated"] = True
@@ -872,6 +936,7 @@ def build_parser() -> argparse.ArgumentParser:
     opener.add_argument("--slo-minutes", type=int, help="Scope-adjusted SLO; at least the phase default")
     opener.add_argument("--slo-scope-reason", help="Approved-scope reason; required with --slo-minutes")
     opener.add_argument("--now", help="ISO-8601 timestamp with offset (default: current UTC time)")
+    opener.add_argument('--candidate-v6', action='store_true')
     opener.set_defaults(handler=open_stage)
 
     closer = commands.add_parser("close", help="Record the stage-return and stage-clock verdicts")
@@ -885,6 +950,7 @@ def build_parser() -> argparse.ArgumentParser:
     closer.add_argument("--no-interruptions", action="store_true", help="Record that no interruption occurred")
     closer.add_argument("--staleness-minutes", type=float, default=10, help="Passed to check_dispatch_return.py")
     closer.add_argument("--now", help="ISO-8601 timestamp with offset (default: current UTC time)")
+    closer.add_argument('--candidate-v6', action='store_true')
     closer.set_defaults(handler=close_stage)
 
     summary = commands.add_parser("summary", help="Aggregate dispatch telemetry records")

@@ -209,7 +209,9 @@ def verify_candidate_retention(root: Path, state_path: Path, state: dict, workfl
     if state.get("status") != status.get(state.get("current_state")):
         raise PruneRefusal("Candidate terminal status differs from state")
     for protected in (LEASE_REF, (RUNTIME_REL / f"{workflow_id}-bootstrap.lock").as_posix(),
-                      (RUNTIME_REL / f"{workflow_id}-core-update.lock").as_posix()):
+                      (RUNTIME_REL / f"{workflow_id}-core-update.lock").as_posix(),
+                      (RUNTIME_REL / f"{workflow_id}-evidence/core-parent-live.json").as_posix(),
+                      (RUNTIME_REL / f"{workflow_id}-evidence/core-delegated-writer-live.json").as_posix()):
         if optional_regular_path(root, protected) is not None:
             raise PruneRefusal("Candidate retention blocked by unresolved lease/publication lock")
     historical(root, state)

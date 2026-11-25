@@ -70,6 +70,41 @@ export default function advisorReconciliationGate(pi) {
 
   const knowledge = createKnowledgeGuard(pi);
   const coreTask = createCoreTaskGuard();
+  if (typeof pi.registerTool === 'function' && pi.zod) {
+    pi.registerTool({
+      name: 'knowledge_core_bind', label: 'Bind Knowledge Core Workflow',
+      description: 'Initialize and bind this actual main session to a fresh staged v6 delivery workflow before its first child. Independent of advisor checkpoint.',
+      loadMode: 'essential', approval: 'exec',
+      parameters: pi.zod.object({workflow_id:pi.zod.string().regex(/^[A-Za-z0-9_-]{1,80}$/)}),
+      async execute(_id,params,signal,_onUpdate,ctx) {
+        try {
+          if (signal?.aborted) throw new Error('cancelled');
+          const value=coreTask.bind(params?.workflow_id,ctx);
+          return {content:[{type:'text',text:JSON.stringify(value)}],details:value};
+        } catch(error) {
+          return {isError:true,content:[{type:'text',text:'knowledge_core_bind: '+error.message}]};
+        }
+      }
+    });
+  }
+
+  if (typeof pi.registerTool === 'function' && pi.zod) {
+    pi.registerTool({
+      name:'knowledge_core_release',label:'Release Knowledge Core Binding',
+      description:'Release only this main session binding after verified terminal core history and no unresolved lease. Does not erase evidence.',
+      loadMode:'essential',approval:'exec',
+      parameters:pi.zod.object({workflow_id:pi.zod.string().regex(/^[A-Za-z0-9_-]{1,80}$/)}),
+      async execute(_id,params,signal,_onUpdate,ctx) {
+        try {
+          if(signal?.aborted) throw new Error('cancelled');
+          const value=coreTask.release(params?.workflow_id,ctx);
+          return {content:[{type:'text',text:JSON.stringify(value)}],details:value};
+        } catch(error) {
+          return {isError:true,content:[{type:'text',text:'knowledge_core_release: '+error.message}]};
+        }
+      }
+    });
+  }
 
   // Bind main session immediately after the native write/edit of a workflow runtime succeeded.
   // Other transports must use existing explicit inventory registration; no guessed workflow.
@@ -93,13 +128,16 @@ export default function advisorReconciliationGate(pi) {
   });
 
   pi.on('tool_call', (event, ctx) => {
+    const writeVerdict=coreTask.guardWrite(event,ctx);
+    if(writeVerdict) return writeVerdict;
     if (event?.toolName !== 'task') return undefined;
     // Core lease guard deliberately runs without an advisor ledger or enrollment.
-    const coreVerdict = coreTask.before(event, ctx);
+    const coreVerdict = coreTask.before(event, ctx, {commit:false});
     if (coreVerdict) return coreVerdict;
-    if (!['main', 'sub'].includes(ctx?.agent?.kind)) return undefined;
+    const admitCore = () => coreTask.before(event,ctx);
+    if (!['main', 'sub'].includes(ctx?.agent?.kind)) return admitCore();
     const sessionFile = ctx.sessionManager?.getSessionFile?.();
-    if (!sessionFile || !ctx.cwd) return undefined; // DIRECT/unbound: do not infer.
+    if (!sessionFile || !ctx.cwd) return admitCore(); // DIRECT/unbound: do not infer.
     let ledger, runtime;
     try {
       ledger = ctx.agent.kind === 'main'
@@ -110,7 +148,7 @@ export default function advisorReconciliationGate(pi) {
         if (nativeVerdict) return nativeVerdict;
         if (ctx.agent.kind === 'main' && targetsReviewer(event.input))
           console.warn('advisor-reconciliation: reviewer_workflow_binding_unknown');
-        return undefined;
+        return admitCore();
       }
       runtime = loadWorkflowRuntime(ctx.cwd, ledger.workflow_id);
     } catch (error) {
@@ -119,7 +157,7 @@ export default function advisorReconciliationGate(pi) {
           error.message === 'ambiguous_native_child_binding') return {
         block: true, reason: `Advisor checkpoint: workflow binding cannot be verified: ${error.message}`
       };
-      return undefined;
+      return admitCore();
     }
     const isMain = ctx.agent.kind === 'main';
     const isReviewer = isMain && targetsReviewer(event.input);
@@ -129,11 +167,13 @@ export default function advisorReconciliationGate(pi) {
       // Preserve the original Stage 1 observe-only reviewer marker semantics.
       // F2 native inventory is exclusively for explicitly opted-in checkpoint workflows.
       if (!isReviewer || runtime.status !== 'running' || !REVIEW_STATES.has(runtime.current_state))
-        return undefined;
+        return admitCore();
       if (typeof event.toolCallId !== 'string' || !event.toolCallId.trim()) {
         console.warn('advisor-reconciliation: reviewer_dispatch_identity_unknown');
-        return undefined;
+        return admitCore();
       }
+      const admitted=admitCore();
+      if(admitted) return admitted;
       taskCalls.set(event.toolCallId, {
         root: ctx.cwd, workflowId: ledger.workflow_id, sessionFile,
         parentKind: 'main', tasks: [], legacyReviewer: true,
@@ -177,6 +217,8 @@ export default function advisorReconciliationGate(pi) {
     } catch (error) {
       return { block: true, reason: `Advisor inventory: cannot persist expected task dispatch: ${error.message}` };
     }
+    const admitted=admitCore();
+    if(admitted) return admitted;
     taskCalls.set(event.toolCallId, {
       root: ctx.cwd, workflowId: ledger.workflow_id, sessionFile,
       parentKind: ctx.agent.kind, parentAgentId: ctx.agent.id,
@@ -187,6 +229,7 @@ export default function advisorReconciliationGate(pi) {
   });
 
   pi.events?.on?.('task:subagent:lifecycle', event => {
+    coreTask.lifecycle(event);
     if (!['started', 'completed', 'failed', 'aborted'].includes(event?.status)) return;
     const binding = taskCalls.get(event.parentToolCallId);
     if (!binding) {

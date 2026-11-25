@@ -1,0 +1,59 @@
+"""Explicit staged delivery validation; never authorizes normal v6 resume.
+
+Use the existing structural validator and knowledge evidence readers, not a
+second schema. A candidate pass is not installed certification.
+"""
+from check_knowledge_targets import CheckError, ignored_runtime_ref
+from knowledge_bootstrap import verify_default_policy
+from knowledge_core import context, closed, pointer, require_claim, ROLES, REVIEW, MUTATION
+from knowledge_recovery import historical
+from workflow_definition import requires_default, TERMINAL
+import knowledge_worktree as worktree
+
+
+def reject(message):
+    raise CheckError("candidate_validation_invalid", message)
+
+
+def candidate_errors(root, state):
+    try:
+        if not requires_default(state):
+            reject("Explicit candidate validation requires v6 delivery")
+        workflow = state["workflow_id"]
+        verify_default_policy(root, state)
+        k = state["execution"]["project_knowledge"]
+        if "native_guard" in k or "native_adoption_ref" in k:
+            reject("Native candidate validation is separate")
+        if state["current_state"] in TERMINAL:
+            historical(root, state)
+            return []
+        ignored_runtime_ref(root, workflow, f".agents/orchestration/runtime/{workflow}.json")
+        ignored_runtime_ref(root, workflow, k["policy"]["ref"])
+        records = closed(root, workflow, k)
+        if k.get("intent"):
+            if state["current_state"] in ("PLANNING","QUICK_PLANNING","QUICK_FIX_PLANNING","FIX_PLANNING","PLAN_REVIEW","REMEDIATION_APPROVAL"):
+                # A plan may change before explicit rebind. Preserve the old
+                # immutable intent; the next core entry checks current context.
+                pointer(root,workflow,k["intent"])
+                pointer(root,workflow,k["plan_check"])
+            else:
+                context(root, state)
+        elif state["current_state"] in set(ROLES) | {"CODE_REVIEW"} or records or any(k.get(key) for key in
+                ("outstanding_boundary", "expected_review", "dispatch_claim", "plan_check", "review", "completion")):
+            reject("Current checked intent required")
+        active = [(key, k[key]) for key in ("outstanding_boundary", "expected_review") if k.get(key)]
+        if len(active) > 1 or (not active and k.get("dispatch_claim")):
+            reject("Ambiguous outstanding boundary or orphan claim")
+        if active:
+            key, ref = active[0]
+            b = pointer(root, workflow, ref)
+            if (b.get("contract") != (REVIEW if key == "expected_review" else MUTATION)
+                    or b.get("workflow_id") != workflow or b.get("state") != state["current_state"]
+                    or b.get("role") != state["active_agent"] or b.get("intent_digest") != k["intent"]["sha256"]):
+                reject("Outstanding boundary identity differs from state")
+            worktree.require_owner(root, workflow, ref)
+            if k.get("dispatch_claim"):
+                require_claim(root, workflow, k, ref, b)
+        return []
+    except (CheckError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        return [str(exc)]

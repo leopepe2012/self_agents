@@ -17,6 +17,7 @@ from check_knowledge_targets import (
     status_preview, validate_policy_snapshot, valid_workflow_id, optional_regular_path,
 )
 from workflow_definition import DEFAULT_ADOPTION, DEFAULT_MODE, requires_default
+from runtime_state_publication import state_lock, replace_locked
 
 RUNTIME = ".agents/orchestration/runtime"
 INITIAL = {"wf_feature_development": "REQUIREMENT_ANALYSIS",
@@ -68,6 +69,15 @@ def verify_initial(root, ref, state):
     if not isinstance(execution, dict):
         reject("Missing execution")
     expected = {k: v for k, v in template["execution"].items() if k != "project_knowledge"}
+    # Independent advisor opt-in is allowed only at fresh initialization.
+    # Preserve it; never infer enrollment from knowledge mode.
+    advisor = execution.get("advisor_reconciliation")
+    if advisor is not None and "advisor_reconciliation" not in expected:
+        from advisor_reconciliation_runtime import advisor_reconciliation_errors
+        issues = advisor_reconciliation_errors(root, state)
+        if issues or set(advisor) - {"mode", "ledger_ref", "approval_ref"}:
+            reject("Invalid initial independent advisor enrollment")
+        expected["advisor_reconciliation"] = advisor
     if {k: v for k, v in execution.items() if k != "project_knowledge"} != expected:
         reject("Bootstrap requires pristine execution")
     metadata = state.get("metadata")
@@ -167,11 +177,9 @@ def publish(root, ref, expected_state_sha256):
     workflow = verify_initial(root, ref, state)
     runtime_path = optional_regular_path(root, ref)
     parent = runtime_path.parent
-    lock = parent / f"{workflow}-bootstrap.lock"
-    # Exclusive creation; never remove another caller's lock.
-    with lock.open("xb"):
-        pass
-    try:
+    if (parent / f"{workflow}-bootstrap.lock").exists():
+        reject("Retained bootstrap lock; review before retry")
+    with state_lock(runtime_path, expected_state_sha256):
         evidence_bytes(root, ref, expected_state_sha256)
         proposal = propose(root, ref, state)
         if proposal["outcome"] == "already_initialized":
@@ -197,14 +205,12 @@ def publish(root, ref, expected_state_sha256):
         temp = _temporary(parent, canonical_bytes(state))
         try:
             evidence_bytes(root, ref, expected_state_sha256)
-            os.replace(temp, runtime_path)
+            replace_locked(temp, runtime_path, expected_state_sha256)
             _sync_dir(parent)
         finally:
             temp.unlink(missing_ok=True)
         verify_default_policy(root, state)
         return proposal
-    finally:
-        lock.unlink()
 
 
 def publish_checked(root, ref, expected_state_sha256):

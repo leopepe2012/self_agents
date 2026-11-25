@@ -74,3 +74,11 @@ def require_free(root):
     location(root)
     if read_optional_bytes(root, REF) is not None:
         refuse("Worktree is leased by an outstanding dispatch")
+
+
+def require_parent_idle(root, workflow):
+    valid_workflow_id(workflow)
+    for name in ("core-parent-live.json","core-delegated-writer-live.json"):
+        ref = f".agents/orchestration/runtime/{workflow}-evidence/{name}"
+        if optional_regular_path(root, ref) is not None:
+            refuse("Actual core parent/delegated writer lifecycle still live or unresolved")

@@ -1625,7 +1625,31 @@ def revision_preserves(old: dict, new: dict, after: dict[str, Row], superseded: 
     return rationale_supersession(old, new, after, superseded)
 
 
-def bind_intent(root: Path, args: argparse.Namespace, output: dict) -> None:
+def direct_plan_content_only(old_check, scope_check):
+    """Only raw bytes of the same tracked authoritative plan may differ.
+
+    Scope, schedule, control membership, ownership, index and mode stay exact.
+    This predicate alone is not ordinary revision authorization.
+    """
+    identity_fields = ("planned_paths", "staging_ref", "staging_digest", "staging_schedule",
+                       "plan_ref", "policy_digest")
+    if any(old_check[key] != scope_check[key] for key in identity_fields):
+        return False
+    old_controls, new_controls = old_check["controls"], scope_check["controls"]
+    plan = old_check["plan_ref"]
+    if set(old_controls) != set(new_controls) or plan not in old_controls:
+        return False
+    if any(old_controls[key] != new_controls[key] for key in old_controls if key != plan):
+        return False
+    before, after = old_controls[plan], new_controls[plan]
+    return (before["kind"] == after["kind"] == "tracked_plan"
+            and before["index_entry"] == after["index_entry"]
+            and before["entry"]["mode"] == after["entry"]["mode"]
+            and before["entry"]["sha256"] == old_check["plan_digest"]
+            and after["entry"]["sha256"] == scope_check["plan_digest"])
+
+
+def bind_intent(root: Path, args: argparse.Namespace, output: dict, *, direct_revision=False) -> None:
     valid_workflow_id(args.workflow_id)
     paths = checked_paths(root, args.planned_path)
     plan_bytes = evidence_bytes(root, args.implementation_plan, args.approved_plan_sha256)
@@ -1672,8 +1696,9 @@ def bind_intent(root: Path, args: argparse.Namespace, output: dict) -> None:
             old_check = scope_matches_intent(root, prior)
             changed_identity = any(old_check[key] != scope_check[key] for key in
                                    ("planned_paths", "controls", "staging_ref", "staging_digest", "staging_schedule"))
-            if changed_identity and args.approval_ref == prior["approval_ref"]:
-                scope_error("Changed scope, controls or schedule requires new explicit approval")
+            if args.approval_ref == prior["approval_ref"] and changed_identity:
+                if not direct_revision or not direct_plan_content_only(old_check, scope_check):
+                    scope_error("Changed scope, controls or schedule requires new explicit approval")
         if (prior["baseline_ref"] != args.baseline or prior["baseline_digest"] != digest_bytes(baseline)
                 or prior["plan_ref"] != args.implementation_plan or prior["policy_snapshot"] != snapshot
                 or not set(prior["planned_paths"]).issubset(paths)
@@ -1720,6 +1745,8 @@ def bind_intent(root: Path, args: argparse.Namespace, output: dict) -> None:
         after = prospective_registry(root, before, changes)
         if prior:
             old = prior["declaration"]
+            if direct_revision and args.approval_ref == prior["approval_ref"] and declaration != old:
+                raise CheckError("revision_approval_required", "Direct revision cannot change knowledge declaration", exit_code=1)
             if superseded and args.approval_ref == prior["approval_ref"]:
                 raise CheckError("revision_approval_required", "Supersession needs a new explicit approval", exit_code=1)
             if not revision_preserves(old, declaration, after, superseded):

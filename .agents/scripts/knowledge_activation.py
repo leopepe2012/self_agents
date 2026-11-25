@@ -13,8 +13,10 @@ from check_knowledge_targets import (
 )
 from knowledge_bootstrap import canonical_bytes, verify_default_policy, _temporary, _sync_dir
 from knowledge_core import arm, commit_resolution, context, latest, pointer, closed, approved_scope, claim_dispatch, complete
+from check_result_contract import extract_payload
 from workflow_definition import requires_default, TERMINAL
 import knowledge_worktree as worktree
+from runtime_state_publication import state_lock, replace_locked
 from knowledge_recovery import commit_no_start, committed_owner
 
 PLAN_STATES = {"PLANNING", "QUICK_PLANNING", "QUICK_FIX_PLANNING", "FIX_PLANNING",
@@ -85,6 +87,72 @@ def plan_check(root, state, request):
     return output
 
 
+def authorize_direct_revision(root, state, request, old, checked):
+    """Verify recorded ordinary guard decision before a same-approval rebind.
+
+    The orchestrator owns the semantic comparison of expected behavior and
+    public contracts. This is not an authenticated user approval or a new
+    semantic engine; the mechanical scope exception is checked separately.
+    """
+    k, workflow = candidate(root, state)
+    decision_ref = request["revision_decision"]
+    decision = pointer(root, workflow, decision_ref)
+    from knowledge_transition import model
+    from knowledge_stage_evidence import preparation_targets
+    _, edges = model(root, state["workflow_name"])
+    source = state["current_state"]
+    matches = [edge for edge in edges if (edge[0], edge[1], edge[3]) ==
+               (source, "plan_revision_ready", "PRE_IMPLEMENT_TESTING")]
+    history = state.get("history") or []
+    entry = history[-1] if history else {}
+    if (len(matches) != 1 or entry.get("from_state") != "PRE_IMPLEMENT_TESTING"
+            or entry.get("event") != "spec_or_scope_change_required" or entry.get("to_state") != source
+            or entry.get("sequence") != len(history)
+            or state["testing"]["pre_implementation"].get("source_state") != "implementation"):
+        reject("Direct revision requires actual PRE revision entry")
+    prior_decision = pointer(root, workflow, entry["ordinary_decision"])
+    if (prior_decision.get("contract") != "orchestrator-transition-decision/v1"
+            or prior_decision.get("workflow_id") != workflow
+            or prior_decision.get("event") != "spec_or_scope_change_required"
+            or prior_decision.get("from_state") != "PRE_IMPLEMENT_TESTING"
+            or prior_decision.get("to_state") != source
+            or prior_decision.get("guard") != entry.get("guard")
+            or ("PRE_IMPLEMENT_TESTING", "spec_or_scope_change_required", entry.get("guard"), source) not in edges):
+        reject("Invalid prior PRE revision decision")
+    records = closed(root, workflow, k)
+    if not records:
+        reject("Direct revision requires resolved PRE return")
+    boundary, resolution = records[-1]
+    payload, issues = extract_payload(pointer(root,workflow,resolution["return"],json=False).decode("utf-8-sig"))
+    acceptance = pointer(root,workflow,resolution["acceptance"])
+    if (issues or boundary["state"] != "PRE_IMPLEMENT_TESTING"
+            or boundary["intent_digest"] != k["intent"]["sha256"] or resolution["outcome"] != "failed"
+            or payload.get("dispatch_id") != boundary["dispatch_id"]
+            or payload.get("proposed_event") != "spec_or_scope_change_required"
+            or acceptance["schema"]["outcome"] != "valid"
+            or acceptance["dispatch_boundary"]["outcome"] != "verified"
+            or acceptance["transition"]["in_allowed_events"] is not True):
+        reject("Direct revision requires verified PRE scope-change return")
+    evidence = decision.get("evidence")
+    if (decision.get("contract") != "orchestrator-transition-decision/v1"
+            or decision.get("workflow_id") != workflow or decision.get("from_state") != source
+            or decision.get("event") != "plan_revision_ready" or decision.get("to_state") != "PRE_IMPLEMENT_TESTING"
+            or decision.get("guard") != matches[0][2] or decision.get("approval_ref") != old["approval_ref"]
+            or decision.get("entry_sequence") != len(history)
+            or not isinstance(decision.get("rationale"),str) or not decision["rationale"].strip()
+            or not isinstance(evidence,list)
+            or any(ref not in evidence for ref in (k["intent"], request["plan_check"], k["boundary_history"][-1], entry["ordinary_decision"]))):
+        reject("Direct revision requires exact ordinary revision decision and current evidence")
+    for ref in evidence:
+        pointer(root, workflow, ref, json=False)
+    from check_knowledge_targets import direct_plan_content_only, scope_matches_intent
+    if not direct_plan_content_only(scope_matches_intent(root,old),checked):
+        reject("Direct revision cannot change scope, controls, ownership, mode or schedule")
+    if preparation_targets(root,state):
+        reject("Direct revision cannot bypass required preparation")
+    return decision_ref
+
+
 def bind_checked(root, state, request):
     """Produce intent only from checked plan and recorded ordinary approval."""
     k, workflow = candidate(root, state)
@@ -117,6 +185,12 @@ def bind_checked(root, state, request):
         old = load_intent(root, previous["ref"], previous["sha256"], workflow)
         if baseline != {"ref": old["baseline_ref"], "sha256": old["baseline_digest"]}:
             reject("Revision must preserve original aggregate baseline")
+    direct_revision = False
+    if "revision_decision" in request:
+        if not previous or approval_ref != old["approval_ref"] or plan["superseded_rationales"]:
+            reject("Direct revision must retain the prior approval without supersession")
+        authorize_direct_revision(root,state,request,old,checked)
+        direct_revision = True
     last, _ = latest(root, workflow, k) if previous else (None, None)
     strict_v6_git_boundary(root)
     if not previous and baseline_value != capture_v2_baseline(root):
@@ -133,7 +207,7 @@ def bind_checked(root, state, request):
                 scope_check_sha256=plan["scope_check"]["sha256"],
                 previous_intent=(previous or {}).get("ref"), previous_intent_sha256=(previous or {}).get("sha256"),
                 previous_result=(last or {}).get("ref"), previous_result_sha256=(last or {}).get("sha256"),
-                supersede_rationale=plan["superseded_rationales"]), output)
+                supersede_rationale=plan["superseded_rationales"]), output, direct_revision=direct_revision)
     return output
 
 
@@ -146,6 +220,10 @@ def bind_fragment(root, state, request):
         reject("Pinned intent differs from checked binding")
     updated = copy.deepcopy(k)
     updated.update(plan_check=request["plan_check"], intent=request["intent"], review=None, completion=None)
+    updated.pop("direct_revision",None)
+    if "revision_decision" in request:
+        updated["direct_revision"] = {"decision":request["revision_decision"], "intent":request["intent"],
+                                      "entry_sequence":len(state["history"])}
     candidate_state = copy.deepcopy(state)
     candidate_state["execution"]["project_knowledge"] = updated
     context(root, candidate_state)
@@ -177,10 +255,7 @@ def publish_update(root, state_ref, expected_sha, operation, request):
         reject("Expected canonical state reference")
     ignored_runtime_ref(root, workflow, state_ref)
     target = root / state_ref
-    lock = target.parent / (workflow + "-core-update.lock")
-    with lock.open("xb"):
-        pass
-    try:
+    with state_lock(target, expected_sha):
         evidence_bytes(root, state_ref, expected_sha)
         operations = {
             "bind": bind_fragment,
@@ -195,6 +270,8 @@ def publish_update(root, state_ref, expected_sha, operation, request):
         }
         if operation not in operations:
             reject("Unsupported state publication operation")
+        if operation != "claim":
+            worktree.require_parent_idle(root, workflow)
         k = state["execution"]["project_knowledge"]
         arming = operation in ("arm", "review-arm")
         resolving = operation in ("commit", "review-commit", "no-start", "recover-lease")
@@ -226,10 +303,15 @@ def publish_update(root, state_ref, expected_sha, operation, request):
                 worktree.release(root, workflow, boundary)
             raise
         state["execution"]["project_knowledge"] = proposal["project_knowledge"]
+        if operation == "review-commit" and "completed_review_cycle" in proposal:
+            cycle = proposal["completed_review_cycle"]
+            if cycle != state["execution"]["review_cycle"] + 1:
+                reject("Review completion must advance the dispatch cycle exactly once")
+            state["execution"]["review_cycle"] = cycle
         temp = _temporary(target.parent, canonical_bytes(state))
         try:
             evidence_bytes(root, state_ref, expected_sha)
-            os.replace(temp, target)
+            replace_locked(temp, target, expected_sha)
             _sync_dir(target.parent)
         finally:
             temp.unlink(missing_ok=True)
@@ -239,5 +321,3 @@ def publish_update(root, state_ref, expected_sha, operation, request):
         if arming:
             proposal["worktree_lease"] = worktree.REF
         return proposal
-    finally:
-        lock.unlink()
