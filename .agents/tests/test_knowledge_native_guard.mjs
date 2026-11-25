@@ -62,3 +62,36 @@ test('unrelated v1 flow does not run Python; nested native task refuses',async t
   const child={...f.ctx,agent:{kind:'sub'}};
   assert.equal(f.guard.before({input:{agent:'tester'}},child,f.ledger,f.state).block,true);
 });
+
+test('v6 native adoption is separately approved, staged and never initializes a journal', async t => {
+  const f = fixture(t);
+  const k = f.state.execution.project_knowledge;
+  f.state.workflow_definition_version = 6;
+  k.mode = 'knowledge-v2';
+  k.adoption_ref = 'workflow-definition:6/default-knowledge-v2';
+  assert.equal(f.call().block, true);
+  assert.equal(f.phases.length, 0);
+  k.native_adoption_ref = 'native-approved';
+  f.state.execution.advisor_reconciliation.approval_ref = 'advisor-approved';
+  f.state.execution.advisor_reconciliation.ledger_ref = '.agents/orchestration/runtime/' + f.id + '-evidence/advisor-concerns.json';
+  f.state.approval = {knowledge_native_approval_ref:'native-approved', advisor_checkpoint_approval_ref:'advisor-approved'};
+  assert.match(f.call().reason, /staged/);
+  fs.writeFileSync(path.join(f.root,'.agents/orchestration/runtime',f.id+'.json'),JSON.stringify(f.state));
+  assert.equal((await f.arm()).isError,true);
+  assert.equal(f.phases.length,0);
+  assert.equal(fs.existsSync(path.join(f.root,k.native_guard)),false);
+  f.state.execution.advisor_reconciliation.approval_ref = 'native-approved';
+  assert.equal(f.call().block,true);
+});
+
+test('default v6 core does not opt into native or advisor', t => {
+  const f = fixture(t);
+  f.state.workflow_definition_version = 6;
+  const k = f.state.execution.project_knowledge;
+  k.mode = 'knowledge-v2';
+  k.adoption_ref = 'workflow-definition:6/default-knowledge-v2';
+  delete k.native_guard;
+  delete f.state.execution.advisor_reconciliation;
+  assert.equal(f.call(),undefined);
+  assert.deepEqual(f.phases,[]);
+});

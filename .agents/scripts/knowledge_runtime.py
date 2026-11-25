@@ -21,7 +21,7 @@ from check_knowledge_targets import (
     validate_policy_snapshot, valid_workflow_id, canonical_digest, capture_v2_baseline,
     make_scope_check, ignored_runtime_ref,
 )
-from knowledge_native import journal, verify_history, boundary_for
+from knowledge_native import journal, verify_history, boundary_for, native_enrollment
 from workflow_definition import CURRENT_DEFINITION_VERSION, DELIVERY, TERMINAL, definition_error, requires_default
 from knowledge_bootstrap import propose, verify_default_policy
 
@@ -104,6 +104,7 @@ def inspect(root: Path, state: dict) -> dict | None:
     notes = marker(state)
     if requires_default(state):
         verify_default_policy(root, state)
+        native_enrollment(state)
         refuse("Default v6 execution is staged; activation requires later batches")
     if "project_knowledge" not in execution:
         if notes:
@@ -262,6 +263,7 @@ def knowledge_runtime_errors(root: Path, state: dict) -> list[str]:
     if requires_default(state):
         try:
             verify_default_policy(root, state)
+            native_enrollment(state)
         except (CheckError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
             return [str(exc)]
         return ["Default v6 execution is staged; activation requires later batches"]

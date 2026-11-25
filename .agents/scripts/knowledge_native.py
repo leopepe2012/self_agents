@@ -9,13 +9,53 @@ from check_knowledge_targets import CheckError, evidence_json, evidence_bytes, s
 import re
 
 NATIVE = "knowledge-native/v1"
+DEFAULT_ADOPTION = "workflow-definition:6/default-knowledge-v2"
 
 
 def refuse(message):
     raise CheckError("native_knowledge_invalid", message)
 
 
+def native_enrollment(state):
+    """Classify enrollment without creating a journal or enabling advisor policy."""
+    execution = state.get("execution", {})
+    k = execution.get("project_knowledge") or {}
+    version = state.get("workflow_definition_version")
+    if version != 6:
+        if "native_adoption_ref" in k:
+            refuse("Separate native adoption identity requires definition 6")
+        return "legacy-native" if "native_guard" in k else "manual"
+    if "native_guard" not in k and "native_adoption_ref" not in k:
+        return "manual"
+    if (state.get("workflow_name") not in {"wf_feature_development", "wf_bug_resolving", "wf_quick_update"}
+            or k.get("mode") != "knowledge-v2" or k.get("adoption_ref") != DEFAULT_ADOPTION):
+        refuse("Native adoption requires default v6 delivery enrollment")
+    workflow = state.get("workflow_id")
+    if not isinstance(workflow, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", workflow):
+        refuse("Invalid native workflow identity")
+    if k.get("native_guard") != f".agents/orchestration/runtime/{workflow}-evidence/knowledge-native.json":
+        refuse("Native adoption requires canonical journal reference")
+    native = k.get("native_adoption_ref")
+    advisor = execution.get("advisor_reconciliation") or {}
+    approval = state.get("approval") or {}
+    independent = advisor.get("approval_ref")
+    refs = (native, independent)
+    if (not all(isinstance(ref, str) and ref.strip() == ref and ref
+                and ref != DEFAULT_ADOPTION and ref != "candidate-only" for ref in refs)
+            or native == independent or advisor.get("mode") != "checkpoint"
+            or native != approval.get("knowledge_native_approval_ref")
+            or independent != approval.get("advisor_checkpoint_approval_ref")
+            or advisor.get("ledger_ref") != f".agents/orchestration/runtime/{workflow}-evidence/advisor-concerns.json"):
+        refuse("Independent recorded native and advisor checkpoint approvals required")
+    if k.get("outstanding_boundary") or k.get("expected_review") or k.get("boundary_history") or k.get("results") or k.get("review") or k.get("completion"):
+        refuse("Staged native enrollment cannot take over existing core evidence")
+    return "staged-native"
+
+
 def journal(root, state):
+    enrollment = native_enrollment(state)
+    if enrollment == "staged-native":
+        refuse("Native v6 execution remains staged pending activation prerequisites")
     k = state.get("execution", {}).get("project_knowledge") or {}
     workflow = state["workflow_id"]
     ref = f".agents/orchestration/runtime/{workflow}-evidence/knowledge-native.json"

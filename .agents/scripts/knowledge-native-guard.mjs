@@ -40,7 +40,38 @@ function store(root, ref, value, replace = false) {
   }
   return { ref, sha256: hash(bytes) };
 }
+export function nativeEnrollment(runtime) {
+  const k = runtime.execution?.project_knowledge || {};
+  if (runtime.workflow_definition_version !== 6) {
+    if (Object.hasOwn(k, 'native_adoption_ref')) throw new Error('separate native adoption requires definition 6');
+    return Object.hasOwn(k, 'native_guard') ? 'legacy-native' : 'manual';
+  }
+  if (!Object.hasOwn(k, 'native_guard') && !Object.hasOwn(k, 'native_adoption_ref')) return 'manual';
+  const adoption = 'workflow-definition:6/default-knowledge-v2';
+  const id = runtime.workflow_id;
+  const advisor = runtime.execution?.advisor_reconciliation || {};
+  const approval = runtime.approval || {};
+  const validRef = ref => typeof ref === 'string' && ref.trim() === ref && ref.length > 0 && ref !== adoption && ref !== 'candidate-only';
+  if (!['wf_feature_development','wf_bug_resolving','wf_quick_update'].includes(runtime.workflow_name) ||
+      k.mode !== 'knowledge-v2' || k.adoption_ref !== adoption ||
+      typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/.test(id) || k.native_guard !== canonicalRef(id) ||
+      !validRef(k.native_adoption_ref) || !validRef(advisor.approval_ref) ||
+      k.native_adoption_ref === advisor.approval_ref ||
+      k.native_adoption_ref !== approval.knowledge_native_approval_ref ||
+      advisor.approval_ref !== approval.advisor_checkpoint_approval_ref ||
+      advisor.mode !== 'checkpoint' || advisor.ledger_ref !== '.agents/orchestration/runtime/' + id + '-evidence/advisor-concerns.json' ||
+      k.outstanding_boundary || k.expected_review || k.boundary_history?.length || k.results?.length || k.review || k.completion)
+    throw new Error('independent native and advisor checkpoint approvals required; no core takeover');
+  return 'staged-native';
+}
+
+function rejectStagedNative(runtime) {
+  if (nativeEnrollment(runtime) === 'staged-native')
+    throw new Error('native v6 execution is staged pending activation prerequisites');
+}
+
 function readJournal(root, id, runtime) {
+  rejectStagedNative(runtime);
   const ref = canonicalRef(id);
   const file = safeFile(root, ref, true);
   const configured = runtime.execution?.project_knowledge?.native_guard;
@@ -87,6 +118,7 @@ export function createKnowledgeGuard(pi, run = python) {
         const ledger = findBoundLedger(ctx.cwd, session);
         if (!ledger || ledger.workflow_id !== params.workflow_id) throw new Error('bind the existing advisor checkpoint session first');
         const runtime = loadWorkflowRuntime(ctx.cwd, ledger.workflow_id);
+        rejectStagedNative(runtime);
         const k = runtime.execution?.project_knowledge;
         if (runtime.status !== 'running' || runtime.execution?.advisor_reconciliation?.mode !== 'checkpoint' ||
             k?.mode !== 'knowledge-v2-pilot' || k.native_guard !== canonicalRef(ledger.workflow_id))
@@ -107,6 +139,7 @@ export function createKnowledgeGuard(pi, run = python) {
 
   function before(event, ctx, ledger, runtime) {
     try {
+      rejectStagedNative(runtime);
       const configured = runtime.execution?.project_knowledge?.native_guard;
       if (!configured && !fs.existsSync(path.join(ctx.cwd, canonicalRef(ledger.workflow_id)))) return undefined;
       if (runtime.execution?.advisor_reconciliation?.mode !== 'checkpoint') return fail('native session inventory unavailable');
@@ -169,6 +202,7 @@ export function createKnowledgeGuard(pi, run = python) {
   }
   function terminal(ctx, ledger, runtime) {
     try {
+      rejectStagedNative(runtime);
       if (!runtime.execution?.project_knowledge?.native_guard &&
           !fs.existsSync(path.join(ctx.cwd, canonicalRef(ledger.workflow_id)))) return undefined;
       if (runtime.status !== 'completed' && runtime.current_state !== 'COMPLETED') return undefined;
