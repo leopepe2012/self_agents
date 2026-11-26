@@ -13,7 +13,7 @@ from check_result_contract import extract_payload
 from knowledge_bootstrap import canonical_bytes, _temporary, _sync_dir
 from knowledge_candidate_validation import candidate_errors
 from knowledge_core import context, closed, pointer, logical_slot, ROLES, PASS, complete
-from workflow_definition import requires_default, TERMINAL
+from workflow_definition import requires_default, TERMINAL, default_live_enabled
 from runtime_state_publication import state_lock, replace_locked
 import knowledge_worktree as worktree
 
@@ -208,6 +208,28 @@ def proposal(root, state, request, *, audit=None):
         reject("Record the actual ordinary guard evaluation and its evidence")
     for ref in decision["evidence"]:
         pointer(root, workflow, ref, json=False)
+    if default_live_enabled() and target=="PLAN_REVIEW":
+        # The user must see the exact reviewed declaration/scope, not a
+        # prospective check produced after their approval.
+        from knowledge_activation import plan_check
+        reviewed=decision.get("plan_check")
+        if not reviewed or reviewed not in decision["evidence"]:
+            reject("Entering PLAN_REVIEW requires the successful preapproval plan check")
+        receipt=pointer(root,workflow,reviewed)
+        actual=plan_check(root,state,{"scope_check":receipt["scope_check"],
+                     "propose_opt_in_bootstrap":receipt["opt_in_proposal"],
+                     "supersede_rationale":receipt["superseded_rationales"]})
+        if (receipt!=actual or receipt.get("findings")!=[] or receipt.get("outcome") not in PASS
+                or receipt.get("plan_ref")!=state["artifacts"].get("implementation_plan")):
+            reject("Preapproval plan check differs from current reviewed plan")
+        audit["review_plan_check"]=reviewed
+    if default_live_enabled() and source=="PLAN_REVIEW" and event=="approved":
+        last=state.get("history",[])[-1:]
+        if not last or last[0].get("to_state")!="PLAN_REVIEW":
+            reject("Approval requires an actual checked plan-review entry")
+        original=pointer(root,workflow,last[0]["ordinary_decision"])
+        if original.get("plan_check")!=k.get("plan_check") or not k.get("plan_check"):
+            reject("Bound approval must use the exact plan check presented for review")
     if "explicit_user" in guard:
         approval = state["approval"]
         ref_key, status_key = {
@@ -246,8 +268,14 @@ def proposal(root, state, request, *, audit=None):
             reject("Direct revision transition requires the exact decision used for rebind")
     elif pending_revision and target in CORE:
         reject("Pending direct revision cannot authorize another core entry")
-    if source == "REMEDIATION_APPROVAL" and event == "approved" and state["approval"].get("remediation_status") not in ("approved", "granted"):
-        reject("Recorded remediation approval required")
+    if source == "REMEDIATION_APPROVAL" and event == "approved":
+        approval=state["approval"]
+        if approval.get("remediation_status") not in ("approved", "granted"):
+            reject("Recorded remediation approval required")
+        if default_live_enabled() and (not approval.get("remediation_plan_check")
+                or approval["remediation_plan_check"]!=k.get("plan_check")
+                or approval.get("remediation_approval_ref")!=approval.get("knowledge_approval_ref")):
+            reject("Remediation approval must use the exact presented plan check")
     if source in CORE:
         advisor_route=source=="CODE_REVIEW" and event=="findings_found" and "advisor_check" in decision
         if advisor_route:
@@ -307,6 +335,8 @@ def proposal(root, state, request, *, audit=None):
     if approval_required:
         if target=="REMEDIATION_APPROVAL":
             result["approval"]["remediation_status"]="pending"
+            if default_live_enabled():
+                result["approval"].pop("remediation_plan_check",None)
         else:
             result["approval"]["status"]="pending"
     if target == "PRE_IMPLEMENT_TESTING" and source != "BLOCKED":
@@ -346,9 +376,12 @@ def ordinary_update(root,state,request):
     workflow=state["workflow_id"]
     updated=pointer(root,workflow,request["candidate"])
     allowed={"request","artifacts","approval","testing","execution","metadata",
-             "quick_update","bug","design","analysis"}
+             "quick_update","bug","design","analysis","planning"}
     if any(state.get(key)!=updated.get(key) for key in set(state)|set(updated) if key not in allowed):
         reject("Ordinary update cannot change runtime identity, state, status, or history")
+    if state.get("planning")!=updated.get("planning") and (state["workflow_name"]!="wf_bug_resolving"
+            or state["current_state"] not in ("COMPLEXITY_ASSESSMENT","QUICK_FIX_PLANNING","FIX_PLANNING")):
+        reject("Bug planning classification may change only in its planning states")
     old=state["execution"]
     new=updated["execution"]
     for key in ("project_knowledge","stage_clock","dispatch_return","advisor_reconciliation","review_cycle","max_review_cycles","retry_count"):
@@ -361,7 +394,7 @@ def ordinary_update(root,state,request):
     active=k.get("outstanding_boundary") or k.get("expected_review")
     if active:
         worktree.require_owner(root,workflow,active)
-        for key in ("approval","testing","request"):
+        for key in ("approval","testing","request","planning"):
             if state.get(key)!=updated.get(key):
                 reject("Outstanding dispatch prevents changing "+key)
         if old!=new:
@@ -373,7 +406,36 @@ def ordinary_update(root,state,request):
             "PLAN_REVIEW","PLANNING","QUICK_PLANNING","QUICK_FIX_PLANNING","FIX_PLANNING",
             "REMEDIATION_APPROVAL","DESIGN_REVIEW"):
         reject("Approval change outside planning/approval stage")
+    if default_live_enabled():
+        old_approval,new_approval=state["approval"],updated["approval"]
+        old_check=old_approval.get("remediation_plan_check")
+        new_check=new_approval.get("remediation_plan_check")
+        in_remediation=state["current_state"]=="REMEDIATION_APPROVAL"
+        if old_check!=new_check:
+            if (not in_remediation or old_approval.get("remediation_status")!="pending"
+                    or new_approval.get("remediation_status")!="pending" or not new_check):
+                reject("Record the remediation plan check while approval is pending")
+            verify_remediation_plan(root,updated,new_check)
+        if in_remediation and new_approval.get("remediation_status") in ("approved","granted"):
+            if (not old_check or old_check!=new_check
+                    or not new_approval.get("remediation_approval_ref")
+                    or new_approval["remediation_approval_ref"]!=new_approval.get("knowledge_approval_ref")):
+                reject("Remediation approval requires a previously presented plan check and matching approval identity")
+            # Check against the old intent only before its replacement is bound.
+            if new_approval!=old_approval:
+                verify_remediation_plan(root,updated,new_check)
     return updated
+
+
+def verify_remediation_plan(root,state,ref):
+    from knowledge_activation import plan_check
+    receipt=pointer(root,state["workflow_id"],ref)
+    actual=plan_check(root,state,{"scope_check":receipt["scope_check"],
+                   "propose_opt_in_bootstrap":receipt["opt_in_proposal"],
+                   "supersede_rationale":receipt["superseded_rationales"]})
+    if (receipt!=actual or receipt.get("findings")!=[] or receipt.get("outcome") not in PASS
+            or receipt.get("plan_ref")!=state["artifacts"].get("implementation_plan")):
+        reject("Presented remediation plan check differs from current plan")
 
 
 def publish(root, ref, expected, request, *, update=False):

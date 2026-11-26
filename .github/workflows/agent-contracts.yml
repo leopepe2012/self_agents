@@ -25,6 +25,51 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Validate active v6 contracts and templates
+        run: |
+          python .agents/scripts/validate_agent_contracts.py
+          python .agents/scripts/validate_workflow_contracts.py
+          python .agents/scripts/validate_test_scope_selector.py
+          python .agents/scripts/validate_runtime_state.py
+          python .agents/scripts/audit_runtime_compatibility.py
+          python .agents/scripts/check_result_contract.py --validate-registry --root .
+      - name: Test active lifecycle routing and documentation hygiene (fast fail)
+        run: |
+          python -m unittest discover -s .agents/tests -p "test_knowledge_candidate_routing.py" -v
+          python -m unittest discover -s .agents/tests -p "test_knowledge_documentation.py" -v
+      - name: Test active default v6 lifecycle (synthetic runner evidence)
+        run: python -m unittest discover -s .agents/tests -p "test_knowledge_default_activation.py" -v
+      - name: Test active core bootstrap and scope
+        run: |
+          python -m unittest discover -s .agents/tests -p "test_knowledge_bootstrap.py" -v
+          python -m unittest discover -s .agents/tests -p "test_knowledge_scope.py" -v
+      - name: Test active core and native separation
+        run: |
+          python -m unittest discover -s .agents/tests -p "test_knowledge_core.py" -v
+          python -m unittest discover -s .agents/tests -p "test_knowledge_native_enrollment.py" -v
+          node --test .agents/tests/test_knowledge_core_task_guard.mjs .agents/tests/test_knowledge_native_guard.mjs
+      - name: Test active recovery and publication
+        run: |
+          python -m unittest discover -s .agents/tests -p "test_knowledge_recovery.py" -v
+          python -m unittest discover -s .agents/tests -p "test_runtime_state_publication.py" -v
+
+  v5-compatibility-fixtures:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: v5-compatibility-fixture
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: v5-compatibility-fixture
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Prepare isolated pinned-v5 compatibility fixture (not active candidate)
+        run: python .agents/tests/prepare_v5_compatibility_fixture.py --fixture-root .
+      - name: Test staged knowledge v6 candidate routing (fast fail)
+        run: python -m unittest discover -s .agents/tests -p "test_knowledge_candidate_routing.py" -v
       - name: Test Claude runtime boundary guard
         run: node .claude/hooks/enforce-agent-boundaries.test.js
       - name: Test OMP runtime boundary guard
@@ -121,8 +166,6 @@ jobs:
         run: python -m unittest discover -s .agents/tests -p "test_knowledge_worktree.py" -v
       - name: Test staged knowledge v6 recovery
         run: python -m unittest discover -s .agents/tests -p "test_knowledge_recovery.py" -v
-      - name: Test staged knowledge v6 candidate routing
-        run: python -m unittest discover -s .agents/tests -p "test_knowledge_candidate_routing.py" -v
       - name: Test OMP core task admission hook (fixture)
         run: node --test .agents/tests/test_knowledge_core_task_guard.mjs
       - name: Test shared runtime state publication

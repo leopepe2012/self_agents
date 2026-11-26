@@ -1,6 +1,6 @@
 # State Model — Quick Update
 
-`name: wf_quick_update` · `schema_version: 5`
+`name: wf_quick_update` · `schema_version: 6`
 
 Deliver a small, bounded non-feature update through concise requirement analysis, evidence-proportional exploration, compact planning, explicit approval, implementation, tester verification, review, and remediation.
 
@@ -294,12 +294,14 @@ Record user cancellation or rejection without further mutation.
 
 ## Runtime state template
 
+Definition 6 delivery: the null policy is a template-only bootstrap placeholder. Materialize a fresh ID and timestamp, then complete `knowledge_core_bind` and ordinary validation before the first child. See [Default v6 core lifecycle](../contracts/RUNTIME_CONTRACT.md#default-v6-core-lifecycle).
+
 The orchestrator instantiates and maintains this structure per workflow run. This JSON template is schema-backed by [`runtime-state.schema.json`](./runtime-state.schema.json), which composes the shared `../runtime-state.common.schema.json`.
 
 ```json
 {
   "runtime_schema_version": 1,
-  "workflow_definition_version": 5,
+  "workflow_definition_version": 6,
   "workflow_id": null,
   "workflow_name": "wf_quick_update",
   "status": "running",
@@ -375,6 +377,18 @@ The orchestrator instantiates and maintains this structure per workflow run. Thi
     }
   },
   "execution": {
+    "project_knowledge": {
+      "mode": "knowledge-v2",
+      "adoption_ref": "workflow-definition:6/default-knowledge-v2",
+      "policy": null,
+      "plan_check": null,
+      "intent": null,
+      "results": [],
+      "outstanding_boundary": null,
+      "expected_review": null,
+      "review": null,
+      "completion": null
+    },
     "retry_count": 0,
     "review_cycle": 0,
     "max_review_cycles": 3,

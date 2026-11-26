@@ -454,7 +454,7 @@ class CandidateIntegrationTests(unittest.TestCase):
         self.run_stages(lifecycle=True, remediation="production", expand_scope=True)
 
     def run_stages(self, *, lifecycle, preparation=False, remediation=None, workflow_name="wf_feature_development", advisor_only=False,
-                   resume=False, revision=False, expand_scope=False,recovery_cancel=False,owner_recovery=False):
+                   resume=False, revision=False, expand_scope=False,recovery_cancel=False,owner_recovery=False,active_v6=False,supplied_plan=False,capture=None):
         # Real Git and checker; fixture child returns (not installed agents).
         # This is not an authorized workflow transition or installed agent test.
         name = workflow_name
@@ -472,7 +472,37 @@ class CandidateIntegrationTests(unittest.TestCase):
         source = "src/refund/new.py"
         expanded_source = "src/refund/additional.py"
         verification = "tests/test_refund.py"
-        plan_text="# mechanical change\nREQ-001 VP-001 TASK-001\n"
+        plan_text="# fixture change\nREQ-001 VP-001 TASK-001\n"
+        knowledge_paths=[]
+        staging=None
+        semantic_outcome="not_enabled"
+        intent_outcome="not_enabled"
+        if capture:
+            # Exercise actual v2 policy/registry changes on the unmodified v6
+            # implementation, while keeping synthetic runner evidence explicit.
+            self.assertTrue(active_v6)
+            self.assertFalse(preparation or revision or remediation or resume)
+            from test_check_knowledge_targets import INDEX, DOCS, REFUND, INDEX_HEAD, fence
+            doc=DOCS[REFUND]
+            if capture=="greenfield":
+                knowledge_paths=[INDEX,doc]
+                sources=f"src/refund/**, {verification}"
+                plan_text+="\n"+fence("knowledge_bootstrap: true\nknowledge_targets:\n"
+                     f"  - capability: {REFUND}\n    doc: {doc}\n"
+                     "    operation: create\n    capture_class: new_capability\n    tasks: [TASK-001]\n"
+                     "knowledge_registry_changes:\n"
+                     f"  - capability: {REFUND}\n    doc: {doc}\n"
+                     f"    operation: register\n    sources: [{sources}]\n    tasks: [TASK-001]\n")
+                staging=save(folder+"staging.json",{"writer_dispatch_id":"implementation-1-1",
+                                                    "before_writer_dispatch_ids":["pre_implement_testing-1-1"]})["ref"]
+                semantic_outcome="passed"
+            else:
+                self.assertEqual(capture,"no-capture")
+                plan_text+="\n"+fence("knowledge_bootstrap: false\nknowledge_targets: []\n"
+                     "no_knowledge_rationale:\n  - capability: unmapped\n    code: no_capability\n"
+                     f"    capture_class: mechanical\n    paths: [{source}, {verification}]\n    note: Mechanical fixture.\n")
+                semantic_outcome="enabled_no_capture_required"
+            intent_outcome="passed"
         if preparation:
             plan_text+="\n\x60\x60\x60yaml\npreparation_targets:\n  - surface_id: fixture-surface\n    path: "+source+"\n    kind: file\n    signature: fixture surface\n    task_ids: [TASK-001]\n    obligation_ids: [VP-001]\n\x60\x60\x60\n"
         ws.write(plan,plan_text)
@@ -488,7 +518,8 @@ class CandidateIntegrationTests(unittest.TestCase):
         shutil.copy2(REPO_ROOT / GATE, root / GATE)
         subprocess.run(["git", "add", "-f", "--", plan], cwd=root, check=True, capture_output=True)
         ws.commit("plan fixture")
-        ws.write(".agents/project-knowledge.json", '{"mode":"disabled"}')
+        if not capture:
+            ws.write(".agents/project-knowledge.json", '{"mode":"disabled"}')
         status = {}
         status_preview(root, argparse.Namespace(policy_snapshot=None), status)
         policy = save(folder+"knowledge-policy.json", status["policy_snapshot"])
@@ -496,7 +527,7 @@ class CandidateIntegrationTests(unittest.TestCase):
         state = {"workflow_id": workflow, "workflow_name": name, "workflow_definition_version": 6,
                  "current_state": "PLAN_REVIEW", "artifacts": artifacts,
                  "approval": {"status": "approved", "knowledge_approval_ref": "fixture-approval",
-                              "approved_scope": [source], "approved_verification_scope": [verification]},
+                              "approved_scope": [source]+knowledge_paths, "approved_verification_scope": [verification]},
                  "execution": {"project_knowledge": fragment(policy)}}
         if lifecycle:
             model_text = (root / ".agents/orchestration" / name / "state-model.md").read_text(encoding="utf-8")
@@ -520,15 +551,64 @@ class CandidateIntegrationTests(unittest.TestCase):
                 "source_change_ref":template["artifacts"]["implementation_report"]})
             state=template
             artifacts=state["artifacts"]
+        state_ref = f".agents/orchestration/runtime/{workflow}.json"
+        if active_v6:
+            self.assertTrue(lifecycle)
+            from workflow_definition import default_live_enabled
+            self.assertTrue(default_live_enabled())
+            from knowledge_lifecycle import BINDING
+            # Explicit fixture binding; never represent this as a real OMP session.
+            owner="a"*64
+            approved=copy.deepcopy(state["approval"])
+            planning={"wf_feature_development":"PLANNING","wf_bug_resolving":"FIX_PLANNING","wf_quick_update":"QUICK_PLANNING"}[name]
+            if supplied_plan:
+                planning={"wf_feature_development":"CODEBASE_EXPLORATION","wf_bug_resolving":"COMPLEXITY_ASSESSMENT"}[name]
+            state.update(current_state=planning,active_agent=model(root,name)[0][planning][0])
+            state["approval"].update(required=False,status="not_required")
+            save(state_ref,state)
+            save(BINDING,{"contract":"knowledge-core-session-binding/v1","workflow_id":workflow,
+                          "state_ref":state_ref,"workspace":str(root.resolve()),"session_sha256":owner})
+            if supplied_plan and name=="wf_bug_resolving":
+                updated=copy.deepcopy(state)
+                updated["planning"].update(mode="full",complexity="complex",risk_level="high")
+                before=save(state_ref,state)
+                publish_transition(root,state_ref,before["sha256"],{"candidate":save(folder+"bug-classification.json",updated)},update=True)
+                state=json.loads((root/state_ref).read_text(encoding="utf-8"))
+                self.assertEqual(state["planning"]["mode"],"full")
         scope = save(folder+"scope.json", make_scope_check(root, workflow, plan, policy["sha256"],
-                     [source, verification], artifacts, [plan], None))
+                     [source, verification]+knowledge_paths, artifacts, [plan], staging))
         semantic = plan_check(root, state, {"scope_check": scope})
-        self.assertEqual(semantic["outcome"], "not_enabled")
+        self.assertEqual(semantic["outcome"], semantic_outcome)
         checked = save(folder+"plan-check.json", semantic)
+        if active_v6:
+            source_state=state["current_state"]
+            edge=next(e for e in model(root,name)[1] if e[0]==source_state and e[3]=="PLAN_REVIEW")
+            if supplied_plan:
+                self.assertEqual(edge[1],"provided_plan_ready")
+            decision_value={"contract":"orchestrator-transition-decision/v1","workflow_id":workflow,
+                "from_state":source_state,"event":edge[1],"to_state":"PLAN_REVIEW","guard":edge[2],
+                "rationale":"fixture reviewed scope and declaration","evidence":[checked]}
+            before=save(state_ref,state)
+            missing=save(folder+"missing-plan-check.json",decision_value)
+            with self.assertRaisesRegex(CheckError,"preapproval plan check"):
+                publish_transition(root,state_ref,before["sha256"],{"event":edge[1],"target":"PLAN_REVIEW","decision":missing})
+            decision_value["plan_check"]=checked
+            decision=save(folder+"plan-review-entry.json",decision_value)
+            publish_transition(root,state_ref,before["sha256"],{"event":edge[1],"target":"PLAN_REVIEW","decision":decision})
+            state=json.loads((root/state_ref).read_text(encoding="utf-8"))
+            updated=copy.deepcopy(state)
+            updated["approval"].update(approved,required=True)
+            before=save(state_ref,state)
+            publish_transition(root,state_ref,before["sha256"],{"candidate":save(folder+"ordinary-approval.json",updated)},update=True)
+            state=json.loads((root/state_ref).read_text(encoding="utf-8"))
         baseline = save(folder+"aggregate.json", capture_v2_baseline(root))
         req = {"plan_check": checked, "baseline": baseline}
+        if active_v6:
+            substitute=save(folder+"substitute-plan-check.json",semantic)
+            with self.assertRaisesRegex(CheckError,"exact plan check presented"):
+                bind_checked(root,state,{**req,"plan_check":substitute})
         intent = bind_checked(root, state, req)
-        self.assertEqual(intent["outcome"], "not_enabled")
+        self.assertEqual(intent["outcome"], intent_outcome)
         req["intent"] = save(folder+"intent.json", intent["knowledge_intent"])
         state_ref = f".agents/orchestration/runtime/{workflow}.json"
         original = save(state_ref, state)
@@ -567,7 +647,8 @@ class CandidateIntegrationTests(unittest.TestCase):
         ]
         if not lifecycle:
             persisted.update(status="running", history=[], metadata={"raw_context": {"agent_outputs": []}})
-        persisted["execution"]["review_cycle"] = 1
+        if not active_v6:
+            persisted["execution"]["review_cycle"] = 1
         previous = "PLAN_REVIEW"
         def advance(event,target,completion=None,advisor_check=None,revision_decision=None,recovery_resolution=None):
             nonlocal persisted
@@ -607,6 +688,26 @@ class CandidateIntegrationTests(unittest.TestCase):
             self.assertEqual(semantic["outcome"],"not_enabled")
             checked=save(folder+"revised-plan-check.json",semantic)
             req={"plan_check":checked,"baseline":baseline}
+            if expanded and active_v6:
+                approved=copy.deepcopy(persisted)
+                approved["approval"].update(remediation_status="approved",requested_remediation_scope=[expanded_source],
+                    approved_remediation_scope=[expanded_source],remediation_approval_ref="fixture-remediation-approval",
+                    knowledge_approval_ref="fixture-remediation-approval")
+                with self.assertRaisesRegex(CheckError,"previously presented plan check"):
+                    ordinary_update(approved,"missing-remediation-plan-check")
+                simultaneous=copy.deepcopy(approved)
+                simultaneous["approval"]["remediation_plan_check"]=checked
+                with self.assertRaisesRegex(CheckError,"while approval is pending"):
+                    ordinary_update(simultaneous,"simultaneous-remediation-approval")
+                presented=copy.deepcopy(persisted)
+                presented["approval"]["requested_remediation_scope"]=[expanded_source]
+                presented["approval"]["remediation_plan_check"]=checked
+                ordinary_update(presented,"presented-remediation-plan")
+                approved["approval"]["remediation_plan_check"]=checked
+                ordinary_update(approved,"checked-remediation-approval")
+                substitute=save(folder+"substitute-remediation-check.json",semantic)
+                with self.assertRaisesRegex(CheckError,"exact presented plan check"):
+                    bind_checked(root,persisted,{**req,"plan_check":substitute})
             if not expanded:
                 # The original behavior must still reject unchanged approval
                 # without a specific ordinary revision decision.
@@ -642,7 +743,7 @@ class CandidateIntegrationTests(unittest.TestCase):
 
         def stage_tool(action, *args):
             proc=subprocess.run([sys.executable,str(REPO_ROOT/".agents/scripts/tester_stage.py"),action,
-                    "--root",str(root),"--workflow-id",workflow,"--candidate-v6",*args],
+                    "--root",str(root),"--workflow-id",workflow,*(() if active_v6 else ("--candidate-v6",)),*args],
                     capture_output=True,text=True,encoding="utf-8")
             self.assertEqual(proc.returncode,0,proc.stdout+proc.stderr)
             return json.loads(proc.stdout)
@@ -711,6 +812,8 @@ class CandidateIntegrationTests(unittest.TestCase):
                     if not review:
                         request["allowed_paths"] = [verification if agent == "tester" else (
                             expanded_source if expand_scope and stage=="REMEDIATION" else source)]
+                        if capture=="greenfield" and stage=="IMPLEMENTATION":
+                            request["allowed_paths"]+=knowledge_paths
                     token=did
                     if agent == "tester":
                         if lifecycle:
@@ -774,6 +877,17 @@ class CandidateIntegrationTests(unittest.TestCase):
                     claim = save(prefix+"claim.json", {"contract": CLAIM, "workflow_id": workflow,
                         "boundary": active, "dispatch_id": did, "intent_digest": req["intent"]["sha256"]})
                     publish_update(root, state_ref, armed["state_sha256"], "claim", {"boundary": active, "claim": claim})
+                    if active_v6:
+                        admission=save(lifecycle_ref(workflow,active,"admitted"),{
+                            "contract":"knowledge-core-native-admission/v1","workflow_id":workflow,
+                            "boundary":active,"claim":claim,"dispatch_id":did,"role":agent,"state":stage,
+                            "owner":owner,"tool_call_id":did,"index":0})
+                        started=save(lifecycle_ref(workflow,active,"started"),{
+                            "contract":"knowledge-core-native-start/v1","admission":admission,
+                            "child_id":did,"session_sha256":"b"*64})
+                        save(lifecycle_ref(workflow,active,"terminal"),{
+                            "contract":"knowledge-core-native-terminal/v1","admission":admission,
+                            "started":started,"child_id":did,"session_sha256":"b"*64,"status":"completed"})
                     if owner_recovery:
                         self.assertEqual(stage,"PREPARE_CODEBASE")
                         persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
@@ -898,6 +1012,10 @@ class CandidateIntegrationTests(unittest.TestCase):
                             expanded_source if expand_scope and stage=="REMEDIATION" else source)
                         ws.write(target, did+"\n")
                         changed = [target]
+                        if capture=="greenfield" and stage=="IMPLEMENTATION":
+                            ws.write(INDEX,INDEX_HEAD+f"| {REFUND} | {doc} | {sources} |\n")
+                            ws.write(doc,f"# Refund fixture\n\nChange {workflow}. [history](../../../.agents/plans/b07/)\n")
+                            changed+=knowledge_paths
                     payload = build_result(root, workflow_id=workflow, dispatch_id=did, agent=agent,
                         executor_agent=agent, current_state=stage, variant=variant, proposed_event=event, changed_paths=changed)
                     payload["context_preflight"]["role_instruction"] = f".agents/agent_instructions/{agent}.md"
@@ -985,6 +1103,11 @@ class CandidateIntegrationTests(unittest.TestCase):
                         report_ptr = save(prefix+"review-report.json", payload["result"])
                         persisted["artifacts"]["review_report"] = report_ptr["ref"]
                         resolution_request["review_report"] = report_ptr
+                    if active_v6:
+                        # Publish ordinary index and artifact changes under the live CAS.
+                        original_bytes=(root/state_ref).read_bytes()
+                        publish_transition(root,state_ref,sha256(original_bytes),{"candidate":save(prefix+"ordinary-update.json",persisted)},update=True)
+                        persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
                     before = save(state_ref, persisted)
                     if lifecycle and agent=="tester":
                         closed_stage=stage_tool("close")
@@ -1054,7 +1177,8 @@ class CandidateIntegrationTests(unittest.TestCase):
                             ordinary["approval"].update(remediation_status="approved",requested_remediation_scope=[expanded_source],
                                 approved_remediation_scope=[expanded_source],remediation_approval_ref="fixture-remediation-approval",
                                 knowledge_approval_ref="fixture-remediation-approval")
-                            ordinary_update(ordinary,"scope-expansion-approval")
+                            if not active_v6:
+                                ordinary_update(ordinary,"scope-expansion-approval")
                             rebind(expanded=True)
                             advance("approved","REMEDIATION")
                         if remediation=="test":
@@ -1102,6 +1226,26 @@ class CandidateIntegrationTests(unittest.TestCase):
             altered["execution"]["project_knowledge"]["transition_provenance"].pop()
             with self.assertRaises(CheckError):
                 historical(root,altered)
+            if active_v6:
+                # Removing both review-check pointers while retaining matching
+                # hashes must not downgrade an activated record to staged history.
+                altered=copy.deepcopy(persisted)
+                entry=altered["history"][0]
+                self.assertEqual(entry["to_state"],"PLAN_REVIEW")
+                old_decision=json.loads((root/entry["ordinary_decision"]["ref"]).read_text(encoding="utf-8"))
+                old_decision.pop("plan_check")
+                entry["ordinary_decision"]=save(folder+"omitted-review-check.json",old_decision)
+                old_proof=json.loads((root/transitions[0]["ref"]).read_text(encoding="utf-8"))
+                old_proof.pop("review_plan_check")
+                old_proof["entry"]=entry
+                altered["execution"]["project_knowledge"]["transition_provenance"][0]=save(folder+"omitted-review-proof.json",old_proof)
+                with self.assertRaises(CheckError):
+                    historical(root,altered)
+                # Independently exercise the historical transition reader, since
+                # the full audit can refuse earlier at the intent-history hash.
+                from knowledge_transition_history import verify as verify_transitions
+                with self.assertRaisesRegex(CheckError,"mandatory preapproval plan check"):
+                    verify_transitions(root,altered,{},[])
             older=next(p for p in snapshots if p["original"]["ref"].endswith("pre-test-report.md"))
             current=root/older["original"]["ref"]
             current.write_bytes(b"later canonical report")
@@ -1112,7 +1256,21 @@ class CandidateIntegrationTests(unittest.TestCase):
             with self.assertRaises(CheckError):
                 historical(root,persisted)
             target.write_bytes(raw)
-            self.assertEqual(persisted["execution"]["review_cycle"],3 if remediation else 2)
+            self.assertEqual(persisted["execution"]["review_cycle"],(2 if remediation else 1) if active_v6 else (3 if remediation else 2))
+            if capture=="greenfield":
+                self.assertTrue((root/INDEX).is_file())
+                self.assertTrue((root/doc).is_file())
+                receipt=json.loads((root/completion["ref"]).read_text(encoding="utf-8"))
+                self.assertEqual(receipt["outcome"],"passed")
+            elif capture=="no-capture":
+                self.assertFalse((root/INDEX).exists())
+                receipt=json.loads((root/completion["ref"]).read_text(encoding="utf-8"))
+                self.assertEqual(receipt["outcome"],"enabled_no_capture_required")
+            if active_v6:
+                validator=subprocess.run([sys.executable,str(REPO_ROOT/".agents/scripts/validate_runtime_state.py"),"--root",str(root),"--state",state_ref],capture_output=True,text=True)
+                self.assertEqual(validator.returncode,0,validator.stdout+validator.stderr)
+                verified=subprocess.run([sys.executable,str(REPO_ROOT/".agents/scripts/knowledge_runtime.py"),"--root",str(root),"--state",state_ref,"--phase","verify"],capture_output=True,text=True)
+                self.assertEqual(verified.returncode,0,verified.stdout+verified.stderr)
 
 if __name__ == "__main__":
     unittest.main()

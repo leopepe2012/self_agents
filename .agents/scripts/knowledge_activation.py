@@ -14,13 +14,16 @@ from check_knowledge_targets import (
 from knowledge_bootstrap import canonical_bytes, verify_default_policy, _temporary, _sync_dir
 from knowledge_core import arm, commit_resolution, context, latest, pointer, closed, approved_scope, claim_dispatch, complete
 from check_result_contract import extract_payload
-from workflow_definition import requires_default, TERMINAL
+from workflow_definition import requires_default, TERMINAL, default_live_enabled
 import knowledge_worktree as worktree
 from runtime_state_publication import state_lock, replace_locked
 from knowledge_recovery import commit_no_start, committed_owner, commit_interrupted, recover_parent, recover_writer, commit_partial
 
 PLAN_STATES = {"PLANNING", "QUICK_PLANNING", "QUICK_FIX_PLANNING", "FIX_PLANNING",
                "PLAN_REVIEW", "REMEDIATION_APPROVAL"}
+
+
+REVIEW_ENTRY_STATES = PLAN_STATES | {"CODEBASE_EXPLORATION", "DESIGN_REVIEW", "COMPLEXITY_ASSESSMENT"}
 
 
 def reject(message):
@@ -40,8 +43,8 @@ def candidate(root, state):
 def plan_check(root, state, request):
     """Combine exact scope evidence with actual semantic preview before approval."""
     k, workflow = candidate(root, state)
-    if state["current_state"] not in PLAN_STATES:
-        reject("Plan check requires planning or approval state")
+    if state["current_state"] not in REVIEW_ENTRY_STATES:
+        reject("Plan check requires planning, supplied-plan review or approval state")
     if k.get("outstanding_boundary") or k.get("expected_review") or k.get("dispatch_claim"):
         reject("Resolve outstanding boundary before planning")
     scope_pointer = request["scope_check"]
@@ -161,6 +164,20 @@ def bind_checked(root, state, request):
     if k.get("outstanding_boundary") or k.get("expected_review") or k.get("dispatch_claim"):
         reject("Unresolved boundary blocks intent binding")
     plan_ptr = request["plan_check"]
+    if default_live_enabled() and state["current_state"]=="PLAN_REVIEW":
+        last=state.get("history",[])[-1:]
+        if not last or last[0].get("to_state")!="PLAN_REVIEW":
+            reject("Binding requires actual checked plan-review entry")
+        original=pointer(root,workflow,last[0]["ordinary_decision"])
+        if original.get("plan_check")!=plan_ptr or plan_ptr not in original.get("evidence",[]):
+            reject("Binding requires the exact plan check presented for review")
+    if default_live_enabled() and state["current_state"]=="REMEDIATION_APPROVAL":
+        approval=state["approval"]
+        if (approval.get("remediation_status") not in ("approved","granted")
+                or approval.get("remediation_plan_check")!=plan_ptr
+                or not approval.get("remediation_approval_ref")
+                or approval["remediation_approval_ref"]!=approval.get("knowledge_approval_ref")):
+            reject("Remediation binding requires the exact presented plan check and recorded remediation approval")
     plan = pointer(root, workflow, plan_ptr)
     if plan != plan_check(root, state, {"scope_check": plan["scope_check"],
                 "propose_opt_in_bootstrap": plan["opt_in_proposal"],

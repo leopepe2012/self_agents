@@ -27,7 +27,6 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / ".agents" / "scripts" / "check_knowledge_targets.py"
-SCRIPT_PYCACHE = SCRIPT.parent / "__pycache__"
 
 COUPON, ORDER, REFUND = "shop.coupon", "shop.order", "shop.refund"
 DOCS = {
@@ -220,10 +219,11 @@ class Workspace:
 
     # -- running the checker -----------------------------------------------------------------------------------
     def run(self, mode: str, *, plan: str | None = PLAN, baseline: str | None = None, planned=(),
-            workflow_id: str | None = None, capabilities=()) -> Run:
+            workflow_id: str | None = None, capabilities=(), script: Path = SCRIPT) -> Run:
         self.case.assertTrue(
             SCRIPT.is_file(), f"the approved contract {SCRIPT.relative_to(REPO_ROOT).as_posix()} does not exist")
-        args = [sys.executable, str(SCRIPT), mode, "--root", str(self.root)]
+        self.case.assertTrue(script.is_file(), f"checker script missing: {script}")
+        args = [sys.executable, str(script), mode, "--root", str(self.root)]
         if mode != "stale" and plan is not None:
             args += ["--implementation-plan", plan]
         if baseline is not None:
@@ -234,7 +234,8 @@ class Workspace:
             args += ["--workflow-id", workflow_id]
         for capability in capabilities:
             args += ["--capability", capability]
-        env = {key: value for key, value in os.environ.items() if key != "PYTHONDONTWRITEBYTECODE"}
+        env = {key: value for key, value in os.environ.items()
+               if key not in ("PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX")}
         completed = subprocess.run(args, cwd=self.root, capture_output=True, text=True, encoding="utf-8",
                                    check=False, env=env)
         return Run(args, completed)
@@ -760,21 +761,35 @@ class CheckKnowledgeTargetsTests(unittest.TestCase):
             baseline = ws.capture("B0")
             ws.touch(SRC_A)
             ws.edit_doc(COUPON)
-            pycache_before = sorted(path.name for path in SCRIPT_PYCACHE.glob("*")) if SCRIPT_PYCACHE.exists() else []
+            # Other suites legitimately import the checker before this test.
+            # Use exact source bytes in a cold, private scripts directory so
+            # existing bytecode cannot make this read-only assertion order-dependent.
+            scripts = ws.outside / "checker-scripts"
+            shutil.copytree(SCRIPT.parent, scripts, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"))
+            isolated = scripts / SCRIPT.name
+            self.assertEqual(isolated.read_bytes(), SCRIPT.read_bytes())
+
+            def script_snapshot():
+                return {path.relative_to(scripts).as_posix():
+                        sha256(path.read_bytes()) if path.is_file() else None
+                        for path in scripts.rglob("*")}
+
+            scripts_before = script_snapshot()
+            self.assertFalse((scripts / "__pycache__").exists())
             runs = (
-                lambda: ws.run("plan", planned=[SRC_A, DOCS[COUPON]]),
-                lambda: ws.run("result", baseline=baseline),
-                lambda: ws.run("complete", baseline=baseline, workflow_id=WORKFLOW_ID),
-                lambda: ws.run("stale"),
+                lambda: ws.run("plan", planned=[SRC_A, DOCS[COUPON]], script=isolated),
+                lambda: ws.run("result", baseline=baseline, script=isolated),
+                lambda: ws.run("complete", baseline=baseline, workflow_id=WORKFLOW_ID, script=isolated),
+                lambda: ws.run("stale", script=isolated),
             )
             for run_mode in runs:
                 before = ws.snapshot()
                 run = run_mode()
                 self.assertIsNotNone(run.data, run.describe())
                 self.assertEqual(ws.snapshot(), before, run.describe())
-            pycache_after = sorted(path.name for path in SCRIPT_PYCACHE.glob("*")) if SCRIPT_PYCACHE.exists() else []
-            self.assertEqual(pycache_after, pycache_before, "a run wrote bytecode beside the script")
-            self.assertFalse([name for name in pycache_after if "check_knowledge_targets" in name])
+                self.assertEqual(script_snapshot(), scripts_before,
+                                 "a run changed files or created bytecode beside the script")
+            self.assertFalse((scripts / "__pycache__").exists())
 
 
 class KnowledgeV2StatusTests(unittest.TestCase):

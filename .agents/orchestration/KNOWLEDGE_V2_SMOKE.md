@@ -83,9 +83,9 @@ After I-01–I-05 are verified, present an explicit release review: candidate co
 Default v2 activation requires a separate user-approved change and coherent workflow definition/version checks where required. Finish existing in-flight workflows on their pinned harness or use explicitly reviewed migration; do not reconstruct historical evidence. Rollback by selecting the prior harness for new runs and resolving in-flight state without bypassing required knowledge obligations. Until approval and a verified activation change, default remains v1.
 
 
-## 7. Default-core target acceptance (currently BLOCKED)
+## 7. Default-core installed acceptance (F05, NOT RUN)
 
-The preceding I-series procedure remains the existing explicitly enrolled v5 pilot/native runbook. Do not use it as evidence that default v6 is active. The default-core candidate is currently staged and rejected by normal live/persisted validators. Before running the following target scenarios, resolve the core blockers recorded in [release acceptance](./KNOWLEDGE_V2_RELEASE.md) and review the coherent activation change. Do not fabricate receipts or edit version guards to run smoke.
+The preceding I-series procedure is the explicit v5 pilot/native runbook and must use its pinned v5 harness; native v6 remains unavailable. F04 provides the coherent v6 candidate. Use the exact reviewed, CI-green candidate in a disposable project, not production. Follow [Default v6 core lifecycle](./contracts/RUNTIME_CONTRACT.md#default-v6-core-lifecycle), materialize a fresh template, bind the actual main OMP session, validate before first child and use ordinary tester open/close without candidate flags. Retain actual native task admission/start/terminal receipts, real user decisions, boundary and resolution pointers, ordinary result indexes and immutable stage evidence; no synthetic events. Verify terminal with normal validate_runtime_state and knowledge_runtime --phase verify, release binding only after audit. If a hook/tool is unavailable, record BLOCKED rather than weakening enforcement. Separate core release approval and native certification remain required.
 
 | Scenario | Required real evidence |
 |---|---|
@@ -97,7 +97,7 @@ The preceding I-series procedure remains the existing explicitly enrolled v5 pil
 | C-06 | Historical terminal read without live replay, stale version rejection, pruning retention, policy-only crash and stale state publication |
 | C-07 | Optional knowledge selection/delivery/reported reads separately, fallback to source exploration; measured wall time, scans, checkpoints and context bytes |
 
-Record exact installed harness SHA, runner/version, actual workflow/dispatch IDs, approval and evidence refs, independent gate outcomes, observed timings and verdict for each. Native opt-in requires a separate run and approval; it is not necessary for C-series core evidence. Compare ordinary v1 and default core on equivalent fixtures, keeping advisor mode constant. All C-series installed scenarios remain NOT RUN; execution is blocked until the implementation prerequisites are satisfied.
+Record exact installed harness SHA, runner/version, actual workflow/dispatch IDs, approval and evidence refs, independent gate outcomes, observed timings and verdict for each. Native opt-in requires a separate run and approval; it is not necessary for C-series core evidence. Compare ordinary v1 and default core on equivalent fixtures, keeping advisor mode constant. All C-series installed scenarios remain NOT RUN. Run them only on an exact CI-green, reviewed F04 candidate after implementation prerequisites are satisfied; do not infer certification from fixture evidence.
 
 
 ### R04 evidence retention and acceptance record

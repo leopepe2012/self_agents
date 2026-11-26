@@ -112,6 +112,8 @@ Codes:
 
 ### Project knowledge result check
 
+For definition 6 delivery, accept actual result-contract evidence and publish the ordinary result index/artifact updates through CAS, then use [core resolve/commit](./RUNTIME_CONTRACT.md#default-v6-core-lifecycle) for preparation, PRE, implementation, remediation and final testing, and review-resolve/review-commit for reviewer returns. Failure or uncertainty retains the boundary until verified recovery. The remaining v1/pilot procedures are pinned-v5 only.
+
 For v1 instances of `wf_feature_development`, `wf_bug_resolving`, and `wf_quick_update`, after accepting each `implementer.change` result or legacy implementer or delegated-worker production result, run `python .agents/scripts/check_knowledge_targets.py result --root . --implementation-plan <path> --baseline <dispatch-baseline>`. Use that dispatch's own baseline, including for remediation. Exit 0 permits normal routing; a nonzero exit stops acceptance of further work on that scope and requires plan revision and user approval before continuing. Unusable input or evidence is a blocker, not a pass. Keep reported deviations for the final report. The result schema and `documentation_updates` are unchanged; the checker derives deviations from the verified delta instead.
 
 The dispatch baseline must use the [project knowledge baseline format](./RUNTIME_CONTRACT.md#project-knowledge-checkpoints).

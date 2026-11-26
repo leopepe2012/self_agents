@@ -1,13 +1,14 @@
-"""Explicit staged delivery validation; never authorizes normal v6 resume.
+"""Shared default-v6 delivery evidence validation.
 
 Use the existing structural validator and knowledge evidence readers, not a
-second schema. A candidate pass is not installed certification.
+second schema. Active delivery requires the durable binding; pinned-v5
+staged fixture validation is not installed certification or resume authority.
 """
 from check_knowledge_targets import CheckError, ignored_runtime_ref
 from knowledge_bootstrap import verify_default_policy
 from knowledge_core import context, closed, pointer, require_claim, ROLES, REVIEW, MUTATION
 from knowledge_recovery import historical
-from workflow_definition import requires_default, TERMINAL
+from workflow_definition import lifecycle_kind, TERMINAL, default_live_enabled
 import knowledge_worktree as worktree
 
 
@@ -15,12 +16,14 @@ def reject(message):
     raise CheckError("candidate_validation_invalid", message)
 
 
-def candidate_errors(root, state):
+def candidate_errors(root, state, *, require_binding=False):
     try:
-        if not requires_default(state):
-            reject("Explicit candidate validation requires v6 delivery")
+        if lifecycle_kind(state)!="core":
+            reject("Core validation requires default v6 delivery")
         workflow = state["workflow_id"]
         verify_default_policy(root, state)
+        from knowledge_native import journal
+        journal(root,state)
         k = state["execution"]["project_knowledge"]
         if "native_guard" in k or "native_adoption_ref" in k:
             reject("Native candidate validation is separate")
@@ -29,6 +32,10 @@ def candidate_errors(root, state):
             return []
         ignored_runtime_ref(root, workflow, f".agents/orchestration/runtime/{workflow}.json")
         ignored_runtime_ref(root, workflow, k["policy"]["ref"])
+        if require_binding or default_live_enabled():
+            from knowledge_lifecycle import current_binding
+            if current_binding(root,workflow) is None:
+                reject("Default v6 resume requires the durable actual main-session binding")
         records = closed(root, workflow, k)
         if k.get("intent"):
             if state["current_state"] in ("PLANNING","QUICK_PLANNING","QUICK_FIX_PLANNING","FIX_PLANNING","PLAN_REVIEW","REMEDIATION_APPROVAL"):

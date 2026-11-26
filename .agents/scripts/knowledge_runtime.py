@@ -22,7 +22,8 @@ from check_knowledge_targets import (
     make_scope_check, ignored_runtime_ref,
 )
 from knowledge_native import journal, verify_history, boundary_for, native_enrollment
-from workflow_definition import CURRENT_DEFINITION_VERSION, DELIVERY, TERMINAL, definition_error, requires_default
+from workflow_definition import (DELIVERY, TERMINAL, definition_error, requires_default,
+    lifecycle_kind, phase_kind, default_live_enabled)
 from knowledge_bootstrap import propose, verify_default_policy
 
 PILOT = "knowledge-v2-pilot"
@@ -102,10 +103,11 @@ def inspect(root: Path, state: dict) -> dict | None:
     """
     execution = obj(state.get("execution"), "Execution")
     notes = marker(state)
-    if requires_default(state):
+    kind = lifecycle_kind(state)
+    if kind in ("core","native"):
         verify_default_policy(root, state)
         native_enrollment(state)
-        refuse("Default v6 execution is staged; activation requires later batches")
+        refuse("Default v6 requires core adapter phases")
     if "project_knowledge" not in execution:
         if notes:
             refuse("Pilot marker exists without project_knowledge state")
@@ -260,20 +262,24 @@ def inspect(root: Path, state: dict) -> dict | None:
 def knowledge_runtime_errors(root: Path, state: dict) -> list[str]:
     # Keep legacy validation cheap; no import-time or live Git checks for v1.
     execution = state.get("execution")
-    if requires_default(state):
-        try:
-            verify_default_policy(root, state)
+    try:
+        kind = lifecycle_kind(state)
+        if kind in ("core","native"):
+            verify_default_policy(root,state)
             native_enrollment(state)
-        except (CheckError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
-            return [str(exc)]
-        if state.get("current_state") in TERMINAL:
-            try:
+            if kind == "native":
+                refuse("Native v6 execution remains staged pending activation prerequisites")
+            journal(root,state)  # A retained native journal cannot silently become core.
+            if state.get("current_state") in TERMINAL:
                 from knowledge_recovery import historical
                 historical(root,state)
                 return []
-            except (CheckError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
-                return [str(exc)]
-        return ["Default v6 execution is staged; activation requires later batches"]
+            if not default_live_enabled():
+                return ["Default v6 execution is staged; activation requires later batches"]
+            from knowledge_candidate_validation import candidate_errors
+            return candidate_errors(root,state,require_binding=True)
+    except (CheckError,OSError,ValueError,TypeError,KeyError,AttributeError) as exc:
+        return [str(exc)]
     if not isinstance(execution, dict):
         return []
     if "project_knowledge" not in execution and not marker(state):
@@ -429,7 +435,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--core-request")
     parser.add_argument("--expected-state-sha256", type=sha_arg)
     parser.add_argument("--publish-operation", choices=("bind", "arm", "commit", "review-arm", "review-commit", "no-start", "interrupted", "record-partial", "recover-parent", "recover-writer", "recover-lease", "recover-lock", "recover-binding", "recover-orphan-arm", "enroll-recovery-authority", "recover-owner", "recover-owner-cleanup", "claim", "complete"))
-    parser.add_argument("--phase", choices=("bootstrap", "bootstrap-publish", "scope-plan", "plan", "preflight", "result", "review", "complete", "verify",
+    parser.add_argument("--phase", choices=("bootstrap", "bootstrap-publish", "scope-plan", "plan", "preflight", "result", "review", "complete", "verify", "native-enrollment-check",
                                          "core-prepare", "core-arm", "core-resolve", "core-commit",
                                          "core-review-prepare", "core-review-arm", "core-review-resolve",
                                          "core-review-commit", "core-complete", "core-no-start", "core-recovery-status", "core-interrupted", "core-record-partial", "core-recover-parent", "core-recover-writer", "core-recover-lock", "core-recover-binding", "core-recover-orphan-arm", "core-observe-owner-recovery", "core-history", "activation-plan", "activation-intent", "activation-publish", "transition-publish", "ordinary-publish"), required=True)
@@ -450,6 +456,30 @@ def main(argv: list[str] | None = None) -> int:
         root = args.root.resolve(strict=True)
         raw = evidence_bytes(root, args.state)
         state = obj(strict_json(raw, args.state, "runtime_knowledge_invalid"), "Runtime state")
+        try:
+            kind = phase_kind(state,args.phase)
+        except ValueError as exc:
+            refuse(str(exc))
+        if kind == "core":
+            # The same structured ownership check applies to every executable
+            # phase, not merely persisted validation. A retained native journal
+            # must not be relabelled as default core or fresh bootstrap.
+            workflow=state["workflow_id"]
+            valid_workflow_id(workflow)
+            if args.state != f".agents/orchestration/runtime/{workflow}.json":
+                refuse("Core operation requires canonical state reference")
+            journal(root,state)
+        # Lock inspection/recovery may be needed after a crash during initial
+        # bootstrap, before a durable session binding exists. Its own exact
+        # lock/state/OS-guard checks grant no dispatch or transition authority.
+        prebind_control = args.phase == "core-recover-lock" or (
+            args.phase == "activation-publish" and args.publish_operation == "recover-lock")
+        if kind == "core" and default_live_enabled() and state.get("current_state") not in TERMINAL and args.phase not in ("bootstrap","bootstrap-publish") and not prebind_control:
+            from knowledge_lifecycle import current_binding
+            if current_binding(root,state["workflow_id"]) is None:
+                refuse("Default v6 requires the durable actual main-session binding before core operations")
+        if kind == "core" and args.phase == "activation-publish" and state.get("current_state") in TERMINAL and args.publish_operation not in ("recover-lock","recover-binding"):
+            refuse("Historical state is read-only except exact control cleanup")
         if args.phase != "scope-plan" and (args.control_path or args.staging_ref):
             refuse("Scope arguments apply only to staged scope-plan")
         if (args.phase.startswith(("activation-", "core-")) and any((args.implementation_plan,
@@ -565,6 +595,23 @@ def main(argv: list[str] | None = None) -> int:
                 output.update(publish_checked(root, args.state, args.expected_state_sha256))
             else:
                 output.update(propose(root, args.state, state))
+        elif args.phase == "native-enrollment-check":
+            # Legacy native enrollment must pass the shared version gate
+            # before creating its journal. This check is read-only.
+            if kind!="pilot" or state.get("current_state") in TERMINAL or native_enrollment(state)!="legacy-native":
+                refuse("Native enrollment check requires live pinned-v5 native pilot")
+            if any((args.implementation_plan,args.planned_path,args.propose_opt_in_bootstrap,args.supersede_rationale,
+                    args.dispatch_id,args.dispatch_baseline,args.dispatch_baseline_sha256,args.allow_pending,args.capture_boundary)):
+                refuse("Native enrollment check accepts no checkpoint arguments")
+            output.update(outcome="verified")
+        elif kind == "core" and args.phase == "verify":
+            if any((args.implementation_plan,args.planned_path,args.propose_opt_in_bootstrap,args.supersede_rationale,
+                    args.dispatch_id,args.dispatch_baseline,args.dispatch_baseline_sha256,args.allow_pending,args.capture_boundary)):
+                refuse("Core verification is read-only and accepts no legacy checkpoint arguments")
+            issues=knowledge_runtime_errors(root,state)
+            if issues:
+                refuse("; ".join(issues))
+            output.update(outcome="verified")
         else:
             live(root, args, state, output)
         code = 1 if output["findings"] else 0

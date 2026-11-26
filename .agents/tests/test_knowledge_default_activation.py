@@ -1,0 +1,243 @@
+"""F04 active definition-6 regressions. Real Git/CLI, synthetic runner identity.
+
+The legacy fixture lane tests v5 behavior separately. These tests execute the
+unmodified active candidate source, normal validator and ordinary tester CLI.
+They do not certify installed OMP lifecycle or provider delivery.
+"""
+import copy
+import json
+import re
+import shutil
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+import test_knowledge_candidate_integration as integration
+from test_check_knowledge_targets import Workspace, REPO_ROOT, sha256
+from knowledge_bootstrap import canonical_bytes, fragment
+from knowledge_lifecycle import BINDING
+from knowledge_transition import model
+from workflow_definition import DELIVERY, CURRENT_DEFINITION_VERSION
+
+SCRIPTS=REPO_ROOT/".agents/scripts"
+RUNTIME=".agents/orchestration/runtime/"
+
+
+class DefaultActivationTests(unittest.TestCase):
+    def template(self,root,name):
+        raw=(root/".agents/orchestration"/name/"state-model.md").read_text(encoding="utf-8")
+        state=json.loads(re.search(r"## Runtime state template[\s\S]*?\x60\x60\x60json\n([\s\S]*?)\n\x60\x60\x60",raw)[1])
+        state.update(workflow_id="activation-fixture")
+        state["metadata"]["updated_at"]="2026-11-26T00:00:00Z"
+        return state
+
+    def workspace(self):
+        ws=Workspace(self,index=False)
+        root=ws.root
+        with (root/".git/info/exclude").open("a",encoding="utf-8") as handle:
+            handle.write("\n.agents/orchestration/runtime/\n")
+        shutil.copytree(REPO_ROOT/".agents/orchestration",root/".agents/orchestration",
+                        ignore=shutil.ignore_patterns("runtime"),dirs_exist_ok=True)
+        ws.commit("fixture authoritative v6 contracts")
+        return ws
+
+    def cli(self,root,script,*args,ok=True):
+        p=subprocess.run([sys.executable,str(SCRIPTS/script),"--root",str(root),*args],
+                         cwd=root,capture_output=True,text=True,encoding="utf-8")
+        self.assertEqual(p.returncode==0,ok,p.stdout+p.stderr)
+        return p
+
+    def save(self,ws,ref,value):
+        raw=canonical_bytes(value)
+        ws.write(ref,raw.decode("utf-8"))
+        return sha256(raw)
+
+    def test_current_templates_and_default_bootstrap_all_delivery_routes(self):
+        self.assertEqual(CURRENT_DEFINITION_VERSION,6)
+        for name in sorted(DELIVERY):
+            with self.subTest(name=name):
+                ws=self.workspace()
+                root=ws.root
+                state=self.template(root,name)
+                self.assertEqual(state["workflow_definition_version"],6)
+                self.assertEqual(state["execution"]["project_knowledge"],fragment(None))
+                workflow=state["workflow_id"]
+                ref=RUNTIME+workflow+".json"
+                expected=self.save(ws,ref,state)
+                self.cli(root,"validate_runtime_state.py","--state",ref,ok=False)
+                initialized=self.cli(root,"knowledge_runtime.py","--state",ref,"--phase","bootstrap-publish",
+                                     "--expected-state-sha256",expected)
+                proposal=json.loads(initialized.stdout)
+                self.assertEqual(proposal["outcome"],"ready")
+                self.assertEqual(proposal["policy_snapshot"]["policy_mode"],"auto")
+                self.assertEqual(proposal["policy_snapshot"]["initial_registry_status"],"missing")
+                self.assertFalse((root/"docs/domain/index.md").exists())
+                state=json.loads((root/ref).read_text(encoding="utf-8"))
+                refused=self.cli(root,"validate_runtime_state.py","--state",ref,ok=False)
+                self.assertIn("binding",refused.stderr)
+                self.save(ws,BINDING,{"contract":"knowledge-core-session-binding/v1","workflow_id":workflow,
+                                      "state_ref":ref,"workspace":str(root.resolve()),"session_sha256":"a"*64})
+                self.cli(root,"validate_runtime_state.py","--state",ref)
+                self.cli(root,"knowledge_runtime.py","--state",ref,"--phase","verify")
+                self.cli(root,"knowledge_runtime.py","--state",ref,"--phase","plan",ok=False)
+                for flag in ((),("--candidate-v6",)):
+                    changed=copy.deepcopy(state)
+                    changed["execution"].pop("project_knowledge")
+                    self.save(ws,ref,changed)
+                    self.cli(root,"validate_runtime_state.py","--state",ref,*flag,ok=False)
+                self.save(ws,ref,state)
+                journal=RUNTIME+workflow+"-evidence/knowledge-native.json"
+                self.save(ws,journal,{"contract":"knowledge-native/v1","workflow_id":workflow,"entries":[]})
+                self.cli(root,"validate_runtime_state.py","--state",ref,ok=False)
+                for phase in ("verify","scope-plan","activation-plan","core-recovery-status"):
+                    refused=self.cli(root,"knowledge_runtime.py","--state",ref,"--phase",phase,ok=False)
+                    self.assertIn("Native enrollment was removed",refused.stdout)
+                (root/journal).unlink()
+                alias=RUNTIME+"alias.json"
+                self.save(ws,alias,state)
+                refused=self.cli(root,"knowledge_runtime.py","--state",alias,"--phase","verify",ok=False)
+                self.assertIn("canonical state reference",refused.stdout)
+                (root/BINDING).unlink()
+                self.cli(root,"validate_runtime_state.py","--state",ref,"--candidate-v6",ok=False)
+
+    def test_active_early_cancellation_has_real_transition_lineage(self):
+        ws=self.workspace()
+        root=ws.root
+        state=self.template(root,"wf_quick_update")
+        workflow=state["workflow_id"]
+        ref=RUNTIME+workflow+".json"
+        folder=RUNTIME+workflow+"-evidence/"
+        expected=self.save(ws,ref,state)
+        self.cli(root,"knowledge_runtime.py","--state",ref,"--phase","bootstrap-publish",
+                 "--expected-state-sha256",expected)
+        state=json.loads((root/ref).read_text(encoding="utf-8"))
+        expected=sha256((root/ref).read_bytes())
+        self.save(ws,BINDING,{"contract":"knowledge-core-session-binding/v1","workflow_id":workflow,
+                              "state_ref":ref,"workspace":str(root.resolve()),"session_sha256":"a"*64})
+        from knowledge_transition import publish
+        decision={"contract":"orchestrator-transition-decision/v1","workflow_id":workflow,
+                  "from_state":"QUICK_ANALYSIS","event":"cancelled","to_state":"CANCELLED",
+                  "guard":"user_cancelled","rationale":"fixture cancellation",
+                  "evidence":[state["execution"]["project_knowledge"]["policy"]]}
+        decision_ref=folder+"cancel.json"
+        pointer={"ref":decision_ref,"sha256":self.save(ws,decision_ref,decision)}
+        publish(root,ref,expected,{"event":"cancelled","target":"CANCELLED","decision":pointer})
+        terminal=json.loads((root/ref).read_text(encoding="utf-8"))
+        (root/BINDING).unlink()
+        shutil.rmtree(root/".git")
+        self.cli(root,"validate_runtime_state.py","--state",ref)
+        self.cli(root,"knowledge_runtime.py","--state",ref,"--phase","verify")
+        terminal["history"]=[]
+        terminal["execution"]["project_knowledge"].pop("transition_provenance")
+        self.save(ws,ref,terminal)
+        refused=self.cli(root,"knowledge_runtime.py","--state",ref,"--phase","verify",ok=False)
+        self.assertIn("complete ordinary transition chain",refused.stdout)
+
+    def test_legacy_active_blocked_terminal_readable_and_code_review_excluded(self):
+        ws=self.workspace()
+        root=ws.root
+        for name in sorted(DELIVERY|{"wf_code_review"}):
+            with self.subTest(name=name):
+                state=self.template(root,name)
+                workflow=state["workflow_id"]
+                ref=RUNTIME+workflow+".json"
+                legacy=copy.deepcopy(state)
+                legacy["execution"].pop("project_knowledge",None)
+                legacy["workflow_definition_version"]=5
+                self.save(ws,ref,legacy)
+                self.cli(root,"validate_runtime_state.py","--state",ref,ok=False)
+                terminal="CANCELLED"
+                agent,approval_required,_=model(root,name)[0][terminal]
+                legacy.update(current_state=terminal,active_agent=agent,status="cancelled")
+                legacy["approval"]["required"]=approval_required
+                self.save(ws,ref,legacy)
+                self.cli(root,"validate_runtime_state.py","--state",ref)
+                if name=="wf_code_review":
+                    self.assertNotIn("project_knowledge",state["execution"])
+                    self.save(ws,ref,state)
+                    self.cli(root,"validate_runtime_state.py","--state",ref)
+                    self.cli(root,"knowledge_runtime.py","--state",ref,"--phase","bootstrap",ok=False)
+                    state["execution"]["project_knowledge"]=fragment(None)
+                    self.save(ws,ref,state)
+                    self.cli(root,"validate_runtime_state.py","--state",ref,ok=False)
+        # Historical reads do not depend on current Git.
+        shutil.rmtree(root/".git")
+        legacy["execution"].pop("project_knowledge",None)
+        self.save(ws,ref,legacy)
+        self.cli(root,"validate_runtime_state.py","--state",ref)
+
+    def test_v5_pilot_and_native_terminal_shape_without_git(self):
+        ws=self.workspace()
+        root=ws.root
+        name="wf_feature_development"
+        state=self.template(root,name)
+        workflow=state["workflow_id"]
+        ref=RUNTIME+workflow+".json"
+        raw_policy={"contract":"v2","policy_mode":"auto","policy_origin":"v2_default",
+                    "initial_registry_status":"missing","initial_registry_digest":None}
+        policy_ref=RUNTIME+workflow+"-evidence/pilot-policy.json"
+        policy={"ref":policy_ref,"sha256":self.save(ws,policy_ref,raw_policy)}
+        state["workflow_definition_version"]=5
+        state["metadata"]["additional_context"]["notes"]=["project_knowledge=v2_pilot; approval_ref=old-user-approval"]
+        state["execution"]["project_knowledge"]={"mode":"knowledge-v2-pilot","adoption_ref":"old-user-approval",
+            "policy":policy,"plan_check":None,"intent":None,"results":[],"review":None,"completion":None}
+        agent,approval_required,_=model(root,name)[0]["CANCELLED"]
+        state.update(current_state="CANCELLED",active_agent=agent,status="cancelled")
+        state["approval"]["required"]=approval_required
+        shutil.rmtree(root/".git")
+        self.save(ws,ref,state)
+        self.cli(root,"validate_runtime_state.py","--state",ref)
+        self.cli(root,"knowledge_runtime.py","--state",ref,"--phase","verify")
+        native=RUNTIME+workflow+"-evidence/knowledge-native.json"
+        self.save(ws,native,{"contract":"knowledge-native/v1","workflow_id":workflow,"entries":[]})
+        state["execution"]["project_knowledge"]["native_guard"]=native
+        self.save(ws,ref,state)
+        self.cli(root,"validate_runtime_state.py","--state",ref)
+        self.cli(root,"knowledge_runtime.py","--state",ref,"--phase","verify")
+        self.cli(root,"knowledge_runtime.py","--state",ref,"--phase","result",ok=False)
+        state.update(current_state="IMPLEMENTATION",status="running",active_agent="implementer")
+        self.save(ws,ref,state)
+        self.cli(root,"knowledge_runtime.py","--state",ref,"--phase","native-enrollment-check",ok=False)
+        from knowledge_delivery import runtime_epoch
+        from check_knowledge_targets import CheckError
+        with self.assertRaisesRegex(CheckError,"resume is blocked"):
+            runtime_epoch(root,ref,workflow)
+
+    def test_active_feature_with_preparation(self):
+        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,preparation=True,active_v6=True)
+
+    def test_active_bug(self):
+        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,workflow_name="wf_bug_resolving",active_v6=True)
+
+    def test_active_quick(self):
+        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,workflow_name="wf_quick_update",active_v6=True,capture="no-capture")
+
+    def test_active_greenfield_capture(self):
+        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,capture="greenfield")
+
+    def test_active_supplied_bug_plan(self):
+        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,workflow_name="wf_bug_resolving",active_v6=True,supplied_plan=True)
+
+    def test_active_direct_pre_revision(self):
+        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,revision=True)
+
+    def test_active_scope_expanding_remediation(self):
+        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,remediation="production",expand_scope=True)
+
+    def test_active_legacy_tester_refuses_before_writing_evidence(self):
+        import tester_stage
+        from unittest.mock import patch
+        for version in (None,5):
+            state={"workflow_definition_version":version,"workflow_name":"wf_quick_update",
+                   "current_state":"TESTING","execution":{}}
+            with patch("knowledge_candidate_validation.candidate_errors") as verify:
+                for opening in (True,False):
+                    with self.assertRaisesRegex(tester_stage.Refusal,"resume is blocked"):
+                        tester_stage.verify_candidate_stage(Path("."),state,opening=opening,explicit=False)
+                verify.assert_not_called()
+
+
+
+if __name__=="__main__":
+    unittest.main()

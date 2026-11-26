@@ -16,7 +16,7 @@ if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 from advisor_reconciliation_runtime import advisor_reconciliation_errors
 from knowledge_runtime import knowledge_runtime_errors
-from workflow_definition import CURRENT_DEFINITION_VERSION, DEFAULT_DEFINITION_VERSION, definition_error, requires_default
+from workflow_definition import CURRENT_DEFINITION_VERSION, DEFAULT_DEFINITION_VERSION, definition_error, requires_default, default_live_enabled, DELIVERY
 
 DEFAULT_ROOT = Path(__file__).resolve().parents[2]
 ROOT = DEFAULT_ROOT
@@ -337,6 +337,14 @@ def validate_template_definition(template: dict[str, Any], model_path: Path) -> 
             model_path,
             f"state-model schema_version must equal workflow definition version {WORKFLOW_DEFINITION_VERSION}",
         )
+    if default_live_enabled():
+        from knowledge_bootstrap import fragment
+        execution=template.get("execution",{})
+        if template.get("workflow_name") in DELIVERY:
+            if execution.get("project_knowledge")!=fragment(None):
+                fail(model_path,"Delivery template must declare exact uninitialized default knowledge-v2 fragment")
+        elif "project_knowledge" in execution:
+            fail(model_path,"Excluded workflow template must not enroll project knowledge")
     testing = template.get("testing")
     pre = testing.get("pre_implementation") if isinstance(testing, dict) else None
     if not isinstance(pre, dict) or pre.get("status") != "not_started" or pre.get("source_state") is not None:
@@ -575,7 +583,7 @@ def validate_semantics(
             fail(source_path, f"$.execution.advisor_reconciliation: {issue}")
         if candidate_v6:
             from knowledge_candidate_validation import candidate_errors
-            knowledge_issues = candidate_errors(ROOT, state)
+            knowledge_issues = candidate_errors(ROOT, state, require_binding=default_live_enabled())
         else:
             knowledge_issues = knowledge_runtime_errors(ROOT, state)
         for issue in knowledge_issues:

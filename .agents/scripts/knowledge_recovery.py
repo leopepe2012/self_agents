@@ -564,6 +564,8 @@ def historical(root, state):
         reject("Native history uses separate verification")
     if k.get("outstanding_boundary") or k.get("expected_review") or k.get("dispatch_claim") or k.get("partial_recovery"):
         reject("Terminal candidate retains unresolved boundary, claim or partial mutation")
+    from knowledge_native import journal
+    journal(root,state)
     records = closed(root, workflow, k, historical=True)
     if k.get("recovery_authority") or k.get("owner_transfers"):
         from knowledge_owner_recovery import authority,transfers,owner_for_boundary

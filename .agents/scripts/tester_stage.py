@@ -75,7 +75,7 @@ from typing import Any
 
 sys.dont_write_bytecode = True
 from runtime_state_publication import state_lock, replace_locked
-from workflow_definition import requires_default
+from workflow_definition import requires_default, lifecycle_kind, default_live_enabled, definition_error, TERMINAL
 
 # Sibling imports resolve because the script directory is sys.path[0] for standalone execution.
 from check_stage_clock import DEFAULT_SLO_MINUTES  # noqa: E402
@@ -496,16 +496,30 @@ def slo_arguments(args: argparse.Namespace, phase: str) -> tuple[int, str]:
 
 
 def verify_candidate_stage(root, state, *, opening, explicit):
-    if not explicit:
-        if requires_default(state):
-            raise Refusal("Staged v6 tester requires --candidate-v6")
-        return
+    try:
+        kind=lifecycle_kind(state)
+    except (ValueError,TypeError,KeyError,AttributeError) as exc:
+        raise Refusal(str(exc)) from exc
+    if state.get("current_state") in TERMINAL:
+        raise Refusal("Historical state is read-only")
+    if default_live_enabled() and kind not in ("core","native"):
+        issue=definition_error(state,False)
+        if issue:
+            raise Refusal(issue)
+        if kind=="excluded":
+            raise Refusal("Excluded workflow has no delivery tester stage")
+    if not explicit and kind not in ("core","native"):
+        return False
+    if kind!="core":
+        raise Refusal("Core tester requires default v6 delivery, not legacy or native ownership")
+    if not explicit and not default_live_enabled():
+        raise Refusal("Staged v6 tester requires --candidate-v6")
     from knowledge_candidate_validation import candidate_errors
     from knowledge_core import pointer
     from check_knowledge_targets import CheckError
     import knowledge_worktree as worktree
     try:
-        issues = candidate_errors(root, state)
+        issues = candidate_errors(root, state, require_binding=default_live_enabled())
         if issues:
             raise Refusal("; ".join(issues))
         k = state["execution"]["project_knowledge"]
@@ -519,6 +533,7 @@ def verify_candidate_stage(root, state, *, opening, explicit):
             boundary = pointer(root, state["workflow_id"], k["outstanding_boundary"])
             if boundary.get("role") != "tester" or boundary.get("state") != state["current_state"]:
                 raise Refusal("Staged tester boundary differs from current phase")
+        return True
     except (CheckError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         raise Refusal(str(exc)) from exc
 
@@ -535,7 +550,7 @@ def open_stage(args: argparse.Namespace) -> int:
         state_path, state, expected_sha = load_state(root, args.workflow_id)
         now = resolve_now(args.now)
         phase = tester_phase(state)
-        verify_candidate_stage(root, state, opening=True, explicit=args.candidate_v6)
+        core_stage=verify_candidate_stage(root, state, opening=True, explicit=args.candidate_v6)
         slo_minutes, slo_reason = slo_arguments(args, phase)
     except Refusal as exc:
         output["errors"] = [str(exc)]
@@ -607,7 +622,7 @@ def open_stage(args: argparse.Namespace) -> int:
     candidate["execution"]["dispatch_return"] = {
         "cycle_token": token, "handle": args.handle, "wait_started_at": now, "status": "waiting", "triage": [],
     }
-    if args.candidate_v6:
+    if core_stage:
         from knowledge_stage_evidence import artifact_pointer, tester_inputs
         from check_knowledge_targets import CheckError
         try:
@@ -725,7 +740,7 @@ def close_stage(args: argparse.Namespace) -> int:
         state_path, state, expected_sha = load_state(root, args.workflow_id)
         now = resolve_now(args.now)
         phase = tester_phase(state)
-        verify_candidate_stage(root, state, opening=False, explicit=args.candidate_v6)
+        core_stage=verify_candidate_stage(root, state, opening=False, explicit=args.candidate_v6)
         token = block(state, "dispatch_return").get("cycle_token")
         if not isinstance(token, str) or not token.strip():
             raise Refusal("no execution.dispatch_return.cycle_token; run open before close")
@@ -753,7 +768,7 @@ def close_stage(args: argparse.Namespace) -> int:
         return failed([f"check_stage_clock.py did not complete (exit {clock_code}): {clock_stderr}"])
     delivered = return_code == 0 and stage_return.get("verdict") == "delivered"
     report_pointer = None
-    if args.candidate_v6 and delivered:
+    if core_stage and delivered:
         from check_knowledge_targets import evidence_bytes, ignored_runtime_ref, CheckError
         filename = "pre-test-report.md" if phase == PRE_STATE else "test-report.json"
         slot = "pre_test_report" if phase == PRE_STATE else "test_report"
@@ -789,7 +804,7 @@ def close_stage(args: argparse.Namespace) -> int:
         stage_clock.update(elapsed_minutes=clock.get("elapsed_minutes"), status=clock.get("status"))
     stage_clock["checked_at"] = now
     execution["dispatch_return"].update(checked_at=now, last_verdict=stage_return.get("verdict"))
-    if args.candidate_v6:
+    if core_stage:
         old = execution["dispatch_return"].get("delivered_report")
         if old is not None and old != report_pointer:
             return failed(["Current cycle report changed after delivery; reconcile before retry"])

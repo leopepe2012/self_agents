@@ -1,6 +1,6 @@
 ---
 name: project-knowledge
-description: Use when planning or creating or updating capability knowledge under docs/domain/ in an enabled project, including approved v2 pilot bootstrap.
+description: Use when planning or creating or updating capability knowledge under docs/domain/ in an enabled project, including approved v2 bootstrap.
 ---
 
 # Project knowledge
@@ -9,7 +9,7 @@ Write for agents first and humans second. Code is the source of truth; use task 
 
 ## Index format
 
-`docs/domain/index.md` is the only place for capability IDs, doc paths, and source globs. Its presence opts in v1 projects; enrolled v2 pilots resolve pinned policy independently of its existence. Capability docs have no frontmatter or duplicate metadata. Use one table with one row per capability:
+`docs/domain/index.md` is the only place for capability IDs, doc paths, and source globs. Its presence opts in v1 projects; default v6 delivery and pinned-v5 enrolled pilots resolve pinned policy independently of its existence. Capability docs have no frontmatter or duplicate metadata. Use one table with one row per capability:
 
 | Capability | Doc | Sources |
 |---|---|---|
@@ -17,9 +17,9 @@ Write for agents first and humans second. Code is the source of truth; use task 
 
 IDs use lowercase letters and digits, with `.`, `_`, or `-` between groups; `unmapped` is reserved. Within a glob, `*` and `?` stay in one segment, `**` spans segments, and a trailing `/` covers everything below. For required or approved capture on first touch without a doc, create `docs/domain/<domain>/<capability>.md` and add or complete its index row in the same approved change.
 
-## V2 capture policy (explicit pilot only)
+## V2 capture policy
 
-For an explicitly enrolled v2 pilot or requested read-only preview, follow the [prospective planning contract](../../../orchestration/contracts/PLANNING_CONTRACT.md#knowledge-v2-capture-and-prospective-planning-inactive). The index remains the single registry; its existence is not the v2 policy switch. New durable business or technical behavior is captured in the appropriate existing or new capability. Reuse verified unregistered docs instead of rewriting them just to register a row. Legacy-only enhancement uses task-local evidence; do not launch backfill or inventory work. Leave unsurveyed areas explicit. Only the approved implementer owns persistent mutations; no preview is approval. V1 behavior remains the default; the seven-section template is unchanged. Enrolled pilots must follow the runtime pilot contract.
+For default v6 delivery, a pinned-v5 enrolled pilot or requested read-only preview, follow the [prospective planning contract](../../../orchestration/contracts/PLANNING_CONTRACT.md#knowledge-v2-capture-and-prospective-planning-inactive). The index remains the single registry; its existence is not the v2 policy switch. New durable business or technical behavior is captured in the appropriate existing or new capability. Reuse verified unregistered docs instead of rewriting them just to register a row. Legacy-only enhancement uses task-local evidence; do not launch backfill or inventory work. Leave unsurveyed areas explicit. Only the approved implementer owns persistent mutations; no preview is approval. The seven-section template is unchanged. Default v6 follows the core runtime contract; v1/pilot behavior belongs to the pinned v5 harness.
 
 ## Doc template
 

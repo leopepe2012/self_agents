@@ -1,6 +1,6 @@
 # State Model — Code Review and Remediation
 
-`name: wf_code_review` · `schema_version: 5`
+`name: wf_code_review` · `schema_version: 6`
 
 Review an existing Git change set, triage findings, optionally remediate approved issues, verify remediation through tester, and re-review.
 
@@ -253,12 +253,14 @@ Every legal move. A transition may fire only when its guard holds; approval-gate
 
 ## Runtime state template
 
+Definition 6 aligns this excluded workflow with the shared definition; do not enroll delivery knowledge or bind a core session.
+
 The orchestrator instantiates and maintains this structure per workflow run (persist where needed, e.g. `.agents/orchestration/runtime/<workflow_id>.json`). This JSON template is schema-backed: it must validate against [`runtime-state.schema.json`](./runtime-state.schema.json), which composes the shared `../runtime-state.common.schema.json`. Persisted instances use `runtime_schema_version` independently from this workflow definition's `schema_version`.
 
 ```json
 {
   "runtime_schema_version": 1,
-  "workflow_definition_version": 5,
+  "workflow_definition_version": 6,
   "workflow_id": null,
   "workflow_name": "wf_code_review",
   "status": "running",

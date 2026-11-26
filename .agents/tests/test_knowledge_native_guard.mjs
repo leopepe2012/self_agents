@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { createKnowledgeGuard } from '../scripts/knowledge-native-guard.mjs';
 import { newLedger, registerInventory, saveLedger, loadLedger, recordNativeDispatches, recordNativeChildLifecycle } from '../scripts/advisor-reconciliation-core.mjs';
 
-function fixture(t, beforePreflight = null) {
+function fixture(t, beforePreflight = null, beforeEnrollment = null) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'knowledge-native-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const id = 'WF_H';
@@ -26,6 +26,7 @@ function fixture(t, beforePreflight = null) {
   let tool; const phases=[];
   const guard = createKnowledgeGuard({zod:z,registerTool:t=>tool=t}, (_root,_id,phase)=>{
     phases.push(phase);
+    if (phase === 'native-enrollment-check') beforeEnrollment?.();
     if (phase === 'preflight') {
       beforePreflight?.(root, rel);
       return {outcome:'ready',boundary_baseline:{contract:'knowledge-baseline/v2',head:'a'.repeat(40),entries:{}}};
@@ -56,7 +57,7 @@ test('native serialized boundary requires arm, captures before dispatch, records
   assert.equal((await f.arm()).isError,undefined);
   assert.equal(f.call([{agent:'implementer',task:'one'},{agent:'tester',task:'two'}]).block,true);
   assert.equal(f.call(),undefined);
-  assert.deepEqual(f.phases,['verify','preflight']);
+  assert.deepEqual(f.phases,['native-enrollment-check','verify','preflight']);
   const entry=f.journal().entries[0];
   assert.equal(entry.status,'expected');
   assert.equal(entry.dispatch_id,'d1');
@@ -75,6 +76,13 @@ test('native serialized boundary requires arm, captures before dispatch, records
   f.guard.lifecycle(terminal);
   assert.equal(f.journal().entries[0].status,'completed');
   assert.equal(f.call().block,true);
+});
+
+test('definition refusal precedes legacy native journal creation', async t=>{
+  const f=fixture(t,null,()=>{throw new Error('stale workflow definition');});
+  assert.equal((await f.arm()).isError,true);
+  assert.deepEqual(f.phases,['native-enrollment-check']);
+  assert.equal(fs.existsSync(path.join(f.root,f.rel)),false);
 });
 
 test('unrelated v1 flow does not run Python; nested native task refuses',async t=>{

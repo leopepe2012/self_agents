@@ -4,6 +4,7 @@ from __future__ import annotations
 from check_knowledge_targets import CheckError, evidence_bytes, evidence_json, strict_json, digest_bytes, canonical_digest
 from dispatch_assurance import record_digest
 from knowledge_native import journal
+from workflow_definition import default_live_enabled, lifecycle_kind, definition_error, TERMINAL
 
 
 def unavailable(message):
@@ -17,6 +18,21 @@ def runtime_epoch(root, ref, workflow):
     if (ref != f".agents/orchestration/runtime/{workflow}.json" or not isinstance(state, dict)
             or state.get("workflow_id") != workflow):
         unavailable("Runtime workflow identity mismatch")
+    if default_live_enabled():
+        terminal=state.get("current_state") in TERMINAL
+        issue=definition_error(state,terminal)
+        if issue:
+            unavailable(issue)
+        try:
+            kind=lifecycle_kind(state)
+        except ValueError as exc:
+            unavailable(str(exc))
+        if kind=="core" and not terminal:
+            from knowledge_lifecycle import current_binding
+            if current_binding(root,workflow) is None:
+                unavailable("Unbound default core cannot certify context reuse")
+        if kind=="native":
+            unavailable("Native v6 is not certified")
     k = state.get("execution", {}).get("project_knowledge")
     if not isinstance(k, dict):
         unavailable("Runtime is not a knowledge pilot")

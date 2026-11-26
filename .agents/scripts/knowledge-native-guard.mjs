@@ -112,7 +112,7 @@ function python(root, id, phase, extra = []) {
     result = spawnSync('python3', args, { cwd: root, encoding: 'utf8', timeout: 45000, maxBuffer: 8 * 1024 * 1024 });
   if (result.error || result.status !== 0) throw new Error('checkpoint ' + phase + ' refused: ' + (result.stdout || result.error?.message || '').slice(0, 800));
   const value = JSON.parse(result.stdout);
-  const outcomes = phase === 'verify' ? ['verified'] : phase === 'preflight' ? ['ready', 'not_enabled'] : ['passed', 'enabled_no_capture_required', 'not_enabled'];
+  const outcomes = ['verify','native-enrollment-check'].includes(phase) ? ['verified'] : phase === 'preflight' ? ['ready', 'not_enabled'] : ['passed', 'enabled_no_capture_required', 'not_enabled'];
   if (!outcomes.includes(value.outcome) || !Array.isArray(value.findings) || value.findings.length)
     throw new Error('unexpected checkpoint outcome');
   return value;
@@ -143,6 +143,8 @@ export function createKnowledgeGuard(pi, run = python) {
         if (runtime.status !== 'running' || runtime.execution?.advisor_reconciliation?.mode !== 'checkpoint' ||
             k?.mode !== 'knowledge-v2-pilot' || k.native_guard !== canonicalRef(ledger.workflow_id))
           throw new Error('explicit native pilot and independent advisor checkpoint enrollment required');
+        // Refuse stale live v5/native execution before creating any journal.
+        run(ctx.cwd, ledger.workflow_id, 'native-enrollment-check');
         const ref = canonicalRef(ledger.workflow_id);
         if (!fs.existsSync(safeFile(ctx.cwd, ref, true))) {
           if (k.results?.length || k.review || k.completion) throw new Error('cannot enroll after dispatch results');

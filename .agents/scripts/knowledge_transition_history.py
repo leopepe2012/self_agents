@@ -6,6 +6,7 @@ from check_knowledge_targets import CheckError, canonical_digest
 from check_result_contract import extract_payload
 from knowledge_core import pointer, ROLES, logical_slot
 from knowledge_provenance import store
+from workflow_definition import default_history_required
 
 CORE=set(ROLES)|{"CODE_REVIEW"}
 
@@ -24,6 +25,8 @@ def capture(root,state,result,request,audit):
            "resolution":audit.get("resolution"),"advisor":audit.get("advisor"),
            "advisor_mode":state["execution"].get("advisor_reconciliation",{}).get("mode"),
            "completion":request.get("completion")}
+    if audit.get("review_plan_check") is not None:
+        value["review_plan_check"]=audit["review_plan_check"]
     return store(root,state["workflow_id"],"transition-provenance",value)
 
 
@@ -37,7 +40,8 @@ def verify(root,state,intents,records):
     # retain synthetic entry history, but cannot establish completion.
     bound=any(pointer(root,workflow,p,historical=True).get("native_owner") is not None
               for p in k.get("intent_provenance",[]))
-    if (bound or state["current_state"]=="COMPLETED") and (not entries or len(entries)!=len(history) or history[-1].get("to_state")!=state["current_state"]):
+    strict=default_history_required()
+    if (strict or bound or state["current_state"]=="COMPLETED") and (not entries or len(entries)!=len(history) or history[-1].get("to_state")!=state["current_state"]):
         reject("Historical bound/completed workflow lacks complete ordinary transition chain")
     refs=k.get("transition_provenance",[])
     if not isinstance(refs,list) or len(refs)!=len(entries):
@@ -60,6 +64,26 @@ def verify(root,state,intents,records):
             pointer(root,workflow,p,json=False,historical=True)
         source,event,target=h["from_state"],h["event"],h["to_state"]
         approval=v["approval"]
+        if strict and target=="PLAN_REVIEW" and (not v.get("review_plan_check") or not d.get("plan_check")):
+            reject("Historical plan review lacks mandatory preapproval plan check")
+        if v.get("review_plan_check") is not None or d.get("plan_check") is not None:
+            checked=v.get("review_plan_check")
+            if target!="PLAN_REVIEW" or checked!=d.get("plan_check") or checked not in d["evidence"]:
+                reject("Historical preapproval plan-check identity differs")
+            plan=pointer(root,workflow,checked,historical=True)
+            if (plan.get("contract")!="knowledge-plan-check/v2" or plan.get("workflow_id")!=workflow
+                    or plan.get("findings")!=[] or plan.get("outcome") not in ("passed","not_enabled","enabled_no_capture_required")
+                    or plan.get("policy_digest")!=k["policy"]["sha256"]):
+                reject("Historical preapproval plan check is invalid")
+            pointer(root,workflow,plan["scope_check"],historical=True)
+        if source=="PLAN_REVIEW" and event=="approved":
+            if strict and (not i or history[i-1].get("to_state")!="PLAN_REVIEW"):
+                reject("Historical approval lacks checked review entry")
+            if i:
+                entry=pointer(root,workflow,history[i-1]["ordinary_decision"],historical=True)
+                if (strict or entry.get("plan_check") is not None) and (
+                        not entry.get("plan_check") or entry["plan_check"]!=v.get("plan_check")):
+                    reject("Historical approval differs from the presented plan check")
         if "explicit_user" in h["guard"]:
             key,status={"DESIGN_REVIEW":("design_approval_ref","status"),
                         "REMEDIATION_APPROVAL":("remediation_approval_ref","remediation_status")}.get(source,("knowledge_approval_ref","status"))
@@ -67,6 +91,11 @@ def verify(root,state,intents,records):
                 reject("Historical explicit approval differs from ordinary decision")
             if source in ("PLAN_REVIEW","REMEDIATION_APPROVAL") and event=="approved" and v["plan_check"] not in d["evidence"]:
                 reject("Historical approval lacks bound plan check")
+            if strict and source=="REMEDIATION_APPROVAL" and event=="approved" and (
+                    not approval.get("remediation_plan_check")
+                    or approval["remediation_plan_check"]!=v["plan_check"]
+                    or approval.get("knowledge_approval_ref")!=approval.get("remediation_approval_ref")):
+                reject("Historical remediation approval differs from the presented plan check")
         if target=="BLOCKED" or (source=="BLOCKED" and event.startswith("resume_")):
             blocker=v.get("blocker")
             if not isinstance(blocker,dict) or not blocker.get("resume_target") or (source=="BLOCKED" and target!=blocker["resume_target"]):

@@ -144,6 +144,15 @@ class ScopeEvidenceTests(unittest.TestCase):
                              "current_state": "PLANNING", "artifacts": self.artifacts,
                              "execution": {"project_knowledge": fragment({"ref": policy, "sha256": policy_hash})}})
         adapter = REPO_ROOT / ".agents/scripts/knowledge_runtime.py"
+        from workflow_definition import default_live_enabled
+        if default_live_enabled():
+            denied=self.run_cli(adapter,"--state",state_ref,"--phase","scope-plan",
+                                "--implementation-plan",self.plan,"--planned-path",self.source,
+                                "--control-path",self.plan,"--staging-ref",self.schedule,success=False)
+            self.assertIn("binding",denied["findings"][0]["detail"])
+            from knowledge_lifecycle import BINDING
+            self.save(BINDING,{"contract":"knowledge-core-session-binding/v1","workflow_id":self.workflow,
+                               "state_ref":state_ref,"workspace":str(self.root.resolve()),"session_sha256":"a"*64})
         scope = self.run_cli(adapter, "--state", state_ref, "--phase", "scope-plan",
                              "--implementation-plan", self.plan, "--planned-path", self.source,
                              "--control-path", self.plan, "--staging-ref", self.schedule)

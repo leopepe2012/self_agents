@@ -16,7 +16,7 @@ from check_knowledge_targets import (
     CheckError, digest_bytes, evidence_bytes, read_optional_bytes, strict_json,
     status_preview, validate_policy_snapshot, valid_workflow_id, optional_regular_path,
 )
-from workflow_definition import DEFAULT_ADOPTION, DEFAULT_MODE, requires_default
+from workflow_definition import DEFAULT_ADOPTION, DEFAULT_MODE, requires_default, lifecycle_kind
 from runtime_state_publication import state_lock, replace_locked
 
 RUNTIME = ".agents/orchestration/runtime"
@@ -48,7 +48,7 @@ def verify_initial(root, ref, state):
     if not isinstance(workflow, str):
         reject("Missing workflow ID")
     valid_workflow_id(workflow)
-    if ref != f"{RUNTIME}/{workflow}.json" or not requires_default(state):
+    if ref != f"{RUNTIME}/{workflow}.json" or lifecycle_kind(state,bootstrap=True)!="core":
         reject("Bootstrap requires canonical fresh v6 delivery state")
     name = state["workflow_name"]
     if (state.get("runtime_schema_version") != 1 or state.get("current_state") != INITIAL[name]

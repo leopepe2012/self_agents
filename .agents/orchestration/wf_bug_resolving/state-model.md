@@ -1,6 +1,6 @@
 # State Model — Bug Resolution
 
-`name: wf_bug_resolving` · `schema_version: 5`
+`name: wf_bug_resolving` · `schema_version: 6`
 
 Resolve a verified defect or regression through bug clarification, impact exploration, evidence-based root-cause assessment, approved fixing, tester verification, and review.
 
@@ -315,12 +315,14 @@ Every legal move. A transition may fire only when its guard holds; approval-gate
 
 ## Runtime state template
 
+Definition 6 delivery: the null policy is a template-only bootstrap placeholder. Materialize a fresh ID and timestamp, then complete `knowledge_core_bind` and ordinary validation before the first child. See [Default v6 core lifecycle](../contracts/RUNTIME_CONTRACT.md#default-v6-core-lifecycle).
+
 The orchestrator instantiates and maintains this structure per workflow run (persist where needed, e.g. `.agents/orchestration/runtime/<workflow_id>.json`). This JSON template is schema-backed: it must validate against [`runtime-state.schema.json`](./runtime-state.schema.json), which composes the shared `../runtime-state.common.schema.json`. Persisted instances use `runtime_schema_version` independently from this workflow definition's `schema_version`.
 
 ```json
 {
   "runtime_schema_version": 1,
-  "workflow_definition_version": 5,
+  "workflow_definition_version": 6,
   "workflow_id": null,
   "workflow_name": "wf_bug_resolving",
   "status": "running",
@@ -400,6 +402,18 @@ The orchestrator instantiates and maintains this structure per workflow run (per
     }
   },
   "execution": {
+    "project_knowledge": {
+      "mode": "knowledge-v2",
+      "adoption_ref": "workflow-definition:6/default-knowledge-v2",
+      "policy": null,
+      "plan_check": null,
+      "intent": null,
+      "results": [],
+      "outstanding_boundary": null,
+      "expected_review": null,
+      "review": null,
+      "completion": null
+    },
     "retry_count": 0,
     "review_cycle": 0,
     "max_review_cycles": 3,

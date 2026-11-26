@@ -181,7 +181,7 @@ For a preparation workflow, preserve a trustworthy workspace baseline from immed
 Persisted additions (additive; `runtime_schema_version` stays `1`). Tester-owned artifacts of one workflow live together under the evidence directory `.agents/orchestration/runtime/<workflow_id>-evidence/`; the runtime state itself stays at `.agents/orchestration/runtime/<workflow_id>.json`. Legacy flat artifacts remain readable history and are not migrated:
 
 ```yaml
-workflow_definition_version: 5
+workflow_definition_version: 6
 testing:
   pre_implementation:
     status: not_started | baseline_ready | blocked | legacy_not_run
@@ -253,12 +253,10 @@ A filled minimal instance is kept as a shape reference in [`test-report.micro.sa
 
 ### Definition-version resume and migration
 
-`workflow_definition_version` pins the workflow definition a record was created under; the current version is `5` and equals each Markdown `schema_version`. Resume policy:
+`workflow_definition_version` pins the workflow definition a record was created under; the current version is `6` and equals each Markdown `schema_version`. Runtime schema remains 1.
 
-- Terminal records stay readable in historical/read-only mode regardless of version.
-- A nonterminal record that lacks the version or carries an older one is blocked from resume until explicitly migrated; `validate_runtime_state.py --state` reports the migration requirement.
-- Migration is explicit and manual: preserve approval, history, artifacts, blockers, correlation, timestamps, and existing valid PRE status/artifacts; set `workflow_definition_version: 5`; add missing template fields, including `codebase_preparation_manifest: null` only for the three preparation workflows; append exactly one history entry with event `definition_migrated` whose source and target are the record's current state; run `validate_runtime_state.py --state` on the result. Re-applying it to an already migrated record changes nothing. Records already in PRE, implementation, testing, or review do not receive retrospective preparation.
-- Records before approval continue on the new topology; records at initial plan approval use the declaration fork, whereas review remediation approval enters REMEDIATION. A prior record sets `testing.pre_implementation.status: legacy_not_run` only when it has no valid PRE history/artifacts; `legacy_not_run` with a non-null PRE artifact slot is invalid.
-- Version 5 adds the guard predicates `knowledge_declaration_valid` and `knowledge_targets_reconciled` to the three delivery workflows and no state, template field or artifact slot; `wf_code_review` changes in version only. A version-4 record migrates by the version field and the one history entry. It receives no retrospective knowledge declaration: without `docs/domain/index.md` both predicates are true, and in an enabled project its next knowledge check applies the in-flight rule of the planning contract.
+- Terminal records stay readable in historical/read-only mode; verify original v1, pilot/native or core evidence in its original shape, without live Git replay. Do not execute historical terminal phases or reconstruct missing receipts.
+- A nonterminal record at version 5 or earlier (including code review) or without a version cannot resume under definition 6. Finish on the exact pinned old harness, or obtain separate explicit approval to restart/replan with a new workflow ID and pristine v6 template. Preserve old state, artifacts, approved decisions and actual workspace delta; the new plan must reconcile that delta. Do not merely change the version field, append a synthetic migration event, enroll an in-flight record, or invent a PRE/knowledge receipt.
+- A separately designed migration requires explicit reviewed approval, exact original evidence and a verified migration procedure. There is no general v5-to-v6 migration helper. The earlier `definition_migrated` event and `workflow_definition_version: 5` rule belong to the pinned v5 harness, not to v6 activation.
+- New v6 delivery requires default policy/bootstrap and durable binding even when capture is disabled; new standalone code review has no knowledge enrollment. DIRECT is unchanged. Rollback: select the prior pinned harness for new work, preserve v6 runtime and real domain docs/index, resolve or finish in-flight v6 on its pinned harness. Never silently downgrade.
 
-Add a migration helper only if an inventory of nonterminal runtime records shows repeated need.
