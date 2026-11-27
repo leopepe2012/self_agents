@@ -41,9 +41,15 @@ def string_ids(values,label):
     return values
 
 
-def verify_final_report(root,state,plan,report):
+FAILURE_CLASSES={"production_code","test_artifact","environment_or_tooling","verification_plan_gap","unknown"}
+
+
+def verify_final_report(root,state,plan,report,*,require_success=True):
+    """Shared final delivery checks; only success requires all selected cases passed."""
     slots=state["artifacts"]
-    if (report.get("status")!="passed" or report.get("verification_plan_ref")!=slots.get("verification_plan")
+    status=report.get("status")
+    if (status not in ("passed","failed","blocked") or (require_success and status!="passed")
+            or report.get("verification_plan_ref")!=slots.get("verification_plan")
             or report.get("test_execution_plan_ref")!=slots.get("test_execution_plan")
             or report.get("source_change_ref")!=plan.get("source_change_ref")
             or not report.get("source_change_ref")
@@ -62,24 +68,60 @@ def verify_final_report(root,state,plan,report):
     if not isinstance(rows,list) or any(not isinstance(row,dict) for row in rows):
         reject("Missing actual final case evidence")
     ids=string_ids([row.get("case_id") for row in rows],"case_results")
-    if set(ids)!=set(cases) or any(row.get("result")!="passed" for row in rows):
-        reject("Selected verification is not satisfied")
+    if not set(ids)<=set(cases) or any(row.get("result") not in ("passed","failed","skipped","blocked") for row in rows):
+        reject("Invalid or unselected final case result")
     conclusion=report.get("conclusion")
-    if not isinstance(conclusion,dict) or conclusion.get("result")!="passed" or conclusion.get("blocking_failures")!=[] or report.get("failures"):
-        reject("Final report has unresolved failures")
+    failures=report.get("failures",[])
+    if (not isinstance(conclusion,dict) or conclusion.get("result")!=status
+            or not isinstance(conclusion.get("blocking_failures"),list)
+            or not isinstance(failures,list) or any(not isinstance(row,dict) for row in failures)):
+        reject("Final report status/conclusion or failure shape disagrees")
+    if status=="passed":
+        if set(ids)!=set(cases) or any(row.get("result")!="passed" for row in rows):
+            reject("Selected verification is not satisfied")
+        if conclusion["blocking_failures"] or failures:
+            reject("Final report has unresolved failures")
+    elif not failures:
+        reject("Unsuccessful final report requires classified failure evidence")
+    by_id={row["case_id"]:row for row in rows}
+    classified_cases=set()
+    for row in failures:
+        case=row.get("case_id")
+        if row.get("classification") not in FAILURE_CLASSES:
+            reject("Invalid final failure classification")
+        if case is not None and (case not in cases or by_id.get(case,{}).get("result")=="passed"):
+            reject("Failure contradicts selected case evidence")
+        if case is not None:
+            classified_cases.add(case)
+        if not any(isinstance(row.get(key),str) and row[key].strip()
+                   for key in ("probable_cause","log_excerpt","stack_trace_ref")):
+            reject("Final failure lacks a concrete diagnostic")
+        if row.get("stack_trace_ref"):
+            evidence_bytes(root,row["stack_trace_ref"])
+        for key in ("file_refs","artifact_refs"):
+            if key in row:
+                for ref in string_ids(row[key],key):
+                    evidence_bytes(root,ref)
+    # A report-level diagnostic may explain a compile/runner failure before
+    # case execution, but cannot stand in for observed failed cases.
+    missing={row["case_id"] for row in rows if row["result"]=="failed"}-classified_cases
+    if missing:
+        reject("Failed cases lack classified diagnostics: "+", ".join(sorted(missing)))
     for row in rows:
         mode=row.get("evidence_mode")
-        if mode not in ("executed","reused"):
+        observed=row["result"] in ("passed","failed")
+        if mode not in ("executed","reused") and (observed or mode is not None):
             reject("Missing current evidence mode")
-        refs=row.get("evidence_refs")
-        if not isinstance(refs,list) or not refs:
+        refs=row.get("evidence_refs",[])
+        if not isinstance(refs,list) or (observed and not refs):
             reject("Case evidence references required")
-        for ref in refs:
+        for ref in string_ids(refs,"case evidence"):
             evidence_bytes(root,ref)
         if mode=="reused":
-            if not row.get("validity_rationale") or not row.get("origin_evidence_ref"):
-                reject("Reused case lacks origin and validity assessment")
+            if row["result"]!="passed" or not row.get("validity_rationale") or not row.get("origin_evidence_ref"):
+                reject("Reused case lacks valid passed origin and assessment")
             evidence_bytes(root,row["origin_evidence_ref"])
+    return {row["classification"] for row in failures}
 
 
 def yaml_scalar(value):
@@ -135,7 +177,8 @@ def pre_projection(raw):
                 sections[key]=[key+": "+value]
                 current=key
             else:
-                values[key]=yaml_scalar(value)
+                # A failed/blocked return may legitimately have no manifest.
+                values[key]=None if key=="manifest_ref" and value.strip() in ("null","~") else yaml_scalar(value)
                 current=None
         elif current:
             sections[current].append(line[2:])
@@ -149,15 +192,37 @@ def pre_projection(raw):
     return values
 
 
-def verify_pre_report(root,state,plan,raw,result):
+def verify_pre_report(root,state,plan,raw,result,*,require_success=True):
     report=pre_projection(raw)
     slots=state["artifacts"]
-    if (report.get("status")!="ready" or report.get("cycle_token")!=result["cycle_token"]
+    status=report.get("status")
+    if (status not in ("ready","failed","blocked") or (require_success and status!="ready")
+            or report.get("cycle_token")!=result["cycle_token"]
             or report.get("pre_test_execution_plan_ref")!=slots.get("pre_test_execution_plan")
-            or report.get("manifest_ref")!=result["manifest_ref"]
+            or "manifest_ref" not in report or report["manifest_ref"]!=result["manifest_ref"]
+            or report["manifest_ref"]!=slots.get("base_spec_test_manifest")
             or report.get("source_snapshot_ref")!=plan.get("source_snapshot_ref")
-            or report.get("blockers")):
-        reject("PRE report status, current references or blockers disagree")
+            or plan.get("verification_plan_ref")!=slots.get("verification_plan")
+            or not plan.get("source_snapshot_ref")):
+        reject("PRE report status or current references disagree")
+    evidence_bytes(root,plan["source_snapshot_ref"])
+    classes=set()
+    for row in report["blockers"]:
+        classification=yaml_scalar(row.get("classification",""))
+        if classification not in FAILURE_CLASSES-{"production_code"}:
+            reject("Invalid PRE blocker classification")
+        classes.add(classification)
+        yaml_scalar(row.get("detail",""))
+        if row.get("evidence_ref") and row["evidence_ref"].strip() not in ("null","~"):
+            evidence_bytes(root,yaml_scalar(row["evidence_ref"]))
+    if status=="ready" and classes:
+        reject("PRE ready report contains blockers")
+    if status!="ready" and not classes:
+        reject("Unsuccessful PRE report requires classified blockers")
+    if report["manifest_ref"] is None:
+        if status=="ready" or report["observations"]:
+            reject("PRE observations or ready result require a manifest")
+        return classes
     manifest_ref=artifact_pointer(root,state,"base_spec_test_manifest")
     from knowledge_core import pointer
     manifest=pointer(root,state["workflow_id"],manifest_ref)
@@ -170,13 +235,13 @@ def verify_pre_report(root,state,plan,raw,result):
     entries=manifest.get("entries")
     if not isinstance(obligations,list) or not isinstance(entries,list) or any(not isinstance(x,dict) for x in obligations+entries):
         reject("PRE obligations and entries required")
-    if not obligations and (entries or not plan.get("zero_obligation_rationale")
+    if status=="ready" and not obligations and (entries or not plan.get("zero_obligation_rationale")
                             or manifest.get("zero_obligation_rationale")!=plan["zero_obligation_rationale"]):
         reject("Zero-obligation PRE requires matching rationale")
     expected=Counter(tuple(sorted(string_ids(x.get("requirement_or_case_ids"),"obligation"))) for x in obligations)
     recorded=Counter(tuple(sorted(string_ids(x.get("requirement_or_case_ids"),"manifest"))) for x in entries)
-    if expected!=recorded:
-        reject("PRE manifest does not cover each planned obligation")
+    if (status=="ready" and expected!=recorded) or recorded-expected:
+        reject("PRE manifest does not cover valid planned obligations")
     by_id={x["artifact_id"]:x for x in entries}
     if len(by_id)!=len(entries):
         reject("Duplicate PRE artifact ID")
@@ -186,13 +251,102 @@ def verify_pre_report(root,state,plan,raw,result):
         if aid not in by_id or sorted(yaml_ids(row.get("requirement_or_case_ids","")))!=sorted(by_id[aid]["requirement_or_case_ids"]):
             reject("PRE observation does not match manifest")
         observation=yaml_scalar(row.get("observation",""))
-        if observation not in ("expected_red","passed","not_executed"):
-            reject("PRE contains blocked observation")
+        if observation not in ("expected_red","passed","not_executed","blocked") or (status=="ready" and observation=="blocked"):
+            reject("PRE contains invalid or blocked observation")
         if observation=="not_executed" and not yaml_scalar(row.get("reason","")):
             reject("PRE not_executed requires a stated readiness exception reason")
         observed.append(aid)
-    if len(observed)!=len(set(observed)) or set(observed)!=set(by_id):
+        if row.get("evidence_refs"):
+            for ref in yaml_ids(row["evidence_refs"]):
+                evidence_bytes(root,ref)
+    if len(observed)!=len(set(observed)) or (status=="ready" and set(observed)!=set(by_id)):
         reject("PRE observations do not cover each manifest entry")
+    return classes
+
+
+def tester_allowed_events(phase,status,classes):
+    """Mechanical routing compatibility, never ownership or remediation approval.
+
+    A mutation route requires every classification to support that route.
+    Mixed ownership or unresolved classifications require BLOCKED/clarification.
+    """
+    classes=set(classes)
+    if phase=="PRE_IMPLEMENT_TESTING":
+        success="ready"
+        success_event="baseline_ready"
+        blocked="pre_testing_blocked"
+        routes={"test_artifact_failure":{"test_artifact"},
+                "spec_or_scope_change_required":{"verification_plan_gap"},
+                blocked:{"environment_or_tooling","unknown"}}
+    elif phase=="TESTING":
+        success="passed"
+        success_event="tests_passed"
+        blocked="testing_blocked"
+        routes={"production_failure":{"production_code"},
+                "test_artifact_failure":{"test_artifact"},
+                blocked:{"environment_or_tooling","verification_plan_gap","unknown"}}
+    else:
+        reject("Expected current tester phase")
+    if status==success:
+        return {success_event} if not classes else set()
+    if status not in ("failed","blocked") or not classes or not classes<=set().union(*routes.values()):
+        return set()
+    compatible={event for event,allowed in routes.items() if classes<=allowed}
+    return compatible or {blocked}
+
+
+def validate_tester_delivery(root,state,raw,*,result=None,event=None):
+    """Validate the exact report bytes, independent of return transport or native success."""
+    from knowledge_core import pointer
+    phase=state["current_state"]
+    block=state["execution"]["dispatch_return"]
+    token=block.get("cycle_token")
+    plan_ref=tester_plan(root,state)
+    plan=pointer(root,state["workflow_id"],plan_ref)
+    if phase=="PRE_IMPLEMENT_TESTING":
+        report=pre_projection(raw)
+        projection={"cycle_token":token,"manifest_ref":state["artifacts"].get("base_spec_test_manifest")}
+        classes=verify_pre_report(root,state,plan,raw,projection,require_success=False)
+
+    else:
+        report=strict_json(raw,"test-report.json","candidate_stage_evidence_invalid")
+        if not isinstance(report,dict):
+            reject("Final report must be an object")
+        classes=verify_final_report(root,state,plan,report,require_success=False)
+
+    if not isinstance(token,str) or not token or report.get("cycle_token")!=token:
+        reject("Tester report differs from current cycle token")
+    if result is not None:
+        keys=("status","cycle_token","manifest_ref") if phase=="PRE_IMPLEMENT_TESTING" else ("status","cycle_token")
+        if any(report.get(key)!=result.get(key) for key in keys):
+            reject("Tester report content differs from actual return")
+    if event is not None and event not in tester_allowed_events(phase,report["status"],classes):
+        reject("Tester report outcome or classification differs from proposed event")
+    # Capture exact dependency pointers. Existing plan/input pins are checked
+    # by tester_plan; output dependencies are rechecked before the seal CAS.
+    refs={"plan":plan_ref,**tester_inputs(root,state)}
+    paths=set()
+    if phase=="PRE_IMPLEMENT_TESTING":
+        if report["manifest_ref"] is not None:
+            refs["manifest"]=artifact_pointer(root,state,"base_spec_test_manifest")
+        for row in report["observations"]:
+            if row.get("evidence_refs"):
+                paths.update(yaml_ids(row["evidence_refs"]))
+        for row in report["blockers"]:
+            if row.get("evidence_ref") and row["evidence_ref"].strip() not in ("null","~"):
+                paths.add(yaml_scalar(row["evidence_ref"]))
+    else:
+        for row in report["case_results"]:
+            paths.update(row.get("evidence_refs",[]))
+            if row.get("origin_evidence_ref"):
+                paths.add(row["origin_evidence_ref"])
+        for row in report.get("failures",[]):
+            if row.get("stack_trace_ref"):
+                paths.add(row["stack_trace_ref"])
+            for key in ("file_refs","artifact_refs"):
+                paths.update(row.get(key,[]))
+    refs["report_evidence"]=[dependency_pointer(root,ref) for ref in sorted(paths)]
+    return refs
 
 
 def verify_review_report(raw,result):

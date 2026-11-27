@@ -454,7 +454,7 @@ class CandidateIntegrationTests(unittest.TestCase):
         self.run_stages(lifecycle=True, remediation="production", expand_scope=True)
 
     def run_stages(self, *, lifecycle, preparation=False, remediation=None, workflow_name="wf_feature_development", advisor_only=False,
-                   resume=False, revision=False, expand_scope=False,recovery_cancel=False,owner_recovery=False,active_v6=False,supplied_plan=False,capture=None,b1_profile=False):
+                   resume=False, revision=False, expand_scope=False,recovery_cancel=False,owner_recovery=False,active_v6=False,supplied_plan=False,capture=None,b1_profile=False,b2_profile=False,reject_review=False,reject_mutation=False,reject_artifact=False,sealed_recovery=False):
         # Real Git and checker; fixture child returns (not installed agents).
         # This is not an authorized workflow transition or installed agent test.
         name = workflow_name
@@ -529,9 +529,9 @@ class CandidateIntegrationTests(unittest.TestCase):
                  "approval": {"status": "approved", "knowledge_approval_ref": "fixture-approval",
                               "approved_scope": [source]+knowledge_paths, "approved_verification_scope": [verification]},
                  "execution": {"project_knowledge": fragment(policy)}}
-        if b1_profile:
-            from workflow_definition import B1_CONTRACT_PROFILE
-            state["execution"]["project_knowledge"]["contract_profile"]=B1_CONTRACT_PROFILE
+        if b1_profile or b2_profile:
+            from workflow_definition import B1_CONTRACT_PROFILE,B2_CONTRACT_PROFILE
+            state["execution"]["project_knowledge"]["contract_profile"]=B2_CONTRACT_PROFILE if b2_profile else B1_CONTRACT_PROFILE
         if lifecycle:
             model_text = (root / ".agents/orchestration" / name / "state-model.md").read_text(encoding="utf-8")
             template = json.loads(re.search(r"## Runtime state template[\s\S]*?```json\n([\s\S]*?)\n```",model_text).group(1))
@@ -571,6 +571,18 @@ class CandidateIntegrationTests(unittest.TestCase):
             save(state_ref,state)
             save(BINDING,{"contract":"knowledge-core-session-binding/v1","workflow_id":workflow,
                           "state_ref":state_ref,"workspace":str(root.resolve()),"session_sha256":owner})
+            if owner_recovery=="sealed":
+                from knowledge_owner_recovery import observe
+                keys=json.loads(subprocess.run(["node","-e",
+                    "const c=require('node:crypto');const k=c.generateKeyPairSync('ed25519');process.stdout.write(JSON.stringify({pub:k.publicKey.export({format:'der',type:'spki'}).toString('base64'),priv:k.privateKey.export({format:'der',type:'pkcs8'}).toString('base64')}));"],
+                    capture_output=True,text=True,check=True).stdout)
+                save(BINDING,{"contract":"knowledge-core-session-binding/v1","workflow_id":workflow,
+                    "state_ref":state_ref,"workspace":str(root.resolve()),"session_sha256":owner,
+                    "recovery_public_key_sha256":sha256(keys["pub"].encode("utf-8"))})
+                enrolled=publish_update(root,state_ref,sha256((root/state_ref).read_bytes()),
+                    "enroll-recovery-authority",{"public_key":keys["pub"]})
+                self.assertEqual(enrolled["outcome"],"recovery_authority_pinned")
+                state=json.loads((root/state_ref).read_text(encoding="utf-8"))
             if supplied_plan and name=="wf_bug_resolving":
                 updated=copy.deepcopy(state)
                 updated["planning"].update(mode="full",complexity="complex",risk_level="high")
@@ -636,7 +648,7 @@ class CandidateIntegrationTests(unittest.TestCase):
         req["intent"] = save(folder+"intent.json", intent["knowledge_intent"])
         state_ref = f".agents/orchestration/runtime/{workflow}.json"
         original = save(state_ref, state)
-        if owner_recovery:
+        if owner_recovery and owner_recovery!="sealed":
             from knowledge_owner_recovery import observe
             from knowledge_lifecycle import BINDING
             owner="a"*64
@@ -685,6 +697,12 @@ class CandidateIntegrationTests(unittest.TestCase):
                 "from_state":source_state,"event":event,"to_state":target,"guard":edge[2],
                 "rationale":"fixture ordinary evaluation","evidence":[checked],
                 "approval_ref":persisted["approval"].get("remediation_approval_ref") if source_state=="REMEDIATION_APPROVAL" else persisted["approval"].get("knowledge_approval_ref")}
+            if b2_profile and source_state in ("PREPARE_CODEBASE","PRE_IMPLEMENT_TESTING","IMPLEMENTATION","TESTING","REMEDIATION","CODE_REVIEW") and recovery_resolution is None:
+                refs=persisted["execution"]["project_knowledge"]["boundary_history"]
+                if refs:
+                    selected=json.loads((root/refs[-1]["ref"]).read_text(encoding="utf-8"))
+                    if selected.get("result_candidate"):
+                        decision_value["evidence"].extend(selected[field] for field in ("return","acceptance","diagnostic"))
             if recovery_resolution is not None:
                 decision_value["recovery_resolution"]=recovery_resolution
                 decision_value["evidence"].append(recovery_resolution)
@@ -816,11 +834,11 @@ class CandidateIntegrationTests(unittest.TestCase):
             publish_transition(root,state_ref,before["sha256"],{"candidate":save(folder+label+".json",candidate)},update=True)
             persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
 
-        def stage_tool(action, *args):
+        def stage_tool(action, *args, expected=0):
             proc=subprocess.run([sys.executable,str(REPO_ROOT/".agents/scripts/tester_stage.py"),action,
                     "--root",str(root),"--workflow-id",workflow,*(() if active_v6 else ("--candidate-v6",)),*args],
                     capture_output=True,text=True,encoding="utf-8")
-            self.assertEqual(proc.returncode,0,proc.stdout+proc.stderr)
+            self.assertEqual(proc.returncode,expected,proc.stdout+proc.stderr)
             return json.loads(proc.stdout)
         if lifecycle:
             rem_stage=next(stage for stage in stages if stage[0]=="REMEDIATION")
@@ -934,7 +952,11 @@ class CandidateIntegrationTests(unittest.TestCase):
                         persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
                         diag=save(prefix+"no-start.json",{"contract":"knowledge-core-no-start/v1","workflow_id":workflow,
                             "boundary":active,"dispatch_id":did,"outcome":"not_started","source":"cooperating-dispatch-owner","reason":"fixture never dispatched"})
-                        resolution=save(prefix+"recovery-resolution.json",no_start(root,persisted,{"diagnostic":diag})["resolution"])
+                        recovery=no_start(root,persisted,{"diagnostic":diag})["resolution"]
+                        if b2_profile:
+                            self.assertEqual(recovery["contract"],"knowledge-core-resolution/v2")
+                            self.assertEqual(recovery["return_disposition"],"not_delivered")
+                        resolution=save(prefix+"recovery-resolution.json",recovery)
                         before=save(state_ref,persisted)
                         publish_update(root,state_ref,before["sha256"],"no-start",{"diagnostic":diag,"resolution":resolution})
                         persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
@@ -960,10 +982,11 @@ class CandidateIntegrationTests(unittest.TestCase):
                         started=save(lifecycle_ref(workflow,active,"started"),{
                             "contract":"knowledge-core-native-start/v1","admission":admission,
                             "child_id":did,"session_sha256":"b"*64})
-                        save(lifecycle_ref(workflow,active,"terminal"),{
-                            "contract":"knowledge-core-native-terminal/v1","admission":admission,
-                            "started":started,"child_id":did,"session_sha256":"b"*64,"status":"completed"})
-                    if owner_recovery:
+                        if not (owner_recovery=="sealed" and stage=="TESTING"):
+                            save(lifecycle_ref(workflow,active,"terminal"),{
+                                "contract":"knowledge-core-native-terminal/v1","admission":admission,
+                                "started":started,"child_id":did,"session_sha256":"b"*64,"status":"completed"})
+                    if owner_recovery and owner_recovery!="sealed":
                         self.assertEqual(stage,"PREPARE_CODEBASE")
                         persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
                         self.assertEqual(recovery_status(root,persisted)["status"],"unknown")
@@ -1081,8 +1104,84 @@ class CandidateIntegrationTests(unittest.TestCase):
                         with self.assertRaises(CheckError):
                             historical(root,persisted)
                         return
+                    if (reject_review and review) or (reject_mutation and stage=="IMPLEMENTATION"):
+                        from knowledge_return_rejection import proposal as reject_proposal
+                        persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
+                        raw_ref=prefix+"malformed-return.txt"
+                        if reject_mutation=="context" and not review:
+                            value=build_result(root,workflow_id=workflow,dispatch_id=did,agent=agent,
+                                executor_agent=agent,current_state=stage,variant=variant,proposed_event=event,changed_paths=[])
+                            value["result"]["impact_handoff"]["changed_files"]=[]
+                            value["context_preflight"]["role_instruction"]="wrong-role.md"
+                            raw=save(raw_ref,value)
+                        else:
+                            ws.write(raw_ref,"fixture malformed terminal return")
+                            raw={"ref":raw_ref,"sha256":sha256((root/raw_ref).read_bytes())}
+                        evidence=build_evidence(dispatch_id=did,method="tool_history" if review else "baseline_comparison",
+                            mutation_observed=False,baseline_ref=None if review else request["baseline"]["ref"],
+                            actual_changed_paths=[],gate_paths_read=[GATE])
+                        ordinary=save(prefix+"reject-ordinary.json",evidence)
+                        code,checker,_=build_report(argparse.Namespace(dispatch=dispatch_ref["ref"],result=raw_ref,boundary_evidence=ordinary["ref"]),root)
+                        self.assertNotEqual(code,0)
+                        checker_ref=save(prefix+"reject-checker.json",checker)
+                        req_reject={"raw_return":raw,"ordinary_evidence":ordinary,"checker":checker_ref,
+                                    "correction_unavailable_reason":"Fixture has no structured result to correct"}
+                        before=save(state_ref,persisted)
+                        invalid_evidence=save(prefix+"reject-scope-violation.json",{**evidence,"out_of_scope_paths":["src/foreign.py"]})
+                        with self.assertRaisesRegex(CheckError,"scope findings"):
+                            reject_proposal(root,persisted,{**req_reject,"ordinary_evidence":invalid_evidence})
+                        if review:
+                            invalid_evidence=save(prefix+"reject-review-write.json",{**evidence,"mutation_observed":True})
+                            with self.assertRaisesRegex(CheckError,"no observed mutation"):
+                                reject_proposal(root,persisted,{**req_reject,"ordinary_evidence":invalid_evidence})
+                        else:
+                            source_path=root/source
+                            original_source=source_path.read_bytes() if source_path.exists() else None
+                            try:
+                                ws.write(source,"fixture delta\n")
+                                with self.assertRaisesRegex(CheckError,"unresolved workspace delta"):
+                                    reject_proposal(root,persisted,req_reject)
+                                require_owner(root,workflow,active)
+                            finally:
+                                if original_source is None:
+                                    source_path.unlink()
+                                else:
+                                    source_path.write_bytes(original_source)
+                        terminal_path=root/lifecycle_ref(workflow,active,"terminal")
+                        terminal_bytes=terminal_path.read_bytes()
+                        terminal_path.unlink()
+                        try:
+                            with self.assertRaises(CheckError):
+                                reject_proposal(root,persisted,req_reject)
+                            require_owner(root,workflow,active)
+                        finally:
+                            terminal_path.write_bytes(terminal_bytes)
+                        self.assertEqual(sha256((root/state_ref).read_bytes()),before["sha256"])
+                        with self.assertRaises(CheckError):
+                            publish_update(root,state_ref,before["sha256"],"index-result",{"return":raw,"ordinary_evidence":ordinary,"acceptance":checker_ref})
+                        self.assertEqual(sha256((root/state_ref).read_bytes()),before["sha256"])
+                        diagnostic=reject_proposal(root,persisted,req_reject)["diagnostic"]
+                        self.assertEqual(diagnostic["category"],"evidence_invalid" if reject_mutation=="context" and not review else "contract_violation")
+                        req_reject["diagnostic"]=save(prefix+"reject-diagnostic.json",diagnostic)
+                        req_reject["resolution"]=save(prefix+"reject-resolution.json",reject_proposal(root,persisted,req_reject)["resolution"])
+                        old_cycle=persisted["execution"]["review_cycle"]
+                        result=publish_update(root,state_ref,before["sha256"],"reject-return",req_reject)
+                        self.assertEqual(result["outcome"],"return_rejected")
+                        require_free(root)
+                        persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
+                        self.assertEqual(persisted["execution"]["review_cycle"],old_cycle)
+                        self.assertFalse(any(e.get("dispatch_id")==did for e in persisted["metadata"]["raw_context"]["agent_outputs"]))
+                        ordinary_state=copy.deepcopy(persisted)
+                        ordinary_state["execution"]["blocker"]={"resume_target":stage,"reason":"Invalid terminal return; recorded blocker"}
+                        ordinary_update(ordinary_state,"rejected-return-blocker")
+                        with self.assertRaises(CheckError):
+                            advance("blocked","BLOCKED")
+                        advance("blocked","BLOCKED",recovery_resolution=req_reject["resolution"])
+                        advance("cancelled","CANCELLED")
+                        self.assertEqual(historical(root,persisted)["resolution_count"],4 if review else 2)
+                        return
                     changed = []
-                    if success and not review:
+                    if success and not review and not (stage=="TESTING" and (reject_artifact in (True,"dependency","projection") or sealed_recovery or owner_recovery=="sealed")):
                         target = verification if agent == "tester" else (
                             expanded_source if expand_scope and stage=="REMEDIATION" else source)
                         ws.write(target, did+"\n")
@@ -1116,7 +1215,8 @@ class CandidateIntegrationTests(unittest.TestCase):
                                 "entries":[{"artifact_id":"A1","requirement_or_case_ids":["REQ-001","VP-001"]}]})
                             ws.write(ref,"\x60\x60\x60yaml\npre_test_report:\n  status: "+("ready" if success else "failed")+"\n  cycle_token: "+token+
                                 "\n  pre_test_execution_plan_ref: "+folder+"pre-plan.json\n  manifest_ref: "+manifest["ref"]+
-                                "\n  source_snapshot_ref: "+folder+"pre-baseline.json\n  observations:\n    - artifact_id: A1\n      requirement_or_case_ids: [REQ-001, VP-001]\n      observation: passed\n  blockers: []\n\x60\x60\x60\n")
+                                "\n  source_snapshot_ref: "+folder+"pre-baseline.json\n  observations:\n    - artifact_id: A1\n      requirement_or_case_ids: [REQ-001, VP-001]\n      observation: passed\n  blockers: "+
+                                ("[]\n" if success else "\n    - classification: verification_plan_gap\n      detail: fixture scope gap\n")+"\x60\x60\x60\n")
                             report={"ref":ref}
                         else:
                             report = save(prefix+"pre-report.json", {"status": "ready"}) if success else None
@@ -1157,9 +1257,10 @@ class CandidateIntegrationTests(unittest.TestCase):
                     self.assertEqual(code, 0, report)
                     acceptance = save(prefix+"acceptance.json", report)
                     persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
-                    persisted["metadata"]["raw_context"]["agent_outputs"].append({"result_contract":"result-contract/v1",
-                        "dispatch_id": did, "agent": agent, "variant": variant,
-                        "result_ref": ret["ref"], "acceptance_ref": acceptance["ref"]})
+                    index_entry={"result_contract":"result-contract/v1","dispatch_id":did,"agent":agent,
+                                 "variant":variant,"result_ref":ret["ref"],"acceptance_ref":acceptance["ref"]}
+                    if not b2_profile:
+                        persisted["metadata"]["raw_context"]["agent_outputs"].append(index_entry)
                     resolution_request = {"return": ret, "ordinary_evidence": ordinary, "acceptance": acceptance}
                     if success and variant == "implementer.prepare":
                         persisted["artifacts"]["codebase_preparation_manifest"] = payload["result"]["codebase_preparation_manifest_ref"]
@@ -1171,7 +1272,11 @@ class CandidateIntegrationTests(unittest.TestCase):
                     if agent == "tester" and success:
                         wrong_token = {**persisted, "execution": {**persisted["execution"],
                                        "dispatch_return": {"cycle_token": "superseded"}}}
-                        with self.assertRaisesRegex(CheckError, "cycle token"):
+                        # Missing native terminal must take precedence over the
+                        # cycle-token check in the sealed owner-retirement lane.
+                        expected_error=("Actual native terminal lifecycle is not established"
+                                        if owner_recovery=="sealed" and stage=="TESTING" else "cycle token")
+                        with self.assertRaisesRegex(CheckError, expected_error):
                             resolve(root, wrong_token, resolution_request)
                         require_owner(root, workflow, active)
                     if review and event!="blocked":
@@ -1185,17 +1290,338 @@ class CandidateIntegrationTests(unittest.TestCase):
                         persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
                     before = save(state_ref, persisted)
                     if lifecycle and agent=="tester":
+                        if success:
+                            report_path=root/payload["result"]["pre_test_report" if variant=="tester.pre" else "test_report"]["report_ref"]
+                            raw_report=report_path.read_bytes()
+                            if variant=="tester.pre":
+                                invalid=raw_report.replace(b"blockers: []",b"blockers:\n    - classification: unknown\n      detail: fixture blocker")
+                            else:
+                                bad=json.loads(raw_report)
+                                bad["failures"]=[{"case_id":"VP-001","classification":"production_code","probable_cause":"fixture failure"}]
+                                invalid=json.dumps(bad).encode()
+                            report_path.write_bytes(invalid)
+                            try:
+                                failed_close=stage_tool("close",expected=1)
+                                self.assertFalse(failed_close["runtime_updated"])
+                                self.assertEqual(sha256((root/state_ref).read_bytes()),before["sha256"])
+                            finally:
+                                report_path.write_bytes(raw_report)
                         closed_stage=stage_tool("close")
                         self.assertTrue(closed_stage["delivered"])
                         persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
+                        sealed=persisted["execution"]["dispatch_return"]["delivered_report"]
+                        self.assertEqual(sealed["sha256"],sha256((root/sealed["ref"]).read_bytes()))
+                        self.assertEqual((root/(folder+"core-artifact-"+sealed["sha256"]+".bin")).read_bytes(),(root/sealed["ref"]).read_bytes())
                         before=save(state_ref,persisted)
+                    if b2_profile and stage=="TESTING" and (sealed_recovery or owner_recovery=="sealed"):
+                        block=persisted["execution"]["dispatch_return"]
+                        revision=block["delivery_revision"]
+                        from knowledge_delivery_revision import chain
+                        original=chain(root,workflow,boundary,revision)[-1][1]
+                        original_report=(root/original["snapshot"]["ref"]).read_bytes()
+                        # No ordinary return has been delivered in this fixture.
+                        for absent in (ret,ordinary,acceptance):
+                            (root/absent["ref"]).unlink()
+                        with self.assertRaisesRegex(CheckError,"contradicts no-start"):
+                            no_start(root,persisted,{})
+                        if owner_recovery=="sealed":
+                            from knowledge_owner_recovery import observe
+                            observation=observe(root,persisted,{"new_owner":"e"*64})
+                            self.assertEqual(observation["native_lifecycle"]["status"],"started")
+                            with self.assertRaisesRegex(CheckError,"observed native terminal"):
+                                interrupted(root,persisted,{})
+                            external=save(prefix+"cessation.json",{"fixture":"independent cessation"})
+                            statement={**observation,"reason":"fixture owner retired before ordinary result",
+                                "cessation_evidence":[external],"all_execution_stopped":True,"restart_prevented":True}
+                            import base64
+                            encoded=base64.b64encode(canonical_bytes(statement)).decode("ascii")
+                            proc=subprocess.run(["node","-e",
+                                "const c=require('node:crypto'),fs=require('node:fs');const v=JSON.parse(fs.readFileSync(0,'utf8'));const key=c.createPrivateKey({key:Buffer.from(v.key,'base64'),format:'der',type:'pkcs8'});process.stdout.write(c.sign(null,Buffer.from(v.statement,'base64'),key).toString('base64'));"],
+                                input=json.dumps({"key":keys["priv"],"statement":encoded}),capture_output=True,text=True,check=True)
+                            proof=save(prefix+"sealed-retirement.json",{"statement":encoded,"signature":proc.stdout})
+                            with patch("knowledge_owner_recovery.cleanup",side_effect=OSError("fixture crash")):
+                                with self.assertRaisesRegex(OSError,"fixture crash"):
+                                    publish_update(root,state_ref,before["sha256"],"recover-owner",{"retirement":proof})
+                            persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
+                            resolution=persisted["execution"]["project_knowledge"]["boundary_history"][-1]
+                            require_owner(root,workflow,active)
+                            before=save(state_ref,persisted)
+                            for _ in range(2):
+                                self.assertEqual(publish_update(root,state_ref,before["sha256"],"recover-owner-cleanup",
+                                    {"retirement":proof})["outcome"],"owner_recovery_cleanup")
+                            self.assertEqual(current_binding(root,workflow)["session_sha256"],"e"*64)
+                        else:
+                            with self.assertRaisesRegex(CheckError,"explicit ordinary return unavailability"):
+                                interrupted(root,persisted,{})
+                            recovery={"return_unavailable_reason":"fixture sealed report but ordinary result unavailable"}
+                            terminal_path=root/lifecycle_ref(workflow,active,"terminal")
+                            terminal_bytes=terminal_path.read_bytes()
+                            terminal_path.unlink()
+                            try:
+                                with self.assertRaises(CheckError):
+                                    interrupted(root,persisted,recovery)
+                                require_owner(root,workflow,active)
+                            finally:
+                                terminal_path.write_bytes(terminal_bytes)
+                            original_test=(root/verification).read_bytes()
+                            try:
+                                (root/verification).write_bytes(original_test+b"\nfixture delta")
+                                with self.assertRaisesRegex(CheckError,"unresolved workspace delta"):
+                                    interrupted(root,persisted,recovery)
+                                require_owner(root,workflow,active)
+                            finally:
+                                (root/verification).write_bytes(original_test)
+                            recovery["diagnostic"]=save(prefix+"sealed-interrupted.json",interrupted(root,persisted,recovery)["diagnostic"])
+                            resolution=save(prefix+"sealed-resolution.json",interrupted(root,persisted,recovery)["resolution"])
+                            recovery["resolution"]=resolution
+                            with patch("knowledge_worktree.release",side_effect=OSError("fixture crash")):
+                                with self.assertRaisesRegex(OSError,"fixture crash"):
+                                    publish_update(root,state_ref,before["sha256"],"interrupted",recovery)
+                            persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
+                            require_owner(root,workflow,active)
+                            before=save(state_ref,persisted)
+                            self.assertEqual(publish_update(root,state_ref,before["sha256"],"recover-lease",{"boundary":active})["outcome"],"lease_recovered")
+                            self.assertEqual(publish_update(root,state_ref,before["sha256"],"recover-lease",{"boundary":active})["outcome"],"lease_already_released")
+                        require_free(root)
+                        self.assertEqual(sha256((root/state_ref).read_bytes()),before["sha256"])
+                        value=json.loads((root/resolution["ref"]).read_text(encoding="utf-8"))
+                        self.assertEqual(value["return_disposition"],"not_delivered")
+                        self.assertEqual(value["delivery_revision"],revision)
+                        self.assertIsNone(value["return"])
+                        self.assertEqual((root/original["snapshot"]["ref"]).read_bytes(),original_report)
+                        ordinary_state=copy.deepcopy(persisted)
+                        ordinary_state["execution"]["blocker"]={"resume_target":stage,"reason":"sealed delivery recovery fixture"}
+                        ordinary_update(ordinary_state,"sealed-recovery-blocker")
+                        advance("testing_blocked","BLOCKED",recovery_resolution=resolution)
+                        advance("cancelled","CANCELLED")
+                        self.assertEqual(historical(root,persisted)["resolution_count"],3)
+                        return
+                    if b2_profile and stage=="TESTING" and reject_artifact=="projection":
+                        from knowledge_return_rejection import proposal as reject_proposal
+                        wrong=copy.deepcopy(payload)
+                        wrong["result"]["test_report"]["report_ref"]=prefix+"wrong-report.json"
+                        wrong_raw=save(prefix+"wrong-projection.json",wrong)
+                        code,checker,_=build_report(argparse.Namespace(dispatch=dispatch_ref["ref"],result=wrong_raw["ref"],boundary_evidence=ordinary["ref"]),root)
+                        self.assertEqual(code,0,checker)
+                        wrong_checker=save(prefix+"wrong-projection-checker.json",checker)
+                        with self.assertRaises(CheckError):
+                            publish_update(root,state_ref,before["sha256"],"index-result",{"return":wrong_raw,"ordinary_evidence":ordinary,"acceptance":wrong_checker})
+                        rejection={"raw_return":wrong_raw,"ordinary_evidence":ordinary,"checker":wrong_checker,
+                                   "correction_unavailable_reason":"fixture return references wrong report"}
+                        diagnostic=reject_proposal(root,persisted,rejection)["diagnostic"]
+                        self.assertEqual(diagnostic["code"],"tester_return_projection_mismatch")
+                        self.assertEqual(diagnostic["projection_mismatches"][0]["field"],"report_ref")
+                        rejection["diagnostic"]=save(prefix+"wrong-projection-diagnostic.json",diagnostic)
+                        rejection["resolution"]=save(prefix+"wrong-projection-resolution.json",reject_proposal(root,persisted,rejection)["resolution"])
+                        publish_update(root,state_ref,before["sha256"],"reject-return",rejection)
+                        require_free(root)
+                        persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
+                        ordinary_state=copy.deepcopy(persisted)
+                        ordinary_state["execution"]["blocker"]={"resume_target":stage,"reason":"fixture return projection mismatch"}
+                        ordinary_update(ordinary_state,"wrong-projection-blocker")
+                        advance("testing_blocked","BLOCKED",recovery_resolution=rejection["resolution"])
+                        advance("cancelled","CANCELLED")
+                        self.assertEqual(historical(root,persisted)["resolution_count"],3)
+                        return
+                    if b2_profile:
+                        invalid=copy.deepcopy(persisted)
+                        invalid["metadata"]["raw_context"]["agent_outputs"].append(index_entry)
+                        with self.assertRaisesRegex(CheckError,"protected core result index"):
+                            publish_transition(root,state_ref,before["sha256"],{"candidate":save(prefix+"forged-index.json",invalid)},update=True)
+                        # Ordinary nested/direct worker records remain outside the core index.
+                        noncore=copy.deepcopy(persisted)
+                        worker={**index_entry,"dispatch_id":"worker-"+did,"agent":"worker","variant":"implementer.change"}
+                        noncore["metadata"]["raw_context"]["agent_outputs"].append(worker)
+                        publish_transition(root,state_ref,before["sha256"],{"candidate":save(prefix+"worker-index.json",noncore)},update=True)
+                        persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
+                        before=save(state_ref,persisted)
+                        noncore=copy.deepcopy(persisted)
+                        noncore["metadata"]["raw_context"]["agent_outputs"].remove(worker)
+                        publish_transition(root,state_ref,before["sha256"],{"candidate":save(prefix+"remove-worker-index.json",noncore)},update=True)
+                        persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
+                        before=save(state_ref,persisted)
+                        indexed=publish_update(root,state_ref,before["sha256"],"index-result",resolution_request)
+                        self.assertEqual(indexed["outcome"],"result_indexed")
+                        persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
+                        before=save(state_ref,persisted)
+                        self.assertEqual(publish_update(root,state_ref,before["sha256"],"index-result",resolution_request)["outcome"],"result_already_indexed")
+                        self.assertEqual(sha256((root/state_ref).read_bytes()),before["sha256"])
+                        persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
+                        before=save(state_ref,persisted)
+                        if review and reject_artifact=="review":
+                            from knowledge_return_rejection import proposal as reject_proposal
+                            rejection={"raw_return":ret,"ordinary_evidence":ordinary,"checker":acceptance,
+                                       "candidate":indexed["candidate"],"correction_unavailable_reason":"fixture review report mismatch"}
+                            with self.assertRaisesRegex(CheckError,"No deterministic review artifact mismatch"):
+                                reject_proposal(root,persisted,rejection)
+                            (root/report_ptr["ref"]).write_bytes(canonical_bytes({"review_findings":[]}))
+                            diagnostic=reject_proposal(root,persisted,rejection)["diagnostic"]
+                            self.assertEqual(diagnostic["code"],"review_report_projection_mismatch")
+                            self.assertEqual(diagnostic["rejected_candidate"],indexed["candidate"])
+                            rejection["diagnostic"]=save(prefix+"review-artifact-diagnostic.json",diagnostic)
+                            rejection["resolution"]=save(prefix+"review-artifact-resolution.json",reject_proposal(root,persisted,rejection)["resolution"])
+                            old_cycle=persisted["execution"]["review_cycle"]
+                            publish_update(root,state_ref,before["sha256"],"reject-return",rejection)
+                            persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
+                            self.assertEqual(persisted["execution"]["review_cycle"],old_cycle)
+                            require_free(root)
+                            ordinary_state=copy.deepcopy(persisted)
+                            ordinary_state["execution"]["blocker"]={"resume_target":stage,"reason":"fixture reviewer artifact mismatch"}
+                            ordinary_update(ordinary_state,"review-artifact-blocker")
+                            advance("blocked","BLOCKED",recovery_resolution=rejection["resolution"])
+                            advance("cancelled","CANCELLED")
+                            self.assertEqual(historical(root,persisted)["resolution_count"],4)
+                            return
+                        if stage=="TESTING" and reject_artifact in (True,"dependency"):
+                            from knowledge_return_rejection import proposal as reject_proposal
+                            block=persisted["execution"]["dispatch_return"]
+                            original=block["delivery_revision"]
+                            report_path=root/block["delivered_report"]["ref"]
+                            original_raw=report_path.read_bytes()
+                            req_reject={"raw_return":ret,"ordinary_evidence":ordinary,"checker":acceptance,
+                                "candidate":indexed["candidate"],"correction_unavailable_reason":"fixture sealed artifact mismatch"}
+                            with self.assertRaisesRegex(CheckError,"No deterministic sealed artifact mismatch"):
+                                reject_proposal(root,persisted,req_reject)
+                            report_path.write_bytes(original_raw+b" ")
+                            with self.assertRaisesRegex(CheckError,"Mechanical correction remains available"):
+                                reject_proposal(root,persisted,req_reject)
+                            report_path.write_bytes(original_raw)
+                            stale_proposal=resolve(root,persisted,resolution_request)
+                            stale_request={**resolution_request,"receipt":save(prefix+"reject-race-receipt.json",stale_proposal["receipt"])}
+                            stale_request["resolution"]=save(prefix+"reject-race-resolution.json",{**stale_proposal["resolution"],"receipt":stale_request["receipt"]})
+                            stale_sha=before["sha256"]
+                            if reject_artifact=="dependency":
+                                dependency_path=root/persisted["artifacts"]["test_execution_plan"]
+                                dependency_path.write_bytes(dependency_path.read_bytes()+b" ")
+                            else:
+                                altered=json.loads(original_raw)
+                                altered["status"]="failed"
+                                report_path.write_bytes(canonical_bytes(altered))
+                            with self.assertRaisesRegex(CheckError,"exact current provisional candidate"):
+                                reject_proposal(root,persisted,{key:value for key,value in req_reject.items() if key!="candidate"})
+                            diagnostic=reject_proposal(root,persisted,req_reject)["diagnostic"]
+                            self.assertEqual(diagnostic["category"],"artifact_mismatch")
+                            self.assertEqual(diagnostic["rejected_candidate"],indexed["candidate"])
+                            self.assertTrue(diagnostic["artifact_mismatches"])
+                            req_reject["diagnostic"]=save(prefix+"artifact-rejection.json",diagnostic)
+                            req_reject["resolution"]=save(prefix+"artifact-resolution.json",reject_proposal(root,persisted,req_reject)["resolution"])
+                            result=publish_update(root,state_ref,stale_sha,"reject-return",req_reject)
+                            self.assertEqual(result["outcome"],"return_rejected")
+                            require_free(root)
+                            persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
+                            self.assertFalse(any(isinstance(e,dict) and e.get("dispatch_id")==did for e in persisted["metadata"]["raw_context"]["agent_outputs"]))
+                            winner_sha=sha256((root/state_ref).read_bytes())
+                            with self.assertRaises((CheckError,OSError)):
+                                publish_update(root,state_ref,stale_sha,"commit",stale_request)
+                            with self.assertRaises(CheckError):
+                                reject_proposal(root,persisted,req_reject)
+                            self.assertEqual(sha256((root/state_ref).read_bytes()),winner_sha)
+                            # Retained rejection evidence, not mutable original aliases, is historical authority.
+                            (root/ret["ref"]).write_bytes(b"overwritten ordinary alias")
+                            ordinary_state=copy.deepcopy(persisted)
+                            ordinary_state["execution"]["blocker"]={"resume_target":stage,"reason":"fixture artifact rejection"}
+                            ordinary_update(ordinary_state,"artifact-rejection-blocker")
+                            advance("testing_blocked","BLOCKED",recovery_resolution=req_reject["resolution"])
+                            advance("cancelled","CANCELLED")
+                            self.assertEqual(historical(root,persisted)["resolution_count"],3)
+                            return
+                        if stage=="TESTING":
+                            block=persisted["execution"]["dispatch_return"]
+                            original=block["delivery_revision"]
+                            report_path=root/block["delivered_report"]["ref"]
+                            original_raw=report_path.read_bytes()
+                            from knowledge_delivery_revision import chain
+                            old=chain(root,workflow,json.loads((root/active["ref"]).read_text(encoding="utf-8")),original)[-1][1]
+                            stale_proposal=resolve(root,persisted,resolution_request)
+                            stale_request={**resolution_request,"receipt":save(prefix+"stale-receipt.json",stale_proposal["receipt"])}
+                            stale_request["resolution"]=save(prefix+"stale-resolution.json",{**stale_proposal["resolution"],"receipt":stale_request["receipt"]})
+                            stale_sha=before["sha256"]
+                            # Ensure distinct bytes without changing the JSON projection.
+                            report_path.write_bytes(original_raw+b" ")
+                            revised={"ref":block["delivered_report"]["ref"],"sha256":sha256(report_path.read_bytes())}
+                            correction={"report":revised,"supersedes":original,"correction_reason":"format normalization fixture"}
+                            # A missing original snapshot or stale state must fail without changing eligibility.
+                            snapshot_path=root/old["snapshot"]["ref"]
+                            snapshot_path.unlink()
+                            try:
+                                with self.assertRaises((CheckError,OSError)):
+                                    publish_update(root,state_ref,before["sha256"],"redeliver",correction)
+                                self.assertEqual(sha256((root/state_ref).read_bytes()),before["sha256"])
+                            finally:
+                                snapshot_path.write_bytes(original_raw)
+                            with self.assertRaises((CheckError,OSError)):
+                                publish_update(root,state_ref,"0"*64,"redeliver",correction)
+                            result=publish_update(root,state_ref,before["sha256"],"redeliver",correction)
+                            self.assertEqual(result["outcome"],"delivery_revised")
+                            winner_sha=sha256((root/state_ref).read_bytes())
+                            with self.assertRaises((CheckError,OSError)):
+                                publish_update(root,state_ref,stale_sha,"commit",stale_request)
+                            self.assertEqual(sha256((root/state_ref).read_bytes()),winner_sha)
+                            persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
+                            self.assertEqual(persisted["execution"]["dispatch_return"]["cycle_token"],token)
+                            self.assertEqual((root/old["snapshot"]["ref"]).read_bytes(),original_raw)
+                            self.assertFalse(any(e.get("dispatch_id")==did for e in persisted["metadata"]["raw_context"]["agent_outputs"]))
+                            before=save(state_ref,persisted)
+                            self.assertEqual(publish_update(root,state_ref,before["sha256"],"redeliver",correction)["outcome"],"delivery_already_current")
+                            self.assertEqual(sha256((root/state_ref).read_bytes()),before["sha256"])
+                            persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
+                            before=save(state_ref,persisted)
+                            with self.assertRaises(CheckError):
+                                resolve(root,persisted,resolution_request)
+                            publish_update(root,state_ref,before["sha256"],"index-result",resolution_request)
+                            persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
+                            before=save(state_ref,persisted)
+                            second=persisted["execution"]["dispatch_return"]["delivery_revision"]
+                            report_path.write_bytes(original_raw+b"  ")
+                            second_request={"report":{"ref":revised["ref"],"sha256":sha256(report_path.read_bytes())},
+                                            "supersedes":second,"correction_reason":"second format fixture"}
+                            self.assertEqual(publish_update(root,state_ref,before["sha256"],"redeliver",second_request)["outcome"],"delivery_revised")
+                            persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
+                            before=save(state_ref,persisted)
+                            third=persisted["execution"]["dispatch_return"]["delivery_revision"]
+                            report_path.write_bytes(original_raw+b"   ")
+                            third_request={"report":{"ref":revised["ref"],"sha256":sha256(report_path.read_bytes())},
+                                           "supersedes":third,"correction_reason":"excess correction fixture"}
+                            try:
+                                with self.assertRaisesRegex(CheckError,"correction budget exhausted"):
+                                    publish_update(root,state_ref,before["sha256"],"redeliver",third_request)
+                                self.assertEqual(sha256((root/state_ref).read_bytes()),before["sha256"])
+                            finally:
+                                report_path.write_bytes(original_raw+b"  ")
+                            publish_update(root,state_ref,before["sha256"],"index-result",resolution_request)
+                            persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
+                            before=save(state_ref,persisted)
+                        for replacement in ([],[{"result_contract":"result-contract/v1",**index_entry,"result_ref":"forged"}]):
+                            invalid=copy.deepcopy(persisted)
+                            invalid["metadata"]["raw_context"]["agent_outputs"]=replacement
+                            with self.assertRaisesRegex(CheckError,"protected core result index"):
+                                publish_transition(root,state_ref,before["sha256"],{"candidate":save(prefix+"mutated-index.json",invalid)},update=True)
                     if lifecycle and review and event!="blocked":
                         bad=save(prefix+"wrong-review-report.json",{"review_findings":[]})
                         wrong=copy.deepcopy(persisted)
                         wrong["artifacts"]["review_report"]=bad["ref"]
-                        with self.assertRaisesRegex(CheckError,"differs from actual structured return"):
+                        expected_error=("Reviewer report slot changed after provisional indexing"
+                                        if b2_profile else "differs from actual structured return")
+                        with self.assertRaisesRegex(CheckError,expected_error):
                             resolve(root,wrong,{**resolution_request,"review_report":bad},review=True)
+                        if b2_profile:
+                            # The original slot must still independently reject
+                            # changed report bytes, not just a substituted path.
+                            original_path=root/report_ptr["ref"]
+                            original_raw=original_path.read_bytes()
+                            try:
+                                original_path.write_bytes((root/bad["ref"]).read_bytes())
+                                bad_same_slot={"ref":report_ptr["ref"],"sha256":sha256(original_path.read_bytes())}
+                                with self.assertRaisesRegex(CheckError,"differs from actual structured return"):
+                                    resolve(root,persisted,{**resolution_request,"review_report":bad_same_slot},review=True)
+                            finally:
+                                original_path.write_bytes(original_raw)
                     resolved = resolve(root, persisted, resolution_request, review=review)
+                    if b2_profile and agent=="tester" and persisted["execution"]["dispatch_return"].get("delivery_revision"):
+                        from knowledge_delivery_revision import chain
+                        revision=chain(root,workflow,boundary,persisted["execution"]["dispatch_return"]["delivery_revision"])[-1][1]
+                        self.assertEqual(resolved["receipt"]["stage_dependencies"],revision["dependencies"])
+                        self.assertEqual(resolved["resolution"]["delivery_revision"],persisted["execution"]["dispatch_return"]["delivery_revision"])
                     resolution = dict(resolved["resolution"])
                     if not review:
                         resolution_request["receipt"] = save(prefix+"receipt.json", resolved["receipt"])
@@ -1267,7 +1693,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                             original=manifest.read_bytes()
                             manifest.write_bytes(original+b" ")
                             try:
-                                with self.assertRaisesRegex(CheckError,"Tester evidence differs"):
+                                with self.assertRaisesRegex(CheckError,"Tester evidence differs|Delivery report/dependencies/workspace"):
                                     advance(passed_event,target)
                             finally:
                                 manifest.write_bytes(original)
@@ -1300,6 +1726,36 @@ class CandidateIntegrationTests(unittest.TestCase):
                 item=json.loads((root/ptr["ref"]).read_text(encoding="utf-8"))
                 snapshots.extend(item.get("artifact_snapshots",[]))
             self.assertTrue(snapshots)
+            if b2_profile:
+                # All committed raw inputs must remain verifiable without
+                # original aliases, including pointers in ordinary decisions.
+                records=[json.loads((root/ptr["ref"]).read_text(encoding="utf-8")) for ptr in history]
+                candidate=json.loads((root/records[0]["result_candidate"]["ref"]).read_text(encoding="utf-8"))
+                aliases={}
+                for item in records:
+                    for field in ("return","acceptance","diagnostic"):
+                        original=root/item[field]["ref"]
+                        aliases[original]=original.read_bytes()
+                try:
+                    for i,original in enumerate(aliases):
+                        if i%2:
+                            original.write_bytes(b"later alias bytes")
+                        else:
+                            original.unlink()
+                    self.assertEqual(historical(root,persisted)["resolution_count"],expected_count)
+                    for field in ("raw_snapshot","acceptance_snapshot","ordinary_snapshot"):
+                        target=root/candidate[field]["ref"]
+                        content=target.read_bytes()
+                        try:
+                            target.write_bytes(b"tampered committed snapshot")
+                            with self.assertRaises(CheckError):
+                                historical(root,persisted)
+                        finally:
+                            target.write_bytes(content)
+                    self.assertEqual(historical(root,persisted)["resolution_count"],expected_count)
+                finally:
+                    for original,content in aliases.items():
+                        original.write_bytes(content)
             transitions=persisted["execution"]["project_knowledge"]["transition_provenance"]
             self.assertTrue(transitions)
             altered=copy.deepcopy(persisted)

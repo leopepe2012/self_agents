@@ -358,6 +358,26 @@ export function syncAcceptedDispatchHints(root, ledger, runtime) {
   let discovered = 0;
   for (const item of items) {
     if (!isObj(item) || item.result_contract !== 'result-contract/v1') continue;
+    // B2 candidates are provisional. Native inventory is independent; do not
+    // promote an index hint into an accepted-dispatch hint before resolution.
+    if (item.candidate) {
+      const refs=runtime.execution?.project_knowledge?.boundary_history;
+      let committed=false;
+      try {
+        for (const ref of Array.isArray(refs)?refs:[]) {
+          if (!isObj(ref) || !sameEvidenceRoot(ledger.workflow_id,ref.ref)) throw new Error('invalid resolution pointer');
+          const bytes=fs.readFileSync(checkedRef(root,ref.ref));
+          if (hash(bytes)!==ref.sha256) throw new Error('resolution digest mismatch');
+          const resolution=JSON.parse(bytes.toString('utf8'));
+          if (resolution.contract==='knowledge-core-resolution/v2' &&
+              resolution.workflow_id===ledger.workflow_id && resolution.dispatch_id===item.dispatch_id &&
+              resolution.return_disposition==='accepted' &&
+              resolution.result_candidate?.ref===item.candidate.ref &&
+              resolution.result_candidate?.sha256===item.candidate.sha256) committed=true;
+        }
+      } catch { gaps.push('unreadable_b2_resolution_evidence'); continue; }
+      if (!committed) continue;
+    }
     if (!safeId(item.dispatch_id) || typeof item.acceptance_ref !== 'string' || typeof item.result_ref !== 'string' ||
         !sameEvidenceRoot(ledger.workflow_id, item.acceptance_ref) || !sameEvidenceRoot(ledger.workflow_id, item.result_ref)) {
       gaps.push('invalid_result_index'); continue;

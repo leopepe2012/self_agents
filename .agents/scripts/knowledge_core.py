@@ -94,6 +94,7 @@ def context(root, state):
 
 
 def closed(root, workflow, k, *, historical=False):
+    from workflow_definition import b2_profile
     def read(value, *, json=True):
         return pointer(root, workflow, value, json=json, historical=historical)
     history = k.get("boundary_history", [])
@@ -103,8 +104,19 @@ def closed(root, workflow, k, *, historical=False):
     seen = set()
     for ref in history:
         entry = read(ref)
-        if entry.get("contract") != RESOLUTION or entry.get("workflow_id") != workflow:
+        from knowledge_return_rejection import RESOLUTION_V2,is_rejected
+        version=entry.get("contract")
+        profiled=b2_profile(k)
+        expected=RESOLUTION_V2 if profiled else RESOLUTION
+        if version!=expected or entry.get("workflow_id")!=workflow:
             reject("Invalid resolution lineage")
+        if profiled:
+            if entry.get("outcome") in ("not_started","interrupted"):
+                if (entry.get("return_disposition")!="not_delivered" or "result_candidate" in entry
+                        or (entry["outcome"]=="not_started" and "delivery_revision" in entry)):
+                    reject("No-start/interrupted resolution must retain not-delivered disposition")
+            elif entry.get("return_disposition") not in ("accepted","rejected"):
+                reject("Actual result resolution requires explicit delivery disposition")
         boundary = read(entry["boundary"])
         if (boundary.get("workflow_id") != workflow or boundary.get("contract") not in (MUTATION, REVIEW)
                 or boundary["dispatch_id"] in seen or entry.get("dispatch_id") != boundary["dispatch_id"]):
@@ -112,7 +124,8 @@ def closed(root, workflow, k, *, historical=False):
         seen.add(boundary["dispatch_id"])
         if entry.get("outcome") not in ("accepted", "failed", "not_started","interrupted"):
             reject("Invalid boundary resolution outcome")
-        read(entry["diagnostic"])
+        if not (profiled and entry.get("return_disposition")=="accepted"):
+            read(entry["diagnostic"])
         if entry.get("partial_recovery") is not None and entry["outcome"]!="interrupted":
             reject("Partial mutation cannot be attached to an ordinary/no-start resolution")
         if entry["outcome"] == "not_started":
@@ -146,6 +159,24 @@ def closed(root, workflow, k, *, historical=False):
                 reject("Invalid interrupted execution diagnostic")
             if diagnostic.get("external_cessation")!=entry.get("external_cessation"):
                 reject("Interrupted cessation evidence differs")
+            if profiled:
+                revision=entry.get("delivery_revision")
+                if diagnostic.get("delivery_revision")!=revision:
+                    reject("Interrupted diagnostic differs from retained delivery revision")
+                if revision:
+                    from knowledge_delivery_revision import chain as delivery_chain
+                    if boundary["role"]!="tester" or boundary["contract"]!=MUTATION:
+                        reject("Only tester interruption can retain a sealed delivery")
+                    retained=delivery_chain(root,workflow,boundary,revision,historical=historical)[-1][1]
+                    if (retained["boundary"]!=entry["boundary"] or retained["claim"]!=entry["claim"]
+                            or diagnostic.get("restored_baseline")!=boundary["baseline"]
+                            or not isinstance(diagnostic.get("return_unavailable_reason"),str)
+                            or not diagnostic["return_unavailable_reason"].strip()):
+                        reject("Interrupted delivery recovery differs from original claim or restoration")
+                elif "restored_baseline" in diagnostic or "return_unavailable_reason" in diagnostic:
+                    reject("Unexpected sealed delivery recovery evidence")
+            elif "delivery_revision" in diagnostic:
+                reject("Legacy interruption cannot retain B2 delivery lineage")
             if diagnostic.get("partial_recovery")!=entry.get("partial_recovery"):
                 reject("Interrupted resolution differs from partial mutation diagnostic")
             if entry.get("partial_recovery"):
@@ -153,6 +184,9 @@ def closed(root, workflow, k, *, historical=False):
                 if boundary["contract"]!=MUTATION:
                     reject("Partial recovery requires mutation boundary")
                 validate_partial(root,workflow,boundary,entry,entry["partial_recovery"],historical=historical)
+        elif is_rejected(entry):
+            from knowledge_return_rejection import verify
+            verify(root,workflow,boundary,entry,historical=historical)
         elif entry.get("return") is None or entry.get("acceptance") is None or entry.get("claim") is None:
             reject("Resolved actual dispatch lacks return/acceptance/claim")
         if entry.get("claim") is not None:
@@ -208,11 +242,38 @@ def closed(root, workflow, k, *, historical=False):
                                                     f"{PREFIX}{workflow}-evidence/test-report.json")):
                     reject("Invalid tester delivery pointer")
         read(boundary["dispatch"])
+        from workflow_definition import b2_profile
+        if entry.get("return") is not None and b2_profile(k):
+            from knowledge_result_lineage import verify_committed_candidate
+            candidate=verify_committed_candidate(root,workflow,boundary,entry,historical=historical)
+            if candidate.get("delivery_revision")!=entry.get("delivery_revision"):
+                reject("Committed result candidate differs from selected delivery revision")
+            if boundary["role"]=="tester":
+                delivery=read(entry["receipt"]).get("tester_delivery") if entry.get("receipt") else None
+                if bool(delivery)!=bool(entry.get("delivery_revision")):
+                    reject("Committed tester delivery requires exact pinned revision")
+            elif entry.get("delivery_revision") is not None:
+                reject("Non-tester resolution cannot carry delivery revision")
+            if entry.get("delivery_revision"):
+                from knowledge_delivery_revision import chain
+                revision=chain(root,workflow,boundary,entry["delivery_revision"],historical=historical)[-1][1]
+                retained_receipt=read(entry["receipt"])
+                if (revision["boundary"]!=entry["boundary"] or revision["claim"]!=entry["claim"]
+                        or retained_receipt.get("tester_delivery")!=revision["report"]
+                        or retained_receipt.get("tester_plan")!=revision["dependencies"]["plan"]
+                        or retained_receipt.get("stage_dependencies")!=revision["dependencies"]):
+                    reject("Committed receipt differs from selected delivery revision")
+        elif not is_rejected(entry) and not (profiled and entry.get("return_disposition")=="not_delivered") and (
+                "result_candidate" in entry or "return_disposition" in entry or "delivery_revision" in entry):
+            reject("Result lineage differs from pinned contract profile")
         if entry.get("return") is not None:
-            read(entry["return"], json=False)
             if entry.get("acceptance") is None:
                 reject("Actual return lacks ordinary acceptance evidence")
-            read(entry["acceptance"])
+            if not profiled:
+                read(entry["return"], json=False)
+                read(entry["acceptance"])
+            # B2 verified all three immutable ordinary inputs above; do not
+            # reintroduce a dependency on their mutable original aliases.
         if boundary["contract"] == MUTATION:
             read(boundary["baseline"])
             read(boundary["preflight"])
@@ -231,6 +292,31 @@ def closed(root, workflow, k, *, historical=False):
         from knowledge_artifact_history import verify as verify_artifacts
         verify_artifacts(root,workflow,boundary,entry,receipt if entry.get("receipt") is not None and boundary["contract"]==MUTATION else None,historical=historical)
         records.append((boundary, entry))
+    if b2_profile(k):
+        from knowledge_delivery_revision import chain,CORRECTION_LIMIT
+        counts={}
+        predecessors={}
+        for b,e in records:
+            slot=b["slot_id"]
+            counts[slot]=counts.get(slot,0)+int(is_rejected(predecessors.get(slot,{})))
+            if e.get("delivery_revision"):
+                counts[slot]+=len(chain(root,workflow,b,e["delivery_revision"],historical=historical))-1
+            if counts[slot]>CORRECTION_LIMIT:
+                reject("Historical delivery correction budget exceeded")
+            if is_rejected(e):
+                d=read(e["diagnostic"])
+                if d.get("code")=="sealed_evidence_drift" and len(d.get("artifact_mismatches",[]))==1:
+                    from knowledge_delivery_revision import equivalent
+                    selected=chain(root,workflow,b,e["delivery_revision"],historical=historical)[-1]
+                    item=d["artifact_mismatches"][0]
+                    if item["expected"]==selected[1]["report"] and counts[slot]<CORRECTION_LIMIT:
+                        try:
+                            mechanical=equivalent(b["state"],selected[2],read(item["observed"],json=False))
+                        except (CheckError,ValueError,UnicodeError):
+                            mechanical=False
+                        if mechanical:
+                            reject("Historical rejection bypasses available mechanical correction")
+            predecessors[slot]=e
     accepted = [(b["dispatch_id"], e["receipt"]) for b, e in records
                 if b["contract"] == MUTATION and e["receipt"] is not None]
     if accepted != [(item["dispatch_id"], item["evidence"]) for item in k["results"]]:
@@ -328,6 +414,16 @@ def prepare(root, state, request, *, review=False):
     attempt = len(prior) + 1
     if attempt not in (1, 2):
         reject("Logical stage slot exhausted its bounded attempts")
+    from workflow_definition import b2_profile
+    from knowledge_return_rejection import is_rejected
+    if b2_profile(k):
+        from knowledge_result_lineage import matches
+        if matches(state,did):
+            reject("Dispatch identity already present in ordinary result index")
+    if b2_profile(k) and prior and is_rejected(prior[-1][1]):
+        from knowledge_delivery_revision import correction_count,CORRECTION_LIMIT
+        if correction_count(root,workflow,k,prior[-1][0],None)>=CORRECTION_LIMIT:
+            reject("Logical stage slot correction budget exhausted")
     if request.get("slot_id", slot) != slot or type(request.get("attempt", attempt)) is not int or request.get("attempt", attempt) != attempt:
         reject("Caller cannot substitute the derived slot or attempt")
     if (len(prior) != attempt - 1 or (prior and (prior[-1][1]["outcome"] == "accepted"
@@ -499,6 +595,12 @@ def indexed_acceptance(root, state, workflow, dispatch, request, report):
             or entry.get("acceptance_ref") != request["acceptance"]["ref"]
             or pointer(root, workflow, request["acceptance"]) != report):
         reject("Ordinary acceptance index or pinned checker report differs")
+    from workflow_definition import b2_profile
+    k=state.get("execution",{}).get("project_knowledge",{})
+    if b2_profile(k):
+        from knowledge_result_lineage import selected_candidate
+        selected_candidate(root,state,pointer(root,workflow,
+            k.get("outstanding_boundary") or k.get("expected_review")),request)
 
 
 def verify_stage_projection(root, state, payload):
@@ -528,7 +630,7 @@ def verify_stage_projection(root, state, payload):
             evidence_bytes(root, ref)
 
 
-def actual_return(root, state, workflow, boundary, request):
+def actual_return(root, state, workflow, boundary, request, *, require_index=True):
     dispatch = pointer(root, workflow, boundary["dispatch"])
     raw = pointer(root, workflow, request["return"], json=False)
     evidence = pointer(root, workflow, request["ordinary_evidence"])
@@ -543,8 +645,13 @@ def actual_return(root, state, workflow, boundary, request):
         reject("Ordinary result contract refused: " + str(exc))
     if report["schema"]["outcome"] != "valid":
         reject("Ordinary result schema invalid; retain outstanding boundary")
-    indexed_acceptance(root, state, workflow, dispatch, request, report)
+    # build_report reads named files itself; verify original pointers again
+    # before using its result. Candidate indexing and resolution share this path.
+    for ref in (boundary["dispatch"],request["return"],request["ordinary_evidence"]):
+        pointer(root,workflow,ref,json=False)
     verify_stage_projection(root, state, payload)
+    if require_index:
+        indexed_acceptance(root, state, workflow, dispatch, request, report)
     return payload, evidence, report
 
 
@@ -575,6 +682,17 @@ def resolve(root,state,request,*,review=False):
     workflow=state["workflow_id"]
     resolution=proposal["resolution"]
     boundary=pointer(root,workflow,resolution["boundary"])
+    from workflow_definition import b2_profile
+    if b2_profile(state["execution"]["project_knowledge"]):
+        from knowledge_result_lineage import selected_candidate
+        from knowledge_return_rejection import RESOLUTION_V2
+        resolution["contract"]=RESOLUTION_V2
+        resolution["return_disposition"]="accepted"
+        resolution["result_candidate"]=selected_candidate(root,state,boundary,request)
+        if boundary["role"]=="tester":
+            revision=state["execution"].get("dispatch_return",{}).get("delivery_revision")
+            if revision:
+                resolution["delivery_revision"]=revision
     from knowledge_artifact_history import manifest
     resolution["artifact_snapshots"]=manifest(workflow,boundary,resolution,None if review else proposal["receipt"])
     return proposal
@@ -674,10 +792,19 @@ def _resolve(root, state, request, *, review=False):
         if tester_plan(root, state) != boundary.get("tester_plan"):
             reject("Tester plan differs from pinned dispatch")
         receipt["tester_plan"] = boundary["tester_plan"]
-        if success:
+        projection=payload["result"]["pre_test_report" if boundary["state"]=="PRE_IMPLEMENT_TESTING" else "test_report"]
+        if success or projection.get("report_ref") or state["execution"]["dispatch_return"].get("delivered_report"):
             from knowledge_transition import delivered_report
-            receipt["tester_delivery"] = delivered_report(root,state,payload)
-            receipt["stage_dependencies"]=dependent_evidence(root,state,payload)
+            from knowledge_stage_evidence import validate_tester_delivery
+            receipt["tester_delivery"]=delivered_report(root,state,payload)
+            raw=pointer(root,workflow,receipt["tester_delivery"],json=False)
+            from workflow_definition import b2_profile
+            if success and not b2_profile(k):
+                # Keep existing success receipt shape for legacy readers.
+                receipt["stage_dependencies"]=dependent_evidence(root,state,payload)
+            else:
+                receipt["stage_dependencies"]=validate_tester_delivery(root,state,raw,
+                    result=projection,event=payload["proposed_event"])
     return {"receipt": receipt, "ordinary_report": report,
             "resolution": {"contract": RESOLUTION, "workflow_id": workflow, "dispatch_id": boundary["dispatch_id"],
                            "boundary": active, "outcome": "accepted" if success else "failed",

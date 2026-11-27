@@ -197,14 +197,17 @@ def stage_candidate(root: Path, state_path: Path, candidate: dict[str, Any], *, 
     return staged, []
 
 
-def commit_candidate(staged: Path, state_path: Path, expected_sha: str) -> list[str]:
+def commit_candidate(staged: Path, state_path: Path, expected_sha: str, *, before_replace=None) -> list[str]:
+    from check_knowledge_targets import CheckError
     operation=None
     try:
         candidate=json.loads(staged.read_text(encoding="utf-8"))
         operation="tester-stage" if requires_default(candidate) else None
         with state_lock(state_path, expected_sha,operation=operation):
+            if before_replace is not None:
+                before_replace()
             replace_locked(staged, state_path, expected_sha)
-    except OSError as exc:
+    except (OSError,CheckError,ValueError,TypeError,KeyError) as exc:
         staged.unlink(missing_ok=True)
         detail=f"runtime state write failed: {exc}"
         if operation:
@@ -768,6 +771,8 @@ def close_stage(args: argparse.Namespace) -> int:
         return failed([f"check_stage_clock.py did not complete (exit {clock_code}): {clock_stderr}"])
     delivered = return_code == 0 and stage_return.get("verdict") == "delivered"
     report_pointer = None
+    revision_pointer = None
+    seal_check = None
     if core_stage and delivered:
         from check_knowledge_targets import evidence_bytes, ignored_runtime_ref, CheckError
         filename = "pre-test-report.md" if phase == PRE_STATE else "test-report.json"
@@ -777,8 +782,29 @@ def close_stage(args: argparse.Namespace) -> int:
             return failed(["Staged tester delivery must match the current phase and canonical report slot"])
         try:
             ignored_runtime_ref(root, args.workflow_id, ref)
-            report_pointer = {"ref": ref, "sha256": hashlib.sha256(evidence_bytes(root, ref)).hexdigest()}
-        except (CheckError, OSError, ValueError) as exc:
+            from knowledge_stage_evidence import validate_tester_delivery
+            from knowledge_artifact_history import retain_bytes
+            raw=evidence_bytes(root,ref)
+            report_pointer={"ref":ref,"sha256":hashlib.sha256(raw).hexdigest()}
+            dependencies=validate_tester_delivery(root,state,raw)
+            from workflow_definition import b2_profile
+            profiled=b2_profile(state["execution"]["project_knowledge"])
+            if profiled:
+                from knowledge_delivery_revision import seal
+                revision_pointer=seal(root,state,report_pointer,raw,dependencies)
+
+            def seal_check():
+                # Exact state CAS, exact validated report bytes and dependency
+                # identities. No result envelope is required at report close.
+                current=evidence_bytes(root,ref,report_pointer["sha256"])
+                if validate_tester_delivery(root,state,current)!=dependencies:
+                    raise CheckError("tester_delivery_changed","Tester report dependencies changed before seal")
+                retain_bytes(root,args.workflow_id,current)
+                if profiled:
+                    from knowledge_delivery_revision import active_boundary,verify_live
+                    _,boundary,_=active_boundary(root,state)
+                    verify_live(root,state,boundary,revision_pointer,report_pointer,dependencies)
+        except (CheckError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
             return failed([str(exc)])
     output["delivered"] = delivered
 
@@ -810,13 +836,15 @@ def close_stage(args: argparse.Namespace) -> int:
             return failed(["Current cycle report changed after delivery; reconcile before retry"])
         if report_pointer is not None:
             execution["dispatch_return"]["delivered_report"] = report_pointer
+            if revision_pointer is not None:
+                execution["dispatch_return"]["delivery_revision"]=revision_pointer
     if not isinstance(candidate.get("metadata"), dict):
         return failed(["runtime state requires a metadata object"])
     candidate["metadata"]["updated_at"] = now
     staged, errors = stage_candidate(root, state_path, candidate, candidate_v6=args.candidate_v6)
     if staged is None:
         return failed(errors)
-    errors = commit_candidate(staged, state_path, expected_sha)
+    errors = commit_candidate(staged, state_path, expected_sha,before_replace=seal_check)
     if errors:
         return failed(errors)
     output["runtime_updated"] = True

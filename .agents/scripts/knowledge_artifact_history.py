@@ -49,25 +49,34 @@ def manifest(workflow,boundary,resolution,receipt):
             for p in originals(boundary,resolution,receipt)]
 
 
-def publish(root,workflow,boundary,resolution,receipt):
-    for pair in manifest(workflow,boundary,resolution,receipt):
-        source=pair["original"]
-        snapshot=pair["snapshot"]
-        raw=evidence_bytes(root,source["ref"],source["sha256"])
-        ref=snapshot["ref"]
-        ignored_runtime_ref(root,workflow,ref)
-        target=root/ref
-        temp=_temporary(target.parent,raw)
+def retain_bytes(root,workflow,raw):
+    """Same content-addressed no-clobber store used at seal and resolution."""
+    from check_knowledge_targets import digest_bytes
+    digest=digest_bytes(raw)
+    ref=f".agents/orchestration/runtime/{workflow}-evidence/core-artifact-{digest}.bin"
+    ignored_runtime_ref(root,workflow,ref)
+    target=root/ref
+    temp=_temporary(target.parent,raw)
+    try:
         try:
-            try:
-                os.link(temp,target)
-            except FileExistsError:
-                pass
-            evidence_bytes(root,ref,snapshot["sha256"])
-            _sync_dir(target.parent)
-        finally:
-            temp.unlink(missing_ok=True)
-    return manifest(workflow,boundary,resolution,receipt)
+            os.link(temp,target)
+        except FileExistsError:
+            pass
+        evidence_bytes(root,ref,digest)
+        _sync_dir(target.parent)
+    finally:
+        temp.unlink(missing_ok=True)
+    return {"ref":ref,"sha256":digest}
+
+
+def publish(root,workflow,boundary,resolution,receipt):
+    pairs=manifest(workflow,boundary,resolution,receipt)
+    for pair in pairs:
+        source=pair["original"]
+        raw=evidence_bytes(root,source["ref"],source["sha256"])
+        if retain_bytes(root,workflow,raw)!=pair["snapshot"]:
+            reject("Retained artifact identity differs")
+    return pairs
 
 
 def verify(root,workflow,boundary,resolution,receipt,*,historical):

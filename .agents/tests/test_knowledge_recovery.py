@@ -84,9 +84,19 @@ class RecoveryTests(unittest.TestCase):
             with self.assertRaises(CheckError):
                 recovery.committed_owner(Path("."), {}, active)
         with patch.object(recovery, "context", return_value=({}, {}, "w")), \
-                patch.object(recovery.worktree, "require_owner"), \
+                patch.object(recovery.worktree, "require_owner") as owner, \
+                patch.object(recovery, "optional_regular_path", return_value=Path("lease.json")), \
                 patch.object(recovery, "closed", return_value=[({}, {"boundary": active})]):
             self.assertEqual(recovery.committed_owner(Path("."), {}, active)["outcome"], "lease_recovered")
+            owner.assert_called_once_with(Path("."), "w", active)
+        with patch.object(recovery, "context", return_value=({}, {}, "w")), \
+                patch.object(recovery.worktree, "require_free") as free, \
+                patch.object(recovery.worktree, "require_owner") as owner, \
+                patch.object(recovery, "optional_regular_path", return_value=None), \
+                patch.object(recovery, "closed", return_value=[({}, {"boundary": active})]):
+            self.assertEqual(recovery.committed_owner(Path("."), {}, active)["outcome"], "lease_already_released")
+            free.assert_called_once_with(Path("."))
+            owner.assert_not_called()
 
     def test_outstanding_blocks_committed_lease_recovery(self):
         with patch.object(recovery, "context", return_value=({"expected_review": {"ref": "a"}}, {}, "w")), \

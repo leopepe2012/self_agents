@@ -12,6 +12,87 @@ from knowledge_bootstrap import canonical_bytes
 
 
 class ActivationTests(unittest.TestCase):
+    def test_b2_final_delivery_outcomes_and_partial_observations(self):
+        from knowledge_stage_evidence import verify_final_report
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/"source.md").write_text("fixture source",encoding="utf-8")
+            (root/"evidence.log").write_text("fixture failure",encoding="utf-8")
+            state={"artifacts":{"verification_plan":"verification.md","test_execution_plan":"plan.json"},
+                   "testing":{"source_state":"IMPLEMENTATION"}}
+            plan={"source_change_ref":"source.md","selected_cases":{"required":["VP1","VP2"]}}
+            report={"status":"failed","verification_plan_ref":"verification.md",
+                    "test_execution_plan_ref":"plan.json","source_change_ref":"source.md",
+                    "testing_source_state":"IMPLEMENTATION",
+                    "case_results":[{"case_id":"VP1","result":"failed","evidence_mode":"executed",
+                                     "evidence_refs":["evidence.log"]}],
+                    "failures":[{"case_id":"VP1","classification":"production_code","probable_cause":"assertion failed"}],
+                    "conclusion":{"result":"failed","blocking_failures":["VP1"]}}
+            self.assertEqual(verify_final_report(root,state,plan,report,require_success=False),{"production_code"})
+            with self.assertRaises(CheckError):
+                verify_final_report(root,state,plan,report)
+            blocked={**report,"status":"blocked","case_results":[],
+                     "failures":[{"classification":"environment_or_tooling","probable_cause":"runner unavailable"}],
+                     "conclusion":{"result":"blocked","blocking_failures":["runner unavailable"]}}
+            self.assertEqual(verify_final_report(root,state,plan,blocked,require_success=False),{"environment_or_tooling"})
+            second={**report["case_results"][0],"case_id":"VP2"}
+            with self.assertRaisesRegex(CheckError,"Failed cases lack classified diagnostics: VP2"):
+                verify_final_report(root,state,plan,{**report,"case_results":[*report["case_results"],second]},require_success=False)
+            with self.assertRaisesRegex(CheckError,"Failed cases lack classified diagnostics: VP1"):
+                verify_final_report(root,state,plan,{**report,"failures":blocked["failures"]},require_success=False)
+            both={**report,"case_results":[*report["case_results"],second],
+                  "failures":[*report["failures"],{"case_id":"VP2","classification":"unknown","probable_cause":"unclassified assertion"}]}
+            self.assertEqual(verify_final_report(root,state,plan,both,require_success=False),{"production_code","unknown"})
+            for invalid in (
+                {**blocked,"failures":[]},
+                {**report,"failures":[{"case_id":"VP3","classification":"production_code","probable_cause":"unknown case"}]},
+                {**report,"case_results":[{**report["case_results"][0],"result":"passed"}]},
+                {**report,"case_results":[{**report["case_results"][0],"evidence_mode":"reused"}]},
+                {**report,"status":"passed","conclusion":{"result":"passed","blocking_failures":[]}},
+            ):
+                with self.subTest(invalid=invalid), self.assertRaises(CheckError):
+                    verify_final_report(root,state,plan,invalid,require_success=False)
+
+    def test_tester_mixed_classification_requires_conservative_block(self):
+        from knowledge_stage_evidence import tester_allowed_events
+        for phase,blocked,examples in (
+            ("TESTING","testing_blocked",[
+                ({"production_code"},{"production_failure"}),
+                ({"test_artifact"},{"test_artifact_failure"}),
+                ({"production_code","unknown"},{"testing_blocked"}),
+                ({"test_artifact","environment_or_tooling"},{"testing_blocked"}),
+                ({"production_code","test_artifact"},{"testing_blocked"}),
+                ({"verification_plan_gap","unknown"},{"testing_blocked"})]),
+            ("PRE_IMPLEMENT_TESTING","pre_testing_blocked",[
+                ({"test_artifact"},{"test_artifact_failure"}),
+                ({"verification_plan_gap"},{"spec_or_scope_change_required"}),
+                ({"test_artifact","verification_plan_gap"},{"pre_testing_blocked"}),
+                ({"verification_plan_gap","unknown"},{"pre_testing_blocked"})])):
+            for classes,expected in examples:
+                with self.subTest(phase=phase,classes=classes):
+                    self.assertEqual(tester_allowed_events(phase,"failed",classes),expected)
+            self.assertEqual(tester_allowed_events(phase,"failed",set()),set())
+            self.assertEqual(tester_allowed_events(phase,"failed",{"foreign"}),set())
+            self.assertEqual(tester_allowed_events(phase,"ready" if phase.startswith("PRE") else "passed",{"unknown"}),set())
+
+    def test_b2_pre_blocked_delivery_without_fabricated_manifest(self):
+        from knowledge_stage_evidence import verify_pre_report
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/"source.json").write_text("{}",encoding="utf-8")
+            state={"artifacts":{"verification_plan":"verification.md","pre_test_execution_plan":"pre-plan.json",
+                                "base_spec_test_manifest":None}}
+            plan={"verification_plan_ref":"verification.md","source_snapshot_ref":"source.json"}
+            raw=b"\x60\x60\x60yaml\npre_test_report:\n  status: blocked\n  cycle_token: token\n  pre_test_execution_plan_ref: pre-plan.json\n  manifest_ref: null\n  source_snapshot_ref: source.json\n  observations: []\n  blockers:\n    - classification: environment_or_tooling\n      detail: runner unavailable\n\x60\x60\x60\n"
+            result={"cycle_token":"token","manifest_ref":None}
+            self.assertEqual(verify_pre_report(root,state,plan,raw,result,require_success=False),{"environment_or_tooling"})
+            with self.assertRaises(CheckError):
+                verify_pre_report(root,state,plan,raw,result)
+            with self.assertRaises(CheckError):
+                verify_pre_report(root,state,plan,raw.replace(b"environment_or_tooling",b"production_code"),result,require_success=False)
+            with self.assertRaises(CheckError):
+                verify_pre_report(root,state,plan,raw,{**result,"cycle_token":"stale"},require_success=False)
+
     def test_preparation_parser_uses_prospective_scope_and_reports_independent_errors(self):
         from knowledge_stage_evidence import parse_preparation_declaration
         raw=b"""\x60\x60\x60yaml

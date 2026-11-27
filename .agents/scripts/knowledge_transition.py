@@ -60,11 +60,12 @@ def current_return(root, state, event, *, advisor_route=False):
     if (boundary["slot_id"] != logical_slot(state, k["intent"]["sha256"])
             or boundary["state"] != state["current_state"]
             or boundary["intent_digest"] != k["intent"]["sha256"]
-            or resolution["outcome"] in ("not_started","interrupted")):
+            or resolution["outcome"] in ("not_started","interrupted") or resolution.get("return_disposition")=="rejected"):
         reject("Latest resolution does not belong to current stage slot")
-    raw = pointer(root, workflow, resolution["return"], json=False)
+    from knowledge_result_lineage import committed_pointer
+    raw = pointer(root, workflow, committed_pointer(root,workflow,boundary,resolution,"return"), json=False)
     payload, issues = extract_payload(raw.decode("utf-8-sig"))
-    report = pointer(root, workflow, resolution["acceptance"])
+    report = pointer(root, workflow, committed_pointer(root,workflow,boundary,resolution,"acceptance"))
     matches_event = payload.get("proposed_event") == event or (
         advisor_route and state["current_state"] == "CODE_REVIEW" and event == "findings_found"
         and payload.get("proposed_event") == "review_accepted" and resolution["outcome"] == "accepted")
@@ -85,16 +86,23 @@ def delivered_report(root, state, payload):
             or block.get("cycle_token") != result["cycle_token"] or not ref or ref.get("ref") != result["report_ref"]):
         reject("Current tester stage has not closed with matching report evidence")
     raw = pointer(root, state["workflow_id"], ref, json=False)
-    from knowledge_stage_evidence import tester_plan, verify_final_report, verify_pre_report
-    plan_ref = tester_plan(root,state)
-    plan = pointer(root,state["workflow_id"],plan_ref)
-    if phase == "TESTING":
-        report = strict_json(raw, ref["ref"], "candidate_transition_invalid")
-        if report.get("cycle_token") != result["cycle_token"] or report.get("status") != result["status"]:
-            reject("Final report content differs from accepted return")
-        verify_final_report(root,state,plan,report)
-    else:
-        verify_pre_report(root,state,plan,raw,result)
+    from knowledge_stage_evidence import validate_tester_delivery
+    dependencies=validate_tester_delivery(root,state,raw,result=result,event=payload["proposed_event"])
+    from workflow_definition import b2_profile
+    if b2_profile(state["execution"]["project_knowledge"]):
+        # The active boundary has been cleared at transition time; the
+        # selected revision still binds its exact historical boundary.
+        from knowledge_delivery_revision import verify_live
+        revision=block.get("delivery_revision")
+        value=pointer(root,state["workflow_id"],revision)
+        k=state["execution"]["project_knowledge"]
+        expected=k.get("outstanding_boundary")
+        if not expected and k.get("boundary_history"):
+            expected=pointer(root,state["workflow_id"],k["boundary_history"][-1])["boundary"]
+        if value["boundary"]!=expected:
+            reject("Delivery revision differs from current boundary")
+        boundary=pointer(root,state["workflow_id"],value["boundary"])
+        verify_live(root,state,boundary,revision,ref,dependencies)
     return ref
 
 
@@ -105,7 +113,9 @@ def final_test(root, state):
     if not mutations or mutations[-1][0]["state"] != "TESTING" or mutations[-1][1]["outcome"] != "accepted":
         reject("Completion requires current successful final test before reviewer")
     test = mutations[-1][1]
-    payload, issues = extract_payload(pointer(root, workflow, test["return"], json=False).decode("utf-8-sig"))
+    from knowledge_result_lineage import committed_pointer
+    raw_ref=committed_pointer(root,workflow,mutations[-1][0],test,"return")
+    payload, issues = extract_payload(pointer(root, workflow, raw_ref, json=False).decode("utf-8-sig"))
     if issues or payload.get("proposed_event") != "tests_passed":
         reject("Completion requires actual final test pass")
     report = state["execution"].get("dispatch_return", {}).get("delivered_report")
@@ -129,8 +139,21 @@ def final_test(root, state):
     if test_receipt.get("tester_plan") != plan_ref:
         reject("Final execution plan differs from accepted testing resolution")
     verify_final_report(root,state,pointer(root,workflow,plan_ref),data)
-    from knowledge_stage_evidence import dependent_evidence
-    if test_receipt.get("stage_dependencies")!=dependent_evidence(root,state,payload,phase="TESTING"):
+    from knowledge_stage_evidence import dependent_evidence,validate_tester_delivery
+    from workflow_definition import b2_profile
+    if b2_profile(k):
+        from knowledge_delivery_revision import verify_live
+        # Validation view only: the workflow is still in CODE_REVIEW.
+        test_state={**state,"current_state":"TESTING"}
+        dependencies=validate_tester_delivery(root,test_state,pointer(root,workflow,report,json=False),
+                                              result=projected,event="tests_passed")
+        revision=test.get("delivery_revision")
+        if state["execution"]["dispatch_return"].get("delivery_revision")!=revision or not revision:
+            reject("Completion requires exact committed final delivery revision")
+        verify_live(root,test_state,mutations[-1][0],revision,report,dependencies)
+    else:
+        dependencies=dependent_evidence(root,state,payload,phase="TESTING")
+    if test_receipt.get("stage_dependencies")!=dependencies:
         reject("Final test dependencies differ from accepted resolution")
 
 
@@ -329,7 +352,11 @@ def proposal(root, state, request, *, audit=None):
                 reject("Recovery decision requires latest resolved attempt and original BLOCKED edge")
             records=closed(root,workflow,k)
             b,resolution=records[-1]
-            if (resolution["outcome"] not in ("not_started","interrupted") or b["state"]!=source
+            from knowledge_return_rejection import is_rejected,verify_rejected_route
+            rejected=is_rejected(resolution)
+            if rejected:
+                verify_rejected_route(source,event,target,state["execution"].get("blocker"))
+            if ((not rejected and resolution["outcome"] not in ("not_started","interrupted")) or b["state"]!=source
                     or b["intent_digest"]!=k["intent"]["sha256"] or b["slot_id"]!=logical_slot(state,k["intent"]["sha256"])
                     or state["execution"].get("blocker",{}).get("resume_target")!=source):
                 reject("Recovery BLOCKED decision differs from original logical slot or blocker")
@@ -347,13 +374,21 @@ def proposal(root, state, request, *, audit=None):
             audit["advisor"]=verify_advisor_after_review(root,state,allow_outstanding=event=="findings_found")
         if source=="CODE_REVIEW" and event=="blocked" and "completed_review_cycle" in resolution:
             audit["advisor"]=verify_advisor_after_review(root,state,allow_outstanding=True)
-        if resolution["outcome"] == "accepted" and source in ("PRE_IMPLEMENT_TESTING", "TESTING"):
-            delivered = delivered_report(root,state,payload)
-            from knowledge_stage_evidence import tester_plan, dependent_evidence
-            receipt = pointer(root,workflow,resolution["receipt"])
-            if (receipt.get("tester_delivery") != delivered or receipt.get("tester_plan") != tester_plan(root,state)
-                    or receipt.get("stage_dependencies") != dependent_evidence(root,state,payload)):
-                reject("Tester evidence differs from accepted resolution")
+        if payload is not None and source in ("PRE_IMPLEMENT_TESTING","TESTING"):
+            receipt=pointer(root,workflow,resolution["receipt"])
+            if resolution["outcome"]=="accepted" or receipt.get("tester_delivery"):
+                delivered=delivered_report(root,state,payload)
+                from knowledge_stage_evidence import tester_plan,dependent_evidence,validate_tester_delivery
+                from workflow_definition import b2_profile
+                if resolution["outcome"]=="accepted" and not b2_profile(k):
+                    dependencies=dependent_evidence(root,state,payload)
+                else:
+                    projection=payload["result"]["pre_test_report" if source=="PRE_IMPLEMENT_TESTING" else "test_report"]
+                    dependencies=validate_tester_delivery(root,state,pointer(root,workflow,delivered,json=False),
+                        result=projection,event=event)
+                if (receipt.get("tester_delivery")!=delivered or receipt.get("tester_plan")!=tester_plan(root,state)
+                        or receipt.get("stage_dependencies")!=dependencies):
+                    reject("Tester evidence differs from accepted resolution")
         if target == "COMPLETED" and resolution["outcome"] != "accepted":
             reject("Failed resolution cannot authorize completion")
     elif decision.get("recovery_resolution") is not None:
@@ -436,6 +471,10 @@ def ordinary_update(root,state,request):
     k=old["project_knowledge"]
     from workflow_definition import require_profile_writer
     require_profile_writer(k)
+    from workflow_definition import b2_profile
+    if b2_profile(k):
+        from knowledge_result_lineage import protect_index
+        protect_index(root,state,updated)
     active=k.get("outstanding_boundary") or k.get("expected_review")
     if active:
         worktree.require_owner(root,workflow,active)

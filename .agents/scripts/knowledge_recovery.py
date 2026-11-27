@@ -40,6 +40,10 @@ def no_start(root, state, request):
             or boundary["role"] != state.get("active_agent")
             or boundary["intent_digest"] != k["intent"]["sha256"]):
         reject("Original boundary state or intent changed")
+    from workflow_definition import b2_profile
+    from knowledge_delivery_revision import current_revision
+    if b2_profile(k) and current_revision(root,state,active,boundary):
+        reject("Sealed tester report contradicts no-start")
     claim=k.get("dispatch_claim")
     binding=current_binding(root,workflow)
     chain=inspect_lifecycle(root,workflow,active,boundary,claim,
@@ -86,6 +90,9 @@ def no_start(root, state, request):
                   "receipt": None, "return": None, "acceptance": None}
     if claim:
         resolution.update(claim=claim,native_lifecycle=chain)
+    if b2_profile(k):
+        from knowledge_return_rejection import RESOLUTION_V2
+        resolution.update(contract=RESOLUTION_V2,return_disposition="not_delivered")
     return {"resolution": resolution, "transition_authorized": False}
 
 
@@ -122,6 +129,11 @@ def recovery_status(root,state):
     chain=inspect_lifecycle(root,workflow,active,b,k.get("dispatch_claim"),
                            owner=binding["session_sha256"] if binding else None)
     result.update(status=chain["status"],boundary=active,claim=k.get("dispatch_claim"),native_lifecycle=chain)
+    from knowledge_delivery_revision import current_revision
+    revision=current_revision(root,state,active,b)
+    if revision:
+        result["delivery_revision"]=revision
+        result["delivery_recovery_guidance"]="Prefer exact ordinary return resolution or rejection; if no return exists, retain seal in interrupted recovery after verified cessation and baseline restoration."
     if chain["status"] in ("unknown","admitted","started"):
         result["recovery_guidance"]="Resume exact original session, or use independently signed retirement when the original recovery authority was provisioned. Without positive cessation evidence, quarantine and retain ownership."
         result["external_recovery_available"]=bool(k.get("recovery_authority"))
@@ -329,6 +341,13 @@ def interrupted(root,state,request):
     if status["status"] not in ("completed","failed","aborted"):
         reject("Interrupted recovery requires observed native terminal; missing callbacks are not proof")
     b=pointer(root,workflow,active)
+    from workflow_definition import b2_profile
+    from knowledge_delivery_revision import current_revision
+    revision=current_revision(root,state,active,b)
+    if revision:
+        reason=request.get("return_unavailable_reason")
+        if not isinstance(reason,str) or not reason.strip():
+            reject("Sealed delivery recovery requires explicit ordinary return unavailability")
     claim=k.get("dispatch_claim")
     from knowledge_core import require_claim
     require_claim(root,workflow,k,active,b)
@@ -362,6 +381,12 @@ def interrupted(root,state,request):
         validate_partial(root,workflow,b,{"boundary":active,"claim":claim,
                          "native_lifecycle":status["native_lifecycle"]},partial)
         diagnostic["partial_recovery"]=partial
+    if revision:
+        from check_knowledge_targets import capture_v2_baseline
+        if capture_v2_baseline(root)!=pointer(root,workflow,b["baseline"]):
+            reject("Sealed delivery recovery requires exact original baseline restoration")
+        diagnostic.update(delivery_revision=revision,return_unavailable_reason=reason,
+                          restored_baseline=b["baseline"])
     if "diagnostic" not in request:
         return {"diagnostic":diagnostic,"transition_authorized":False}
     if pointer(root,workflow,request["diagnostic"])!=diagnostic:
@@ -372,6 +397,11 @@ def interrupted(root,state,request):
                 "native_lifecycle":status["native_lifecycle"]}
     if partial:
         resolution["partial_recovery"]=partial
+    if b2_profile(k):
+        from knowledge_return_rejection import RESOLUTION_V2
+        resolution.update(contract=RESOLUTION_V2,return_disposition="not_delivered")
+        if revision:
+            resolution["delivery_revision"]=revision
     return {"diagnostic":diagnostic,"resolution":resolution,"transition_authorized":False}
 
 
@@ -393,12 +423,15 @@ def commit_interrupted(root,state,request):
 def committed_owner(root, state, boundary):
     """Recover only a lease whose exact boundary is already durably resolved."""
     k, _, workflow = context(root, state)
-    worktree.require_owner(root, workflow, boundary)
     if k.get("outstanding_boundary") or k.get("expected_review") or k.get("dispatch_claim"):
         reject("Cannot release lease with outstanding boundary or claim")
     records = closed(root, workflow, k)
     if not records or records[-1][1]["boundary"] != boundary:
         reject("No matching latest committed resolution; lease retained")
+    if optional_regular_path(root,worktree.REF) is None:
+        worktree.require_free(root)
+        return {"outcome":"lease_already_released","project_knowledge":copy.deepcopy(k)}
+    worktree.require_owner(root, workflow, boundary)
     return {"outcome": "lease_recovered", "project_knowledge": copy.deepcopy(k)}
 
 
@@ -476,19 +509,25 @@ def historical_stage(root,state,intent,boundary,resolution,previous):
                 or value.get("transition_authorized") is not False):
             reject("Historical reconciliation receipt identity differs")
     receipt_identity(readiness,phase,allowed_outcomes)
-    if resolution["outcome"] in ("not_started","interrupted"):
+    from knowledge_return_rejection import is_rejected,verify
+    if is_rejected(resolution):
+        verify(root,workflow,boundary,resolution,historical=True)
+    if resolution["outcome"] in ("not_started","interrupted") or is_rejected(resolution):
         outputs=state.get("metadata",{}).get("raw_context",{}).get("agent_outputs",[])
         if not isinstance(outputs,list) or any(isinstance(e,dict) and e.get("dispatch_id")==boundary["dispatch_id"] for e in outputs):
             reject("Historical recovery contradicts ordinary result index")
         return
-    raw=read(resolution["return"],json=False)
+    from knowledge_result_lineage import committed_pointer
+    def ordinary(field,*,json=True):
+        return read(committed_pointer(root,workflow,boundary,resolution,field,historical=True),json=json)
+    raw=ordinary("return",json=False)
     payload,errors=extract_payload(raw.decode("utf-8-sig"))
     if (errors or not isinstance(payload,dict) or any(payload.get(key)!=dispatch.get(key)
             for key in ("result_contract","variant","invocation_kind","workflow_id","current_state","agent","dispatch_id"))
             or payload.get("executor_agent")!=role):
         reject("Historical ordinary return differs from exact dispatch")
     event=payload.get("proposed_event")
-    report=read(resolution["acceptance"])
+    report=ordinary("acceptance")
     if (report.get("result_contract")!="result-contract/v1" or report.get("dispatch_id")!=boundary["dispatch_id"]
             or report.get("variant")!=dispatch["variant"] or report.get("schema")!={"outcome":"valid","errors":[]}
             or report.get("dispatch_boundary")!={"outcome":"verified","reasons":[]}
@@ -500,7 +539,8 @@ def historical_stage(root,state,intent,boundary,resolution,previous):
     if (len(matches)!=1 or any(matches[0].get(key)!=dispatch.get(key)
                 for key in ("result_contract","agent","variant"))
             or matches[0].get("result_ref")!=resolution["return"]["ref"]
-            or matches[0].get("acceptance_ref")!=resolution["acceptance"]["ref"]):
+            or matches[0].get("acceptance_ref")!=resolution["acceptance"]["ref"]
+            or ("result_candidate" in resolution and matches[0].get("candidate")!=resolution["result_candidate"])):
         reject("Historical result index differs from committed return")
     success={"PREPARE_CODEBASE":"codebase_prepared","PRE_IMPLEMENT_TESTING":"baseline_ready",
              "IMPLEMENTATION":"fix_ready" if state["workflow_name"]=="wf_bug_resolving" else "implementation_ready",
@@ -508,9 +548,9 @@ def historical_stage(root,state,intent,boundary,resolution,previous):
     if (resolution["outcome"]=="accepted")!=(event==success):
         reject("Historical resolution outcome contradicts ordinary event")
     if boundary["contract"]==MUTATION:
-        ordinary=read(resolution["diagnostic"])
-        changed=ordinary.get("actual_changed_paths")
-        if (ordinary.get("baseline_ref")!=boundary["baseline"]["ref"] or not isinstance(changed,list)
+        evidence=ordinary("diagnostic")
+        changed=evidence.get("actual_changed_paths")
+        if (evidence.get("baseline_ref")!=boundary["baseline"]["ref"] or not isinstance(changed,list)
                 or any(not isinstance(path,str) for path in changed)
                 or not set(changed)<=set(boundary["allowed_paths"])):
             reject("Historical ordinary mutation exceeds boundary")

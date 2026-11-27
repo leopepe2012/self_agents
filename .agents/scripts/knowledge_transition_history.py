@@ -56,7 +56,7 @@ def validate_decision(d, workflow, entry, *, strict, new_write=False):
         reject("Entering PLAN_REVIEW requires the mandatory preapproval plan check")
 
 
-def verify_entry(root,state,i,ref,*,strict,historical,new_write=False):
+def verify_entry(root,state,i,ref,*,strict,historical,new_write=False,retained=None):
     """Verify exact entry and its pinned decision/provenance; no live model replay."""
     k=state["execution"]["project_knowledge"]
     workflow=state["workflow_id"]
@@ -73,8 +73,9 @@ def verify_entry(root,state,i,ref,*,strict,historical,new_write=False):
     d=pointer(root,workflow,h["ordinary_decision"],historical=historical)
     validate_decision(d,workflow,h,strict=strict,
                       new_write=new_write or bool(core_contract_profile(k)))
+    from knowledge_result_lineage import retained_evidence_pointer
     for p in d["evidence"]:
-        pointer(root,workflow,p,json=False,historical=historical)
+        pointer(root,workflow,retained_evidence_pointer(p,retained or {}),json=False,historical=historical)
     source,event,target=h["from_state"],h["event"],h["to_state"]
     approval=v["approval"]
     if strict and target=="PLAN_REVIEW" and (not v.get("review_plan_check") or not d.get("plan_check")):
@@ -154,8 +155,10 @@ def verify(root,state,intents,records):
     if not isinstance(refs,list) or len(refs)!=len(entries):
         reject("Historical ordinary transition provenance coverage differs")
     resolutions=k.get("boundary_history",[])
+    from knowledge_result_lineage import committed_evidence_map,committed_pointer
+    retained=committed_evidence_map(root,workflow,records,historical=True)
     for (i,h),ref in zip(entries,refs):
-        d,v=verify_entry(root,state,i,ref,strict=strict,historical=True)
+        d,v=verify_entry(root,state,i,ref,strict=strict,historical=True,retained=retained)
         source,event,target=h["from_state"],h["event"],h["to_state"]
         if target=="BLOCKED" or (source=="BLOCKED" and event.startswith("resume_")):
             blocker=v.get("blocker")
@@ -176,14 +179,18 @@ def verify(root,state,intents,records):
             eligible=[j for j,(other,_) in enumerate(records) if other["entry_sequence"]<=i]
             if not eligible or resolutions[eligible[-1]]!=p:
                 reject("Historical transition does not use latest resolution")
-            if e["outcome"] in ("not_started","interrupted"):
+            from knowledge_return_rejection import is_rejected,verify_rejected_route
+            if e["outcome"] in ("not_started","interrupted") or is_rejected(e):
+                if is_rejected(e):
+                    verify_rejected_route(source,event,target,v.get("blocker"))
                 if (target!="BLOCKED" or d.get("recovery_resolution")!=p or p not in d["evidence"]
                         or v.get("blocker",{}).get("resume_target")!=source or e.get("return") is not None):
                     reject("Historical recovery transition differs from original BLOCKED route")
                 continue
             if d.get("recovery_resolution") is not None or e.get("return") is None:
                 reject("Historical ordinary transition substitutes recovery evidence")
-            payload,issues=extract_payload(pointer(root,workflow,e["return"],json=False,historical=True).decode("utf-8-sig"))
+            raw_ref=committed_pointer(root,workflow,b,e,"return",historical=True)
+            payload,issues=extract_payload(pointer(root,workflow,raw_ref,json=False,historical=True).decode("utf-8-sig"))
             advisor_route=source=="CODE_REVIEW" and event=="findings_found" and "advisor_check" in d
             if issues or (payload.get("proposed_event")!=event and not (advisor_route and payload.get("proposed_event")=="review_accepted" and e["outcome"]=="accepted")):
                 reject("Historical core transition differs from ordinary return")

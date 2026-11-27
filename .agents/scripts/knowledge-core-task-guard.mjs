@@ -96,7 +96,7 @@ function pinnedPolicy(root, workflow, state) {
       Object.hasOwn(k,'native_guard') || Object.hasOwn(k,'native_adoption_ref') ||
       k.policy?.ref !== ROOT + workflow + '-evidence/knowledge-policy.json')
     throw new Error('checked core bootstrap required');
-  if (Object.hasOwn(k,'contract_profile') && k.contract_profile!=='knowledge-core/b1-v1')
+  if (Object.hasOwn(k,'contract_profile') && !['knowledge-core/b1-v1','knowledge-core/b2-v1'].includes(k.contract_profile))
     throw new Error('unsupported explicit core contract profile; compatible reader required');
   evidence(root, workflow, k.policy);
   return k;

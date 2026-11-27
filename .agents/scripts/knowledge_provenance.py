@@ -91,6 +91,8 @@ def check_live(root,state,intent):
 def verify(root,state,intents,intent_refs,ordered,records):
     """Rebuild recorded approval/revision lineage without current Git or schema."""
     workflow=state["workflow_id"]
+    from knowledge_result_lineage import committed_evidence_map,retained_evidence_pointer
+    retained=committed_evidence_map(root,workflow,records,historical=True)
     k=state["execution"]["project_knowledge"]
     history=state.get("history",[])
     refs=k.get("intent_provenance",[])
@@ -159,7 +161,7 @@ def verify(root,state,intents,intent_refs,ordered,records):
                     or history[entry].get("event")!="plan_revision_ready"):
                 reject("Historical revision transition does not use bound decision")
             for ptr in decision["evidence"]:
-                pointer(root,workflow,ptr,json=False,historical=True)
+                pointer(root,workflow,retained_evidence_pointer(ptr,retained),json=False,historical=True)
         elif same_approval:
             old=intents[ordered[i-1]]
             old_scope=pointer(root,workflow,{"ref":old["scope_check_ref"],"sha256":old["scope_check_digest"]},historical=True)
@@ -184,7 +186,7 @@ def verify(root,state,intents,intent_refs,ordered,records):
                         or value["plan_check"] not in decision["evidence"]):
                     reject("Historical ordinary approval decision differs")
                 for ptr in decision["evidence"]:
-                    pointer(root,workflow,ptr,json=False,historical=True)
+                    pointer(root,workflow,retained_evidence_pointer(ptr,retained),json=False,historical=True)
             if actual_bound and len(approval_entries)!=1:
                 reject("Bound historical intent lacks unique ordinary approval transition")
         for b,e in associated:

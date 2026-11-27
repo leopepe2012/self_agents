@@ -252,6 +252,17 @@ test('F2 result-contract hint sync preserves native expected IDs and cannot clai
   assert.equal(ledger.inventory.dispatch_index.exhaustive,false);
 });
 
+test('B2 provisional index does not create accepted advisor hint',t=>{
+  const f=setup(t);
+  const ledger=loadLedger(f.root,f.workflowId);
+  f.runtime.metadata.raw_context.agent_outputs.push({result_contract:'result-contract/v1',
+    dispatch_id:'provisional',candidate:{ref:'not-yet-committed',sha256:'a'.repeat(64)}});
+  const result=syncAcceptedDispatchHints(f.root,ledger,f.runtime);
+  assert.equal(result.new_dispatches,0);
+  assert.deepEqual(result.gaps,[]);
+  assert.ok(!ledger.inventory.expected_dispatch_ids.includes('provisional'));
+});
+
 test('F2 DIRECT and observe workflows do not acquire native child inventory',t=>{
   const f=setup(t);
   const unrelated=f.hooks();

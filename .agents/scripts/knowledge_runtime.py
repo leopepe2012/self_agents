@@ -434,11 +434,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--state", required=True)
     parser.add_argument("--core-request")
     parser.add_argument("--expected-state-sha256", type=sha_arg)
-    parser.add_argument("--publish-operation", choices=("bind", "arm", "commit", "review-arm", "review-commit", "no-start", "interrupted", "record-partial", "recover-parent", "recover-writer", "recover-lease", "recover-lock", "recover-binding", "recover-orphan-arm", "enroll-recovery-authority", "recover-owner", "recover-owner-cleanup", "claim", "complete"))
+    parser.add_argument("--publish-operation", choices=("index-result", "redeliver", "reject-return", "bind", "arm", "commit", "review-arm", "review-commit", "no-start", "interrupted", "record-partial", "recover-parent", "recover-writer", "recover-lease", "recover-lock", "recover-binding", "recover-orphan-arm", "enroll-recovery-authority", "recover-owner", "recover-owner-cleanup", "claim", "complete"))
     parser.add_argument("--phase", choices=("bootstrap", "bootstrap-publish", "scope-plan", "plan", "preflight", "result", "review", "complete", "verify", "native-enrollment-check",
                                          "core-prepare", "core-arm", "core-resolve", "core-commit",
                                          "core-review-prepare", "core-review-arm", "core-review-resolve",
-                                         "core-review-commit", "core-complete", "core-no-start", "core-recovery-status", "core-interrupted", "core-record-partial", "core-recover-parent", "core-recover-writer", "core-recover-lock", "core-recover-binding", "core-recover-orphan-arm", "core-observe-owner-recovery", "core-history", "core-request-build", "core-request-preflight", "activation-plan", "activation-intent", "activation-publish", "transition-publish", "ordinary-publish"), required=True)
+                                         "core-review-commit", "core-complete", "core-no-start", "core-recovery-status", "core-interrupted", "core-record-partial", "core-recover-parent", "core-recover-writer", "core-recover-lock", "core-recover-binding", "core-recover-orphan-arm", "core-observe-owner-recovery", "core-history", "core-reject-return", "core-request-build", "core-request-preflight", "activation-plan", "activation-intent", "activation-publish", "transition-publish", "ordinary-publish"), required=True)
     parser.add_argument("--preflight-operation",choices=("transition-publish","ordinary-publish","activation-plan","activation-intent","core-prepare","core-review-prepare"))
     parser.add_argument("--implementation-plan")
     parser.add_argument("--planned-path", action="append", default=[])
@@ -598,7 +598,11 @@ def main(argv: list[str] | None = None) -> int:
                 request = obj(strict_json(evidence_bytes(root, args.core_request), args.core_request,
                                           "runtime_knowledge_invalid"), "Core request")
                 validate_request(args.phase,request)
-                if args.phase=="core-observe-owner-recovery":
+                if args.phase=="core-reject-return":
+                    from knowledge_return_rejection import proposal
+                    output.update(proposal(root,state,request))
+                    operation=None
+                elif args.phase=="core-observe-owner-recovery":
                     from knowledge_owner_recovery import observe
                     output.update({"retirement_observation":observe(root,state,request)})
                     operation=None

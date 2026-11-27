@@ -39,13 +39,19 @@ def default_history_required():
 # Reader-first release switch; applies ONLY to fresh initialization.
 B1_CONTRACT_PROFILE = "knowledge-core/b1-v1"
 B1_PROFILE_WRITER_ENABLED = False
+B2_CONTRACT_PROFILE = "knowledge-core/b2-v1"
+B2_PROFILE_WRITER_ENABLED = False  # reader-first; no automatic migration
+
+
+def b2_profile(knowledge):
+    return core_contract_profile(knowledge)==B2_CONTRACT_PROFILE
 
 
 def core_contract_profile(knowledge):
     if "contract_profile" not in knowledge:
         return None
     value=knowledge["contract_profile"]
-    if value != B1_CONTRACT_PROFILE:
+    if value not in (B1_CONTRACT_PROFILE,B2_CONTRACT_PROFILE):
         raise ValueError("Unsupported explicit core contract profile; compatible reader required")
     return value
 
@@ -66,6 +72,8 @@ def require_profile_writer(knowledge):
 
 
 def fresh_core_profile():
+    if B2_PROFILE_WRITER_ENABLED and default_live_enabled():
+        return B2_CONTRACT_PROFILE
     return B1_CONTRACT_PROFILE if B1_PROFILE_WRITER_ENABLED and default_live_enabled() else None
 
 

@@ -323,7 +323,13 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
     with state_lock(target, expected_sha,operation=operation,boundary=request.get("boundary")) as guard:
         evidence_bytes(root, state_ref, expected_sha)
         from knowledge_owner_recovery import enroll
+        from knowledge_result_lineage import ingest
+        from knowledge_delivery_revision import redeliver
+        from knowledge_return_rejection import commit as reject_return
         operations = {
+            "reject-return": reject_return,
+            "index-result": ingest,
+            "redeliver": redeliver,
             "enroll-recovery-authority": enroll,
             "bind": bind_fragment,
             "claim": claim_dispatch,
@@ -352,10 +358,10 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
             worktree.require_parent_idle(root, workflow)
         k = state["execution"]["project_knowledge"]
         arming = operation in ("arm", "review-arm")
-        resolving = operation in ("commit", "review-commit", "no-start", "interrupted", "recover-lease")
+        resolving = operation in ("commit", "review-commit", "no-start", "interrupted", "recover-lease","reject-return")
         key = "expected_review" if operation.startswith("review-") else "outstanding_boundary"
         boundary = request.get("boundary") if arming or operation == "recover-lease" else k.get(key) if resolving else None
-        if operation in ("no-start","interrupted"):
+        if operation in ("no-start","interrupted","reject-return"):
             boundary = k.get("outstanding_boundary") or k.get("expected_review")
         if arming:
             if k.get("outstanding_boundary") or k.get("expected_review"):
@@ -363,12 +369,18 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
             # Validate pointer before acquiring; recompute baseline under the lease.
             pointer(root, workflow, boundary)
             worktree.acquire(root, workflow, boundary)
-        elif resolving:
+        elif resolving and operation!="recover-lease":
             worktree.require_owner(root, workflow, boundary)
+        elif operation=="recover-lease":
+            # committed_owner verifies exact resolved boundary and either the
+            # original lease or an already-free worktree under this lock.
+            pass
         elif operation == "claim":
             worktree.require_owner(root, workflow, request["boundary"])
         elif operation == "record-partial":
             worktree.require_owner(root,workflow,k.get("outstanding_boundary"))
+        elif operation in ("index-result","redeliver"):
+            worktree.require_owner(root,workflow,k.get("outstanding_boundary") or k.get("expected_review"))
         else:
             # Binding remains a read/check + state update, not dispatch authority.
             # It must not proceed while another cooperating dispatch owns the worktree.
@@ -382,7 +394,23 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
                 evidence_bytes(root, state_ref, expected_sha)
                 worktree.release(root, workflow, boundary)
             raise
+        if operation=="recover-lease":
+            # Lease cleanup does not rewrite an already committed state.
+            evidence_bytes(root,state_ref,expected_sha)
+            if proposal["outcome"]=="lease_recovered":
+                worktree.release(root,workflow,boundary)
+            proposal.update(state_sha256=expected_sha,transition_authorized=False)
+            return proposal
+        if proposal.get("outcome") in ("result_already_indexed","delivery_already_current") and operation in ("index-result","redeliver"):
+            # Exact replay is a true state-byte no-op, not another publication.
+            evidence_bytes(root,state_ref,expected_sha)
+            proposal.update(state_sha256=expected_sha,transition_authorized=False)
+            return proposal
         state["execution"]["project_knowledge"] = proposal["project_knowledge"]
+        if operation in ("index-result","redeliver","reject-return"):
+            state["metadata"]["raw_context"]["agent_outputs"]=proposal["agent_outputs"]
+        if operation=="redeliver":
+            state["execution"]["dispatch_return"]=proposal["dispatch_return"]
         if operation == "review-commit" and "completed_review_cycle" in proposal:
             cycle = proposal["completed_review_cycle"]
             if cycle != state["execution"]["review_cycle"] + 1:

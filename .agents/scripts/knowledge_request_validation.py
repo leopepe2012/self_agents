@@ -12,6 +12,12 @@ def validate_request(operation,request):
         "ordinary-publish":{"candidate":"EvidencePointer"},
         "activation-plan":{"scope_check":"EvidencePointer"},
         "activation-intent":{"plan_check":"EvidencePointer","baseline":"EvidencePointer"},
+        "core-reject-return":{"raw_return":"EvidencePointer","ordinary_evidence":"EvidencePointer","checker":"EvidencePointer",
+                              "correction_unavailable_reason":"nonblank string"},
+        "reject-return":{"raw_return":"EvidencePointer","ordinary_evidence":"EvidencePointer","checker":"EvidencePointer",
+                         "correction_unavailable_reason":"nonblank string","diagnostic":"EvidencePointer","resolution":"EvidencePointer"},
+        "redeliver":{"report":"EvidencePointer","supersedes":"EvidencePointer","correction_reason":"nonblank string"},
+        "index-result":{"return":"EvidencePointer","acceptance":"EvidencePointer","ordinary_evidence":"EvidencePointer"},
         "bind":{"plan_check":"EvidencePointer","baseline":"EvidencePointer","intent":"EvidencePointer"},
         "claim":{"boundary":"EvidencePointer","claim":"EvidencePointer"},
         "complete":{"completion":"EvidencePointer"},
@@ -60,6 +66,10 @@ def validate_request(operation,request):
             fields={**fields,"completion":"EvidencePointer"}
         elif "completion" in request:
             reject("request_field_invalid","completion","absent outside COMPLETED","remove_misplaced_completion")
+    if operation in ("reject-return","core-reject-return") and "candidate" in request:
+        fields={**fields,"candidate":"EvidencePointer"}
+    if operation in ("interrupted","core-interrupted") and "return_unavailable_reason" in request:
+        fields={**fields,"return_unavailable_reason":"nonblank string"}
     for field,expected in fields.items():
         hint="generate_completion_receipt" if field=="completion" else "supply_required_request_field"
         if field not in request:

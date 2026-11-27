@@ -226,6 +226,39 @@ class DefaultActivationTests(unittest.TestCase):
     def test_active_feature_with_preparation(self):
         integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,preparation=True,active_v6=True)
 
+    def test_b2_profile_rejects_wrong_tester_projection(self):
+        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,b2_profile=True,reject_artifact="projection")
+
+    def test_b2_profile_rejects_indexed_review_report_mismatch(self):
+        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,b2_profile=True,reject_artifact="review")
+
+    def test_b2_profile_rejects_indexed_artifact_mismatch(self):
+        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,b2_profile=True,reject_artifact=True)
+
+    def test_b2_profile_rejects_indexed_dependency_mismatch(self):
+        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,b2_profile=True,reject_artifact="dependency")
+
+    def test_b2_profile_sealed_interruption_and_lease_recovery(self):
+        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,b2_profile=True,sealed_recovery=True)
+
+    def test_b2_profile_sealed_owner_retirement(self):
+        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,b2_profile=True,owner_recovery="sealed")
+
+    def test_b2_profile_no_start_disposition(self):
+        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,b2_profile=True,recovery_cancel=True)
+
+    def test_b2_profile_rejects_invalid_context_evidence(self):
+        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,b2_profile=True,reject_mutation="context")
+
+    def test_b2_profile_rejected_mutation_requires_reconciliation(self):
+        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,b2_profile=True,reject_mutation=True)
+
+    def test_b2_profile_explicit_rejected_review(self):
+        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,b2_profile=True,reject_review=True)
+
+    def test_b2_profile_protected_index_lifecycle(self):
+        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,b2_profile=True)
+
     def test_b1_profile_preparation_lifecycle(self):
         integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,preparation=True,active_v6=True,b1_profile=True)
 

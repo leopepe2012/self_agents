@@ -164,6 +164,12 @@ def transfers(root,workflow,k,*,historical=False):
             if (e.get("external_cessation")!=ref or e.get("boundary")!=v["boundary"]
                     or e.get("claim")!=v["claim"] or e.get("outcome")!="interrupted"):
                 reject("Owner retirement does not close its exact claim")
+            # The signed state SHA already commits the sealed revision; do not
+            # extend the v1 signature schema or trust a caller-selected seal.
+            from knowledge_delivery_revision import current_revision
+            b=pointer(root,workflow,v["boundary"],historical=historical)
+            if current_revision(root,prior_state,v["boundary"],b,historical=historical)!=e.get("delivery_revision"):
+                reject("Retirement resolution differs from signed pre-retirement delivery revision")
             end=count+1
         else:
             if any(v[n] is not None for n in ("claim","native_lifecycle","lease","observed_snapshot")) or v["markers"]:
@@ -315,6 +321,8 @@ def observe(root,state,request):
     if active:
         k,intent,workflow=context(root,state)
         b=pointer(root,workflow,active)
+        from knowledge_delivery_revision import current_revision
+        current_revision(root,state,active,b)
         require_claim(root,workflow,k,active,b)
         if b["native_owner"]!=old or b["state"]!=state["current_state"] or b["role"]!=state["active_agent"]:
             reject("Outstanding boundary differs from original owner/stage")
@@ -446,11 +454,22 @@ def publish(root,state_ref,expected,operation,request):
             diag={"contract":"knowledge-core-interrupted/v1","workflow_id":workflow,"boundary":v["boundary"],
                   "dispatch_id":b["dispatch_id"],"outcome":"interrupted","native_lifecycle":v["native_lifecycle"],
                   "external_cessation":request["retirement"]}
+            from knowledge_delivery_revision import current_revision
+            revision=current_revision(root,state,v["boundary"],b)
+            if revision:
+                diag.update(delivery_revision=revision,restored_baseline=b["baseline"],
+                            return_unavailable_reason="Signed owner cessation without indexed ordinary return: "+v["reason"])
             d=store(root,workflow,"owner-interrupted",diag)
             resolution={"contract":RESOLUTION,"workflow_id":workflow,"dispatch_id":b["dispatch_id"],
                         "boundary":v["boundary"],"outcome":"interrupted","diagnostic":d,
                         "receipt":None,"return":None,"acceptance":None,"claim":v["claim"],
                         "native_lifecycle":v["native_lifecycle"],"external_cessation":request["retirement"]}
+            from workflow_definition import b2_profile
+            if b2_profile(k):
+                from knowledge_return_rejection import RESOLUTION_V2
+                resolution.update(contract=RESOLUTION_V2,return_disposition="not_delivered")
+                if revision:
+                    resolution["delivery_revision"]=revision
             updated.setdefault("boundary_history",[]).append(store(root,workflow,"owner-resolution",resolution))
             updated["outstanding_boundary"]=updated["expected_review"]=None
             updated["review"]=updated["completion"]=None
