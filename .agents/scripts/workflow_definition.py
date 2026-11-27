@@ -36,6 +36,39 @@ def default_history_required():
     return CURRENT_DEFINITION_VERSION >= DEFAULT_DEFINITION_VERSION
 
 
+# Reader-first release switch; applies ONLY to fresh initialization.
+B1_CONTRACT_PROFILE = "knowledge-core/b1-v1"
+B1_PROFILE_WRITER_ENABLED = False
+
+
+def core_contract_profile(knowledge):
+    if "contract_profile" not in knowledge:
+        return None
+    value=knowledge["contract_profile"]
+    if value != B1_CONTRACT_PROFILE:
+        raise ValueError("Unsupported explicit core contract profile; compatible reader required")
+    return value
+
+
+def plan_check_contract(knowledge):
+    return "knowledge-plan-check/v3" if core_contract_profile(knowledge) else "knowledge-plan-check/v2"
+
+
+def profile_history_required(knowledge):
+    # Preserve the unprofiled staged fixture lane; explicit B1 history is
+    # independent of the future-enrollment switch and deployment version.
+    return bool(core_contract_profile(knowledge)) or default_history_required()
+
+
+def require_profile_writer(knowledge):
+    if core_contract_profile(knowledge) and not default_live_enabled():
+        raise ValueError("Pinned B1 profile requires a compatible active v6 writer; historical read only")
+
+
+def fresh_core_profile():
+    return B1_CONTRACT_PROFILE if B1_PROFILE_WRITER_ENABLED and default_live_enabled() else None
+
+
 def knowledge_markers(state):
     metadata = state.get("metadata")
     additional = metadata.get("additional_context") if isinstance(metadata, dict) else None
@@ -60,7 +93,10 @@ def lifecycle_kind(state, *, bootstrap=False):
         if not isinstance(k,dict) or k.get("mode") != DEFAULT_MODE or k.get("adoption_ref") != DEFAULT_ADOPTION:
             raise ValueError("Missing or incompatible default enrollment")
         if "native_guard" in k or "native_adoption_ref" in k:
+            if "contract_profile" in k:
+                raise ValueError("Core contract profile cannot enroll a native workflow")
             return "native"
+        core_contract_profile(k)
         return "core"
     if version == DEFAULT_DEFINITION_VERSION:
         if present or notes:
@@ -72,7 +108,7 @@ def lifecycle_kind(state, *, bootstrap=False):
         return "legacy"
     if (not isinstance(k,dict) or k.get("mode") != "knowledge-v2-pilot"
             or state.get("workflow_name") not in DELIVERY or "native_adoption_ref" in k
-            or k.get("adoption_ref") == DEFAULT_ADOPTION):
+            or "contract_profile" in k or k.get("adoption_ref") == DEFAULT_ADOPTION):
         raise ValueError("Invalid pilot enrollment or workflow")
     return "pilot"
 
@@ -89,6 +125,8 @@ def phase_kind(state, phase):
     if core_phase(phase):
         if kind != "core":
             raise ValueError("Core phase requires default v6 delivery; native and legacy ownership are separate")
+        if not terminal:
+            require_profile_writer(state.get("execution",{}).get("project_knowledge",{}))
         if terminal and phase not in ("core-history","core-recover-lock","core-recover-binding","activation-publish"):
             raise ValueError("Historical state is read-only")
         return kind

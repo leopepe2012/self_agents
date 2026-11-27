@@ -62,6 +62,8 @@ def context(root, state):
         reject("Core operation requires live v6 delivery candidate")
     policy = verify_default_policy(root, state)
     k = state["execution"]["project_knowledge"]
+    from workflow_definition import require_profile_writer
+    require_profile_writer(k)
     if "native_guard" in k or "native_adoption_ref" in k:
         reject("Core/native boundary owners must remain separate")
     workflow = state["workflow_id"]
@@ -73,10 +75,12 @@ def context(root, state):
     if checked is None or checked["policy_digest"] != k["policy"]["sha256"] or intent["policy_snapshot"] != policy:
         reject("Strict checked scope and pinned policy are mandatory")
     plan = pointer(root, workflow, k["plan_check"])
+    from knowledge_plan_contract import verify_live_plan
+    verify_live_plan(root,k,plan,checked)
     approval = state["approval"]
     paths = approved_scope(state)
     if (approval.get("status") not in ("approved", "granted")
-            or plan.get("contract") != "knowledge-plan-check/v2" or plan.get("workflow_id") != workflow
+            or plan.get("workflow_id") != workflow
             or plan.get("outcome") not in PASS or plan.get("findings") != []
             or plan.get("policy_digest") != k["policy"]["sha256"]
             or plan.get("scope_check") != {"ref": intent["scope_check_ref"], "sha256": intent["scope_check_digest"]}

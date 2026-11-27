@@ -96,6 +96,8 @@ function pinnedPolicy(root, workflow, state) {
       Object.hasOwn(k,'native_guard') || Object.hasOwn(k,'native_adoption_ref') ||
       k.policy?.ref !== ROOT + workflow + '-evidence/knowledge-policy.json')
     throw new Error('checked core bootstrap required');
+  if (Object.hasOwn(k,'contract_profile') && k.contract_profile!=='knowledge-core/b1-v1')
+    throw new Error('unsupported explicit core contract profile; compatible reader required');
   evidence(root, workflow, k.policy);
   return k;
 }
@@ -638,6 +640,10 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
       if(owner.recovery_public_key_sha256 && !boundKnowledge.recovery_authority)
         return fail('operator-provisioned recovery authority must be enrolled before first task');
       if (['PRE_IMPLEMENT_TESTING','TESTING'].includes(boundState.current_state)) {
+        if (items.length!==1 || items[0]?.agent!==boundState.active_agent)
+          return fail('task role or state mismatch: expected '+boundState.active_agent+' for '+boundState.current_state);
+        if (boundKnowledge.dispatch_claim)
+          return fail('outstanding claimed tester boundary requires reconciliation before redispatch');
         const token=boundState.execution?.dispatch_return?.cycle_token;
         const stage=boundState.execution?.stage_clock;
         const envelope=read(ctx.cwd,ROOT+owner.workflow_id+'-evidence/tester-dispatch-envelope.json',true)?.value;

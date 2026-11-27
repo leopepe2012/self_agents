@@ -77,6 +77,19 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(saved["execution"]["advisor_reconciliation"],self.state["execution"]["advisor_reconciliation"])
         self.assertFalse((self.root/self.state["execution"]["advisor_reconciliation"]["ledger_ref"]).exists())
 
+    def test_pinned_profile_fresh_bootstrap_and_no_downgrade(self):
+        from unittest.mock import patch
+        from workflow_definition import B1_CONTRACT_PROFILE, default_live_enabled
+        if not default_live_enabled():
+            self.skipTest("B1 writer is not available in the staged v5 fixture")
+        with patch("workflow_definition.B1_PROFILE_WRITER_ENABLED",True):
+            proposal=publish(self.root,self.ref,self.digest())
+        self.assertEqual(proposal["project_knowledge"]["contract_profile"],B1_CONTRACT_PROFILE)
+        original=self.path.read_bytes()
+        again=publish(self.root,self.ref,self.digest())
+        self.assertEqual(again["project_knowledge"]["contract_profile"],B1_CONTRACT_PROFILE)
+        self.assertEqual(self.path.read_bytes(),original)
+
     def test_publish_retry_and_drift(self):
         initial = self.digest()
         result = publish(self.root, self.ref, initial)

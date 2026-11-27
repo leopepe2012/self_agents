@@ -65,6 +65,13 @@ def validate(files: dict[str, str], *, profile: str = "new") -> list[str]:
         value = rationale.group(1).strip(' \t\'"') if rationale else ""
         if not value or value.lower() in {"null", "none", "~", "<string or null>"}:
             errors.append("verification_plan: missing VP-NNN case or explicit zero_obligation_rationale")
+    # Shape only; exact proposed scope is checked by activation-plan.
+    from knowledge_stage_evidence import parse_preparation_declaration
+    from check_knowledge_targets import CheckError
+    try:
+        parse_preparation_declaration(files["implementation_plan"].encode("utf-8"),projection=True)
+    except (CheckError,ValueError) as exc:
+        errors.append(f"implementation_plan: {exc}")
     return sorted(set(errors))
 
 

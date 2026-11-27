@@ -93,6 +93,27 @@ test('core task consumes one claim independent of advisor ledger', t => {
   assert.equal(guard.guardWrite({toolName:'write',input:{path:prefix+'-terminal.json'}},f.ctx).block,true);
 });
 
+test('explicit B1 profile accepted but unknown profile rejected before claim', t => {
+  const f=fixture(t), guard=createCoreTaskGuard(()=>assert.fail('dry run must not claim'));
+  const k=f.state.execution.project_knowledge;
+  k.contract_profile='knowledge-core/b1-v1';
+  f.put(f.stateRef,f.state);
+  assert.equal(guard.before(f.event,f.ctx,{commit:false}),undefined);
+  k.contract_profile='unknown';
+  f.put(f.stateRef,f.state);
+  assert.equal(guard.before(f.event,f.ctx,{commit:false}).block,true);
+});
+
+test('wrong role in TESTING is diagnosed before tester-open precondition', t => {
+  const f=fixture(t);
+  f.state.current_state='TESTING';f.state.active_agent='tester';
+  f.put(f.stateRef,f.state);
+  const guard=createCoreTaskGuard(()=>assert.fail('must not claim'));
+  const verdict=guard.before(f.event,f.ctx);
+  assert.equal(verdict.block,true);
+  assert.match(verdict.reason,/role or state mismatch/);
+});
+
 test('missing marker, wrong role, nested or mixed task fail closed', t => {
   const f = fixture(t);
   const guard = createCoreTaskGuard(() => assert.fail('must not claim'));

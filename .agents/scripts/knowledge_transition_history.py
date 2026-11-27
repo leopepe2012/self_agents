@@ -6,7 +6,7 @@ from check_knowledge_targets import CheckError, canonical_digest
 from check_result_contract import extract_payload
 from knowledge_core import pointer, ROLES, logical_slot
 from knowledge_provenance import store
-from workflow_definition import default_history_required
+from workflow_definition import profile_history_required, core_contract_profile
 
 CORE=set(ROLES)|{"CODE_REVIEW"}
 
@@ -15,7 +15,7 @@ def reject(message):
     raise CheckError("core_transition_history_invalid",message)
 
 
-def capture(root,state,result,request,audit):
+def provenance_value(state,result,request,audit):
     k=state["execution"]["project_knowledge"]
     value={"contract":"knowledge-core-transition-provenance/v1","workflow_id":state["workflow_id"],
            "entry":result["history"][-1],"previous_history_digest":canonical_digest(state["history"]),
@@ -25,12 +25,119 @@ def capture(root,state,result,request,audit):
            "resolution":audit.get("resolution"),"advisor":audit.get("advisor"),
            "advisor_mode":state["execution"].get("advisor_reconciliation",{}).get("mode"),
            "completion":request.get("completion")}
+    if "contract_profile" in k:
+        value["contract_profile"]=k["contract_profile"]
     if audit.get("review_plan_check") is not None:
         value["review_plan_check"]=audit["review_plan_check"]
-    return store(root,state["workflow_id"],"transition-provenance",value)
+    return value
+
+
+def capture(root,state,result,request,audit):
+    return store(root,state["workflow_id"],"transition-provenance",
+                 provenance_value(state,result,request,audit))
+
+
+def validate_decision(d, workflow, entry, *, strict, new_write=False):
+    """Pure decision identity/field checks shared by writer and replay."""
+    if (not isinstance(d,dict) or d.get("contract")!="orchestrator-transition-decision/v1"
+            or d.get("workflow_id")!=workflow
+            or any(d.get(key)!=entry.get(key) for key in ("from_state","event","to_state","guard"))
+            or not isinstance(d.get("rationale"),str) or not d["rationale"].strip()
+            or not isinstance(d.get("evidence"),list) or not d["evidence"]):
+        reject("Ordinary decision differs from transition or lacks actual guard evidence")
+    if new_write and "completion" in d:
+        reject("completion belongs to the transition request, not the ordinary decision")
+    if entry["to_state"]!="PLAN_REVIEW":
+        # Retained v1 readers historically treated a null key as absent.
+        # New writers must omit it; never exempt a non-null legacy extra.
+        if d.get("plan_check") is not None or (new_write and "plan_check" in d):
+            reject("decision.plan_check is permitted only on entry to PLAN_REVIEW")
+    elif strict and (not d.get("plan_check") or d["plan_check"] not in d["evidence"]):
+        reject("Entering PLAN_REVIEW requires the mandatory preapproval plan check")
+
+
+def verify_entry(root,state,i,ref,*,strict,historical,new_write=False):
+    """Verify exact entry and its pinned decision/provenance; no live model replay."""
+    k=state["execution"]["project_knowledge"]
+    workflow=state["workflow_id"]
+    history=state["history"]
+    h=history[i]
+    v=pointer(root,workflow,ref,historical=historical)
+    if (v.get("contract")!="knowledge-core-transition-provenance/v1" or v.get("workflow_id")!=workflow
+            or v.get("contract_profile")!=k.get("contract_profile")
+            or ("contract_profile" in v)!=("contract_profile" in k)
+            or v.get("entry")!=h or h.get("sequence")!=i+1
+            or v.get("previous_history_digest")!=canonical_digest(history[:i])
+            or (i and history[i-1].get("to_state")!=h.get("from_state"))):
+        reject("Historical ordinary transition entry differs")
+    d=pointer(root,workflow,h["ordinary_decision"],historical=historical)
+    validate_decision(d,workflow,h,strict=strict,
+                      new_write=new_write or bool(core_contract_profile(k)))
+    for p in d["evidence"]:
+        pointer(root,workflow,p,json=False,historical=historical)
+    source,event,target=h["from_state"],h["event"],h["to_state"]
+    approval=v["approval"]
+    if strict and target=="PLAN_REVIEW" and (not v.get("review_plan_check") or not d.get("plan_check")):
+        reject("Historical plan review lacks mandatory preapproval plan check")
+    if v.get("review_plan_check") is not None or d.get("plan_check") is not None:
+        checked=v.get("review_plan_check")
+        if target!="PLAN_REVIEW" or checked!=d.get("plan_check") or checked not in d["evidence"]:
+            reject("Historical preapproval plan-check identity differs")
+        plan=pointer(root,workflow,checked,historical=historical)
+        from knowledge_plan_contract import verify_plan_contract
+        scope=pointer(root,workflow,plan["scope_check"],historical=historical)
+        verify_plan_contract(k,plan,scope)
+        if (plan.get("workflow_id")!=workflow
+                or plan.get("findings")!=[] or plan.get("outcome") not in ("passed","not_enabled","enabled_no_capture_required")
+                or plan.get("policy_digest")!=k["policy"]["sha256"]):
+            reject("Historical preapproval plan check is invalid")
+    if source=="PLAN_REVIEW" and event=="approved":
+        if strict and (not i or history[i-1].get("to_state")!="PLAN_REVIEW"):
+            reject("Historical approval lacks checked review entry")
+        if i:
+            entry=pointer(root,workflow,history[i-1]["ordinary_decision"],historical=historical)
+            if (strict or entry.get("plan_check") is not None) and (
+                    not entry.get("plan_check") or entry["plan_check"]!=v.get("plan_check")):
+                reject("Historical approval differs from the presented plan check")
+        if core_contract_profile(k):
+            plan=pointer(root,workflow,v["plan_check"],historical=historical)
+            from knowledge_plan_contract import verify_plan_contract
+            scope=pointer(root,workflow,plan["scope_check"],historical=historical)
+            verify_plan_contract(k,plan,scope)
+            rows=plan["preparation"]["declaration"]["targets"]
+            if (bool(rows)!=(target=="PREPARE_CODEBASE")
+                    or any(row["path"] not in approval.get("approved_scope",[]) for row in rows.values())):
+                reject("Historical approval route differs from pinned preparation declaration")
+    if "explicit_user" in h["guard"]:
+        key,status={"DESIGN_REVIEW":("design_approval_ref","status"),
+                    "REMEDIATION_APPROVAL":("remediation_approval_ref","remediation_status")}.get(source,("knowledge_approval_ref","status"))
+        if approval.get(status) not in ("approved","granted") or not d.get("approval_ref") or d["approval_ref"]!=approval.get(key):
+            reject("Historical explicit approval differs from ordinary decision")
+        if source in ("PLAN_REVIEW","REMEDIATION_APPROVAL") and event=="approved" and v["plan_check"] not in d["evidence"]:
+            reject("Historical approval lacks bound plan check")
+        if strict and source=="REMEDIATION_APPROVAL" and event=="approved" and (
+                not approval.get("remediation_plan_check")
+                or approval["remediation_plan_check"]!=v["plan_check"]
+                or approval.get("knowledge_approval_ref")!=approval.get("remediation_approval_ref")):
+            reject("Historical remediation approval differs from the presented plan check")
+    return d,v
+
+
+def verify_appended(root,state,result,request,audit,ref,*,strict):
+    """Reject malformed candidate provenance before the state CAS."""
+    history=result["history"]
+    if len(history)!=len(state["history"])+1 or history[:-1]!=state["history"]:
+        reject("Candidate transition changed the original history prefix")
+    if history[-1].get("ordinary_decision")!=request["decision"]:
+        reject("Candidate transition differs from requested decision")
+    _,value=verify_entry(root,result,len(history)-1,ref,strict=strict,
+                         historical=False,new_write=True)
+    if value!=provenance_value(state,result,request,audit):
+        reject("Candidate transition provenance differs from actual publication")
 
 
 def verify(root,state,intents,records):
+
     k=state["execution"]["project_knowledge"]
     workflow=state["workflow_id"]
     history=state.get("history",[])
@@ -40,7 +147,7 @@ def verify(root,state,intents,records):
     # retain synthetic entry history, but cannot establish completion.
     bound=any(pointer(root,workflow,p,historical=True).get("native_owner") is not None
               for p in k.get("intent_provenance",[]))
-    strict=default_history_required()
+    strict=profile_history_required(k)
     if (strict or bound or state["current_state"]=="COMPLETED") and (not entries or len(entries)!=len(history) or history[-1].get("to_state")!=state["current_state"]):
         reject("Historical bound/completed workflow lacks complete ordinary transition chain")
     refs=k.get("transition_provenance",[])
@@ -48,54 +155,8 @@ def verify(root,state,intents,records):
         reject("Historical ordinary transition provenance coverage differs")
     resolutions=k.get("boundary_history",[])
     for (i,h),ref in zip(entries,refs):
-        v=pointer(root,workflow,ref,historical=True)
-        if (v.get("contract")!="knowledge-core-transition-provenance/v1" or v.get("workflow_id")!=workflow
-                or v.get("entry")!=h or h.get("sequence")!=i+1
-                or v.get("previous_history_digest")!=canonical_digest(history[:i])
-                or (i and history[i-1].get("to_state")!=h.get("from_state"))):
-            reject("Historical ordinary transition entry differs")
-        d=pointer(root,workflow,h["ordinary_decision"],historical=True)
-        if (d.get("contract")!="orchestrator-transition-decision/v1" or d.get("workflow_id")!=workflow
-                or any(d.get(key)!=h.get(key) for key in ("from_state","event","to_state","guard"))
-                or not isinstance(d.get("rationale"),str) or not d["rationale"].strip()
-                or not isinstance(d.get("evidence"),list) or not d["evidence"]):
-            reject("Historical ordinary decision differs from transition")
-        for p in d["evidence"]:
-            pointer(root,workflow,p,json=False,historical=True)
+        d,v=verify_entry(root,state,i,ref,strict=strict,historical=True)
         source,event,target=h["from_state"],h["event"],h["to_state"]
-        approval=v["approval"]
-        if strict and target=="PLAN_REVIEW" and (not v.get("review_plan_check") or not d.get("plan_check")):
-            reject("Historical plan review lacks mandatory preapproval plan check")
-        if v.get("review_plan_check") is not None or d.get("plan_check") is not None:
-            checked=v.get("review_plan_check")
-            if target!="PLAN_REVIEW" or checked!=d.get("plan_check") or checked not in d["evidence"]:
-                reject("Historical preapproval plan-check identity differs")
-            plan=pointer(root,workflow,checked,historical=True)
-            if (plan.get("contract")!="knowledge-plan-check/v2" or plan.get("workflow_id")!=workflow
-                    or plan.get("findings")!=[] or plan.get("outcome") not in ("passed","not_enabled","enabled_no_capture_required")
-                    or plan.get("policy_digest")!=k["policy"]["sha256"]):
-                reject("Historical preapproval plan check is invalid")
-            pointer(root,workflow,plan["scope_check"],historical=True)
-        if source=="PLAN_REVIEW" and event=="approved":
-            if strict and (not i or history[i-1].get("to_state")!="PLAN_REVIEW"):
-                reject("Historical approval lacks checked review entry")
-            if i:
-                entry=pointer(root,workflow,history[i-1]["ordinary_decision"],historical=True)
-                if (strict or entry.get("plan_check") is not None) and (
-                        not entry.get("plan_check") or entry["plan_check"]!=v.get("plan_check")):
-                    reject("Historical approval differs from the presented plan check")
-        if "explicit_user" in h["guard"]:
-            key,status={"DESIGN_REVIEW":("design_approval_ref","status"),
-                        "REMEDIATION_APPROVAL":("remediation_approval_ref","remediation_status")}.get(source,("knowledge_approval_ref","status"))
-            if approval.get(status) not in ("approved","granted") or not d.get("approval_ref") or d["approval_ref"]!=approval.get(key):
-                reject("Historical explicit approval differs from ordinary decision")
-            if source in ("PLAN_REVIEW","REMEDIATION_APPROVAL") and event=="approved" and v["plan_check"] not in d["evidence"]:
-                reject("Historical approval lacks bound plan check")
-            if strict and source=="REMEDIATION_APPROVAL" and event=="approved" and (
-                    not approval.get("remediation_plan_check")
-                    or approval["remediation_plan_check"]!=v["plan_check"]
-                    or approval.get("knowledge_approval_ref")!=approval.get("remediation_approval_ref")):
-                reject("Historical remediation approval differs from the presented plan check")
         if target=="BLOCKED" or (source=="BLOCKED" and event.startswith("resume_")):
             blocker=v.get("blocker")
             if not isinstance(blocker,dict) or not blocker.get("resume_target") or (source=="BLOCKED" and target!=blocker["resume_target"]):

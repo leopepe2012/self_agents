@@ -454,7 +454,7 @@ class CandidateIntegrationTests(unittest.TestCase):
         self.run_stages(lifecycle=True, remediation="production", expand_scope=True)
 
     def run_stages(self, *, lifecycle, preparation=False, remediation=None, workflow_name="wf_feature_development", advisor_only=False,
-                   resume=False, revision=False, expand_scope=False,recovery_cancel=False,owner_recovery=False,active_v6=False,supplied_plan=False,capture=None):
+                   resume=False, revision=False, expand_scope=False,recovery_cancel=False,owner_recovery=False,active_v6=False,supplied_plan=False,capture=None,b1_profile=False):
         # Real Git and checker; fixture child returns (not installed agents).
         # This is not an authorized workflow transition or installed agent test.
         name = workflow_name
@@ -529,6 +529,9 @@ class CandidateIntegrationTests(unittest.TestCase):
                  "approval": {"status": "approved", "knowledge_approval_ref": "fixture-approval",
                               "approved_scope": [source]+knowledge_paths, "approved_verification_scope": [verification]},
                  "execution": {"project_knowledge": fragment(policy)}}
+        if b1_profile:
+            from workflow_definition import B1_CONTRACT_PROFILE
+            state["execution"]["project_knowledge"]["contract_profile"]=B1_CONTRACT_PROFILE
         if lifecycle:
             model_text = (root / ".agents/orchestration" / name / "state-model.md").read_text(encoding="utf-8")
             template = json.loads(re.search(r"## Runtime state template[\s\S]*?```json\n([\s\S]*?)\n```",model_text).group(1))
@@ -575,10 +578,26 @@ class CandidateIntegrationTests(unittest.TestCase):
                 publish_transition(root,state_ref,before["sha256"],{"candidate":save(folder+"bug-classification.json",updated)},update=True)
                 state=json.loads((root/state_ref).read_text(encoding="utf-8"))
                 self.assertEqual(state["planning"]["mode"],"full")
+        if preparation and active_v6:
+            # Use a newly captured scope for the malformed plan so the refusal
+            # exercises preparation semantics, not merely a stale plan hash.
+            ws.write(plan,plan_text.replace("signature: fixture surface","signature: >-"))
+            try:
+                malformed_scope=save(folder+"malformed-preparation-scope.json",make_scope_check(
+                    root,workflow,plan,policy["sha256"],[source,verification]+knowledge_paths,
+                    artifacts,[plan],staging))
+                invalid=plan_check(root,state,{"scope_check":malformed_scope})
+                self.assertTrue(any(f["code"]=="preparation_declaration_invalid" for f in invalid["findings"]))
+                self.assertNotIn("contract",invalid)
+            finally:
+                ws.write(plan,plan_text)
         scope = save(folder+"scope.json", make_scope_check(root, workflow, plan, policy["sha256"],
                      [source, verification]+knowledge_paths, artifacts, [plan], staging))
         semantic = plan_check(root, state, {"scope_check": scope})
         self.assertEqual(semantic["outcome"], semantic_outcome)
+        if b1_profile:
+            self.assertEqual(semantic["contract"],"knowledge-plan-check/v3")
+            self.assertEqual(semantic["preparation"]["declaration"]["kind"],"targets" if preparation else "absent")
         checked = save(folder+"plan-check.json", semantic)
         if active_v6:
             source_state=state["current_state"]
@@ -593,6 +612,11 @@ class CandidateIntegrationTests(unittest.TestCase):
             with self.assertRaisesRegex(CheckError,"preapproval plan check"):
                 publish_transition(root,state_ref,before["sha256"],{"event":edge[1],"target":"PLAN_REVIEW","decision":missing})
             decision_value["plan_check"]=checked
+            from knowledge_transition import build_decision
+            fields={key:decision_value[key] for key in ("rationale","evidence","plan_check")}
+            self.assertEqual(build_decision(root,state,edge[1],"PLAN_REVIEW",fields),decision_value)
+            with self.assertRaisesRegex(CheckError,"preapproval plan check"):
+                build_decision(root,state,edge[1],"PLAN_REVIEW",{key:value for key,value in fields.items() if key!="plan_check"})
             decision=save(folder+"plan-review-entry.json",decision_value)
             publish_transition(root,state_ref,before["sha256"],{"event":edge[1],"target":"PLAN_REVIEW","decision":decision})
             state=json.loads((root/state_ref).read_text(encoding="utf-8"))
@@ -673,6 +697,57 @@ class CandidateIntegrationTests(unittest.TestCase):
             if completion is not None:
                 request["completion"]=completion
             before=save(state_ref,persisted)
+            if b1_profile and event=="approved" and source_state=="PLAN_REVIEW":
+                fields={key:decision_value[key] for key in ("rationale","evidence","approval_ref")}
+                build_ref=save(folder+"build-approval-request.json",
+                    {"fields":{"event":event,"target":target},"decision_fields":fields})
+                built=subprocess.run([sys.executable,str(REPO_ROOT/".agents/scripts/knowledge_runtime.py"),
+                    "--root",str(root),"--state",state_ref,"--phase","core-request-build",
+                    "--preflight-operation","transition-publish","--core-request",build_ref["ref"],
+                    "--expected-state-sha256",before["sha256"]],
+                    cwd=root,capture_output=True,text=True,encoding="utf-8")
+                self.assertEqual(built.returncode,0,built.stdout+built.stderr)
+                draft=json.loads(built.stdout)
+                self.assertEqual(draft["decision_draft"],decision_value)
+                self.assertFalse(draft["request_complete"])
+                self.assertFalse(draft["transition_authorized"])
+                self.assertNotIn("decision",draft["request"])
+                self.assertEqual(sha256((root/state_ref).read_bytes()),before["sha256"])
+                req_ref=save(folder+"preflight-approval-request.json",request)
+                run=subprocess.run([sys.executable,str(REPO_ROOT/".agents/scripts/knowledge_runtime.py"),
+                    "--root",str(root),"--state",state_ref,"--phase","core-request-preflight",
+                    "--preflight-operation","transition-publish","--core-request",req_ref["ref"],
+                    "--expected-state-sha256",before["sha256"]],
+                    cwd=root,capture_output=True,text=True,encoding="utf-8")
+                self.assertEqual(run.returncode,0,run.stdout+run.stderr)
+                preview=json.loads(run.stdout)
+                self.assertEqual(preview["proposed_state"],target)
+                self.assertTrue(preview["preflight_only"])
+                self.assertFalse(preview["transition_authorized"])
+                self.assertFalse(preview["state_mutated"])
+                self.assertEqual(sha256((root/state_ref).read_bytes()),before["sha256"])
+            if active_v6 and event=="approved" and source_state in ("PLAN_REVIEW","REMEDIATION_APPROVAL"):
+                from knowledge_transition import build_decision
+                fields={key:decision_value[key] for key in ("rationale","evidence","approval_ref")}
+                self.assertEqual(build_decision(root,persisted,event,target,fields),decision_value)
+                for value in (checked,None):
+                    with self.assertRaisesRegex(CheckError,"permitted only on entry"):
+                        build_decision(root,persisted,event,target,{**fields,"plan_check":value})
+                    bad=save(folder+"extra-plan-check.json",{**decision_value,"plan_check":value})
+                    with self.assertRaisesRegex(CheckError,"permitted only on entry"):
+                        publish_transition(root,state_ref,before["sha256"],{**request,"decision":bad})
+                    self.assertEqual(sha256((root/state_ref).read_bytes()),before["sha256"])
+            if active_v6 and target=="COMPLETED":
+                misplaced=save(folder+"misplaced-completion.json",{**decision_value,"completion":completion})
+                with self.assertRaisesRegex(CheckError,"belongs to the transition request"):
+                    publish_transition(root,state_ref,before["sha256"],{**request,"decision":misplaced})
+                self.assertEqual(sha256((root/state_ref).read_bytes()),before["sha256"])
+                bad={key:value for key,value in request.items() if key!="completion"}
+                with self.assertRaises(CheckError) as caught:
+                    publish_transition(root,state_ref,before["sha256"],bad)
+                self.assertEqual(caught.exception.code,"request_field_required")
+                self.assertEqual(caught.exception.path,"$.completion")
+                self.assertEqual(sha256((root/state_ref).read_bytes()),before["sha256"])
             result=publish_transition(root,state_ref,before["sha256"],request)
             self.assertFalse(result["transition_authorized"])
             persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
@@ -1214,6 +1289,11 @@ class CandidateIntegrationTests(unittest.TestCase):
             self.assertEqual(persisted["current_state"],"COMPLETED")
             self.assertEqual(persisted["execution"]["project_knowledge"]["completion"],completion)
             self.assertEqual(historical(root,persisted)["resolution_count"],expected_count)
+            if b1_profile:
+                altered=copy.deepcopy(persisted)
+                altered["execution"]["project_knowledge"].pop("contract_profile")
+                with self.assertRaises(CheckError):
+                    historical(root,altered)
             history=persisted["execution"]["project_knowledge"]["boundary_history"]
             snapshots=[]
             for ptr in history:

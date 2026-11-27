@@ -37,10 +37,15 @@ def policy_ref(workflow):
     return f"{RUNTIME}/{workflow}-evidence/knowledge-policy.json"
 
 
-def fragment(pointer):
-    return {"mode": DEFAULT_MODE, "adoption_ref": DEFAULT_ADOPTION, "policy": pointer,
-            "plan_check": None, "intent": None, "results": [], "outstanding_boundary": None,
-            "expected_review": None, "review": None, "completion": None}
+def fragment(pointer, *, profile=None):
+    value={"mode": DEFAULT_MODE, "adoption_ref": DEFAULT_ADOPTION, "policy": pointer,
+           "plan_check": None, "intent": None, "results": [], "outstanding_boundary": None,
+           "expected_review": None, "review": None, "completion": None}
+    if profile is not None:
+        value["contract_profile"]=profile
+        from workflow_definition import core_contract_profile
+        core_contract_profile(value)
+    return value
 
 
 def verify_initial(root, ref, state):
@@ -101,6 +106,12 @@ def verify_default_policy(root, state):
     k = state.get("execution", {}).get("project_knowledge")
     if not isinstance(k, dict) or k.get("mode") != DEFAULT_MODE or k.get("adoption_ref") != DEFAULT_ADOPTION:
         reject("Missing or incompatible default enrollment")
+    if "native_guard" not in k and "native_adoption_ref" not in k:
+        from workflow_definition import core_contract_profile
+        try:
+            core_contract_profile(k)
+        except ValueError as exc:
+            reject(str(exc))
     pointer = k.get("policy")
     if (not isinstance(pointer, dict) or set(pointer) != {"ref", "sha256"}
             or pointer["ref"] != policy_ref(workflow) or not isinstance(pointer["sha256"], str)
@@ -116,10 +127,12 @@ def verify_default_policy(root, state):
 def propose(root, ref, state):
     workflow = verify_initial(root, ref, state)
     ref_policy = policy_ref(workflow)
+    from workflow_definition import core_contract_profile, fresh_core_profile
     k = state["execution"].get("project_knowledge")
     if k is not None and k != fragment(None):
         snapshot = verify_default_policy(root, state)
-        if k != fragment(k["policy"]):
+        profile=core_contract_profile(k)
+        if k != fragment(k["policy"],profile=profile):
             reject("Bootstrap cannot replace initialized execution evidence")
         raw = canonical_bytes(snapshot)
         pointer = k["policy"]
@@ -135,11 +148,12 @@ def propose(root, ref, state):
         if existing is not None and existing != raw:
             reject("Existing policy differs; reserve a new workflow or review setup")
         outcome = "ready"
+        profile=fresh_core_profile()
     # Native journal is never created or accepted by the core bootstrap.
     if read_optional_bytes(root, f"{RUNTIME}/{workflow}-evidence/knowledge-native.json") is not None:
         reject("Unexpected native journal")
     return {"outcome": outcome, "policy_snapshot": snapshot, "policy_bytes": raw.decode("utf-8"),
-            "project_knowledge": fragment(pointer), "transition_authorized": False}
+            "project_knowledge": fragment(pointer,profile=profile), "transition_authorized": False}
 
 
 def _sync_dir(path):

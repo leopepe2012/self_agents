@@ -6,6 +6,20 @@ This is a mandatory workflow contract. The orchestrator must read and apply it w
 
 An implementation plan may declare `preparation_targets: []` with `no_preparation_rationale`. A nonempty declaration identifies each new approved PRE surface (stable ID, path/symbol, kind, approved shape, task and obligation references), or an existing-scaffold reconciliation target with approved cleanup/replacement scope. Missing legacy and valid empty declarations are no-preparation only when no required reconciliation remains; null, non-list, duplicate, incomplete, or rationale-conflicting declarations are malformed. Revisions must state scaffold retention, cleanup ownership, or replacement and cannot use an empty declaration to bypass required cleanup.
 
+Use constrained single-line scalar/flat list syntax for preparation targets (no folded or literal YAML scalars such as `>-`). For example:
+
+```yaml
+preparation_targets:
+  - surface_id: payment-refund
+    path: src/refund.py
+    kind: method
+    signature: refund eligibility check
+    task_ids: [TASK-001]
+    obligation_ids: [VP-001]
+```
+
+For B1-profile explicit empty declarations, use `preparation_targets: []` followed by a nonblank single-line `no_preparation_rationale`. Missing declarations remain legacy no-preparation, subject to cleanup guards. A reconciliation target identifies the existing surface/path, nonblank disposition, task IDs and an existing report reference (`report_ref` or `reconciliation_report_ref`); the orchestrator verifies approval, ownership and actual cleanup. The optional new-package planning validator checks declaration shape; `activation-plan` checks exact prospective scope and pins the normalized identity for B1 instances. Parser success is not preparation authority. A generic reconciliation report cannot account for a missing newly requested surface: only an explicit reconciliation disposition may omit a surviving manifest entry/gap, and B1 requires its approved report path (and fragment when declared) to match the manifest. Semantic cleanup/retention and ownership still require the existing ordinary guard and verified boundary evidence.
+
 ## Knowledge declaration
 
 For pinned-v5 v1 instances of `wf_feature_development`, `wf_bug_resolving`, and `wf_quick_update`, the presence of `docs/domain/index.md` enables knowledge checks. Match the exact planned production and verification paths to the index's source globs or capability doc paths. Each touched capability needs exactly one decision in a single fenced block in the implementation plan:

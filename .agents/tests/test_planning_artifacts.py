@@ -12,6 +12,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / ".agents" / "scripts" / "validate_planning_artifacts.py"
+# Match script execution's sibling-module import path for shared validators.
+sys.path.insert(0, str(SCRIPT.parent))
 spec = importlib.util.spec_from_file_location("validate_planning_artifacts", SCRIPT)
 assert spec and spec.loader
 module = importlib.util.module_from_spec(spec)
@@ -30,6 +32,15 @@ def package() -> dict[str, str]:
 class PlanningArtifactValidationTests(unittest.TestCase):
     def test_new_package_links_are_valid_without_fixed_headings(self) -> None:
         self.assertEqual(module.validate(package()), [])
+
+    def test_preparation_shape_checked_in_new_package_but_not_legacy(self) -> None:
+        files = package()
+        files["implementation_plan"] += "\n\x60\x60\x60yaml\npreparation_targets: []\nno_preparation_rationale: >-\n  existing surfaces\n\x60\x60\x60\n"
+        errors=module.validate(files)
+        self.assertTrue(any("no_preparation_rationale" in e for e in errors),errors)
+        self.assertEqual(module.validate(files,profile="legacy"),[])
+        files["implementation_plan"]=files["implementation_plan"].replace(">-\n  existing surfaces","Existing surfaces")
+        self.assertEqual(module.validate(files),[])
 
     def test_quick_yaml_change_map_is_valid(self) -> None:
         files = package()

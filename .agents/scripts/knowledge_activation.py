@@ -35,6 +35,8 @@ def candidate(root, state):
         reject("Expected live staged v6 delivery workflow")
     verify_default_policy(root, state)
     k = state["execution"]["project_knowledge"]
+    from workflow_definition import require_profile_writer
+    require_profile_writer(k)
     if "native_guard" in k or "native_adoption_ref" in k:
         reject("Native activation is separate")
     return k, state["workflow_id"]
@@ -47,6 +49,8 @@ def plan_check(root, state, request):
         reject("Plan check requires planning, supplied-plan review or approval state")
     if k.get("outstanding_boundary") or k.get("expected_review") or k.get("dispatch_claim"):
         reject("Resolve outstanding boundary before planning")
+    from knowledge_request_validation import validate_request
+    validate_request("activation-plan",request)
     scope_pointer = request["scope_check"]
     pointer(root, workflow, scope_pointer)
     checked = read_scope_check(root, workflow, scope_pointer["ref"], scope_pointer["sha256"])
@@ -55,6 +59,21 @@ def plan_check(root, state, request):
                               checked["staging_ref"])
     if actual != checked:
         reject("Scope check differs from current plan, policy, controls or schedule")
+    from knowledge_stage_evidence import parse_preparation_declaration
+    from knowledge_plan_contract import preparation_identity
+    from workflow_definition import plan_check_contract
+    contract=plan_check_contract(k)
+    preparation_issue=None
+    preparation=None
+    try:
+        raw=evidence_bytes(root,checked["plan_ref"],checked["plan_digest"])
+        if contract=="knowledge-plan-check/v3":
+            preparation=preparation_identity(raw,checked["planned_paths"])
+        else:
+            parse_preparation_declaration(raw,checked["planned_paths"])
+    except (CheckError,ValueError) as exc:
+        preparation_issue={"code":"preparation_declaration_invalid","detail":str(exc),
+                           "path":checked["plan_ref"]}
     opt_in = request.get("propose_opt_in_bootstrap", False)
     if type(opt_in) is not bool:
         reject("Expected boolean opt-in proposal")
@@ -80,13 +99,20 @@ def plan_check(root, state, request):
         output.pop("knowledge_intent", None)
     else:
         prospective_preview(root, argparse.Namespace(**common), output)
+    if preparation_issue:
+        output["findings"].append(preparation_issue)
+        output["outcome"]="failed"
     if output["findings"]:
         return output
-    output.update(contract="knowledge-plan-check/v2", workflow_id=workflow,
+    output.update(contract=contract, workflow_id=workflow,
                   policy_digest=k["policy"]["sha256"], scope_check=scope_pointer,
                   plan_ref=checked["plan_ref"], plan_digest=checked["plan_digest"],
                   planned_paths=checked["planned_paths"], previous_intent_digest=(previous or {}).get("sha256"),
                   opt_in_proposal=opt_in, superseded_rationales=sorted(set(superseded)))
+    if preparation is not None:
+        output["preparation"]=preparation
+        from knowledge_plan_contract import verify_plan_contract
+        verify_plan_contract(k,output,checked)
     return output
 
 
@@ -163,6 +189,8 @@ def bind_checked(root, state, request):
         reject("Binding requires planning/approval state")
     if k.get("outstanding_boundary") or k.get("expected_review") or k.get("dispatch_claim"):
         reject("Unresolved boundary blocks intent binding")
+    from knowledge_request_validation import validate_request
+    validate_request("activation-intent",request)
     plan_ptr = request["plan_check"]
     if default_live_enabled() and state["current_state"]=="PLAN_REVIEW":
         last=state.get("history",[])[-1:]
@@ -194,6 +222,8 @@ def bind_checked(root, state, request):
     approved = approved_scope(state)
     if approved != set(plan["planned_paths"]):
         reject("Approval scope differs from checked plan")
+    from knowledge_stage_evidence import preparation_targets
+    preparation_targets(root,state)
     checked = read_scope_check(root, workflow, plan["scope_check"]["ref"], plan["scope_check"]["sha256"])
     baseline = request["baseline"]
     baseline_value = pointer(root, workflow, baseline)

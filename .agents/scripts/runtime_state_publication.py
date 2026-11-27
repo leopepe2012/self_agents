@@ -20,9 +20,15 @@ def digest(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
+class StateConflictError(OSError):
+    """Verified CAS digest conflict; existing OSError handlers remain compatible."""
+
+
 def check_expected(target: Path, expected: str):
-    if target.is_symlink() or digest(target.read_bytes()) != expected:
+    if target.is_symlink():
         raise OSError("Stale or unsafe runtime state; reload before publication")
+    if digest(target.read_bytes()) != expected:
+        raise StateConflictError("Stale or unsafe runtime state; reload before publication")
 
 
 def lock_path(target):

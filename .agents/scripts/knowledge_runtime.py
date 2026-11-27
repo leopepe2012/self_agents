@@ -438,7 +438,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--phase", choices=("bootstrap", "bootstrap-publish", "scope-plan", "plan", "preflight", "result", "review", "complete", "verify", "native-enrollment-check",
                                          "core-prepare", "core-arm", "core-resolve", "core-commit",
                                          "core-review-prepare", "core-review-arm", "core-review-resolve",
-                                         "core-review-commit", "core-complete", "core-no-start", "core-recovery-status", "core-interrupted", "core-record-partial", "core-recover-parent", "core-recover-writer", "core-recover-lock", "core-recover-binding", "core-recover-orphan-arm", "core-observe-owner-recovery", "core-history", "activation-plan", "activation-intent", "activation-publish", "transition-publish", "ordinary-publish"), required=True)
+                                         "core-review-commit", "core-complete", "core-no-start", "core-recovery-status", "core-interrupted", "core-record-partial", "core-recover-parent", "core-recover-writer", "core-recover-lock", "core-recover-binding", "core-recover-orphan-arm", "core-observe-owner-recovery", "core-history", "core-request-build", "core-request-preflight", "activation-plan", "activation-intent", "activation-publish", "transition-publish", "ordinary-publish"), required=True)
+    parser.add_argument("--preflight-operation",choices=("transition-publish","ordinary-publish","activation-plan","activation-intent","core-prepare","core-review-prepare"))
     parser.add_argument("--implementation-plan")
     parser.add_argument("--planned-path", action="append", default=[])
     parser.add_argument("--control-path", action="append", default=[])
@@ -451,10 +452,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--allow-pending", action="store_true")
     parser.add_argument("--capture-boundary", action="store_true")
     output = {"outcome": "passed", "findings": [], "transition_authorized": False}
+    args=root=state=None
+    initial_sha=None
+    publication_attempted=False
+    from knowledge_request_validation import validate_request, publication_observation
     try:
         args = parser.parse_args(argv)
+        if (args.phase in ("core-request-build","core-request-preflight")) != bool(args.preflight_operation):
+            refuse("Specify --preflight-operation only with core-request-build or core-request-preflight")
         root = args.root.resolve(strict=True)
         raw = evidence_bytes(root, args.state)
+        initial_sha=digest_bytes(raw)
         state = obj(strict_json(raw, args.state, "runtime_knowledge_invalid"), "Runtime state")
         try:
             kind = phase_kind(state,args.phase)
@@ -487,15 +495,60 @@ def main(argv: list[str] | None = None) -> int:
                 args.dispatch_id, args.dispatch_baseline, args.dispatch_baseline_sha256,
                 args.allow_pending, args.capture_boundary))):
             refuse("Unexpected legacy checkpoint arguments for staged operation")
-        if args.phase not in ("activation-publish", "bootstrap-publish", "transition-publish", "ordinary-publish") and (args.expected_state_sha256 or args.publish_operation):
-            refuse("Publication arguments require an explicit publication phase")
-        if args.phase in ("transition-publish","ordinary-publish"):
+        publication_phases=("activation-publish","bootstrap-publish","transition-publish","ordinary-publish")
+        preview_phases=("core-request-build","core-request-preflight")
+        if args.publish_operation and args.phase not in publication_phases:
+            refuse("Publication operation requires an explicit publication phase")
+        if args.expected_state_sha256:
+            if args.phase not in publication_phases+preview_phases:
+                refuse("Expected state digest requires publication or request preview")
+            if args.expected_state_sha256!=initial_sha:
+                raise CheckError("state_precondition_mismatch","Stale runtime state digest; reload before retry","$.expected_state_sha256")
+        if args.phase=="core-request-build":
+            from knowledge_request_validation import build_request
+            if not args.core_request or args.publish_operation:
+                refuse("Request build requires explicit input evidence and no publish operation")
+            ignored_runtime_ref(root,state["workflow_id"],args.core_request)
+            source=obj(strict_json(evidence_bytes(root,args.core_request),args.core_request,
+                                   "runtime_knowledge_invalid"),"Request builder input")
+            output.update(build_request(root,state,args.preflight_operation,source),
+                          outcome="request_draft",preflight_only=True,operation=args.preflight_operation,
+                          transition_authorized=False,state_mutated=False)
+        elif args.phase=="core-request-preflight":
+            if args.publish_operation:
+                refuse("Request preflight cannot publish")
+            # Exact read-only request preview, not routing or cached authority.
+            # The real publisher repeats all live checks under CAS.
+            if not args.core_request:
+                refuse("Preflight requires immutable request evidence")
+            ignored_runtime_ref(root,state["workflow_id"],args.core_request)
+            request=obj(strict_json(evidence_bytes(root,args.core_request),args.core_request,
+                                    "runtime_knowledge_invalid"),"Preflight request")
+            operation=args.preflight_operation
+            validate_request(operation,request)
+            if operation in ("transition-publish","ordinary-publish"):
+                from knowledge_transition import proposal, ordinary_update, validate
+                validate(root,state,root/args.state)
+                preview=(proposal if operation=="transition-publish" else ordinary_update)(root,state,request)
+                output.update(outcome="preflight_checked",proposed_state=preview["current_state"])
+            elif operation in ("activation-plan","activation-intent"):
+                from knowledge_activation import plan_check, bind_checked
+                preview=(plan_check if operation=="activation-plan" else bind_checked)(root,state,request)
+                output.update(outcome=preview["outcome"],findings=preview["findings"])
+            else:
+                from knowledge_core import prepare
+                prepare(root,state,request,review=operation=="core-review-prepare")
+                output.update(outcome="preflight_checked")
+            output.update(preflight_only=True,operation=operation,transition_authorized=False,state_mutated=False)
+        elif args.phase in ("transition-publish","ordinary-publish"):
             from knowledge_transition import publish
             if not args.expected_state_sha256 or not args.core_request or args.publish_operation:
                 refuse("Transition publication requires expected state digest and immutable request")
             ignored_runtime_ref(root, state["workflow_id"], args.core_request)
             request = obj(strict_json(evidence_bytes(root,args.core_request),args.core_request,
                                       "candidate_transition_invalid"),"Transition request")
+            validate_request(args.phase,request)
+            publication_attempted=True
             output.update(publish(root,args.state,args.expected_state_sha256,request,update=args.phase=="ordinary-publish"))
         elif args.phase.startswith("activation-"):
             from knowledge_activation import plan_check, bind_checked, publish_update
@@ -510,9 +563,12 @@ def main(argv: list[str] | None = None) -> int:
             if args.phase == "activation-publish":
                 if not args.expected_state_sha256 or not args.publish_operation:
                     refuse("Publication requires expected state digest and operation")
+                validate_request(args.publish_operation,request)
+                publication_attempted=True
                 output.update(publish_update(root, args.state, args.expected_state_sha256,
                                               args.publish_operation, request))
             else:
+                validate_request(args.phase,request)
                 output.update((plan_check if args.phase == "activation-plan" else bind_checked)(root, state, request))
         elif args.phase == "core-history":
             from knowledge_recovery import historical
@@ -541,6 +597,7 @@ def main(argv: list[str] | None = None) -> int:
                 ignored_runtime_ref(root, state["workflow_id"], args.core_request)
                 request = obj(strict_json(evidence_bytes(root, args.core_request), args.core_request,
                                           "runtime_knowledge_invalid"), "Core request")
+                validate_request(args.phase,request)
                 if args.phase=="core-observe-owner-recovery":
                     from knowledge_owner_recovery import observe
                     output.update({"retirement_observation":observe(root,state,request)})
@@ -592,6 +649,7 @@ def main(argv: list[str] | None = None) -> int:
                 from knowledge_bootstrap import publish_checked
                 if not args.expected_state_sha256 or args.publish_operation:
                     refuse("Bootstrap publication requires expected state digest only")
+                publication_attempted=True
                 output.update(publish_checked(root, args.state, args.expected_state_sha256))
             else:
                 output.update(propose(root, args.state, state))
@@ -614,14 +672,32 @@ def main(argv: list[str] | None = None) -> int:
             output.update(outcome="verified")
         else:
             live(root, args, state, output)
+        if publication_attempted:
+            output.update(publication_observation(root,args.state,initial_sha,confirmed_sha=output.get("state_sha256")))
         code = 1 if output["findings"] else 0
         if code:
             output["outcome"] = "failed"
     except (CheckError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         code = exc.exit_code if isinstance(exc, CheckError) else 2
-        output.update(outcome="failed" if code == 1 else "error",
-                      findings=[{"code": exc.code if isinstance(exc, CheckError) else "input_unreadable",
-                                 "detail": str(exc)}])
+        from runtime_state_publication import StateConflictError
+        conflict=isinstance(exc,StateConflictError)
+        finding={"code":exc.code if isinstance(exc,CheckError) else
+                         "state_precondition_mismatch" if conflict else "input_unreadable",
+                 "detail":str(exc)}
+        if isinstance(state,dict):
+            finding["current_state"]=state.get("current_state")
+        if conflict or finding["code"]=="state_precondition_mismatch":
+            finding.update(recovery_action="reload_runtime_state",retryable=True)
+        if isinstance(exc,CheckError) and exc.path is not None:
+            finding["path"]=exc.path
+        if getattr(exc,"request_operation",None):
+            finding.update(operation=exc.request_operation,expected=exc.request_expected,
+                           recovery_action=exc.recovery_action,retryable=True)
+        if publication_attempted:
+            output.update(publication_observation(root,args.state,initial_sha))
+        else:
+            output["state_mutated"]=False
+        output.update(outcome="failed" if code == 1 else "error",findings=[finding])
         if getattr(exc,"publication_diagnostic",None):
             output["publication_diagnostic"]=exc.publication_diagnostic
         if getattr(exc,"publication_diagnostic_error",None):

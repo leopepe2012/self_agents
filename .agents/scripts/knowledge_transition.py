@@ -179,33 +179,74 @@ def advisor_routing(root,state,decision):
     return report
 
 
+def transition_edge(root,state,event,target):
+    """Select exactly one edge from the authoritative model, never caller guard text."""
+    states,edges=model(root,state["workflow_name"])
+    matches=[edge for edge in edges if (edge[0],edge[1],edge[3])==(state["current_state"],event,target)]
+    if len(matches)!=1:
+        reject("Event/target not uniquely defined in authoritative state model")
+    return states,matches[0][2]
+
+
+def build_decision(root,state,event,target,fields):
+    """Return a draft from explicit orchestrator evidence; no semantic decision or approval."""
+    if not requires_default(state) or state["current_state"] in TERMINAL:
+        reject("Decision draft requires a live staged v6 delivery workflow")
+    from workflow_definition import require_profile_writer
+    require_profile_writer(state["execution"]["project_knowledge"])
+    _,guard=transition_edge(root,state,event,target)
+    allowed={"rationale","evidence","plan_check","approval_ref","advisor_check",
+             "advisor_concern_ids","recovery_resolution","entry_sequence"}
+    if not isinstance(fields,dict) or set(fields)-allowed:
+        reject("Decision draft requires explicit ordinary fields, not identity or completion overrides")
+    decision={**copy.deepcopy(fields),"contract":"orchestrator-transition-decision/v1",
+              "workflow_id":state["workflow_id"],"from_state":state["current_state"],
+              "event":event,"to_state":target,"guard":guard}
+    from knowledge_transition_history import validate_decision
+    validate_decision(decision,state["workflow_id"],decision,
+                      strict=default_live_enabled(),new_write=True)
+    for ref in decision["evidence"]:
+        pointer(root,state["workflow_id"],ref,json=False)
+    if "explicit_user" in guard:
+        ref_key,status_key={"DESIGN_REVIEW":("design_approval_ref","status"),
+                            "REMEDIATION_APPROVAL":("remediation_approval_ref","remediation_status")
+                           }.get(state["current_state"],("knowledge_approval_ref","status"))
+        approval=state["approval"]
+        if (approval.get(status_key) not in ("approved","granted") or not decision.get("approval_ref")
+                or decision["approval_ref"]!=approval.get(ref_key)):
+            reject("Decision draft requires caller-supplied recorded approval identity")
+        if state["current_state"] in ("PLAN_REVIEW","REMEDIATION_APPROVAL") and event=="approved":
+            check=state["execution"]["project_knowledge"].get("plan_check")
+            if not check or check not in decision["evidence"]:
+                reject("Decision draft requires explicit bound plan-check evidence")
+    return decision
+
+
 def proposal(root, state, request, *, audit=None):
     if audit is None:
         audit={}
     if not requires_default(state) or state["current_state"] in TERMINAL:
         reject("Only live staged v6 delivery can publish")
     k = state["execution"]["project_knowledge"]
+    from workflow_definition import require_profile_writer
+    require_profile_writer(k)
     workflow = state["workflow_id"]
     if any(k.get(key) for key in ("outstanding_boundary", "expected_review", "dispatch_claim")):
         reject("Resolve outstanding core work before transition")
     worktree.require_free(root)
     worktree.require_parent_idle(root,workflow)
     source = state["current_state"]
+    from knowledge_request_validation import validate_request
+    validate_request("transition-publish",request)
     event, target = request["event"], request["target"]
-    states, edges = model(root, state["workflow_name"])
-    matches = [edge for edge in edges if (edge[0], edge[1], edge[3]) == (source,event,target)]
-    if len(matches) != 1:
-        reject("Event/target not uniquely defined in authoritative state model")
-    guard = matches[0][2]
+    states,guard=transition_edge(root,state,event,target)
     decision = pointer(root, workflow, request["decision"])
     # A decision is the actual orchestrator's recorded ordinary evaluation,
     # never a result-checker pass or a generic guard_satisfied boolean.
-    if (decision.get("contract") != "orchestrator-transition-decision/v1"
-            or decision.get("workflow_id") != workflow or decision.get("from_state") != source
-            or decision.get("event") != event or decision.get("to_state") != target or decision.get("guard") != guard
-            or not isinstance(decision.get("rationale"),str) or not decision["rationale"].strip()
-            or not isinstance(decision.get("evidence"),list) or not decision["evidence"]):
-        reject("Record the actual ordinary guard evaluation and its evidence")
+    from knowledge_transition_history import validate_decision
+    validate_decision(decision,workflow,
+                      {"from_state":source,"event":event,"to_state":target,"guard":guard},
+                      strict=default_live_enabled(),new_write=True)
     for ref in decision["evidence"]:
         pointer(root, workflow, ref, json=False)
     if default_live_enabled() and target=="PLAN_REVIEW":
@@ -374,6 +415,8 @@ def ordinary_update(root,state,request):
     if not requires_default(state) or state["current_state"] in TERMINAL:
         reject("Only live staged v6 delivery can update ordinary evidence")
     workflow=state["workflow_id"]
+    from knowledge_request_validation import validate_request
+    validate_request("ordinary-publish",request)
     updated=pointer(root,workflow,request["candidate"])
     allowed={"request","artifacts","approval","testing","execution","metadata",
              "quick_update","bug","design","analysis","planning"}
@@ -391,6 +434,8 @@ def ordinary_update(root,state,request):
         if state["testing"].get(key)!=updated["testing"].get(key):
             reject("Ordinary update cannot change testing cycle or budget")
     k=old["project_knowledge"]
+    from workflow_definition import require_profile_writer
+    require_profile_writer(k)
     active=k.get("outstanding_boundary") or k.get("expected_review")
     if active:
         worktree.require_owner(root,workflow,active)
@@ -459,9 +504,11 @@ def _publish(root, ref, expected, request, *, update=False):
         audit={}
         updated = ordinary_update(root,state,request) if update else proposal(root,state,request,audit=audit)
         if not update:
-            from knowledge_transition_history import capture
+            from knowledge_transition_history import capture, verify_appended
             proof=capture(root,state,updated,request,audit)
             updated["execution"]["project_knowledge"].setdefault("transition_provenance",[]).append(proof)
+            if default_live_enabled():
+                verify_appended(root,state,updated,request,audit,proof,strict=True)
         validate(root,updated,target)
         staged = _temporary(target.parent,canonical_bytes(updated))
         try:

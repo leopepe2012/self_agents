@@ -37,6 +37,13 @@ def candidate_errors(root, state, *, require_binding=False):
             if current_binding(root,workflow) is None:
                 reject("Default v6 resume requires the durable actual main-session binding")
         records = closed(root, workflow, k)
+        if k.get("plan_check"):
+            # Planning may revise the mutable plan; verify only retained
+            # receipt/profile consistency here, not today's plan bytes.
+            from knowledge_plan_contract import verify_plan_contract
+            plan=pointer(root,workflow,k["plan_check"])
+            scope=pointer(root,workflow,plan["scope_check"])
+            verify_plan_contract(k,plan,scope)
         if k.get("intent"):
             if state["current_state"] in ("PLANNING","QUICK_PLANNING","QUICK_FIX_PLANNING","FIX_PLANNING","PLAN_REVIEW","REMEDIATION_APPROVAL"):
                 # A plan may change before explicit rebind. Preserve the old

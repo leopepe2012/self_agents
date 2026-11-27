@@ -54,6 +54,8 @@ def capture(root,state,request):
            "source_state":state["current_state"],"entry_sequence":len(history),
            "history_digest":canonical_digest(history),"revision_decision":request.get("revision_decision"),
            "native_owner":binding["session_sha256"] if binding else None}
+    if "contract_profile" in k:
+        value["contract_profile"]=k["contract_profile"]
     if k.get("recovery_authority"):
         value["owner_epoch"]=len(k.get("owner_transfers",[]))
     return store(root,workflow,"intent-provenance",value)
@@ -68,6 +70,8 @@ def check_live(root,state,intent):
     ref=chain[-1]
     value=pointer(root,workflow,ref)
     if (value.get("contract")!="knowledge-core-intent-provenance/v1"
+            or value.get("contract_profile")!=k.get("contract_profile")
+            or ("contract_profile" in value)!=("contract_profile" in k)
             or value.get("workflow_id")!=workflow or value.get("intent")!=k["intent"]
             or value.get("plan_check")!=k["plan_check"]
             or value.get("approval",{}).get("knowledge_approval_ref")!=intent["approval_ref"]
@@ -101,6 +105,8 @@ def verify(root,state,intents,intent_refs,ordered,records):
         approval=value.get("approval",{})
         entry=value.get("entry_sequence")
         if (value.get("contract")!="knowledge-core-intent-provenance/v1"
+                or value.get("contract_profile")!=k.get("contract_profile")
+                or ("contract_profile" in value)!=("contract_profile" in k)
                 or value.get("workflow_id")!=workflow or value.get("intent")!=intent_refs[digest]
                 or value.get("previous_intent")!=(intent_refs[ordered[i-1]] if i else None)
                 or not isinstance(approval,dict) or approval.get("status") not in ("approved","granted")
@@ -112,7 +118,9 @@ def verify(root,state,intents,intent_refs,ordered,records):
             reject("Historical intent approval or stage lineage differs")
         previous_end=entry
         plan=pointer(root,workflow,value["plan_check"],historical=True)
-        if (plan.get("contract")!="knowledge-plan-check/v2" or plan.get("workflow_id")!=workflow
+        from knowledge_plan_contract import verify_plan_contract
+        verify_plan_contract(k,plan,pointer(root,workflow,plan["scope_check"],historical=True))
+        if (plan.get("workflow_id")!=workflow
                 or plan.get("policy_digest")!=k["policy"]["sha256"]
                 or plan.get("findings")!=[] or plan.get("outcome") not in PASS
                 or (plan.get("outcome")=="not_enabled")==intent["enabled"]

@@ -210,55 +210,137 @@ def verify_review_report(raw,result):
         reject("Persisted review report differs from actual structured return")
 
 
-def preparation_targets(root,state):
-    """Read only the canonical flat preparation declaration in the approved plan."""
-    ref=state["artifacts"].get("implementation_plan")
-    text=evidence_bytes(root,ref).decode("utf-8-sig")
+def parse_preparation_declaration(raw,allowed_paths=None,*,projection=False):
+    """Validate the existing constrained grammar against an explicit scope."""
+    text=raw.decode("utf-8-sig")
     declarations=[]
     for lines,closed in fenced_parts(text):
         if closed is None:
             continue
         indices=[i for i,line in enumerate(lines) if re.match(r"^\s*preparation_targets\s*:",line)]
+        rationales=[i for i,line in enumerate(lines) if re.match(r"^\s*no_preparation_rationale\s*:",line)]
+        if rationales and not indices:
+            reject("no_preparation_rationale requires preparation_targets in the same declaration")
+        if len(indices)>1 or len(rationales)>1:
+            reject("Duplicate preparation declaration or no-preparation rationale")
         for start in indices:
             if not closed:
                 reject("Unclosed preparation declaration")
             indent=len(lines[start])-len(lines[start].lstrip(" "))
             block=[lines[start][indent:]]
             rationale=None
+            if rationales:
+                index=rationales[0]
+                if index<=start or len(lines[index])-len(lines[index].lstrip(" "))!=indent:
+                    reject("no_preparation_rationale must follow preparation_targets at the same indentation")
+                try:
+                    rationale=yaml_scalar(lines[index].split(":",1)[1])
+                except (CheckError,ValueError) as exc:
+                    reject("no_preparation_rationale: "+str(exc))
             for line in lines[start+1:]:
                 if not line.strip() or line.lstrip().startswith("#"):
                     continue
                 spaces=len(line)-len(line.lstrip(" "))
                 if spaces<=indent:
-                    if re.match(r"^\s*no_preparation_rationale\s*:",line):
-                        rationale=yaml_scalar(line.split(":",1)[1])
                     break
                 block.append(line[indent:])
             declarations.append((block,rationale))
     if not declarations:
-        return {}
+        return {"kind":"absent","targets":{},"rationale":None} if projection else {}
     if len(declarations)!=1:
         reject("Duplicate preparation declaration")
     block,rationale=declarations[0]
-    rows=parse_fields(block,("preparation_targets",))["preparation_targets"]
+    try:
+        rows=parse_fields(block,("preparation_targets",))["preparation_targets"]
+    except ValueError as exc:
+        reject("Invalid preparation_targets declaration: "+str(exc))
+    errors=[]
     if rows and rationale:
-        reject("Preparation targets contradict no-preparation rationale")
+        errors.append("Preparation targets contradict no-preparation rationale")
+    if projection and not rows and not rationale:
+        errors.append("Explicit empty preparation declaration requires no_preparation_rationale")
     targets={}
-    for row in rows:
-        sid=yaml_scalar(row.get("surface_id",""))
-        path=yaml_scalar(row.get("path",""))
-        if sid in targets or path not in state["approval"].get("approved_scope",[]):
-            reject("Duplicate preparation surface or unapproved path")
-        # The approved planner owns semantic shape and disposition. A normal
-        # creation target must at least identify a kind, shape and trace IDs.
-        if "disposition" not in row:
-            if yaml_scalar(row.get("kind","")) not in ("file","class","method","dto","route","schema"):
-                reject("Invalid preparation target kind")
-            yaml_scalar(row.get("signature") or row.get("approved_shape",""))
-            if not yaml_ids(row.get("task_ids","")) or not yaml_ids(row.get("obligation_ids") or row.get("requirement_or_case_ids","")):
-                reject("Preparation target lacks task/obligation trace")
-        targets[sid]=row
+    normalized={}
+    for index,row in enumerate(rows):
+        def checked(field,fn,value):
+            try:
+                return fn(value)
+            except (CheckError,ValueError,TypeError) as exc:
+                errors.append(f"preparation_targets[{index}].{field}: {exc}")
+                return None
+        sid=checked("surface_id",yaml_scalar,row.get("surface_id",""))
+        path=checked("path",yaml_scalar,row.get("path",""))
+        if sid is not None and sid in targets:
+            errors.append(f"preparation_targets[{index}].surface_id: duplicate {sid}")
+        if path is not None and allowed_paths is not None and path not in allowed_paths:
+            errors.append(f"preparation_targets[{index}].path: outside checked scope: {path}")
+        # Reconciliation disposition remains governed by the existing
+        # approved cleanup/replacement contract, not inferred by the parser.
+        if "disposition" in row:
+            checked("disposition",yaml_scalar,row["disposition"])
+            if projection:
+                ids=checked("task_ids",yaml_ids,row.get("task_ids",""))
+                if ids==[]:
+                    errors.append(f"preparation_targets[{index}].task_ids: nonempty trace required")
+                checked("report_ref",yaml_scalar,row.get("report_ref") or row.get("reconciliation_report_ref",""))
+        else:
+            kind=checked("kind",yaml_scalar,row.get("kind",""))
+            if kind is not None and kind not in ("file","class","method","dto","route","schema"):
+                errors.append(f"preparation_targets[{index}].kind: invalid preparation target kind")
+            checked("signature",yaml_scalar,row.get("signature") or row.get("approved_shape",""))
+            for field,value in (("task_ids",row.get("task_ids","")),
+                                ("obligation_ids",row.get("obligation_ids") or row.get("requirement_or_case_ids",""))):
+                ids=checked(field,yaml_ids,value)
+                if ids==[]:
+                    errors.append(f"preparation_targets[{index}].{field}: nonempty trace required")
+        if sid is not None:
+            targets[sid]=row
+        if projection and sid is not None:
+            values={}
+            for field,value in row.items():
+                fn=yaml_ids if field in ("task_ids","obligation_ids","requirement_or_case_ids") or value.strip().startswith("[") else yaml_scalar
+                parsed=checked(field,fn,value)
+                if parsed is not None:
+                    values[field]=sorted(parsed) if isinstance(parsed,list) else parsed
+            normalized[sid]=values
+    if errors:
+        reject("; ".join(dict.fromkeys(errors)))
+    if projection:
+        return {"kind":"targets" if targets else "empty","targets":normalized,"rationale":rationale}
     return targets
+
+
+def preparation_targets(root,state):
+    """Read approved preparation using the same prospective parser."""
+    ref=state["artifacts"].get("implementation_plan")
+    raw=evidence_bytes(root,ref)
+    from workflow_definition import core_contract_profile
+    k=state.get("execution",{}).get("project_knowledge",{})
+    if core_contract_profile(k):
+        parse_preparation_declaration(raw,state["approval"].get("approved_scope",[]),projection=True)
+    return parse_preparation_declaration(raw,state["approval"].get("approved_scope",[]))
+
+
+def verify_preparation_accounting(root,targets,manifest,ids,*,profiled=False):
+    """Only explicitly approved reconciliation targets may omit a live surface."""
+    missing=set(targets)-set(ids)
+    if not missing:
+        return
+    reconciliation=manifest.get("reconciliation_report_ref")
+    if (not isinstance(reconciliation,dict) or not reconciliation.get("path")
+            or not reconciliation.get("fragment")):
+        reject("Preparation targets not fully accounted for")
+    for sid in sorted(missing):
+        target=targets[sid]
+        if "disposition" not in target:
+            reject("New preparation target cannot be covered by a generic reconciliation report: "+sid)
+        yaml_scalar(target["disposition"])
+        declared=target.get("report_ref") or target.get("reconciliation_report_ref")
+        if (profiled or declared) and (not declared or yaml_scalar(declared)!=reconciliation["path"]):
+            reject("Preparation reconciliation report differs from approved target: "+sid)
+        if target.get("report_fragment") and yaml_scalar(target["report_fragment"])!=reconciliation["fragment"]:
+            reject("Preparation reconciliation fragment differs from approved target: "+sid)
+    evidence_bytes(root,reconciliation["path"])
 
 
 def verify_preparation(root,state,payload):
@@ -289,13 +371,9 @@ def verify_preparation(root,state,payload):
     for row in gaps:
         if not row.get("reason"):
             reject("Preparation gap lacks reason")
-    if set(ids)!=set(targets):
-        # Cleanup-only targets may be represented by the approved ordinary
-        # reconciliation report rather than a surviving scaffold.
-        reconciliation=manifest.get("reconciliation_report_ref")
-        if not isinstance(reconciliation,dict) or not reconciliation.get("path") or not reconciliation.get("fragment"):
-            reject("Preparation targets not fully accounted for")
-        evidence_bytes(root,reconciliation["path"])
+    from workflow_definition import core_contract_profile
+    verify_preparation_accounting(root,targets,manifest,ids,
+        profiled=bool(core_contract_profile(state["execution"]["project_knowledge"])))
     compile_ref=manifest.get("compile_validation_ref")
     if not isinstance(compile_ref,dict) or compile_ref.get("plan_snapshot_ref")!=plan_identity:
         reject("Compile evidence differs from approved preparation plan")

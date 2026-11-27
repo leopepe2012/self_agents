@@ -80,6 +80,25 @@ class DefaultActivationTests(unittest.TestCase):
                                       "state_ref":ref,"workspace":str(root.resolve()),"session_sha256":"a"*64})
                 self.cli(root,"validate_runtime_state.py","--state",ref)
                 self.cli(root,"knowledge_runtime.py","--state",ref,"--phase","verify")
+                request_ref=RUNTIME+workflow+"-evidence/missing-scope-request.json"
+                self.save(ws,request_ref,{})
+                before=sha256((root/ref).read_bytes())
+                refusal=self.cli(root,"knowledge_runtime.py","--state",ref,"--phase","core-request-preflight",
+                    "--preflight-operation","activation-plan","--core-request",request_ref,ok=False)
+                diagnostic=json.loads(refusal.stdout)
+                self.assertEqual(diagnostic["findings"][0]["code"],"request_field_required")
+                self.assertEqual(diagnostic["findings"][0]["path"],"$.scope_check")
+                self.assertFalse(diagnostic["state_mutated"])
+                self.assertFalse(diagnostic["transition_authorized"])
+                self.assertEqual(sha256((root/ref).read_bytes()),before)
+                for phase in ("core-request-build","core-request-preflight"):
+                    refusal=self.cli(root,"knowledge_runtime.py","--state",ref,"--phase",phase,
+                        "--preflight-operation","activation-plan","--core-request",request_ref,
+                        "--expected-state-sha256","0"*64,ok=False)
+                    diagnostic=json.loads(refusal.stdout)
+                    self.assertEqual(diagnostic["findings"][0]["code"],"state_precondition_mismatch")
+                    self.assertFalse(diagnostic["state_mutated"])
+                    self.assertEqual(sha256((root/ref).read_bytes()),before)
                 self.cli(root,"knowledge_runtime.py","--state",ref,"--phase","plan",ok=False)
                 for flag in ((),("--candidate-v6",)):
                     changed=copy.deepcopy(state)
@@ -206,6 +225,12 @@ class DefaultActivationTests(unittest.TestCase):
 
     def test_active_feature_with_preparation(self):
         integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,preparation=True,active_v6=True)
+
+    def test_b1_profile_preparation_lifecycle(self):
+        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,preparation=True,active_v6=True,b1_profile=True)
+
+    def test_b1_profile_absent_lifecycle(self):
+        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,b1_profile=True)
 
     def test_active_bug(self):
         integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,workflow_name="wf_bug_resolving",active_v6=True)
