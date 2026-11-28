@@ -1830,6 +1830,24 @@ class CandidateIntegrationTests(unittest.TestCase):
                     require_free(root)
                     persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
                     self.assertEqual(persisted["current_state"], stage)
+                    if b4_planning and agent=="tester" and success:
+                        from knowledge_artifact_history import resolve_explicit_report
+                        ref={"artifact_slot":"pre_test_report" if stage=="PRE_IMPLEMENT_TESTING" else "test_report",
+                             "binding":"explicit_evidence","source":{"workflow_id":workflow,"dispatch_id":did,
+                             "cycle_token":token,"delivery_revision":revision["revision"],"pointer":revision["snapshot"]}}
+                        if stage=="TESTING":
+                            ref["case_id"]="VP-001"
+                        alias=root/revision["report"]["ref"]
+                        raw=alias.read_bytes()
+                        try:
+                            alias.write_bytes(b"later canonical report")
+                            self.assertEqual(resolve_explicit_report(root,persisted,ref)["raw"],raw)
+                            for invalid in ({"dispatch_id":"foreign-dispatch"},{"cycle_token":"superseded"},
+                                            {"delivery_revision":revision["revision"]+1}):
+                                with self.assertRaises(CheckError):
+                                    resolve_explicit_report(root,persisted,{**ref,"source":{**ref["source"],**invalid}})
+                        finally:
+                            alias.write_bytes(raw)
                     if b3_delivery and agent=="tester":
                         from knowledge_retry_policy import tester_telemetry
                         current=next(x for x in tester_telemetry(root,persisted)["attempts"] if x["cycle_token"]==token)

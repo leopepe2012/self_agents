@@ -305,6 +305,17 @@ def build(args: argparse.Namespace, root: Path) -> dict[str, Any]:
             "evidence_ref": None,
             "validity_assessment": None,
         }
+        if "evidence_requirement" in case:
+            from knowledge_stage_evidence import logical_reference
+            from check_knowledge_targets import CheckError
+            requirement=case["evidence_requirement"]
+            try:
+                logical_reference(requirement)
+            except (CheckError,ValueError,TypeError) as exc:
+                raise BuilderError(1,f"Case {case['id']}: invalid evidence_requirement: {exc}") from exc
+            if requirement.get("case_id") not in (None,case["id"]):
+                raise BuilderError(1,f"Case {case['id']}: evidence_requirement case identity differs")
+            decision["evidence_requirement"]=requirement
         profile, gap = bind_profile(case, mapping, profiles)
         if profile is None:
             gaps.append({"case_id": case["id"], "reason": gap})

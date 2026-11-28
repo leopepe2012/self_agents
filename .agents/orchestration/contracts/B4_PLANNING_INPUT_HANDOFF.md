@@ -201,3 +201,9 @@ cleanup or dispatch retry. Pending new-head CI.
 - B4 v3 remains readable for history, not new mutation authority. V2/V3 earlier profiles are unchanged. Same approval cannot silently change verification-plan identity outside the existing direct-revision route.
 - Current tester envelope projects approved planning inputs with current-cycle execution plan and output target. Existing physical dependency pins remain unchanged.
 - Focused retention tests and B4 lifecycle fixture assertions added; CI pending. Typed declaration intake and explicit historical report resolution remain pending; H13 freshness/reuse remains out of this slice.
+
+## H11 C3 — explicit evidence and runtime requirement intake
+
+- Resolve exact accepted committed tester delivery by source workflow, dispatch, cycle, revision ordinal and immutable pointer using existing closed lineage and B2 revision chain. Foreign sources require completed verified terminal history; canceled/deferred, missing, uncommitted or mismatched sources fail. Read retained original bytes even if canonical report changes. Identity only, not freshness or reuse authority.
+- Carry typed case requirements through the deterministic final draft builder and validate selected execution-plan requirements in B4 tester inputs. Current-cycle output does not need existing bytes; approved and explicit inputs remain pointer-only dependencies, no new ledger. Reject foreign runtime physical aliases. Legacy valid physical paths unchanged.
+- Explicit evidence input currently requires fresh execution (final phase); typed reuse remains blocked until H13. PRE explicit historical input transport and full approved Markdown projection coverage remain pending. C3 source identity tests extend actual B4 lifecycle fixtures. CI pending; no activation.

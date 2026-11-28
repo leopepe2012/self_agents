@@ -113,6 +113,34 @@ class LogicalArtifactBindingTests(unittest.TestCase):
             with self.assertRaises(CheckError):
                 verification_identity(root,state)
 
+    def test_logical_requirement_output_and_foreign_legacy_rejection(self):
+        import tempfile
+        import subprocess
+        from knowledge_stage_evidence import logical_requirements,local_legacy_ref
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            subprocess.run(["git","init","-q",str(root)],check=True)
+            (root/".gitignore").write_text(".agents/orchestration/runtime/\n",encoding="utf-8")
+            state={"workflow_id":"w","current_state":"TESTING","artifacts":{}}
+            requirement={"artifact_slot":"test_report","binding":"current_cycle","case_id":"VP-001"}
+            decision={"case_id":"VP-001","mode":"execute","evidence_requirement":requirement}
+            plan={"selected_cases":{"direct":["VP-001"]},"decisions":[decision]}
+            self.assertEqual(logical_requirements(root,state,plan,"TESTING"),[])
+            self.assertEqual(local_legacy_ref(state,"plans/check.log"),"plans/check.log")
+            with self.assertRaises(CheckError):
+                local_legacy_ref(state,".agents/orchestration/runtime/foreign-evidence/test-report.json")
+            for bad in ({"artifact_slot":"pre_test_report"},{"case_id":"VP-002"},{"binding":"latest"}):
+                decision["evidence_requirement"]={**requirement,**bad}
+                with self.assertRaises(CheckError):
+                    logical_requirements(root,state,plan,"TESTING")
+            decision["evidence_requirement"]={**requirement,"binding":"explicit_evidence",
+                "source":{"workflow_id":"other","dispatch_id":"d","cycle_token":"t","delivery_revision":1,
+                          "pointer":{"ref":".agents/orchestration/runtime/other-evidence/core-artifact-"+"a"*64+".bin",
+                                     "sha256":"a"*64}}}
+            decision["mode"]="reuse"
+            with self.assertRaisesRegex(CheckError,"fresh execution required"):
+                logical_requirements(root,state,plan,"TESTING")
+
     def test_current_cycle_absent_output_missing_input_and_instance_isolation(self):
         import json
         import subprocess
