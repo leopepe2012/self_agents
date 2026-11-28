@@ -37,12 +37,19 @@ def policy_ref(workflow):
     return f"{RUNTIME}/{workflow}-evidence/knowledge-policy.json"
 
 
-def fragment(pointer, *, profile=None):
+def retry_policy_ref(workflow):
+    return f"{RUNTIME}/{workflow}-evidence/core-retry-policy.json"
+
+
+def fragment(pointer, *, profile=None, retry_policy=None, retry_ref=None):
     value={"mode": DEFAULT_MODE, "adoption_ref": DEFAULT_ADOPTION, "policy": pointer,
            "plan_check": None, "intent": None, "results": [], "outstanding_boundary": None,
            "expected_review": None, "review": None, "completion": None}
     if profile is not None:
         value["contract_profile"]=profile
+        if retry_policy is not None:
+            value["retry_policy"]=retry_policy
+            value["retry_policy_ref"]=retry_ref
         from workflow_definition import core_contract_profile
         core_contract_profile(value)
     return value
@@ -121,6 +128,10 @@ def verify_default_policy(root, state):
     snapshot = validate_policy_snapshot(strict_json(raw, pointer["ref"], "policy_snapshot_invalid"), pointer["ref"])
     if raw != canonical_bytes(snapshot):
         reject("Policy snapshot bytes are not canonical")
+    from workflow_definition import b3_profile
+    if b3_profile(k):
+        from knowledge_retry_policy import pinned_policy
+        pinned_policy(root,k,workflow,workflow_name=state.get("workflow_name"))
     return snapshot
 
 
@@ -132,7 +143,9 @@ def propose(root, ref, state):
     if k is not None and k != fragment(None):
         snapshot = verify_default_policy(root, state)
         profile=core_contract_profile(k)
-        if k != fragment(k["policy"],profile=profile):
+        retry_policy=k.get("retry_policy")
+        retry_ref=k.get("retry_policy_ref")
+        if k != fragment(k["policy"],profile=profile,retry_policy=retry_policy,retry_ref=retry_ref):
             reject("Bootstrap cannot replace initialized execution evidence")
         raw = canonical_bytes(snapshot)
         pointer = k["policy"]
@@ -149,11 +162,24 @@ def propose(root, ref, state):
             reject("Existing policy differs; reserve a new workflow or review setup")
         outcome = "ready"
         profile=fresh_core_profile()
+        retry_policy=None
+        retry_ref=None
+        from workflow_definition import B3_CONTRACT_PROFILE
+        if profile == B3_CONTRACT_PROFILE:
+            from knowledge_retry_policy import pin_from_config
+            retry_policy=pin_from_config(root,workflow,state["workflow_name"],pointer)
+            retry_raw=canonical_bytes(retry_policy)
+            retry_ref={"ref":retry_policy_ref(workflow),"sha256":digest_bytes(retry_raw)}
+            existing_retry=read_optional_bytes(root,retry_ref["ref"])
+            if existing_retry is not None and existing_retry!=retry_raw:
+                reject("Existing retry policy differs; review partial bootstrap")
+        elif read_optional_bytes(root,retry_policy_ref(workflow)) is not None:
+            reject("Retained B3 retry policy prevents fallback enrollment")
     # Native journal is never created or accepted by the core bootstrap.
     if read_optional_bytes(root, f"{RUNTIME}/{workflow}-evidence/knowledge-native.json") is not None:
         reject("Unexpected native journal")
     return {"outcome": outcome, "policy_snapshot": snapshot, "policy_bytes": raw.decode("utf-8"),
-            "project_knowledge": fragment(pointer,profile=profile), "transition_authorized": False}
+            "project_knowledge": fragment(pointer,profile=profile,retry_policy=retry_policy,retry_ref=retry_ref), "transition_authorized": False}
 
 
 def _sync_dir(path):
@@ -215,6 +241,21 @@ def publish(root, ref, expected_state_sha256):
             finally:
                 temp.unlink(missing_ok=True)
         evidence_bytes(root, pointer["ref"], pointer["sha256"])
+        retry_ref=proposal["project_knowledge"].get("retry_policy_ref")
+        if retry_ref is not None:
+            raw_retry=canonical_bytes(proposal["project_knowledge"]["retry_policy"])
+            retry_target=root/retry_ref["ref"]
+            if read_optional_bytes(root,retry_ref["ref"]) is None:
+                retry_temp=_temporary(retry_target.parent,raw_retry)
+                try:
+                    try:
+                        os.link(retry_temp,retry_target)
+                    except FileExistsError:
+                        pass
+                    _sync_dir(retry_target.parent)
+                finally:
+                    retry_temp.unlink(missing_ok=True)
+            evidence_bytes(root,retry_ref["ref"],retry_ref["sha256"])
         state["execution"]["project_knowledge"] = proposal["project_knowledge"]
         temp = _temporary(parent, canonical_bytes(state))
         try:
@@ -244,6 +285,10 @@ def _publish_checked(root, ref, expected_state_sha256):
     workflow = verify_initial(root, ref, state)
     ignored_runtime_ref(root, workflow, ref)
     ignored_runtime_ref(root, workflow, policy_ref(workflow))
+    from workflow_definition import B3_CONTRACT_PROFILE, fresh_core_profile
+    k=state["execution"].get("project_knowledge",{})
+    if k.get("contract_profile")==B3_CONTRACT_PROFILE or fresh_core_profile()==B3_CONTRACT_PROFILE:
+        ignored_runtime_ref(root,workflow,retry_policy_ref(workflow))
     proposal = publish(root, ref, expected_state_sha256)
     persisted = strict_json(evidence_bytes(root, ref), ref, "knowledge_bootstrap_invalid")
     verify_default_policy(root, persisted)

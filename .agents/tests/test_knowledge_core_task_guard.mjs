@@ -307,3 +307,19 @@ test('externally signed owner transfer revokes original task admission', t => {
   f.put(f.stateRef,f.state);
   assert.match(guard.before(f.event,{...f.ctx,sessionManager:{getSessionFile:()=>next}},{commit:false}).reason,/signature invalid/);
 });
+
+
+test('B3 guard rejects legacy mix and policy snapshot mismatch before claim', t => {
+  const f=fixture(t);
+  const k=f.state.execution.project_knowledge;
+  const guard=createCoreTaskGuard(()=>{throw Error('must not claim invalid profile');});
+  k.retry_policy={contract:'knowledge-core-retry-policy/v1',workflow_id:f.workflow,
+    workflow_name:f.state.workflow_name,knowledge_policy:k.policy,effective:{max_execution_attempts:2}};
+  f.put(f.stateRef,f.state);
+  assert.equal(guard.before(f.event,f.ctx,{commit:false}).block,true);
+  k.contract_profile='knowledge-core/b3-v1';
+  k.retry_policy_ref=f.put('.agents/orchestration/runtime/'+f.workflow+'-evidence/core-retry-policy.json',k.retry_policy);
+  k.retry_policy.effective.max_execution_attempts=3;
+  f.put(f.stateRef,f.state);
+  assert.equal(guard.before(f.event,f.ctx,{commit:false}).block,true);
+});

@@ -41,18 +41,30 @@ B1_CONTRACT_PROFILE = "knowledge-core/b1-v1"
 B1_PROFILE_WRITER_ENABLED = False
 B2_CONTRACT_PROFILE = "knowledge-core/b2-v1"
 B2_PROFILE_WRITER_ENABLED = False  # reader-first; no automatic migration
+B3_CONTRACT_PROFILE = "knowledge-core/b3-v1"
+B3_PROFILE_WRITER_ENABLED = False  # staged, explicit release/quiescence gate required
 
 
 def b2_profile(knowledge):
-    return core_contract_profile(knowledge)==B2_CONTRACT_PROFILE
+    return core_contract_profile(knowledge) in (B2_CONTRACT_PROFILE, B3_CONTRACT_PROFILE)
+
+
+def b3_profile(knowledge):
+    return core_contract_profile(knowledge)==B3_CONTRACT_PROFILE
 
 
 def core_contract_profile(knowledge):
     if "contract_profile" not in knowledge:
+        if "retry_policy" in knowledge or "retry_policy_ref" in knowledge or "retry_extensions" in knowledge:
+            raise ValueError("Retry accounting requires explicit B3 profile")
         return None
     value=knowledge["contract_profile"]
-    if value not in (B1_CONTRACT_PROFILE,B2_CONTRACT_PROFILE):
+    if value not in (B1_CONTRACT_PROFILE,B2_CONTRACT_PROFILE,B3_CONTRACT_PROFILE):
         raise ValueError("Unsupported explicit core contract profile; compatible reader required")
+    if value != B3_CONTRACT_PROFILE and ("retry_policy" in knowledge or "retry_policy_ref" in knowledge or "retry_extensions" in knowledge):
+        raise ValueError("Retry accounting cannot mix with legacy profiles")
+    if value == B3_CONTRACT_PROFILE and not isinstance(knowledge.get("retry_policy"), dict):
+        raise ValueError("B3 profile requires pinned retry policy")
     return value
 
 
@@ -67,11 +79,15 @@ def profile_history_required(knowledge):
 
 
 def require_profile_writer(knowledge):
+    if b3_profile(knowledge) and not B3_PROFILE_WRITER_ENABLED:
+        raise ValueError("B3 retry writer remains staged; historical read only")
     if core_contract_profile(knowledge) and not default_live_enabled():
         raise ValueError("Pinned B1 profile requires a compatible active v6 writer; historical read only")
 
 
 def fresh_core_profile():
+    if B3_PROFILE_WRITER_ENABLED and default_live_enabled():
+        return B3_CONTRACT_PROFILE
     if B2_PROFILE_WRITER_ENABLED and default_live_enabled():
         return B2_CONTRACT_PROFILE
     return B1_CONTRACT_PROFILE if B1_PROFILE_WRITER_ENABLED and default_live_enabled() else None

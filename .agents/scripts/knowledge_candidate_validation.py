@@ -30,6 +30,9 @@ def candidate_errors(root, state, *, require_binding=False):
         if state["current_state"] in TERMINAL:
             historical(root, state)
             return []
+        from workflow_definition import b3_profile, require_profile_writer
+        if b3_profile(k):
+            require_profile_writer(k)
         ignored_runtime_ref(root, workflow, f".agents/orchestration/runtime/{workflow}.json")
         ignored_runtime_ref(root, workflow, k["policy"]["ref"])
         if require_binding or default_live_enabled():
@@ -37,6 +40,9 @@ def candidate_errors(root, state, *, require_binding=False):
             if current_binding(root,workflow) is None:
                 reject("Default v6 resume requires the durable actual main-session binding")
         records = closed(root, workflow, k)
+        if b3_profile(k):
+            from knowledge_retry_policy import verified_state_view
+            verified_state_view(root,state,records=records)
         if k.get("plan_check"):
             # Planning may revise the mutable plan; verify only retained
             # receipt/profile consistency here, not today's plan bytes.
@@ -61,6 +67,8 @@ def candidate_errors(root, state, *, require_binding=False):
         if active:
             key, ref = active[0]
             b = pointer(root, workflow, ref)
+            if not b3_profile(k) and "retry_reservation" in b:
+                reject("Retry reservation requires pinned B3 profile")
             if (b.get("contract") != (REVIEW if key == "expected_review" else MUTATION)
                     or b.get("workflow_id") != workflow or b.get("state") != state["current_state"]
                     or b.get("role") != state["active_agent"] or b.get("intent_digest") != k["intent"]["sha256"]):

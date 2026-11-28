@@ -183,7 +183,7 @@ def review_artifact_mismatch(raw_return,report):
 
 def artifact_drift(root,state,boundary,revision):
     """Derive exact changed live bytes from the sealed dependency set, not caller claims."""
-    from knowledge_delivery_revision import chain,snapshot_ref,flatten,equivalent,correction_count,CORRECTION_LIMIT
+    from knowledge_delivery_revision import chain,snapshot_ref,flatten,equivalent,correction_count,correction_limit
     from check_knowledge_targets import evidence_bytes,digest_bytes
     workflow=state["workflow_id"]
     if boundary["role"]!="tester" or not revision:
@@ -207,7 +207,7 @@ def artifact_drift(root,state,boundary,revision):
         except (CheckError,ValueError,UnicodeError):
             mechanical=False
         k=state["execution"]["project_knowledge"]
-        if mechanical and correction_count(root,workflow,k,boundary,revision)<CORRECTION_LIMIT:
+        if mechanical and correction_count(root,workflow,k,boundary,revision)<correction_limit(root,k,boundary):
             reject("Mechanical correction remains available; use redeliver first")
     return differences
 

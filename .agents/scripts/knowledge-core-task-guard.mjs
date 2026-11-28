@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { spawnSync } from 'node:child_process';
 import { verifyRetirement } from './knowledge_recovery_signature.mjs';
 
@@ -96,9 +97,20 @@ function pinnedPolicy(root, workflow, state) {
       Object.hasOwn(k,'native_guard') || Object.hasOwn(k,'native_adoption_ref') ||
       k.policy?.ref !== ROOT + workflow + '-evidence/knowledge-policy.json')
     throw new Error('checked core bootstrap required');
-  if (Object.hasOwn(k,'contract_profile') && !['knowledge-core/b1-v1','knowledge-core/b2-v1'].includes(k.contract_profile))
+  if (Object.hasOwn(k,'contract_profile') && !['knowledge-core/b1-v1','knowledge-core/b2-v1','knowledge-core/b3-v1'].includes(k.contract_profile))
     throw new Error('unsupported explicit core contract profile; compatible reader required');
   evidence(root, workflow, k.policy);
+  if (k.contract_profile!=='knowledge-core/b3-v1' && ['retry_policy','retry_policy_ref','retry_extensions'].some(key=>Object.hasOwn(k,key)))
+    throw new Error('retry accounting cannot mix with legacy profiles');
+  if (k.contract_profile==='knowledge-core/b3-v1' && (k.retry_policy?.contract!=='knowledge-core-retry-policy/v1' || k.retry_policy.workflow_id!==workflow || k.retry_policy.workflow_name!==state.workflow_name || !samePointer(k.retry_policy.knowledge_policy,k.policy)))
+    throw new Error('missing or foreign pinned B3 retry policy');
+  if (k.contract_profile==='knowledge-core/b3-v1') {
+    if(k.retry_policy_ref?.ref!==ROOT+workflow+'-evidence/core-retry-policy.json')
+      throw new Error('missing canonical B3 policy snapshot');
+    if (!isDeepStrictEqual(evidence(root,workflow,k.retry_policy_ref),k.retry_policy))
+      throw new Error('B3 policy differs from immutable bootstrap snapshot');
+  }
+  // Python claim recomputes the authoritative reservation under state CAS.
   return k;
 }
 function invokeBootstrap(root, workflow, current) {

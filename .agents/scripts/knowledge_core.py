@@ -16,7 +16,7 @@ from check_knowledge_targets import (
 )
 from knowledge_bootstrap import verify_default_policy
 import knowledge_worktree as worktree
-from workflow_definition import requires_default, TERMINAL
+from workflow_definition import requires_default, TERMINAL, b3_profile
 from check_result_contract import build_report, dispatch_problems, extract_payload, registry_problems, match_row, Refusal
 
 MUTATION = "knowledge-core-boundary/v1"
@@ -90,6 +90,9 @@ def context(root, state):
             or intent["approval_ref"] == "candidate-only" or paths != set(intent["planned_paths"])
             or state["artifacts"].get("implementation_plan") != intent["plan_ref"]):
         reject("Checked plan, approval, scope and intent disagree")
+    if b3_profile(k):
+        from knowledge_retry_policy import verified_state_view
+        verified_state_view(root, state)
     return k, intent, workflow
 
 
@@ -122,10 +125,14 @@ def closed(root, workflow, k, *, historical=False):
                 or boundary["dispatch_id"] in seen or entry.get("dispatch_id") != boundary["dispatch_id"]):
             reject("Repeated or mismatched boundary resolution")
         seen.add(boundary["dispatch_id"])
+        if not b3_profile(k) and "retry_reservation" in boundary:
+            reject("Retry reservation requires pinned B3 profile")
         if entry.get("outcome") not in ("accepted", "failed", "not_started","interrupted"):
             reject("Invalid boundary resolution outcome")
         if not (profiled and entry.get("return_disposition")=="accepted"):
             read(entry["diagnostic"])
+        if "infrastructure_evidence" in entry and (not b3_profile(k) or entry["outcome"]!="interrupted"):
+            reject("Infrastructure evidence requires a B3 interrupted resolution")
         if entry.get("partial_recovery") is not None and entry["outcome"]!="interrupted":
             reject("Partial mutation cannot be attached to an ordinary/no-start resolution")
         if entry["outcome"] == "not_started":
@@ -159,6 +166,8 @@ def closed(root, workflow, k, *, historical=False):
                 reject("Invalid interrupted execution diagnostic")
             if diagnostic.get("external_cessation")!=entry.get("external_cessation"):
                 reject("Interrupted cessation evidence differs")
+            if ("infrastructure_evidence" in diagnostic)!=("infrastructure_evidence" in entry) or diagnostic.get("infrastructure_evidence")!=entry.get("infrastructure_evidence"):
+                reject("Interrupted infrastructure evidence differs")
             if profiled:
                 revision=entry.get("delivery_revision")
                 if diagnostic.get("delivery_revision")!=revision:
@@ -217,6 +226,9 @@ def closed(root, workflow, k, *, historical=False):
                     reject("Historical no-start reason differs from native veto")
             if entry["outcome"]=="accepted" and entry["native_lifecycle"]["status"]!="completed":
                 reject("Historical accepted result lacks completed native invocation")
+        if "infrastructure_evidence" in entry:
+            from knowledge_infrastructure_evidence import verify
+            verify(root,workflow,k,boundary,entry,historical=historical)
         if entry["outcome"] == "accepted" and entry.get("receipt") is None:
             reject("Accepted resolution lacks receipt")
         if entry.get("receipt") is not None:
@@ -296,12 +308,20 @@ def closed(root, workflow, k, *, historical=False):
         from knowledge_delivery_revision import chain,CORRECTION_LIMIT
         counts={}
         predecessors={}
-        for b,e in records:
+        typed=b3_profile(k)
+        if typed:
+            from knowledge_retry_policy import pinned_policy, replay_verified_lineage, limits
+            from knowledge_retry_extension import read_extensions,effective_policy
+            policy=pinned_policy(root,k,workflow)
+            extensions=read_extensions(root,workflow,k,historical=historical)
+            replay_verified_lineage(root,workflow,policy,records,historical=historical,extensions=extensions)
+        for ordinal,(b,e) in enumerate(records):
             slot=b["slot_id"]
             counts[slot]=counts.get(slot,0)+int(is_rejected(predecessors.get(slot,{})))
             if e.get("delivery_revision"):
                 counts[slot]+=len(chain(root,workflow,b,e["delivery_revision"],historical=historical))-1
-            if counts[slot]>CORRECTION_LIMIT:
+            correction_limit=limits(effective_policy(policy,b,[x for x in extensions if x["after"]<=ordinal]),b["role"])["max_delivery_corrections"] if typed else CORRECTION_LIMIT
+            if counts[slot]>correction_limit:
                 reject("Historical delivery correction budget exceeded")
             if is_rejected(e):
                 d=read(e["diagnostic"])
@@ -309,7 +329,7 @@ def closed(root, workflow, k, *, historical=False):
                     from knowledge_delivery_revision import equivalent
                     selected=chain(root,workflow,b,e["delivery_revision"],historical=historical)[-1]
                     item=d["artifact_mismatches"][0]
-                    if item["expected"]==selected[1]["report"] and counts[slot]<CORRECTION_LIMIT:
+                    if item["expected"]==selected[1]["report"] and counts[slot]<correction_limit:
                         try:
                             mechanical=equivalent(b["state"],selected[2],read(item["observed"],json=False))
                         except (CheckError,ValueError,UnicodeError):
@@ -412,7 +432,7 @@ def prepare(root, state, request, *, review=False):
     slot = logical_slot(state, k["intent"]["sha256"])
     prior = [(b, e) for b, e in records if b["slot_id"] == slot]
     attempt = len(prior) + 1
-    if attempt not in (1, 2):
+    if not b3_profile(k) and attempt not in (1, 2):
         reject("Logical stage slot exhausted its bounded attempts")
     from workflow_definition import b2_profile
     from knowledge_return_rejection import is_rejected
@@ -420,7 +440,7 @@ def prepare(root, state, request, *, review=False):
         from knowledge_result_lineage import matches
         if matches(state,did):
             reject("Dispatch identity already present in ordinary result index")
-    if b2_profile(k) and prior and is_rejected(prior[-1][1]):
+    if b2_profile(k) and not b3_profile(k) and prior and is_rejected(prior[-1][1]):
         from knowledge_delivery_revision import correction_count,CORRECTION_LIMIT
         if correction_count(root,workflow,k,prior[-1][0],None)>=CORRECTION_LIMIT:
             reject("Logical stage slot correction budget exhausted")
@@ -450,6 +470,11 @@ def prepare(root, state, request, *, review=False):
               "dispatch": request["dispatch"], "entry_sequence": len(state["history"]),
               "approval_snapshot": copy.deepcopy(state["approval"]),
               "intent_provenance":provenance,"native_owner":owner}
+    if b3_profile(k):
+        from knowledge_retry_policy import pinned_policy, prepare_reservation
+        from knowledge_retry_extension import read_extensions
+        common["retry_reservation"]=prepare_reservation(root,workflow,pinned_policy(root,k,workflow),records,common,
+                                                        extensions=read_extensions(root,workflow,k))
     if k.get("recovery_authority"):
         common["owner_epoch"]=len(k.get("owner_transfers",[]))
     if review:
@@ -488,6 +513,12 @@ def prepare(root, state, request, *, review=False):
     if role == "tester" and state["execution"].get("stage_clock"):
         from knowledge_stage_evidence import tester_plan
         common["tester_plan"] = tester_plan(root, state)
+    if role == "tester" and b3_profile(k):
+        token=state["execution"].get("dispatch_return",{}).get("cycle_token")
+        if not isinstance(token,str) or not token.strip() or any(
+                old.get("tester_cycle_token")==token for old,_ in records):
+            reject("B3 tester allocation requires a unique opened cycle token")
+        common["tester_cycle_token"]=token
     preflight = reconcile(root, workflow, k, intent, "preflight")
     strict_v6_git_boundary(root)
     baseline = capture_v2_baseline(root)

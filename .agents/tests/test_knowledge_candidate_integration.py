@@ -454,7 +454,8 @@ class CandidateIntegrationTests(unittest.TestCase):
         self.run_stages(lifecycle=True, remediation="production", expand_scope=True)
 
     def run_stages(self, *, lifecycle, preparation=False, remediation=None, workflow_name="wf_feature_development", advisor_only=False,
-                   resume=False, revision=False, expand_scope=False,recovery_cancel=False,owner_recovery=False,active_v6=False,supplied_plan=False,capture=None,b1_profile=False,b2_profile=False,reject_review=False,reject_mutation=False,reject_artifact=False,sealed_recovery=False):
+                   resume=False, revision=False, expand_scope=False,recovery_cancel=False,owner_recovery=False,active_v6=False,supplied_plan=False,capture=None,b1_profile=False,b2_profile=False,reject_review=False,reject_mutation=False,reject_artifact=False,sealed_recovery=False,b3_infrastructure=False,b3_delivery=False):
+        b2_profile=b2_profile or b3_delivery
         # Real Git and checker; fixture child returns (not installed agents).
         # This is not an authorized workflow transition or installed agent test.
         name = workflow_name
@@ -532,6 +533,13 @@ class CandidateIntegrationTests(unittest.TestCase):
         if b1_profile or b2_profile:
             from workflow_definition import B1_CONTRACT_PROFILE,B2_CONTRACT_PROFILE
             state["execution"]["project_knowledge"]["contract_profile"]=B2_CONTRACT_PROFILE if b2_profile else B1_CONTRACT_PROFILE
+        if b3_infrastructure or b3_delivery:
+            from workflow_definition import B3_CONTRACT_PROFILE
+            from knowledge_retry_policy import pin
+            from knowledge_bootstrap import retry_policy_ref
+            retry=pin(workflow,name,policy,workflow_overrides={"max_execution_attempts":1} if b3_infrastructure else None)
+            state["execution"]["project_knowledge"]=fragment(policy,profile=B3_CONTRACT_PROFILE,
+                retry_policy=retry,retry_ref=save(retry_policy_ref(workflow),retry))
         if lifecycle:
             model_text = (root / ".agents/orchestration" / name / "state-model.md").read_text(encoding="utf-8")
             template = json.loads(re.search(r"## Runtime state template[\s\S]*?```json\n([\s\S]*?)\n```",model_text).group(1))
@@ -571,7 +579,7 @@ class CandidateIntegrationTests(unittest.TestCase):
             save(state_ref,state)
             save(BINDING,{"contract":"knowledge-core-session-binding/v1","workflow_id":workflow,
                           "state_ref":state_ref,"workspace":str(root.resolve()),"session_sha256":owner})
-            if owner_recovery=="sealed":
+            if owner_recovery=="sealed" or b3_infrastructure:
                 from knowledge_owner_recovery import observe
                 keys=json.loads(subprocess.run(["node","-e",
                     "const c=require('node:crypto');const k=c.generateKeyPairSync('ed25519');process.stdout.write(JSON.stringify({pub:k.publicKey.export({format:'der',type:'spki'}).toString('base64'),priv:k.privateKey.export({format:'der',type:'pkcs8'}).toString('base64')}));"],
@@ -835,7 +843,20 @@ class CandidateIntegrationTests(unittest.TestCase):
             persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
 
         def stage_tool(action, *args, expected=0):
-            proc=subprocess.run([sys.executable,str(REPO_ROOT/".agents/scripts/tester_stage.py"),action,
+            scripts=REPO_ROOT/".agents/scripts"
+            # Enable the staged writer only in an isolated fixture source copy.
+            # Subprocesses cannot inherit a Python mock of the release switch.
+            if b3_delivery:
+                scripts=root/".agents/scripts"
+                if not scripts.exists():
+                    shutil.copytree(REPO_ROOT/".agents/scripts",scripts)
+                    definition=scripts/"workflow_definition.py"
+                    raw=definition.read_text(encoding="utf-8")
+                    definition.write_text(raw.replace("B3_PROFILE_WRITER_ENABLED = False","B3_PROFILE_WRITER_ENABLED = True"),encoding="utf-8")
+                    # Fixture scripts are not production workspace mutations.
+                    with (root/".git/info/exclude").open("a",encoding="utf-8") as handle:
+                        handle.write("\n.agents/scripts/\n")
+            proc=subprocess.run([sys.executable,str(scripts/"tester_stage.py"),action,
                     "--root",str(root),"--workflow-id",workflow,*(() if active_v6 else ("--candidate-v6",)),*args],
                     capture_output=True,text=True,encoding="utf-8")
             self.assertEqual(proc.returncode,expected,proc.stdout+proc.stderr)
@@ -886,7 +907,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                     previous = stage
                 else:
                     self.assertEqual(persisted["current_state"],stage)
-                attempts=(2,) if lifecycle and resume and stage=="IMPLEMENTATION" and visits[stage]==2 else ((1,) if lifecycle else (1,2))
+                attempts=(1,2,3) if b3_infrastructure and stage=="PREPARE_CODEBASE" else ((2,) if lifecycle and resume and stage=="IMPLEMENTATION" and visits[stage]==2 else ((1,) if lifecycle else (1,2)))
                 for attempt in attempts:
                     success = lifecycle or attempt == 2
                     did = f"{stage.lower()}-{visits[stage]}-{attempt}"
@@ -985,7 +1006,105 @@ class CandidateIntegrationTests(unittest.TestCase):
                         if not (owner_recovery=="sealed" and stage=="TESTING"):
                             save(lifecycle_ref(workflow,active,"terminal"),{
                                 "contract":"knowledge-core-native-terminal/v1","admission":admission,
-                                "started":started,"child_id":did,"session_sha256":"b"*64,"status":"completed"})
+                                "started":started,"child_id":did,"session_sha256":"b"*64,"status":"failed" if b3_infrastructure else "completed"})
+                    if b3_infrastructure:
+                        from knowledge_retry_policy import verified_state_view
+                        from knowledge_infrastructure_evidence import CONTRACT
+                        from knowledge_core import closed
+                        from knowledge_retry_extension import CONTRACT as EXT, CONFIRMATION
+                        from check_knowledge_targets import canonical_digest
+                        import base64
+                        self.assertEqual(stage,"PREPARE_CODEBASE")
+                        persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
+                        k=persisted["execution"]["project_knowledge"]
+                        pending=verified_state_view(root,persisted)
+                        self.assertEqual(pending["slots"][boundary["slot_id"]]["reserved"],1)
+                        self.assertEqual(boundary["retry_reservation"]["category"],"initial" if attempt==1 else "infrastructure" if attempt==2 else "task_retry")
+                        req_interrupt={}
+                        if attempt==1:
+                            observed=save(prefix+"infra-source.json",{"fixture":"independent provider outage before task work"})
+                            statement={"contract":CONTRACT,"workflow_id":workflow,"authority":k["recovery_authority"],
+                                "boundary":active,"claim":claim,"dispatch_id":did,"intent_digest":boundary["intent_digest"],
+                                "native_owner":owner,"native_lifecycle":recovery_status(root,persisted)["native_lifecycle"],
+                                "baseline":boundary["baseline"],"cause":"provider_unavailable","source_evidence":[observed],
+                                "task_execution_absent":True,"workspace_unchanged":True,"transient":True}
+                            def sign_infra(v):
+                                encoded=base64.b64encode(canonical_bytes(v)).decode("ascii")
+                                proc=subprocess.run(["node","-e",
+                                    "const c=require('node:crypto'),fs=require('node:fs');const v=JSON.parse(fs.readFileSync(0,'utf8'));const key=c.createPrivateKey({key:Buffer.from(v.key,'base64'),format:'der',type:'pkcs8'});process.stdout.write(c.sign(null,Buffer.from(v.statement,'base64'),key).toString('base64'));"],
+                                    input=json.dumps({"key":keys["priv"],"statement":encoded}),capture_output=True,text=True,check=True)
+                                return {"statement":encoded,"signature":proc.stdout}
+                            foreign=save(prefix+"foreign-infra.json",sign_infra({**statement,"dispatch_id":"foreign"}))
+                            with self.assertRaises(CheckError):
+                                interrupted(root,persisted,{"infrastructure_evidence":foreign})
+                            proof=save(prefix+"infra.json",sign_infra(statement))
+                            req_interrupt["infrastructure_evidence"]=proof
+                            source_file=root/source
+                            existed=source_file.exists()
+                            original_source=source_file.read_bytes() if existed else None
+                            ws.write(source,"unreconciled fixture mutation")
+                            try:
+                                with self.assertRaisesRegex(CheckError,"workspace delta"):
+                                    interrupted(root,persisted,req_interrupt)
+                            finally:
+                                if existed:
+                                    source_file.write_bytes(original_source)
+                                else:
+                                    source_file.unlink()
+                        proposed=interrupted(root,persisted,req_interrupt)
+                        req_interrupt["diagnostic"]=save(prefix+"interrupted.json",proposed["diagnostic"])
+                        resolved=interrupted(root,persisted,req_interrupt)["resolution"]
+                        resolution=save(prefix+"resolution.json",resolved)
+                        req_interrupt["resolution"]=resolution
+                        before=save(state_ref,persisted)
+                        publish_update(root,state_ref,before["sha256"],"interrupted",req_interrupt)
+                        with self.assertRaises(CheckError):
+                            publish_update(root,state_ref,before["sha256"],"interrupted",req_interrupt)
+                        persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
+                        view=verified_state_view(root,persisted)
+                        slot=boundary["slot_id"]
+                        self.assertEqual(view["slots"][slot]["executions"],attempt-1)
+                        self.assertEqual(view["slots"][slot]["reserved"],0)
+                        require_free(root)
+                        if attempt==1:
+                            continue
+                        if attempt==2:
+                            k=persisted["execution"]["project_knowledge"]
+                            records=closed(root,workflow,k)
+                            retry=copy.deepcopy(dispatch);retry["dispatch_id"]="prep-third"
+                            next_req={"dispatch":save(prefix+"third-dispatch.json",retry),"allowed_paths":[source]}
+                            with self.assertRaisesRegex(CheckError,"max_execution_attempts"):
+                                prepare(root,persisted,next_req)
+                            ext={"contract":EXT,"workflow_id":workflow,"policy_digest":canonical_digest(k["retry_policy"]),
+                                 "after":len(records),"history_digest":canonical_digest(records),"slot_id":slot,
+                                 "role":agent,"intent_digest":boundary["intent_digest"],"dispatch_id":did,
+                                 "previous_extension":None,"changes":{"max_execution_attempts":{"old":1,"new":2}},
+                                 "reason":"synthetic explicit operator confirmation"}
+                            ext["confirmation"]=save(prefix+"confirmation.json",{"contract":CONFIRMATION,"confirmed":True,"extension":copy.deepcopy(ext)})
+                            ext_ref=save(prefix+"extension.json",ext)
+                            before=save(state_ref,persisted)
+                            publish_update(root,state_ref,before["sha256"],"extend-retry-budget",{"extension":ext_ref})
+                            with self.assertRaises(CheckError):
+                                publish_update(root,state_ref,before["sha256"],"extend-retry-budget",{"extension":ext_ref})
+                            persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
+                            self.assertEqual(verified_state_view(root,persisted)["slots"][slot]["executions"],1)
+                            self.assertEqual(prepare(root,persisted,next_req)["boundary"]["attempt"],3)
+                            continue
+                        self.assertEqual(view["slots"][slot]["dispatches"],3)
+                        self.assertEqual(view["slots"][slot]["executions"],2)
+                        self.assertEqual(view["workflow_recovery"],2)
+                        ordinary=copy.deepcopy(persisted)
+                        ordinary["execution"]["blocker"]={"resume_target":stage,"reason":"synthetic B3 recovery"}
+                        ordinary_update(ordinary,"b3-recovery-blocker")
+                        advance("preparation_blocked","BLOCKED",recovery_resolution=resolution)
+                        advance("cancelled","CANCELLED")
+                        self.assertEqual(historical(root,persisted)["resolution_count"],3)
+                        shutil.rmtree(root/".git")
+                        self.assertEqual(historical(root,persisted)["resolution_count"],3)
+                        (root/proof["ref"]).write_bytes(b"{}")
+                        with self.assertRaises(CheckError):
+                            historical(root,persisted)
+                        return
                     if owner_recovery and owner_recovery!="sealed":
                         self.assertEqual(stage,"PREPARE_CODEBASE")
                         persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
@@ -1275,7 +1394,9 @@ class CandidateIntegrationTests(unittest.TestCase):
                         # Missing native terminal must take precedence over the
                         # cycle-token check in the sealed owner-retirement lane.
                         expected_error=("Actual native terminal lifecycle is not established"
-                                        if owner_recovery=="sealed" and stage=="TESTING" else "cycle token")
+                                        if owner_recovery=="sealed" and stage=="TESTING"
+                                        else "B3 pending tester cycle differs from allocated boundary"
+                                        if b3_delivery else "cycle token")
                         with self.assertRaisesRegex(CheckError, expected_error):
                             resolve(root, wrong_token, resolution_request)
                         require_owner(root, workflow, active)
@@ -1309,6 +1430,12 @@ class CandidateIntegrationTests(unittest.TestCase):
                         closed_stage=stage_tool("close")
                         self.assertTrue(closed_stage["delivered"])
                         persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
+                        if b3_delivery:
+                            summary=stage_tool("summary")
+                            projection=summary["retry_accounting"][workflow]
+                            current=next(x for x in projection["attempts"] if x["cycle_token"]==token)
+                            self.assertEqual(current["dispatch_ordinal"],attempt)
+                            self.assertEqual(current["settlement_category"],"pending")
                         sealed=persisted["execution"]["dispatch_return"]["delivered_report"]
                         self.assertEqual(sealed["sha256"],sha256((root/sealed["ref"]).read_bytes()))
                         self.assertEqual((root/(folder+"core-artifact-"+sealed["sha256"]+".bin")).read_bytes(),(root/sealed["ref"]).read_bytes())
@@ -1635,6 +1762,13 @@ class CandidateIntegrationTests(unittest.TestCase):
                     require_free(root)
                     persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
                     self.assertEqual(persisted["current_state"], stage)
+                    if b3_delivery and agent=="tester":
+                        from knowledge_retry_policy import tester_telemetry
+                        current=next(x for x in tester_telemetry(root,persisted)["attempts"] if x["cycle_token"]==token)
+                        self.assertEqual(current["settlement_category"],"execution")
+                        self.assertEqual(current["slot_counts_as_of_state"]["reserved"],0)
+                        if stage=="TESTING":
+                            self.assertEqual(current["slot_counts_as_of_state"]["corrections"],2)
                     if review:
                         self.assertEqual(persisted["execution"]["review_cycle"],old_cycle+(1 if event!="blocked" else 0))
                         with self.assertRaises(CheckError):

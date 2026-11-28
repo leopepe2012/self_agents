@@ -7,7 +7,7 @@ import copy
 import re
 from check_knowledge_targets import (CheckError, canonical_digest, capture_v2_baseline,
     changed_paths_v2, digest_bytes, evidence_bytes, strict_json, strict_v6_git_boundary)
-from workflow_definition import b2_profile
+from workflow_definition import b2_profile, b3_profile
 
 CONTRACT="tester-delivery/v2"
 CORRECTION_LIMIT=2  # D05 same logical slot; derive from immutable lineage
@@ -67,7 +67,7 @@ def chain(root,workflow,boundary,ref,*,historical=False):
     values=[]
     seen=set()
     while ref is not None:
-        if not isinstance(ref,dict) or ref.get("sha256") in seen or len(values)>CORRECTION_LIMIT:
+        if not isinstance(ref,dict) or ref.get("sha256") in seen or len(values)>CORRECTION_LIMIT+int("retry_reservation" in boundary):
             reject("Cyclic or excessive delivery revision chain")
         seen.add(ref["sha256"])
         v=pointer(root,workflow,ref,historical=historical)
@@ -80,6 +80,8 @@ def chain(root,workflow,boundary,ref,*,historical=False):
                 or v.get("report",{}).get("ref")!=f".agents/orchestration/runtime/{workflow}-evidence/"+(
                     "pre-test-report.md" if boundary["state"]=="PRE_IMPLEMENT_TESTING" else "test-report.json")):
             reject("Delivery revision identity differs from boundary")
+        if "retry_reservation" in boundary and v["cycle_token"]!=boundary.get("tester_cycle_token"):
+            reject("B3 delivery revision differs from pinned tester cycle")
         if pointer(root,workflow,v["boundary"],historical=historical)!=boundary:
             reject("Delivery revision boundary pointer differs")
         claim=pointer(root,workflow,v["claim"],historical=historical)
@@ -131,6 +133,8 @@ def current_revision(root,state,active,boundary,*,historical=False):
     if not b2_profile(k) or boundary["role"]!="tester":
         return None
     block=state["execution"].get("dispatch_return") or {}
+    if b3_profile(k) and block.get("cycle_token")!=boundary.get("tester_cycle_token"):
+        reject("B3 pending tester cycle differs from allocated boundary")
     ref=block.get("delivery_revision")
     if ref is None:
         if block.get("delivered_report") is not None:
@@ -210,6 +214,16 @@ def seal(root,state,report,raw,dependencies):
 
 def correction_count(root,workflow,k,boundary,active_revision,*,historical=False):
     from knowledge_core import pointer
+    if b3_profile(k):
+        from knowledge_core import closed
+        from knowledge_retry_policy import pinned_policy, replay_verified_lineage, empty_counts
+        records=closed(root,workflow,k,historical=historical)
+        pending=None if any(b["dispatch_id"]==boundary["dispatch_id"] for b,_ in records) else boundary
+        from knowledge_retry_extension import read_extensions
+        view=replay_verified_lineage(root,workflow,pinned_policy(root,k,workflow),records,
+                                     pending=pending,pending_revision=active_revision if pending else None,
+                                     historical=historical,extensions=read_extensions(root,workflow,k,historical=historical))
+        return view["slots"].get(boundary["slot_id"],empty_counts())["corrections"]
     count=len(chain(root,workflow,boundary,active_revision,historical=historical))-1 if active_revision else 0
     from knowledge_return_rejection import is_rejected
     previous=None
@@ -263,7 +277,7 @@ def redeliver(root,state,request):
         reject("Stale redelivery predecessor")
     if any(v["report"]["sha256"]==report["sha256"] for _,v,_ in history):
         reject("Correction cannot reactivate a superseded report identity")
-    if correction_count(root,workflow,k,b,prior)>=CORRECTION_LIMIT:
+    if correction_count(root,workflow,k,b,prior)>=correction_limit(root,k,b):
         reject("Logical slot delivery correction budget exhausted")
     if dependencies!=old["dependencies"] or not equivalent(b["state"],old_raw,raw):
         reject("Correction is not mechanically evidence-preserving; fresh execution or reviewed recovery required")
@@ -281,3 +295,12 @@ def redeliver(root,state,request):
     block.update(delivered_report=report,delivery_revision=new)
     return {"outcome":"delivery_revised","project_knowledge":copy.deepcopy(k),
             "dispatch_return":block,"agent_outputs":outputs,"delivery_revision":new}
+
+
+def correction_limit(root, k, boundary):
+    if b3_profile(k):
+        from knowledge_retry_policy import pinned_policy, limits
+        from knowledge_retry_extension import read_extensions,effective_policy
+        policy=pinned_policy(root,k,boundary["workflow_id"])
+        return limits(effective_policy(policy,boundary,read_extensions(root,boundary["workflow_id"],k)),boundary["role"])["max_delivery_corrections"]
+    return CORRECTION_LIMIT

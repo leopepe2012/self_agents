@@ -361,7 +361,22 @@ def attempt_record(
     # Intake is known only while the persisted envelope still belongs to this attempt.
     owned = envelope if isinstance(envelope, dict) and envelope.get("cycle_token") == token else None
     usage = parse_usage(None)
+    retry_fields={}
+    if (state.get("execution",{}).get("project_knowledge") or {}).get("contract_profile")=="knowledge-core/b3-v1":
+        from knowledge_retry_policy import tester_telemetry
+        from check_knowledge_targets import CheckError
+        try:
+            projection=tester_telemetry(root,state)
+            matched=[item for item in projection["attempts"] if item["cycle_token"]==token and item["phase"]==phase]
+            if len(matched)>1:
+                raise ValueError("Ambiguous B3 tester telemetry")
+            retry_fields["retry_accounting"]=matched[0] if matched else None
+            attempt=matched[0]["dispatch_ordinal"] if matched else None
+        except (CheckError,OSError,ValueError,TypeError,KeyError,AttributeError) as exc:
+            retry_fields.update(retry_accounting=None,retry_accounting_error=str(exc))
+            attempt=None
     return {
+        **retry_fields,
         "schema": 1,
         "workflow_id": workflow_id,
         "workflow_name": state.get("workflow_name"),
@@ -372,7 +387,7 @@ def attempt_record(
         "handle": dispatch_return.get("handle"),
         "tier": plan.get("tier") if plan and isinstance(plan.get("tier"), str) else None,
         "zero_obligation": bool(phase == PRE_STATE and plan is not None and plan.get("obligations") == []),
-        "retest": phase == FINAL_STATE and (cycle > 1 or attempt > 1),
+        "retest": phase == FINAL_STATE and (cycle > 1 or (attempt is not None and attempt > 1)),
         "dispatched_at": stage_clock.get("dispatched_at"),
         "returned_at": None,
         "elapsed_minutes": None,
@@ -934,7 +949,8 @@ def summarize(args: argparse.Namespace) -> int:
         workflow_ids = sorted(set(args.workflow_id))
     else:
         workflow_ids = sorted(
-            path.parent.name.removesuffix("-evidence") for path in runtime.glob(f"*-evidence/{METRICS_NAME}")
+            {path.parent.name.removesuffix("-evidence") for path in runtime.glob(f"*-evidence/{METRICS_NAME}")}
+            | {path.stem for path in runtime.glob("*.json") if not path.name.startswith(".")}
         )
     workflows: list[str] = []
     records: list[dict[str, Any]] = []
@@ -951,6 +967,19 @@ def summarize(args: argparse.Namespace) -> int:
         records.extend(found)
         invalid_lines += invalid
 
+    retry_accounting={}
+    from knowledge_retry_policy import tester_telemetry
+    from check_knowledge_targets import CheckError
+    # Explicit IDs include failures with no metrics file. Existing metrics
+    # remain observational; the state graph is the sole accounting source.
+    for workflow_id in workflow_ids:
+        try:
+            state=load_json_object(runtime / (workflow_id+".json"))
+            if not isinstance(state,dict) or (state.get("execution",{}).get("project_knowledge") or {}).get("contract_profile")!="knowledge-core/b3-v1":
+                continue
+            retry_accounting[workflow_id]=tester_telemetry(root,state)
+        except (CheckError,OSError,ValueError,TypeError,KeyError,AttributeError) as exc:
+            retry_accounting[workflow_id]={"error":str(exc)}
     zero_pre = [r for r in records if r.get("phase") == PRE_STATE and r.get("zero_obligation") is True]
     retest = [r for r in records if r.get("retest") is True]
     emit({
@@ -958,6 +987,7 @@ def summarize(args: argparse.Namespace) -> int:
         "workflows": workflows,
         "records": len(records),
         "invalid_lines": invalid_lines,
+        **({"retry_accounting":retry_accounting} if retry_accounting else {}),
         "attempts": {
             "total": len(records),
             "delivered": sum(1 for r in records if r.get("outcome") == "delivered"),

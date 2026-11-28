@@ -115,6 +115,15 @@ def recovery_status(root,state):
     k,_,workflow=context(root,state)
     active=k.get("outstanding_boundary") or k.get("expected_review")
     result={"outcome":"recovery_status","workflow_id":workflow,"transition_authorized":False}
+    from workflow_definition import b3_profile
+    if b3_profile(k):
+        from knowledge_retry_policy import verified_state_view
+        result["retry_accounting"]=verified_state_view(root,state)
+        result["retry_classification"]={"infrastructure_exemption_available":bool(k.get("recovery_authority")),
+                                        "infrastructure_source":"independent_signed_observer",
+                                        "unknown_failure":"execution_charge",
+                                        "verified_native_veto":"no_start",
+                                        "partial_mutation":"reconcile_first"}
     if not active:
         result.update(status="no_outstanding_boundary")
         binding=current_binding(root,workflow)
@@ -387,6 +396,17 @@ def interrupted(root,state,request):
             reject("Sealed delivery recovery requires exact original baseline restoration")
         diagnostic.update(delivery_revision=revision,return_unavailable_reason=reason,
                           restored_baseline=b["baseline"])
+    infrastructure=request.get("infrastructure_evidence")
+    if "infrastructure_evidence" in request:
+        from workflow_definition import b3_profile
+        from knowledge_infrastructure_evidence import verify
+        if not b3_profile(k) or not infrastructure or partial or revision:
+            reject("Infrastructure exemption requires B3 and no partial mutation or delivery")
+        candidate={"boundary":active,"claim":claim,"dispatch_id":b["dispatch_id"],
+                   "outcome":"interrupted","return_disposition":"not_delivered",
+                   "native_lifecycle":status["native_lifecycle"],"infrastructure_evidence":infrastructure}
+        verify(root,workflow,k,b,candidate,live=True)
+        diagnostic["infrastructure_evidence"]=infrastructure
     if "diagnostic" not in request:
         return {"diagnostic":diagnostic,"transition_authorized":False}
     if pointer(root,workflow,request["diagnostic"])!=diagnostic:
@@ -397,6 +417,8 @@ def interrupted(root,state,request):
                 "native_lifecycle":status["native_lifecycle"]}
     if partial:
         resolution["partial_recovery"]=partial
+    if infrastructure:
+        resolution["infrastructure_evidence"]=infrastructure
     if b2_profile(k):
         from knowledge_return_rejection import RESOLUTION_V2
         resolution.update(contract=RESOLUTION_V2,return_disposition="not_delivered")
@@ -663,13 +685,14 @@ def historical(root, state):
     latest_result={}
     seen=[]
     last_entry=0
+    from workflow_definition import b3_profile
     for boundary, resolution in records:
         digest=boundary["intent_digest"]
         if digest not in intents or rank[digest]<last_rank:
             reject("Historical dispatch references unknown or superseded intent")
         last_rank=rank[digest]
         prior=by_slot.setdefault(boundary["slot_id"],[])
-        if (boundary["attempt"]!=len(prior)+1 or len(prior)>=2
+        if (boundary["attempt"]!=len(prior)+1 or (not b3_profile(k) and len(prior)>=2)
                 or (prior and (prior[-1][1]["outcome"]=="accepted"
                     or prior[-1][0]["intent_digest"]!=digest
                     or prior[-1][0]["role"]!=boundary["role"]
@@ -679,6 +702,12 @@ def historical(root, state):
         if type(entry) is not int or entry<last_entry:
             reject("Historical stage entry order differs")
         last_entry=entry
+        if b3_profile(k):
+            from knowledge_core import logical_slot
+            if (not 0<entry<=len(state["history"]) or
+                    logical_slot({**state,"current_state":boundary["state"],
+                                  "history":state["history"][:entry]},digest)!=boundary["slot_id"]):
+                reject("Historical B3 allocation differs from derived logical slot")
         schedule=intents[digest].get("staging_schedule") or {}
         if schedule:
             writer=schedule["writer_dispatch_id"]

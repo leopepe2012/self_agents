@@ -326,7 +326,9 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
         from knowledge_result_lineage import ingest
         from knowledge_delivery_revision import redeliver
         from knowledge_return_rejection import commit as reject_return
+        from knowledge_retry_extension import publish_extension
         operations = {
+            "extend-retry-budget": publish_extension,
             "reject-return": reject_return,
             "index-result": ingest,
             "redeliver": redeliver,

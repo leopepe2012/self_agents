@@ -90,6 +90,32 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(again["project_knowledge"]["contract_profile"],B1_CONTRACT_PROFILE)
         self.assertEqual(self.path.read_bytes(),original)
 
+    def test_b3_policy_pin_fresh_bootstrap_and_config_drift(self):
+        from unittest.mock import patch
+        from workflow_definition import B3_CONTRACT_PROFILE, default_live_enabled, require_profile_writer
+        if not default_live_enabled():
+            self.skipTest("B3 writer is not available in staged v5")
+        config=self.root/".agents/orchestration/retry-policy.json"
+        config.write_text(json.dumps({"workflows":{"wf_feature_development":{"limits":{"max_execution_attempts":1}}}}))
+        with patch("workflow_definition.B3_PROFILE_WRITER_ENABLED",True):
+            first=publish(self.root,self.ref,self.digest())
+        k=first["project_knowledge"]
+        self.assertEqual(k["contract_profile"],B3_CONTRACT_PROFILE)
+        self.assertEqual(k["retry_policy"]["effective"]["max_execution_attempts"],1)
+        config.write_text("{}")
+        self.assertEqual(publish(self.root,self.ref,self.digest())["project_knowledge"],k)
+        snapshot=self.root/k["retry_policy_ref"]["ref"]
+        self.assertTrue(snapshot.is_file())
+        from knowledge_retry_policy import pin
+        forged=json.loads(self.path.read_text(encoding="utf-8"))
+        fk=forged["execution"]["project_knowledge"]
+        fk["retry_policy"]=pin("fixture","wf_feature_development",fk["policy"])
+        self.path.write_bytes(canonical_bytes(forged))
+        with self.assertRaisesRegex(CheckError,"immutable bootstrap snapshot"):
+            publish(self.root,self.ref,self.digest())
+        with self.assertRaisesRegex(ValueError,"staged"):
+            require_profile_writer(k)
+
     def test_publish_retry_and_drift(self):
         initial = self.digest()
         result = publish(self.root, self.ref, initial)

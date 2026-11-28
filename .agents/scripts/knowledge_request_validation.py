@@ -16,6 +16,7 @@ def validate_request(operation,request):
                               "correction_unavailable_reason":"nonblank string"},
         "reject-return":{"raw_return":"EvidencePointer","ordinary_evidence":"EvidencePointer","checker":"EvidencePointer",
                          "correction_unavailable_reason":"nonblank string","diagnostic":"EvidencePointer","resolution":"EvidencePointer"},
+        "extend-retry-budget":{"extension":"EvidencePointer"},
         "redeliver":{"report":"EvidencePointer","supersedes":"EvidencePointer","correction_reason":"nonblank string"},
         "index-result":{"return":"EvidencePointer","acceptance":"EvidencePointer","ordinary_evidence":"EvidencePointer"},
         "bind":{"plan_check":"EvidencePointer","baseline":"EvidencePointer","intent":"EvidencePointer"},
@@ -68,6 +69,8 @@ def validate_request(operation,request):
             reject("request_field_invalid","completion","absent outside COMPLETED","remove_misplaced_completion")
     if operation in ("reject-return","core-reject-return") and "candidate" in request:
         fields={**fields,"candidate":"EvidencePointer"}
+    if operation in ("interrupted","core-interrupted") and "infrastructure_evidence" in request:
+        fields={**fields,"infrastructure_evidence":"EvidencePointer"}
     if operation in ("interrupted","core-interrupted") and "return_unavailable_reason" in request:
         fields={**fields,"return_unavailable_reason":"nonblank string"}
     for field,expected in fields.items():

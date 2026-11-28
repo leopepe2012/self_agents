@@ -226,6 +226,20 @@ class DefaultActivationTests(unittest.TestCase):
     def test_active_feature_with_preparation(self):
         integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,preparation=True,active_v6=True)
 
+    def test_b3_signed_infrastructure_retry_extension_and_historical_replay(self):
+        from unittest.mock import patch
+        with patch("workflow_definition.B3_PROFILE_WRITER_ENABLED",True):
+            integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,
+                preparation=True,b3_infrastructure=True)
+
+    def test_b3_delivery_redelivery_and_review_lifecycle(self):
+        from unittest.mock import patch
+        with patch("workflow_definition.B3_PROFILE_WRITER_ENABLED",True):
+            for name in ("wf_feature_development","wf_bug_resolving","wf_quick_update"):
+                with self.subTest(name=name):
+                    integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,
+                        workflow_name=name,b3_delivery=True)
+
     def test_b2_profile_rejects_wrong_tester_projection(self):
         integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,b2_profile=True,reject_artifact="projection")
 
