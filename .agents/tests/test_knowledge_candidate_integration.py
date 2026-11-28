@@ -562,6 +562,11 @@ class CandidateIntegrationTests(unittest.TestCase):
                 "obligations":[{"requirement_or_case_ids":["REQ-001","VP-001"],"expected_result":"fixture"}]})
             save(folder+"test-plan.json",{"selected_cases":{"direct":["VP-001"],"impacted_regression":[],"conditional":[]},"unresolved_cases":[],
                 "source_change_ref":template["artifacts"]["implementation_report"]})
+            if b4_planning:
+                pre_plan=json.loads((root/template["artifacts"]["pre_test_execution_plan"]).read_text(encoding="utf-8"))
+                pre_plan["obligations"][0]["evidence_requirement"]={
+                    "artifact_slot":"pre_test_report","binding":"current_cycle","case_id":"VP-001"}
+                save(template["artifacts"]["pre_test_execution_plan"],pre_plan)
             state=template
             artifacts=state["artifacts"]
         state_ref = f".agents/orchestration/runtime/{workflow}.json"
@@ -957,6 +962,8 @@ class CandidateIntegrationTests(unittest.TestCase):
             persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
             advance("approved","PREPARE_CODEBASE" if preparation else "PRE_IMPLEMENT_TESTING")
         visits={}
+        explicit_pre=None
+        explicit_final=None
         for stage, agent, variant, passed_event, failed_event in stages:
             visits[stage]=visits.get(stage,0)+1
             with self.subTest(stage=stage):
@@ -992,6 +999,13 @@ class CandidateIntegrationTests(unittest.TestCase):
                     token=did
                     if agent == "tester":
                         if lifecycle:
+                            if b4_planning and stage=="TESTING":
+                                self.assertIsNotNone(explicit_pre)
+                                plan_path=persisted["artifacts"]["test_execution_plan"]
+                                test_plan=json.loads((root/plan_path).read_text(encoding="utf-8"))
+                                test_plan["decisions"]=[{"case_id":"VP-001","mode":"execute",
+                                                        "evidence_requirement":explicit_pre}]
+                                save(plan_path,test_plan)
                             save(state_ref,persisted)
                             extra=["--testing-source-state",persisted["testing"]["source_state"],"--report",persisted["artifacts"]["implementation_report"]] if stage=="TESTING" else []
                             opened=stage_tool("open","--case-id","VP-001","--requirement-id","REQ-001",*extra)
@@ -1004,6 +1018,9 @@ class CandidateIntegrationTests(unittest.TestCase):
                                 self.assertEqual(bindings["inputs"]["verification_plan"]["pointer"],
                                                  persisted["execution"]["dispatch_return"]["inputs"]["verification_plan"])
                                 self.assertEqual(bindings["inputs"]["implementation_plan"]["binding"],"approved_revision")
+                                if stage=="TESTING":
+                                    self.assertEqual(persisted["execution"]["dispatch_return"]["inputs"]["logical_inputs"],
+                                                     [explicit_pre["source"]["pointer"]])
                             # A stage-open plan cannot be silently rewritten before arm.
                             plan_slot="pre_test_execution_plan" if stage=="PRE_IMPLEMENT_TESTING" else "test_execution_plan"
                             plan_path=root/persisted["artifacts"][plan_slot]
@@ -1830,18 +1847,27 @@ class CandidateIntegrationTests(unittest.TestCase):
                     require_free(root)
                     persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
                     self.assertEqual(persisted["current_state"], stage)
-                    if b4_planning and agent=="tester" and success:
+                    if (b4_planning or b3_delivery) and agent=="tester" and success:
                         from knowledge_artifact_history import resolve_explicit_report
+                        from knowledge_delivery_revision import chain
                         ref={"artifact_slot":"pre_test_report" if stage=="PRE_IMPLEMENT_TESTING" else "test_report",
                              "binding":"explicit_evidence","source":{"workflow_id":workflow,"dispatch_id":did,
                              "cycle_token":token,"delivery_revision":revision["revision"],"pointer":revision["snapshot"]}}
-                        if stage=="TESTING":
-                            ref["case_id"]="VP-001"
+                        ref["case_id"]="VP-001"
+                        if b4_planning:
+                            if stage=="TESTING":
+                                explicit_final=copy.deepcopy(ref)
+                            else:
+                                explicit_pre=copy.deepcopy(ref)
                         alias=root/revision["report"]["ref"]
                         raw=alias.read_bytes()
                         try:
                             alias.write_bytes(b"later canonical report")
                             self.assertEqual(resolve_explicit_report(root,persisted,ref)["raw"],raw)
+                            for _,older,older_raw in chain(root,workflow,boundary,resolved["resolution"]["delivery_revision"],historical=True):
+                                older_ref={**ref,"source":{**ref["source"],"delivery_revision":older["revision"],
+                                                          "pointer":older["snapshot"]}}
+                                self.assertEqual(resolve_explicit_report(root,persisted,older_ref)["raw"],older_raw)
                             for invalid in ({"dispatch_id":"foreign-dispatch"},{"cycle_token":"superseded"},
                                             {"delivery_revision":revision["revision"]+1}):
                                 with self.assertRaises(CheckError):
@@ -1935,6 +1961,21 @@ class CandidateIntegrationTests(unittest.TestCase):
             self.assertEqual(persisted["current_state"],"COMPLETED")
             self.assertEqual(persisted["execution"]["project_knowledge"]["completion"],completion)
             self.assertEqual(historical(root,persisted)["resolution_count"],expected_count)
+            if b4_planning:
+                from knowledge_artifact_history import resolve_explicit_report
+                self.assertIsNotNone(explicit_final)
+                # New consumer instance may read an exact verified source;
+                # this returns bytes, not a reuse decision or authorization.
+                consumer={"workflow_id":"new-consumer"}
+                self.assertEqual(resolve_explicit_report(root,consumer,explicit_final)["pointer"],
+                                 explicit_final["source"]["pointer"])
+                original=(root/state_ref).read_bytes()
+                try:
+                    (root/state_ref).write_bytes(canonical_bytes({**persisted,"current_state":"CANCELLED","status":"cancelled"}))
+                    with self.assertRaisesRegex(CheckError,"completed workflow"):
+                        resolve_explicit_report(root,consumer,explicit_final)
+                finally:
+                    (root/state_ref).write_bytes(original)
             if b1_profile:
                 altered=copy.deepcopy(persisted)
                 altered["execution"]["project_knowledge"].pop("contract_profile")
