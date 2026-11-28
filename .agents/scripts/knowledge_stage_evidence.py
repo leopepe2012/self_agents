@@ -98,6 +98,75 @@ def local_legacy_ref(state,ref):
     return ref
 
 
+def approved_evidence_requirements(raw):
+    """Read one reserved, closed JSON declaration block from approved Markdown.
+
+    No generic Markdown/YAML projection, URI syntax or interpolation. Legacy
+    plans with no reserved declaration remain valid. Reject unsupported forms
+    of the reserved keys rather than silently treating them as legacy.
+    """
+    declarations={}
+    found=False
+    marker=re.compile(r'(?<![\w])["\']?evidence_requirements?["\']?\s*:')
+    for lines,closed in fenced_parts(raw.decode("utf-8-sig")):
+        body="\n".join(lines)
+        if not marker.search(body):
+            continue
+        if closed is not True or found:
+            reject("Expected one closed evidence_requirements JSON block")
+        found=True
+        value=strict_json(body.encode("utf-8"),"verification-plan declaration","candidate_stage_evidence_invalid")
+        if not isinstance(value,dict) or set(value)!={"evidence_requirements"} or not isinstance(value["evidence_requirements"],list):
+            reject("Invalid approved evidence_requirements declaration")
+        for row in value["evidence_requirements"]:
+            if not isinstance(row,dict) or set(row)!={"phase","evidence_requirement"} or row["phase"] not in CYCLE_SLOTS:
+                reject("Invalid approved evidence requirement phase or shape")
+            requirement=row["evidence_requirement"]
+            slot,binding=logical_reference(requirement)
+            case=requirement.get("case_id")
+            phase=row["phase"]
+            if not case or case!=case.strip() or (binding=="current_cycle" and slot not in CYCLE_SLOTS[phase][:2]):
+                reject("Approved requirement needs exact case and phase-compatible slot")
+            key=(phase,case)
+            if key in declarations:
+                reject("Duplicate approved evidence requirement for case/phase")
+            declarations[key]=requirement
+    return declarations
+
+
+def verify_requirement_projection(plan,phase,declarations):
+    """Selected cases cannot omit, replace or duplicate approved requirements."""
+    expected={case:requirement for (stage,case),requirement in declarations.items() if stage==phase}
+    if not expected:
+        return
+    rows=plan.get("obligations" if phase=="PRE_IMPLEMENT_TESTING" else "decisions",[])
+    if not isinstance(rows,list) or any(not isinstance(row,dict) for row in rows):
+        reject("Invalid execution-plan requirement projection")
+    if phase=="TESTING":
+        selected=plan.get("selected_cases")
+        if not isinstance(selected,dict):
+            reject("Missing selected cases for approved requirement projection")
+        required={case for case in expected if any(isinstance(ids,list) and case in ids for ids in selected.values())}
+        identities=lambda row:[row.get("case_id")]
+    else:
+        required=set(expected)
+        identities=lambda row:row.get("requirement_or_case_ids",[])
+    for case in required:
+        matches=[row for row in rows if isinstance(identities(row),list) and case in identities(row)]
+        if len(matches)!=1 or matches[0].get("evidence_requirement")!=expected[case]:
+            reject("Execution plan omits or changes approved evidence requirement: "+case)
+
+
+def row_requirements(row):
+    for field in ("evidence_requirement","historical_input"):
+        if field in row:
+            ref=row[field]
+            slot,binding=logical_reference(ref)
+            if field=="historical_input" and binding!="explicit_evidence":
+                reject("Historical input requires explicit_evidence binding")
+            yield ref,slot,binding
+
+
 def logical_requirements(root,state,plan,phase):
     """Consume selected execution-plan requirements; return pointer-only inputs.
 
@@ -113,43 +182,61 @@ def logical_requirements(root,state,plan,phase):
     for row in rows:
         if not isinstance(row,dict):
             reject("Invalid execution-plan requirement row")
-        if "evidence_requirement" not in row:
-            continue
-        ref=row["evidence_requirement"]
-        slot,binding=logical_reference(ref)
-        case=ref.get("case_id")
-        if phase=="TESTING":
-            assigned=row.get("case_id")
-            selected=plan.get("selected_cases",{})
-            if (not isinstance(assigned,str) or not assigned
-                    or case not in (None,assigned)
-                    or not isinstance(selected,dict)
-                    or not any(isinstance(ids,list) and assigned in ids for ids in selected.values())):
-                reject("Logical requirement does not match selected case")
-        else:
-            assigned=row.get("pre_obligation_id") or row.get("obligation_id")
-            identities=row.get("requirement_or_case_ids",[])
-            if case is not None and (not isinstance(identities,list) or case not in identities):
-                reject("Logical requirement does not match PRE obligation")
-        if binding=="current_cycle":
-            if slot not in slots[:2]:
-                reject("Logical current-cycle requirement differs from tester phase")
-            if slot==slots[1]:
-                tester_output_target(root,{**state,"current_state":phase},ref)
-                continue
-            pointer=artifact_pointer(root,state,slot)
-        elif binding=="approved_revision":
-            pointer=approved_plan_pointer(root,state,slot)
-        else:
-            if phase!="TESTING" or row.get("mode")!="execute":
-                reject("Explicit evidence is identity-only; fresh execution required pending H13")
-            # Bind the source case even if its optional case_id was omitted.
-            exact={**ref,"case_id":assigned}
-            pointer=resolve_explicit_report(root,state,exact)["pointer"]
-        if pointer["ref"] in pointers and pointers[pointer["ref"]]!=pointer:
-            reject("Conflicting logical evidence pointers")
-        pointers[pointer["ref"]]=pointer
+        for ref,slot,binding in row_requirements(row):
+            case=ref.get("case_id")
+            if phase=="TESTING":
+                assigned=row.get("case_id")
+                selected=plan.get("selected_cases",{})
+                if (not isinstance(assigned,str) or not assigned
+                        or case not in (None,assigned)
+                        or not isinstance(selected,dict)
+                        or not any(isinstance(ids,list) and assigned in ids for ids in selected.values())):
+                    reject("Logical requirement does not match selected case")
+            else:
+                identities=row.get("requirement_or_case_ids",[])
+                if case is not None and (not isinstance(identities,list) or case not in identities):
+                    reject("Logical requirement does not match PRE obligation")
+                assigned=case
+            if binding=="current_cycle":
+                if slot not in slots[:2]:
+                    reject("Logical current-cycle requirement differs from tester phase")
+                if slot==slots[1]:
+                    tester_output_target(root,{**state,"current_state":phase},ref)
+                    continue
+                pointer=artifact_pointer(root,state,slot)
+            elif binding=="approved_revision":
+                pointer=approved_plan_pointer(root,state,slot)
+            else:
+                if row.get("mode")!="execute":
+                    reject("Explicit evidence is identity-only; fresh execution required pending H13")
+                if not assigned:
+                    reject("Explicit PRE input requires exact case identity")
+                exact={**ref,"case_id":assigned}
+                pointer=resolve_explicit_report(root,state,exact)["pointer"]
+            if pointer["ref"] in pointers and pointers[pointer["ref"]]!=pointer:
+                reject("Conflicting logical evidence pointers")
+            pointers[pointer["ref"]]=pointer
     return [pointers[key] for key in sorted(pointers)]
+
+
+def report_evidence_ref(state,plan,ref,*,origin=False):
+    """A historical report is context, never proof of fresh execution."""
+    from workflow_definition import b4_profile
+    if not b4_profile(state.get("execution",{}).get("project_knowledge",{})):
+        return ref
+    local_legacy_ref(state,ref)
+    phase=state["current_state"]
+    rows=plan.get("obligations" if phase=="PRE_IMPLEMENT_TESTING" else "decisions",[])
+    for row in rows:
+        for value,_,binding in row_requirements(row):
+            if binding=="explicit_evidence" and ref==value["source"]["pointer"]["ref"]:
+                reject("Historical input cannot be reported as fresh execution evidence")
+    prefix=f".agents/orchestration/runtime/{state['workflow_id']}-evidence/"
+    if ref in {prefix+slots[2] for slots in CYCLE_SLOTS.values()}:
+        reject("Canonical tester report cannot prove its own execution")
+    if origin and ref.startswith(prefix+"core-artifact-") and ref.endswith(".bin"):
+        reject("Untyped immutable origin requires explicit freshness validation pending H13")
+    return ref
 
 
 def tester_cycle_bindings(root,state,token):
@@ -302,17 +389,16 @@ def verify_final_report(root,state,plan,report,*,require_success=True):
         if not isinstance(refs,list) or (observed and not refs):
             reject("Case evidence references required")
         for ref in string_ids(refs,"case evidence"):
-            evidence_bytes(root,ref)
+            evidence_bytes(root,report_evidence_ref(state,plan,ref))
         if mode=="reused":
             if row["result"]!="passed" or not row.get("validity_rationale") or not row.get("origin_evidence_ref"):
                 reject("Reused case lacks valid passed origin and assessment")
             from workflow_definition import b4_profile
             if b4_profile(state.get("execution",{}).get("project_knowledge",{})):
-                local_legacy_ref(state,row["origin_evidence_ref"])
+                report_evidence_ref(state,plan,row["origin_evidence_ref"],origin=True)
                 for decision in plan.get("decisions",[]):
                     if (isinstance(decision,dict) and decision.get("case_id")==row["case_id"]
-                            and isinstance(decision.get("evidence_requirement"),dict)
-                            and decision["evidence_requirement"].get("binding")=="explicit_evidence"):
+                            and any(binding=="explicit_evidence" for _,_,binding in row_requirements(decision))):
                         reject("Explicit evidence cannot authorize reused result pending H13")
             evidence_bytes(root,row["origin_evidence_ref"])
     return {row["classification"] for row in failures}
@@ -447,12 +533,18 @@ def verify_pre_report(root,state,plan,raw,result,*,require_success=True):
         observation=yaml_scalar(row.get("observation",""))
         if observation not in ("expected_red","passed","not_executed","blocked") or (status=="ready" and observation=="blocked"):
             reject("PRE contains invalid or blocked observation")
+        from workflow_definition import b4_profile
+        if b4_profile(state.get("execution",{}).get("project_knowledge",{})):
+            explicit=any(binding=="explicit_evidence" and value.get("case_id") in by_id[aid]["requirement_or_case_ids"]
+                         for obligation in obligations for value,_,binding in row_requirements(obligation))
+            if explicit and observation=="not_executed":
+                reject("Explicit PRE input requires a fresh observation pending H13")
         if observation=="not_executed" and not yaml_scalar(row.get("reason","")):
             reject("PRE not_executed requires a stated readiness exception reason")
         observed.append(aid)
         if row.get("evidence_refs"):
             for ref in yaml_ids(row["evidence_refs"]):
-                evidence_bytes(root,ref)
+                evidence_bytes(root,report_evidence_ref(state,plan,ref))
     if len(observed)!=len(set(observed)) or (status=="ready" and set(observed)!=set(by_id)):
         reject("PRE observations do not cover each manifest entry")
     return classes
@@ -758,6 +850,8 @@ def tester_inputs(root,state,phase=None):
     inputs={"verification_plan":verification,key:dependency_pointer(root,plan.get(key))}
     if b4_profile(state.get("execution",{}).get("project_knowledge",{})):
         local_legacy_ref(state,plan.get(key))
+        declarations=approved_evidence_requirements(evidence_bytes(root,verification["ref"],verification["sha256"]))
+        verify_requirement_projection(plan,phase,declarations)
         logical=logical_requirements(root,state,plan,phase)
         if logical:
             inputs["logical_inputs"]=logical

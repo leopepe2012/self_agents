@@ -123,6 +123,19 @@ Selection rules:
 8. Reuse only a passed, traceable execution from the same workflow instance. It must point directly to the original executed evidence (never reset its timestamp, overwrite it, or form a reference cycle) and retain check identity, scope, proven expectation, result/exit/log reference, relevant input snapshot (including dirty tracked and relevant untracked files plus adds/deletes/renames), and compatible environment/toolchain/profile. Record the original-snapshot-to-current delta with safe fingerprints/references, never secret values, and check the snapshot again before accepting the gate.
 9. Reuse is invalid after a relevant input/dependency/configuration change, missing/unreadable metadata or first-run origin, failed/blocked/unknown/flaky result, assertion-invalidating finding, changed expectation, `fresh_required`, or unverifiable mutable external environment. Unknown dependency/input scope requires conservative execution. A repaired failure reruns the check that detected it; an earlier pass cannot satisfy the repair. Mutable external environments default to `fresh_required` unless approved pinned state/version identity is verifiable. Invalid reuse falls back to execution within scope, or blocks when it cannot execute.
 
+### Staged B4 typed evidence requirements (D08; writer disabled)
+
+The approved verification Markdown may contain one closed JSON fence with the reserved declaration object:
+
+```json
+{"evidence_requirements":[
+  {"phase":"PRE_IMPLEMENT_TESTING","evidence_requirement":{"artifact_slot":"pre_test_report","binding":"current_cycle","case_id":"VP-001"}},
+  {"phase":"TESTING","evidence_requirement":{"artifact_slot":"test_report","binding":"current_cycle","case_id":"VP-001"}}
+]}
+```
+
+A declaration is exact per phase/case; legacy plans without the reserved block remain valid. The final draft builder projects declared requirements from the original Markdown; a contradictory projection is refused. PRE obligations and selected final decisions must carry the corresponding approved requirement unchanged. Current-cycle output targets need not exist at dispatch. The orchestrator may attach a separate `historical_input` (exact `explicit_evidence` source) to a PRE obligation or final decision with `mode: execute`; this is contextual input, never a replacement for the approved requirement, fresh observation or executed result. The same immutable input may also be declared directly as an evidence requirement. No typed historical execution reuse until the H13 freshness and approval guards are implemented. The same-instance legacy reuse contract above remains in effect; foreign runtime aliases, report self-reference and untyped immutable reuse origins are not authorized. No migration, automatic cross-instance reuse, pass carry-forward or plan rewriting.
+
 ### Batch-first final test execution (best effort)
 
 In final `TESTING`, after scope selection and valid evidence-reuse decisions, `tester` SHOULD map the remaining `execute` cases to their approved executable checks before running commands. Prefer one runner invocation for checks with a known compatible build root/module, test runner/phase, and execution profile/isolation instead of invoking the build once per test file. Different files or selection categories alone do not require separate commands. When compatibility is uncertain or a concrete fixture, profile, or isolation conflict exists, split conservatively and briefly explain the split in the existing `test_report`; batching uncertainty alone must not block testing. Grouping never widens approved case scope or relaxes exact method-ID and evidence requirements for adopted scoped `unittest` groups.

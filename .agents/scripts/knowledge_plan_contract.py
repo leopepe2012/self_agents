@@ -29,6 +29,8 @@ def verification_identity(root,state):
     raw=evidence_bytes(root,ref)
     if not raw.strip():
         reject("Verification plan is empty")
+    from knowledge_stage_evidence import approved_evidence_requirements
+    approved_evidence_requirements(raw)
     digest=digest_bytes(raw)
     return {"original":{"ref":ref,"sha256":digest},"snapshot":snapshot_ref(state["workflow_id"],digest)}
 

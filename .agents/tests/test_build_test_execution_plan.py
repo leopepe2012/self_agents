@@ -99,6 +99,18 @@ class BuilderTests(unittest.TestCase):
     def decision(self, draft, case_id):
         return next(item for item in draft["decisions"] if item["case_id"] == case_id)
 
+    def test_approved_markdown_evidence_requirement_projection(self):
+        requirement={"artifact_slot":"test_report","binding":"current_cycle","case_id":"FX-A1"}
+        declaration={"evidence_requirements":[{"phase":"TESTING","evidence_requirement":requirement}]}
+        self.plan_md.write_text("# Verification\n```json\n"+json.dumps(declaration)+"\n```\n",encoding="utf-8")
+        self.write_projection()
+        draft=self.parsed(self.vp009())
+        self.assertEqual(self.decision(draft,"FX-A1")["evidence_requirement"],requirement)
+        cases=copy.deepcopy(self.cases)
+        cases["cases"][0]["evidence_requirement"]={"artifact_slot":"verification_plan","binding":"approved_revision"}
+        self.write_projection(cases)
+        self.parsed(self.vp009(),1)
+
     def test_vp009_deterministic_draft_selects_and_excludes(self):
         first, second = self.vp009(), self.vp009()
         draft = self.parsed(first)

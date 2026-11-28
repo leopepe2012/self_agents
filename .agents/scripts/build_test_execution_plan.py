@@ -253,6 +253,26 @@ def build(args: argparse.Namespace, root: Path) -> dict[str, Any]:
     if args.verification_plan_ref is not None and args.verification_plan_ref != source_path:
         raise BuilderError(1, f"--verification-plan-ref {args.verification_plan_ref!r} differs from source.path {source_path!r}")
 
+    from knowledge_stage_evidence import approved_evidence_requirements,logical_reference
+    from check_knowledge_targets import CheckError
+    try:
+        declarations=approved_evidence_requirements((root/source_path).read_bytes())
+        declared={case:requirement for (phase,case),requirement in declarations.items() if phase=="TESTING"}
+        if not set(declared)<={case["id"] for case in cases}:
+            raise BuilderError(1,"Approved evidence requirement is missing from verification projection")
+        for case in cases:
+            requirement=declared.get(case["id"])
+            if requirement is not None:
+                if "evidence_requirement" in case and case["evidence_requirement"]!=requirement:
+                    raise BuilderError(1,f"Case {case['id']}: projection changes approved evidence requirement")
+                case["evidence_requirement"]=requirement
+            if "evidence_requirement" in case:
+                slot,binding=logical_reference(case["evidence_requirement"])
+                if (case["evidence_requirement"].get("case_id") not in (None,case["id"])
+                        or binding=="current_cycle" and slot not in ("test_execution_plan","test_report")):
+                    raise BuilderError(1,f"Case {case['id']}: invalid final evidence requirement identity")
+    except (CheckError,ValueError,TypeError) as exc:
+        raise BuilderError(1,f"Invalid approved evidence requirements: {exc}") from exc
     handoff: dict[str, Any] = {}
     if args.impact_handoff is not None:
         handoff, _ = load_object(input_path(root, args.impact_handoff), "--impact-handoff", 2)
@@ -306,16 +326,7 @@ def build(args: argparse.Namespace, root: Path) -> dict[str, Any]:
             "validity_assessment": None,
         }
         if "evidence_requirement" in case:
-            from knowledge_stage_evidence import logical_reference
-            from check_knowledge_targets import CheckError
-            requirement=case["evidence_requirement"]
-            try:
-                logical_reference(requirement)
-            except (CheckError,ValueError,TypeError) as exc:
-                raise BuilderError(1,f"Case {case['id']}: invalid evidence_requirement: {exc}") from exc
-            if requirement.get("case_id") not in (None,case["id"]):
-                raise BuilderError(1,f"Case {case['id']}: evidence_requirement case identity differs")
-            decision["evidence_requirement"]=requirement
+            decision["evidence_requirement"]=case["evidence_requirement"]
         profile, gap = bind_profile(case, mapping, profiles)
         if profile is None:
             gaps.append({"case_id": case["id"], "reason": gap})

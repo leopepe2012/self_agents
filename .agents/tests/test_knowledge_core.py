@@ -141,6 +141,43 @@ class LogicalArtifactBindingTests(unittest.TestCase):
             with self.assertRaisesRegex(CheckError,"fresh execution required"):
                 logical_requirements(root,state,plan,"TESTING")
 
+    def test_approved_declaration_projection_and_explicit_pre_transport(self):
+        import json
+        from knowledge_stage_evidence import approved_evidence_requirements,verify_requirement_projection,logical_requirements,report_evidence_ref
+        pre={"artifact_slot":"pre_test_report","binding":"current_cycle","case_id":"VP-001"}
+        final={"artifact_slot":"test_report","binding":"current_cycle","case_id":"VP-001"}
+        rows=[{"phase":"PRE_IMPLEMENT_TESTING","evidence_requirement":pre},
+              {"phase":"TESTING","evidence_requirement":final}]
+        def block(rows):
+            return ("```json\n"+json.dumps({"evidence_requirements":rows})+"\n```\n").encode()
+        declared=approved_evidence_requirements(block(rows))
+        self.assertEqual(approved_evidence_requirements(b"# Legacy VP-001"),{})
+        for raw in (block(rows+rows),block(rows)[:-4],b"evidence_requirement: invalid",b"```yaml\nevidence_requirement: invalid\n```"):
+            with self.assertRaises(CheckError):
+                approved_evidence_requirements(raw)
+        for phase,plan,field in (
+            ("PRE_IMPLEMENT_TESTING",{"obligations":[{"requirement_or_case_ids":["VP-001"],"evidence_requirement":pre}]},"obligations"),
+            ("TESTING",{"selected_cases":{"direct":["VP-001"]},"decisions":[{"case_id":"VP-001","evidence_requirement":final}]},"decisions")):
+            verify_requirement_projection(plan,phase,declared)
+            for rows in ([],[dict(plan[field][0],evidence_requirement={"artifact_slot":"verification_plan","binding":"approved_revision"})],plan[field]*2):
+                with self.assertRaisesRegex(CheckError,"omits or changes"):
+                    verify_requirement_projection({**plan,field:rows},phase,declared)
+        digest="a"*64
+        pointer={"ref":f".agents/orchestration/runtime/w-evidence/core-artifact-{digest}.bin","sha256":digest}
+        explicit={"artifact_slot":"test_report","binding":"explicit_evidence","case_id":"VP-001","source":{
+            "workflow_id":"w","dispatch_id":"d","cycle_token":"t","delivery_revision":1,"pointer":pointer}}
+        state={"workflow_id":"w","current_state":"PRE_IMPLEMENT_TESTING","execution":{"project_knowledge":{
+            "contract_profile":"knowledge-core/b4-v1","retry_policy":{}}}}
+        plan={"obligations":[{"requirement_or_case_ids":["VP-001"],"mode":"execute","evidence_requirement":explicit}]}
+        with patch("knowledge_artifact_history.resolve_explicit_report",return_value={"pointer":pointer}) as resolver:
+            self.assertEqual(logical_requirements(Path("."),state,plan,"PRE_IMPLEMENT_TESTING"),[pointer])
+            resolver.assert_called_once()
+        with self.assertRaisesRegex(CheckError,"Historical input"):
+            report_evidence_ref(state,plan,pointer["ref"])
+        plan["obligations"][0]["mode"]="reuse"
+        with self.assertRaisesRegex(CheckError,"fresh execution required"):
+            logical_requirements(Path("."),state,plan,"PRE_IMPLEMENT_TESTING")
+
     def test_current_cycle_absent_output_missing_input_and_instance_isolation(self):
         import json
         import subprocess

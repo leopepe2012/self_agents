@@ -514,6 +514,11 @@ class CandidateIntegrationTests(unittest.TestCase):
             shutil.copy2(REPO_ROOT / ".agents/orchestration/runtime-state.common.schema.json", orch)
             for slot in ("spec", "tasks", "verification_plan"):
                 ws.write(f".agents/plans/b07/{slot}.md", "REQ-001 VP-001 TASK-001\n")
+            if b4_planning:
+                declarations={"evidence_requirements":[
+                    {"phase":"PRE_IMPLEMENT_TESTING","evidence_requirement":{"artifact_slot":"pre_test_report","binding":"current_cycle","case_id":"VP-001"}},
+                    {"phase":"TESTING","evidence_requirement":{"artifact_slot":"test_report","binding":"current_cycle","case_id":"VP-001"}}]}
+                ws.write(".agents/plans/b07/verification_plan.md","REQ-001 VP-001 TASK-001\n```json\n"+json.dumps(declarations)+"\n```\n")
             ws.write(".agents/plans/b07/implementation-report.md", "fixture actual implementation report\n")
         shutil.copytree(REPO_ROOT / DATA_REL, root / DATA_REL, dirs_exist_ok=True)
         (root / GATE).parent.mkdir(parents=True, exist_ok=True)
@@ -1004,10 +1009,24 @@ class CandidateIntegrationTests(unittest.TestCase):
                                 plan_path=persisted["artifacts"]["test_execution_plan"]
                                 test_plan=json.loads((root/plan_path).read_text(encoding="utf-8"))
                                 test_plan["decisions"]=[{"case_id":"VP-001","mode":"execute",
-                                                        "evidence_requirement":explicit_pre}]
+                                                        "evidence_requirement":{"artifact_slot":"test_report","binding":"current_cycle","case_id":"VP-001"},
+                                                        "historical_input":explicit_pre}]
                                 save(plan_path,test_plan)
                             save(state_ref,persisted)
                             extra=["--testing-source-state",persisted["testing"]["source_state"],"--report",persisted["artifacts"]["implementation_report"]] if stage=="TESTING" else []
+                            if b4_planning:
+                                from knowledge_stage_evidence import tester_inputs
+                                slot="pre_test_execution_plan" if stage=="PRE_IMPLEMENT_TESTING" else "test_execution_plan"
+                                plan_ref=persisted["artifacts"][slot]
+                                plan_raw=(root/plan_ref).read_bytes()
+                                omitted=json.loads(plan_raw)
+                                omitted["obligations" if stage=="PRE_IMPLEMENT_TESTING" else "decisions"][0].pop("evidence_requirement")
+                                save(plan_ref,omitted)
+                                try:
+                                    with self.assertRaisesRegex(CheckError,"omits or changes approved"):
+                                        tester_inputs(root,persisted)
+                                finally:
+                                    (root/plan_ref).write_bytes(plan_raw)
                             opened=stage_tool("open","--case-id","VP-001","--requirement-id","REQ-001",*extra)
                             token=opened["cycle_token"]
                             persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
@@ -1969,6 +1988,12 @@ class CandidateIntegrationTests(unittest.TestCase):
                 consumer={"workflow_id":"new-consumer"}
                 self.assertEqual(resolve_explicit_report(root,consumer,explicit_final)["pointer"],
                                  explicit_final["source"]["pointer"])
+                from knowledge_stage_evidence import logical_requirements
+                pre_consumer={**consumer,"current_state":"PRE_IMPLEMENT_TESTING"}
+                pre_plan={"obligations":[{"requirement_or_case_ids":["VP-001"],"mode":"execute",
+                                          "historical_input":explicit_final}]}
+                self.assertEqual(logical_requirements(root,pre_consumer,pre_plan,"PRE_IMPLEMENT_TESTING"),
+                                 [explicit_final["source"]["pointer"]])
                 original=(root/state_ref).read_bytes()
                 try:
                     (root/state_ref).write_bytes(canonical_bytes({**persisted,"current_state":"CANCELLED","status":"cancelled"}))
