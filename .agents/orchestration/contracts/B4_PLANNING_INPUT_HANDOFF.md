@@ -179,3 +179,18 @@ recovery also verifies the recorded prefix of previous recovery receipts.
 Regression injects a failed state replacement after marker retirement,
 then retries and checks the original marker archive survives. No automatic
 cleanup or dispatch retry. Pending new-head CI.
+
+## H11 first staged slice — logical slot shape and current-cycle destination
+
+- Add a bounded D08 reference validator and derive PRE/final execution plan
+  input pointers plus canonical output destinations from actual workflow phase.
+  Output absence is permitted; unsafe/foreign targets and missing inputs fail.
+  The B4 tester-open envelope carries a read-only binding projection; existing
+  state plan/input pins and core lifecycle remain authoritative. Existing core
+  tester-plan checks re-derive the destination rather than trust the envelope.
+- Explicit report reference shape is validated but does not yet resolve source
+  lineage or authorize reuse. Approved plan bindings, plan declaration intake,
+  verification-plan approval pin, sealed revision resolution and H13 freshness
+  remain pending. Existing physical references and profiles are unchanged.
+- Focused unit cases are in test_knowledge_core.py. CI pending; B4/B3 switches
+  stay disabled. This is a partial H11 slice, not T16/T35/T36/T46 acceptance.

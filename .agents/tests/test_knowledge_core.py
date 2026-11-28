@@ -45,5 +45,68 @@ class CoreBoundaryTests(unittest.TestCase):
             core.pointer(Path("."), "w", {"ref": "elsewhere.json", "sha256": "a"*64})
 
 
+class LogicalArtifactBindingTests(unittest.TestCase):
+    def test_typed_slot_mode_and_shape(self):
+        from knowledge_stage_evidence import logical_reference
+        self.assertEqual(logical_reference({"artifact_slot":"verification_plan","binding":"approved_revision"}),
+                         ("verification_plan","approved_revision"))
+        for value in (
+            {"artifact_slot":"unknown","binding":"current_cycle"},
+            {"artifact_slot":"test_report","binding":"latest"},
+            {"artifact_slot":"verification_plan","binding":"current_cycle"},
+            {"artifact_slot":"test_execution_plan","binding":"approved_revision"},
+            {"artifact_slot":"test_report","binding":"current_cycle","target":"caller-chosen"},
+            {"artifact_slot":"test_report","binding":"explicit_evidence"},
+            {"artifact_slot":[],"binding":"current_cycle"},
+        ):
+            with self.subTest(value=value), self.assertRaises(CheckError):
+                logical_reference(value)
+
+    def test_explicit_reference_requires_exact_retained_identity(self):
+        from knowledge_stage_evidence import logical_reference
+        digest="a"*64
+        value={"artifact_slot":"test_report","binding":"explicit_evidence","source":{
+            "workflow_id":"w","dispatch_id":"d","cycle_token":"test-x","delivery_revision":1,
+            "pointer":{"ref":f".agents/orchestration/runtime/w-evidence/core-artifact-{digest}.bin","sha256":digest}}}
+        self.assertEqual(logical_reference(value),("test_report","explicit_evidence"))
+        value["source"]["delivery_revision"]=True
+        with self.assertRaises(CheckError):
+            logical_reference(value)
+        value["source"]["delivery_revision"]=1
+        value["source"]["pointer"]["ref"]=".agents/orchestration/runtime/w-evidence/test-report.json"
+        with self.assertRaises(CheckError):
+            logical_reference(value)
+
+    def test_current_cycle_absent_output_missing_input_and_instance_isolation(self):
+        import json
+        import subprocess
+        import tempfile
+        from knowledge_stage_evidence import tester_cycle_bindings
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            subprocess.run(["git","init","-q",str(root)],check=True)
+            (root/".gitignore").write_text(".agents/orchestration/runtime/\n",encoding="utf-8")
+            for workflow in ("w1","w2"):
+                for phase,plan,report,filename in (
+                    ("PRE_IMPLEMENT_TESTING","pre_test_execution_plan","pre_test_report","pre-test-report.md"),
+                    ("TESTING","test_execution_plan","test_report","test-report.json"),
+                ):
+                    with self.subTest(workflow=workflow,phase=phase):
+                        prefix=f".agents/orchestration/runtime/{workflow}-evidence/"
+                        plan_ref=prefix+plan+".json"
+                        state={"workflow_id":workflow,"current_state":phase,"artifacts":{plan:plan_ref,report:None}}
+                        (root/plan_ref).parent.mkdir(parents=True,exist_ok=True)
+                        with self.assertRaises(CheckError):
+                            tester_cycle_bindings(root,state,"cycle")
+                        (root/plan_ref).write_text(json.dumps({"case":"VP-001"}),encoding="utf-8")
+                        value=tester_cycle_bindings(root,state,"cycle")
+                        self.assertEqual(value["inputs"][plan]["pointer"]["ref"],plan_ref)
+                        self.assertEqual(value["outputs"][report]["target"],prefix+filename)
+                        self.assertFalse((root/(prefix+filename)).exists())
+                        state["artifacts"][report]=".agents/orchestration/runtime/foreign-evidence/"+filename
+                        with self.assertRaises(CheckError):
+                            tester_cycle_bindings(root,state,"cycle")
+
+
 if __name__ == "__main__":
     unittest.main()

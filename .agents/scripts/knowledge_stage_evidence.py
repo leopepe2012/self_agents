@@ -14,6 +14,92 @@ def reject(message):
     raise CheckError("candidate_stage_evidence_invalid", message)
 
 
+# D08 logical identities are separate from the existing physical state slots.
+# No filesystem lookup, approval or reuse authority is granted by this grammar.
+LOGICAL_PLAN_SLOTS=frozenset(("implementation_plan","verification_plan"))
+CYCLE_SLOTS={
+    "PRE_IMPLEMENT_TESTING": ("pre_test_execution_plan","pre_test_report","pre-test-report.md"),
+    "TESTING": ("test_execution_plan","test_report","test-report.json"),
+}
+LOGICAL_CYCLE_SLOTS=frozenset(slot for plan,report,_ in CYCLE_SLOTS.values() for slot in (plan,report))
+LOGICAL_REPORT_SLOTS=frozenset(report for _,report,_ in CYCLE_SLOTS.values())
+
+
+def logical_reference(value):
+    """Validate the bounded D08 reference shape; not a historical resolver."""
+    from check_knowledge_targets import relative_posix, valid_workflow_id
+    if not isinstance(value,dict):
+        reject("Logical artifact reference must be an object")
+    slot=value.get("artifact_slot")
+    binding=value.get("binding")
+    if not isinstance(slot,str) or slot not in LOGICAL_PLAN_SLOTS|LOGICAL_CYCLE_SLOTS:
+        reject("Unknown logical artifact slot")
+    allowed={"artifact_slot","binding","case_id"}
+    if "case_id" in value and (not isinstance(value["case_id"],str) or not value["case_id"].strip()):
+        reject("Invalid logical artifact case identity")
+    if binding=="approved_revision":
+        if slot not in LOGICAL_PLAN_SLOTS:
+            reject("Approved revision requires a planning artifact slot")
+    elif binding=="current_cycle":
+        if slot not in LOGICAL_CYCLE_SLOTS:
+            reject("Current cycle requires a tester artifact slot")
+    elif binding=="explicit_evidence":
+        # The first staged transport supports report identities only. A valid
+        # declaration is NOT permission to reuse a prior execution.
+        if slot not in LOGICAL_REPORT_SLOTS:
+            reject("Explicit evidence requires a supported report slot")
+        allowed.add("source")
+        source=value.get("source")
+        if not isinstance(source,dict) or set(source)!={"workflow_id","dispatch_id","cycle_token","delivery_revision","pointer"}:
+            reject("Explicit evidence requires exact source identity")
+        for field in ("workflow_id","dispatch_id","cycle_token"):
+            if not isinstance(source[field],str) or not source[field].strip() or source[field]!=source[field].strip():
+                reject("Invalid explicit evidence "+field)
+        valid_workflow_id(source["workflow_id"])
+        if type(source["delivery_revision"]) is not int or source["delivery_revision"]<1:
+            reject("Invalid explicit delivery revision")
+        p=source["pointer"]
+        if (not isinstance(p,dict) or set(p)!={"ref","sha256"}
+                or not isinstance(p["ref"],str) or not relative_posix(p["ref"])
+                or not isinstance(p["sha256"],str) or not re.fullmatch(r"[0-9a-f]{64}",p["sha256"])
+                or p["ref"]!=f".agents/orchestration/runtime/{source['workflow_id']}-evidence/core-artifact-{p['sha256']}.bin"):
+            reject("Explicit evidence requires exact retained snapshot pointer")
+    else:
+        reject("Unknown logical artifact binding")
+    if set(value)-allowed:
+        reject("Unexpected logical artifact reference field")
+    return slot,binding
+
+
+def tester_output_target(root,state,reference):
+    """Derive the tester's canonical destination; never read it as evidence."""
+    slot,binding=logical_reference(reference)
+    phase=state.get("current_state")
+    slots=CYCLE_SLOTS.get(phase)
+    if (binding!="current_cycle" or slots is None or slot!=slots[1]):
+        reject("Logical output slot differs from current tester phase")
+    workflow=state["workflow_id"]
+    ref=f".agents/orchestration/runtime/{workflow}-evidence/{slots[2]}"
+    declared=state["artifacts"].get(slot)
+    if declared is not None and declared!=ref:
+        reject("Logical output differs from canonical workflow target: "+slot)
+    ignored_runtime_ref(root,workflow,ref)
+    return ref
+
+
+def tester_cycle_bindings(root,state,token):
+    """Read-only dispatch projection; existing core plan/input pins remain authoritative."""
+    phase=state.get("current_state")
+    slots=CYCLE_SLOTS.get(phase)
+    if slots is None or not isinstance(token,str) or not token.strip():
+        reject("Current tester phase and cycle token required")
+    plan_slot,report_slot,_=slots
+    return {"workflow_id":state["workflow_id"],"phase":phase,"cycle_token":token,
+            "inputs":{plan_slot:{"binding":"current_cycle","pointer":artifact_pointer(root,state,plan_slot)}},
+            "outputs":{report_slot:{"binding":"current_cycle",
+                "target":tester_output_target(root,state,{"artifact_slot":report_slot,"binding":"current_cycle"})}}}
+
+
 def artifact_pointer(root,state,slot):
     ref=state["artifacts"].get(slot)
     if not isinstance(ref,str) or not ref.startswith(f".agents/orchestration/runtime/{state['workflow_id']}-evidence/"):
@@ -32,6 +118,11 @@ def tester_plan(root,state):
         reject("Current tester execution plan differs from open cycle")
     if state["execution"].get("dispatch_return",{}).get("inputs")!=tester_inputs(root,state):
         reject("Tester input evidence changed after open")
+    from workflow_definition import b4_profile
+    if b4_profile(state["execution"].get("project_knowledge",{})):
+        # Re-derive at every existing live core plan check (prepare/claim/seal/
+        # resolve), not from the nonauthoritative dispatch envelope.
+        tester_cycle_bindings(root,state,state["execution"]["dispatch_return"].get("cycle_token"))
     return ref
 
 
