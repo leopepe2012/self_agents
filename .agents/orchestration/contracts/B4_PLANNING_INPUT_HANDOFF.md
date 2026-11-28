@@ -1,0 +1,181 @@
+# B4 implementation handoff — planning artifact and testing input model
+
+Baseline: merged B3 e6778d92f0feb9aa8fd42e2994f9728c940c859f. Design V3 D06/D08/D09/D13, G06.
+
+## First slice: H13 level-one normalization (staged draft builder)
+
+- Separate verified actual delta from matching frontier and preserve legacy semantic gaps.
+- Reuse existing knowledge-baseline/v2 comparison with paired hash. The caller must supply the authoritative pre-dispatch boundary baseline, not a retrospective capture. Without it, no structural exclusions based on unverified delta.
+- Exact consumer path verification uses regular workspace file and Git membership (or verified current delta), not string heuristics. Unresolved symbols/relationships and unverified legacy inputs downgrade completeness. No new Jev authority.
+- Preserve draft contract and existing case selection precedence. Added regression fixtures with real Git delta, deleted path, unchanged consumer, spaces, mismatch, unsafe input and unresolved symbol.
+- Pending: connect authoritative baseline selection to workflow caller; Level 2 symbol mapping and source-change freshness/reuse lineage; H6 declaration ownership and approved-plan snapshots; H11 typed binding lifecycle; G05/G06 matrix and CI. No new persisted profile writer or B3 activation.
+
+
+## Second slice: accepted source integration and Level 2 evidence
+
+- Optional runtime-state ref/hash selects only the latest accepted implementer
+  mutation for current TESTING source. Core context and closed lineage validate
+  identity, and retained ordinary diagnostic is compared with the original
+  dispatch baseline and current workspace. No old retry or pending boundary
+  substitution. Standalone baseline path remains available for draft use.
+- Source change identity and ordered mutation lineage are reported separately
+  from current matching frontier. Unknown/rejected/interrupted entries cannot
+  certify reuse; existing reuse validation remains mandatory.
+- Level 2 consumes exact `symbol_mappings` entries with symbol + evidence pointer.
+  Evidence contract `impact-symbol-evidence/v1` carries producer
+  (explorer/lsp/index/implementer), source_change_digest, symbol, path,
+  file_sha256, line (1-based), line_sha256 (raw line without newline). It checks
+  current repository path, exact file/line bytes and token witness. Semantic
+  relationship/producer truth still belongs to the orchestrator and evidence
+  producer; no automatic discovery or signature claim. Stale/foreign/ambiguous
+  mappings downgrade completeness.
+- Current runtime adapter intentionally handles settled implementer production
+  sources; TEST_REMEDIATION / delegated workers and later tester mutations need
+  their own verified source adapter or conservative unresolved draft.
+- Updated orchestrator guidance and added freshness regression. Runtime fixture
+  coverage and CI remain pending. No H6/H11 persisted changes in this slice.
+
+
+## Third slice — H6 staged planning-control primitives
+
+- Pre-write declaration requires actual planning state and planner role,
+  exact eligible existing control slots (implementation_plan/spec/tasks),
+  original pre-write v2 baseline and history prefix. Verification plan is
+  planner-writable but not a control exemption. Initial pre-existing untracked
+  files cannot be retroactively registered. Exact path and index checks reject
+  case aliases, symlinks, protected harness paths and scope overlaps.
+- Registration compares declared slot identity, planner-only delta and
+  content/mode/index provenance. No blanket exclusion or baseline reset.
+  Tracking changes, missing artifacts and slot replacement fail closed.
+- Snapshot primitive retains exact bytes via existing content-addressed
+  store and binds approval and intent. Historical snapshot verification
+  does not follow the mutable plan. Mechanical content-only comparison
+  does not authorize direct revision.
+- Important G06 limitation: current planner dispatch is outside the
+  production core lifecycle; its existing assurance helper only verifies
+  approved implementer/tester boundaries. Do not treat a caller-created
+  declaration or raw planner return as verified pre-write provenance.
+  These primitives are staged, not yet integrated into scope-plan/bind.
+  Authoritative CAS declaration, correlated planner return and profile-aware
+  reader integration remain required before enabling untracked controls.
+- Regression tests added for the above; CI pending.
+
+
+## Fourth slice — staged CAS publication and native planner lifecycle
+
+- B4 explicit profile reader inherits B3 typed retry and B2 delivery semantics.
+  B4 writer switch remains false; B3 writer remains false; no migration.
+- New activation-publication operations declare-plan-controls and
+  register-plan-controls use the existing state CAS, idle-worktree and
+  bound-main-session checks. Declaration pins exact slots, baseline, proposed
+  scope, history and dispatch ID before native planner task admission.
+- Native OMP hook requires the exact KNOWLEDGE_PLAN_CONTROL marker for a
+  staged B4 planner invocation and retains distinct immutable admission,
+  start and terminal receipts. Registration accepts only the matching
+  completed native invocation; failed/absent/ambiguous lifecycle stays blocked.
+  Ordinary mutation, transition and unrelated core publication cannot consume
+  or clear an outstanding window. This is cooperating hook evidence, not an
+  OS sandbox or authenticated user approval.
+- Initial registration is staged; scope exemption, approved snapshot lineage,
+  bound-intent revisions and explicit uncertain-window recovery are not yet
+  integrated. Bound-intent declaration therefore fails closed. No activation.
+
+
+## Fifth slice — checked scope v2 and approved snapshot lineage
+
+- B4 plan-check uses knowledge-scope-check/v2, with a pointer to the exact
+  latest CAS-owned native planner registration. Legacy scope v1 shape and
+  tracked eligibility remain unchanged; mixed profile/scope is refused.
+- Typed controls pin owner, content/mode and index; exact registered membership
+  is required, no path/whole-directory expansion. Binding retains plan bytes
+  before state CAS and associates snapshot with intent provenance, including
+  previous snapshot and old/new control identities. Historical verification
+  reads retained bytes and native receipts, not mutable plan files or Git.
+- Revision declaration checks old bound snapshot and current approved control
+  bytes before the planner may edit. The existing aggregate baseline,
+  old_delta - prior.control_paths invariant, ordinary approval gates and
+  actual PRE-only direct revision authorization stay in force; typed
+  content-only comparison is mechanical, not semantic permission.
+- Remaining: exact runtime fixtures for bind and PRE revision, supported
+  supplied-plan/no-write route and explicit uncertain-window recovery,
+  full profile-consumer audit, installed OMP certification and CI.
+  B4 writer stays disabled. No activation or migration.
+
+
+## Sixth slice — publication and snapshot regression fixtures
+
+- Added real Git/state-lock CAS fixture with synthetic native lifecycle,
+  stale publication rejection, incomplete/failed native completion,
+  typed scope, first approved snapshot and same-path revision, retained
+  historical replay without Git and predecessor snapshot tampering.
+- Added native JS planner admission/start/terminal regression using exact
+  task marker and actual fixture session paths; foreign child, missing
+  start and duplicate admission fail closed.
+- B4 binding now retains both snapshot and provenance before validating
+  candidate context; current readers require exact coverage, not a +1
+  intermediate state. Fixtures do not certify installed OMP or the actual
+  PRE direct revision transition. Existing writer switches remain false.
+
+
+## H6 R01–R04 follow-up
+
+Baseline a3e47fd passed both CI runs (46097033346 and 46097029951).
+- R01: parameterized the existing active-v6 delivery integration fixture
+  for B4, with actual publication/binding and PRE scope-change/revision
+  routing, then normal delivery/history. Added supplied-plan lane.
+- R02: initial supplied/no-write path uses an explicit retained review
+  receipt and exact tracked clean plan controls; no invented native planner
+  completion, no retroactive untracked admission, no prior-intent bypass.
+- R03: recovery publication closes only exact pending window, with verified
+  failed/aborted terminal or independently signed cessation, restored original
+  workspace and full Git index identity, and exact live-parent cleanup if
+  applicable. Recovery preserves immutable receipt/state and never registers
+  controls or grants approval. Delegated writer must be reconciled separately.
+  JS hook can restore expected planner events from retained admission.
+- R04: B4 inherits typed retry, verifies all approved plan predecessors,
+  rejects mixed profile recovery fields, prevents owner-transfer bypass,
+  checks pending-window identity from candidate validator and exposes
+  read-only planner recovery observation. Added synthetic recovery fixture.
+- Exact new HEAD CI, signed-cessation integrated fixture, compatibility
+  matrix and installed OMP evidence remain unverified. B4 and B3 writer
+  switches remain false. Supplied untracked plans without pre-write
+  provenance fail closed; no silent migration of active instances.
+
+
+### R04 additional consumer audit
+
+Native task admission now queries the authoritative Python live writer
+selector and exact state/window hash through read-only recovery status.
+JS receipt reading alone does not authorize a staged writer. Old profile
+fields (including recovery receipts) remain rejected. Regression fixtures
+cover disabled native admission, mixed profile fields, independently signed
+unknown cessation and historical tamper rejection. The supplied/no-write
+route remains deliberately limited to tracked clean controls, and recovery
+uses pre-provisioned authority (no private key or automatic recovery).
+
+
+## H6 final review checkpoint — admission freshness and historical eligibility
+
+Verified baseline 2d61b6c passed both CI runs 46098732687 and 46098728499.
+Final source review against D06/S03/D13 found a pre-admission gap: a plan
+could appear after declaration CAS but before native admission. The native
+writer check now additionally requires exact original workspace, index,
+declared slot identity and actual bound owner; recovery diagnostics remain
+readable even when that check fails. Added a negative pre-write fixture.
+Historical registration checks exact slot membership and protected names
+without today's Git, binds each registration to the approved intent
+predecessor, and verifies retained recovery baseline bytes. Existing
+aggregate baseline / PRE routing / approval guards unchanged. These are
+cooperating harness checks, not an atomic filesystem sandbox; installed
+OMP ordering and deployment quiescence remain activation evidence.
+
+
+### Recovery crash consistency
+
+An interrupted recovery between parent marker unlink and state CAS now
+retains a deterministic no-clobber archive keyed by exact window hash.
+A retry verifies and references the same archived marker; historical
+recovery also verifies the recorded prefix of previous recovery receipts.
+Regression injects a failed state replacement after marker retirement,
+then retries and checks the original marker archive survives. No automatic
+cleanup or dispatch retry. Pending new-head CI.

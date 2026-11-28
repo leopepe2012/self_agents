@@ -112,6 +112,26 @@ def commit_no_start(root, state, request):
 
 def recovery_status(root,state):
     """Read-only classification. Never change ownership or authorize a transition."""
+    k=state.get("execution",{}).get("project_knowledge",{})
+    if k.get("plan_control_window"):
+        from knowledge_activation import candidate
+        from knowledge_plan_controls import recovery_observation,verify_observed,verify_prewrite
+        k,workflow=candidate(root,state)
+        obs=recovery_observation(root,state)
+        window=pointer(root,workflow,obs["window"])
+        status=verify_observed(root,workflow,obs["window"],window,obs["native_lifecycle"])
+        ready=False
+        issue=None
+        if status=="unknown":
+            try:
+                ready=verify_prewrite(root,state,window)
+            except (CheckError,OSError,ValueError,TypeError,KeyError,AttributeError) as exc:
+                issue=str(exc)
+        return {"outcome":"recovery_status","workflow_id":workflow,"status":"planner_"+status,
+                "planner_admission_ready":ready,"planner_admission_issue":issue,
+                "planner_observation":obs,"external_recovery_available":bool(k.get("recovery_authority")),
+                "recovery_guidance":"Retain window; reconcile native parent markers and restore pre-write workspace/index. Unknown execution requires signed independent cessation. Completed execution requires registration.",
+                "transition_authorized":False}
     k,_,workflow=context(root,state)
     active=k.get("outstanding_boundary") or k.get("expected_review")
     result={"outcome":"recovery_status","workflow_id":workflow,"transition_authorized":False}
@@ -617,6 +637,8 @@ def historical(root, state):
     """
     if not requires_default(state) or state.get("current_state") not in TERMINAL:
         reject("Historical audit requires terminal v6 delivery candidate")
+    if state.get("execution",{}).get("project_knowledge",{}).get("plan_control_window"):
+        reject("Terminal history cannot contain an unresolved planner window")
     if state.get("status")!={"COMPLETED":"completed","DEFERRED":"deferred","CANCELLED":"cancelled"}[state["current_state"]]:
         reject("Historical terminal state/status differ")
     verify_default_policy(root, state)

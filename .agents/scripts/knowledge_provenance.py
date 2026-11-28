@@ -43,7 +43,7 @@ def store(root,workflow,kind,value):
     return {"ref":ref,"sha256":digest}
 
 
-def capture(root,state,request):
+def capture(root,state,request,*,plan_snapshot=None):
     workflow=state["workflow_id"]
     k=state["execution"]["project_knowledge"]
     history=state.get("history",[])
@@ -58,6 +58,8 @@ def capture(root,state,request):
         value["contract_profile"]=k["contract_profile"]
     if k.get("recovery_authority"):
         value["owner_epoch"]=len(k.get("owner_transfers",[]))
+    if plan_snapshot is not None:
+        value["plan_snapshot"]=plan_snapshot
     return store(root,workflow,"intent-provenance",value)
 
 
@@ -77,6 +79,13 @@ def check_live(root,state,intent):
             or value.get("approval",{}).get("knowledge_approval_ref")!=intent["approval_ref"]
             or scope_identity(value["approval"])!=scope_identity(state["approval"])):
         reject("Current intent approval provenance differs from role-specific scope")
+    from workflow_definition import b4_profile
+    if b4_profile(k):
+        snapshots=k.get("plan_control_snapshots",[])
+        if len(snapshots)!=len(chain) or not snapshots or value.get("plan_snapshot")!=snapshots[-1]:
+            reject("Current provenance differs from approved plan snapshot")
+    elif "plan_snapshot" in value:
+        reject("Legacy provenance cannot carry B4 snapshot")
     binding=current_binding(root,workflow)
     owner=binding["session_sha256"] if binding else None
     if k.get("recovery_authority"):
@@ -98,6 +107,14 @@ def verify(root,state,intents,intent_refs,ordered,records):
     refs=k.get("intent_provenance",[])
     if not isinstance(refs,list) or len(refs)!=len(ordered):
         reject("Historical intent provenance coverage differs from intent chain")
+    from workflow_definition import b4_profile
+    typed=b4_profile(k)
+    snapshots=k.get("plan_control_snapshots",[])
+    if typed:
+        from knowledge_plan_controls import registration_history,verify_bound_snapshot
+        registrations=registration_history(root,state,historical=True)
+        if not isinstance(snapshots,list) or len(snapshots)!=len(ordered):
+            reject("Historical approved plan snapshot coverage differs from intent lineage")
     values={}
     prior=None
     previous_end=0
@@ -121,7 +138,15 @@ def verify(root,state,intents,intent_refs,ordered,records):
         previous_end=entry
         plan=pointer(root,workflow,value["plan_check"],historical=True)
         from knowledge_plan_contract import verify_plan_contract
-        verify_plan_contract(k,plan,pointer(root,workflow,plan["scope_check"],historical=True))
+        scope=pointer(root,workflow,plan["scope_check"],historical=True)
+        verify_plan_contract(k,plan,scope)
+        if typed:
+            if value.get("plan_snapshot")!=snapshots[i]:
+                reject("Historical provenance differs from approved snapshot")
+            verify_bound_snapshot(root,state,snapshots[i],intent,scope,intent_ref=intent_refs[digest],
+                previous=snapshots[i-1] if i else None,historical=True,registrations=registrations)
+        elif "plan_snapshot" in value:
+            reject("Legacy provenance cannot carry B4 snapshot")
         if (plan.get("workflow_id")!=workflow
                 or plan.get("policy_digest")!=k["policy"]["sha256"]
                 or plan.get("findings")!=[] or plan.get("outcome") not in PASS

@@ -66,6 +66,8 @@ def context(root, state):
     require_profile_writer(k)
     if "native_guard" in k or "native_adoption_ref" in k:
         reject("Core/native boundary owners must remain separate")
+    if k.get("plan_control_window"):
+        reject("Outstanding planner window blocks core operation")
     workflow = state["workflow_id"]
     if not isinstance(k.get("results"), list):
         reject("Missing ordered result lineage")
@@ -90,6 +92,10 @@ def context(root, state):
             or intent["approval_ref"] == "candidate-only" or paths != set(intent["planned_paths"])
             or state["artifacts"].get("implementation_plan") != intent["plan_ref"]):
         reject("Checked plan, approval, scope and intent disagree")
+    from workflow_definition import b4_profile
+    if b4_profile(k):
+        from knowledge_plan_controls import verify_current_bound
+        verify_current_bound(root,state,intent,checked)
     if b3_profile(k):
         from knowledge_retry_policy import verified_state_view
         verified_state_view(root, state)

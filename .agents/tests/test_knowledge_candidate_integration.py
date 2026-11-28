@@ -454,8 +454,8 @@ class CandidateIntegrationTests(unittest.TestCase):
         self.run_stages(lifecycle=True, remediation="production", expand_scope=True)
 
     def run_stages(self, *, lifecycle, preparation=False, remediation=None, workflow_name="wf_feature_development", advisor_only=False,
-                   resume=False, revision=False, expand_scope=False,recovery_cancel=False,owner_recovery=False,active_v6=False,supplied_plan=False,capture=None,b1_profile=False,b2_profile=False,reject_review=False,reject_mutation=False,reject_artifact=False,sealed_recovery=False,b3_infrastructure=False,b3_delivery=False):
-        b2_profile=b2_profile or b3_delivery
+                   resume=False, revision=False, expand_scope=False,recovery_cancel=False,owner_recovery=False,active_v6=False,supplied_plan=False,capture=None,b1_profile=False,b2_profile=False,reject_review=False,reject_mutation=False,reject_artifact=False,sealed_recovery=False,b3_infrastructure=False,b3_delivery=False,b4_planning=False):
+        b2_profile=b2_profile or b3_delivery or b4_planning
         # Real Git and checker; fixture child returns (not installed agents).
         # This is not an authorized workflow transition or installed agent test.
         name = workflow_name
@@ -506,7 +506,8 @@ class CandidateIntegrationTests(unittest.TestCase):
             intent_outcome="passed"
         if preparation:
             plan_text+="\n\x60\x60\x60yaml\npreparation_targets:\n  - surface_id: fixture-surface\n    path: "+source+"\n    kind: file\n    signature: fixture surface\n    task_ids: [TASK-001]\n    obligation_ids: [VP-001]\n\x60\x60\x60\n"
-        ws.write(plan,plan_text)
+        if not b4_planning or supplied_plan:
+            ws.write(plan,plan_text)
         if lifecycle:
             orch = root / ".agents/orchestration"
             shutil.copytree(REPO_ROOT / ".agents/orchestration" / name, orch / name, dirs_exist_ok=True)
@@ -517,8 +518,9 @@ class CandidateIntegrationTests(unittest.TestCase):
         shutil.copytree(REPO_ROOT / DATA_REL, root / DATA_REL, dirs_exist_ok=True)
         (root / GATE).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO_ROOT / GATE, root / GATE)
-        subprocess.run(["git", "add", "-f", "--", plan], cwd=root, check=True, capture_output=True)
-        ws.commit("plan fixture")
+        if not b4_planning or supplied_plan:
+            subprocess.run(["git", "add", "-f", "--", plan], cwd=root, check=True, capture_output=True)
+        ws.commit("plan fixture",) if not b4_planning or supplied_plan else None
         if not capture:
             ws.write(".agents/project-knowledge.json", '{"mode":"disabled"}')
         status = {}
@@ -533,12 +535,12 @@ class CandidateIntegrationTests(unittest.TestCase):
         if b1_profile or b2_profile:
             from workflow_definition import B1_CONTRACT_PROFILE,B2_CONTRACT_PROFILE
             state["execution"]["project_knowledge"]["contract_profile"]=B2_CONTRACT_PROFILE if b2_profile else B1_CONTRACT_PROFILE
-        if b3_infrastructure or b3_delivery:
-            from workflow_definition import B3_CONTRACT_PROFILE
+        if b3_infrastructure or b3_delivery or b4_planning:
+            from workflow_definition import B3_CONTRACT_PROFILE,B4_CONTRACT_PROFILE
             from knowledge_retry_policy import pin
             from knowledge_bootstrap import retry_policy_ref
             retry=pin(workflow,name,policy,workflow_overrides={"max_execution_attempts":1} if b3_infrastructure else None)
-            state["execution"]["project_knowledge"]=fragment(policy,profile=B3_CONTRACT_PROFILE,
+            state["execution"]["project_knowledge"]=fragment(policy,profile=B4_CONTRACT_PROFILE if b4_planning else B3_CONTRACT_PROFILE,
                 retry_policy=retry,retry_ref=save(retry_policy_ref(workflow),retry))
         if lifecycle:
             model_text = (root / ".agents/orchestration" / name / "state-model.md").read_text(encoding="utf-8")
@@ -598,6 +600,38 @@ class CandidateIntegrationTests(unittest.TestCase):
                 publish_transition(root,state_ref,before["sha256"],{"candidate":save(folder+"bug-classification.json",updated)},update=True)
                 state=json.loads((root/state_ref).read_text(encoding="utf-8"))
                 self.assertEqual(state["planning"]["mode"],"full")
+        def register_b4_plan(st, text, did, paths, *, supplied=False):
+            from knowledge_plan_controls import native_ref,identity,current_registration
+            from check_knowledge_targets import canonical_digest
+            request={"dispatch_id":did,"planned_paths":paths,"control_paths":[plan],
+                     "baseline":save(folder+did+"-baseline.json",capture_v2_baseline(root))}
+            def publish(op,req):
+                return publish_update(root,state_ref,sha256((root/state_ref).read_bytes()),op,req)
+            if supplied:
+                request["review"]=save(folder+did+"-review.json",{"contract":"knowledge-plan-supplied-review/v1",
+                    "workflow_id":workflow,"dispatch_id":did,"state":st["current_state"],
+                    "history_digest":canonical_digest(st["history"]),"planned_paths":sorted(paths),
+                    "baseline":request["baseline"],"controls":{plan:identity(root,plan)},
+                    "no_write":True,"rationale":"fixture reviewed tracked supplied plan"})
+                publish("register-supplied-plan",request)
+            else:
+                window=publish("declare-plan-controls",request)["window"]
+                ws.write(plan,text)
+                def event(phase,value):
+                    return save(native_ref(workflow,window,phase),value)
+                admission=event("admitted",{"contract":"knowledge-plan-control-admission/v1",
+                    "workflow_id":workflow,"window":window,"dispatch_id":did,"owner":owner,
+                    "state":st["current_state"],"role":"planner","tool_call_id":did,"index":0})
+                started=event("started",{"contract":"knowledge-plan-control-start/v1",
+                    "admission":admission,"child_id":did,"session_sha256":"b"*64})
+                event("terminal",{"contract":"knowledge-plan-control-terminal/v1","admission":admission,
+                    "started":started,"child_id":did,"session_sha256":"b"*64,"status":"completed"})
+                publish("register-plan-controls",{"window":window})
+            st=json.loads((root/state_ref).read_text(encoding="utf-8"))
+            return st,current_registration(root,st)
+        registration=None
+        if b4_planning:
+            state,registration=register_b4_plan(state,plan_text,"planner-initial",[source,verification]+knowledge_paths,supplied=supplied_plan)
         if preparation and active_v6:
             # Use a newly captured scope for the malformed plan so the refusal
             # exercises preparation semantics, not merely a stale plan hash.
@@ -612,7 +646,7 @@ class CandidateIntegrationTests(unittest.TestCase):
             finally:
                 ws.write(plan,plan_text)
         scope = save(folder+"scope.json", make_scope_check(root, workflow, plan, policy["sha256"],
-                     [source, verification]+knowledge_paths, artifacts, [plan], staging))
+                     [source, verification]+knowledge_paths, artifacts, [plan], staging,registration=registration))
         semantic = plan_check(root, state, {"scope_check": scope})
         self.assertEqual(semantic["outcome"], semantic_outcome)
         if b1_profile:
@@ -781,10 +815,14 @@ class CandidateIntegrationTests(unittest.TestCase):
         def rebind(*, expanded=False):
             nonlocal persisted, req, checked, intent
             previous=req["intent"]
-            ws.write(plan,plan_text+"\n# Revised fixture plan\n")
             paths=[source,verification]+([expanded_source] if expanded else [])
+            registration=None
+            if b4_planning:
+                persisted,registration=register_b4_plan(persisted,plan_text+"\n# Revised fixture plan\n","planner-revision",paths)
+            else:
+                ws.write(plan,plan_text+"\n# Revised fixture plan\n")
             scope=save(folder+"revised-scope.json",make_scope_check(root,workflow,plan,policy["sha256"],
-                paths,persisted["artifacts"],[plan],None))
+                paths,persisted["artifacts"],[plan],None,registration=registration))
             semantic=plan_check(root,persisted,{"scope_check":scope})
             self.assertEqual(semantic["outcome"],"not_enabled")
             checked=save(folder+"revised-plan-check.json",semantic)
@@ -846,13 +884,14 @@ class CandidateIntegrationTests(unittest.TestCase):
             scripts=REPO_ROOT/".agents/scripts"
             # Enable the staged writer only in an isolated fixture source copy.
             # Subprocesses cannot inherit a Python mock of the release switch.
-            if b3_delivery:
+            if b3_delivery or b4_planning:
                 scripts=root/".agents/scripts"
                 if not scripts.exists():
                     shutil.copytree(REPO_ROOT/".agents/scripts",scripts)
                     definition=scripts/"workflow_definition.py"
                     raw=definition.read_text(encoding="utf-8")
-                    definition.write_text(raw.replace("B3_PROFILE_WRITER_ENABLED = False","B3_PROFILE_WRITER_ENABLED = True"),encoding="utf-8")
+                    switch="B4" if b4_planning else "B3"
+                    definition.write_text(raw.replace(switch+"_PROFILE_WRITER_ENABLED = False",switch+"_PROFILE_WRITER_ENABLED = True"),encoding="utf-8")
                     # Fixture scripts are not production workspace mutations.
                     with (root/".git/info/exclude").open("a",encoding="utf-8") as handle:
                         handle.write("\n.agents/scripts/\n")
@@ -1396,7 +1435,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                         expected_error=("Actual native terminal lifecycle is not established"
                                         if owner_recovery=="sealed" and stage=="TESTING"
                                         else "B3 pending tester cycle differs from allocated boundary"
-                                        if b3_delivery else "cycle token")
+                                        if b3_delivery or b4_planning else "cycle token")
                         with self.assertRaisesRegex(CheckError, expected_error):
                             resolve(root, wrong_token, resolution_request)
                         require_owner(root, workflow, active)

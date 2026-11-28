@@ -15,6 +15,11 @@ def preparation_identity(raw,planned_paths):
 
 
 def verify_plan_contract(knowledge,plan,scope):
+    from workflow_definition import b4_profile
+    expected_scope="knowledge-scope-check/v2" if b4_profile(knowledge) else "knowledge-scope-check/v1"
+    if (b4_profile(knowledge) and scope.get("contract")!=expected_scope
+            or not b4_profile(knowledge) and scope.get("contract")=="knowledge-scope-check/v2"):
+        reject("Checked scope contract differs from pinned workflow profile")
     if plan.get("contract")!=plan_check_contract(knowledge):
         reject("Plan-check contract differs from pinned workflow profile")
     if plan["contract"]=="knowledge-plan-check/v2":
@@ -24,7 +29,7 @@ def verify_plan_contract(knowledge,plan,scope):
     paths=plan.get("planned_paths")
     if (not isinstance(paths,list) or any(not isinstance(p,str) or not p for p in paths)
             or len(paths)!=len(set(paths))
-            or scope.get("contract")!="knowledge-scope-check/v1"
+            or scope.get("contract")!=expected_scope
             or scope.get("scope_digest")!=canonical_digest(sorted(paths))
             or any(scope.get(key)!=plan.get(key) for key in ("plan_ref","plan_digest","planned_paths","policy_digest","workflow_id"))):
         reject("B1 plan-check scope and plan identity differ")

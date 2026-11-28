@@ -362,7 +362,7 @@ def attempt_record(
     owned = envelope if isinstance(envelope, dict) and envelope.get("cycle_token") == token else None
     usage = parse_usage(None)
     retry_fields={}
-    if (state.get("execution",{}).get("project_knowledge") or {}).get("contract_profile")=="knowledge-core/b3-v1":
+    if (state.get("execution",{}).get("project_knowledge") or {}).get("contract_profile") in ("knowledge-core/b3-v1","knowledge-core/b4-v1"):
         from knowledge_retry_policy import tester_telemetry
         from check_knowledge_targets import CheckError
         try:
@@ -975,7 +975,7 @@ def summarize(args: argparse.Namespace) -> int:
     for workflow_id in workflow_ids:
         try:
             state=load_json_object(runtime / (workflow_id+".json"))
-            if not isinstance(state,dict) or (state.get("execution",{}).get("project_knowledge") or {}).get("contract_profile")!="knowledge-core/b3-v1":
+            if not isinstance(state,dict) or (state.get("execution",{}).get("project_knowledge") or {}).get("contract_profile") not in ("knowledge-core/b3-v1","knowledge-core/b4-v1"):
                 continue
             retry_accounting[workflow_id]=tester_telemetry(root,state)
         except (CheckError,OSError,ValueError,TypeError,KeyError,AttributeError) as exc:

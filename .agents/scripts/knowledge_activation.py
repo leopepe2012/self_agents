@@ -47,16 +47,18 @@ def plan_check(root, state, request):
     k, workflow = candidate(root, state)
     if state["current_state"] not in REVIEW_ENTRY_STATES:
         reject("Plan check requires planning, supplied-plan review or approval state")
-    if k.get("outstanding_boundary") or k.get("expected_review") or k.get("dispatch_claim"):
+    if k.get("outstanding_boundary") or k.get("expected_review") or k.get("dispatch_claim") or k.get("plan_control_window"):
         reject("Resolve outstanding boundary before planning")
     from knowledge_request_validation import validate_request
     validate_request("activation-plan",request)
     scope_pointer = request["scope_check"]
     pointer(root, workflow, scope_pointer)
     checked = read_scope_check(root, workflow, scope_pointer["ref"], scope_pointer["sha256"])
+    from knowledge_plan_controls import current_registration
+    registration=current_registration(root,state)
     actual = make_scope_check(root, workflow, checked["plan_ref"], k["policy"]["sha256"],
                               checked["planned_paths"], state["artifacts"], list(checked["controls"]),
-                              checked["staging_ref"])
+                              checked["staging_ref"],registration=registration)
     if actual != checked:
         reject("Scope check differs from current plan, policy, controls or schedule")
     from knowledge_stage_evidence import parse_preparation_declaration
@@ -187,7 +189,7 @@ def bind_checked(root, state, request):
     k, workflow = candidate(root, state)
     if state["current_state"] not in PLAN_STATES:
         reject("Binding requires planning/approval state")
-    if k.get("outstanding_boundary") or k.get("expected_review") or k.get("dispatch_claim"):
+    if k.get("outstanding_boundary") or k.get("expected_review") or k.get("dispatch_claim") or k.get("plan_control_window"):
         reject("Unresolved boundary blocks intent binding")
     from knowledge_request_validation import validate_request
     validate_request("activation-intent",request)
@@ -271,11 +273,22 @@ def bind_fragment(root, state, request):
     if "revision_decision" in request:
         updated["direct_revision"] = {"decision":request["revision_decision"], "intent":request["intent"],
                                       "entry_sequence":len(state["history"])}
+    from workflow_definition import b4_profile
+    plan_snapshot=None
+    if b4_profile(k):
+        from knowledge_plan_controls import snapshot_for_binding
+        plan_snapshot=snapshot_for_binding(root,state,request)
+        updated.setdefault("plan_control_snapshots",[]).append(plan_snapshot)
+    from knowledge_provenance import capture
+    if plan_snapshot is not None:
+        # B4 checks exact snapshot/provenance coverage in context. Both
+        # immutable receipts must exist before the state CAS publishes them.
+        updated.setdefault("intent_provenance",[]).append(capture(root,state,request,plan_snapshot=plan_snapshot))
     candidate_state = copy.deepcopy(state)
     candidate_state["execution"]["project_knowledge"] = updated
     context(root, candidate_state)
-    from knowledge_provenance import capture
-    updated.setdefault("intent_provenance",[]).append(capture(root,state,request))
+    if plan_snapshot is None:
+        updated.setdefault("intent_provenance",[]).append(capture(root,state,request))
     return {"outcome": "bound", "project_knowledge": updated}
 
 
@@ -327,7 +340,12 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
         from knowledge_delivery_revision import redeliver
         from knowledge_return_rejection import commit as reject_return
         from knowledge_retry_extension import publish_extension
+        from knowledge_plan_controls import publish_declaration,publish_registration,publish_supplied,publish_recovery
         operations = {
+            "register-supplied-plan": publish_supplied,
+            "recover-plan-controls": publish_recovery,
+            "declare-plan-controls": publish_declaration,
+            "register-plan-controls": publish_registration,
             "extend-retry-budget": publish_extension,
             "reject-return": reject_return,
             "index-result": ingest,
@@ -356,9 +374,11 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
             return recover_parent(root,state,request)
         if operation not in operations:
             reject("Unsupported state publication operation")
-        if operation != "claim":
+        if operation not in ("claim","recover-plan-controls"):
             worktree.require_parent_idle(root, workflow)
         k = state["execution"]["project_knowledge"]
+        if k.get("plan_control_window") and operation not in ("register-plan-controls","recover-plan-controls"):
+            reject("Outstanding planner window blocks unrelated publication")
         arming = operation in ("arm", "review-arm")
         resolving = operation in ("commit", "review-commit", "no-start", "interrupted", "recover-lease","reject-return")
         key = "expected_review" if operation.startswith("review-") else "outstanding_boundary"

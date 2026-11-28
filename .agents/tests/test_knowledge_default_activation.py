@@ -240,6 +240,14 @@ class DefaultActivationTests(unittest.TestCase):
                     integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,
                         workflow_name=name,b3_delivery=True)
 
+    def test_b4_actual_bind_pre_revision_and_supplied_plan(self):
+        from unittest.mock import patch
+        with patch("workflow_definition.B4_PROFILE_WRITER_ENABLED",True):
+            integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,
+                revision=True,b4_planning=True)
+            integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,
+                supplied_plan=True,b4_planning=True)
+
     def test_b2_profile_rejects_wrong_tester_projection(self):
         integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,b2_profile=True,reject_artifact="projection")
 

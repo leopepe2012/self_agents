@@ -45,6 +45,8 @@ from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from impact_handoff_normalization import normalize, authoritative_source, ImpactError
+
 DEFAULT_PROFILES_REL = ".agents/runner-profiles.json"
 SOURCE_STATES = ("IMPLEMENTATION", "REMEDIATION", "TEST_REMEDIATION")
 EVIDENCE_KINDS = {"scoped", "standalone"}
@@ -254,11 +256,22 @@ def build(args: argparse.Namespace, root: Path) -> dict[str, Any]:
     handoff: dict[str, Any] = {}
     if args.impact_handoff is not None:
         handoff, _ = load_object(input_path(root, args.impact_handoff), "--impact-handoff", 2)
-    completeness = handoff.get("structural_completeness") if args.impact_handoff is not None else "unknown"
-    has_gaps = bool(handoff.get("unknowns")) or bool(handoff.get("verification_relevant_gaps"))
-    changed_paths = sorted(
-        set(args.changed_file) | set(strings(handoff.get("changed_files"))) | set(strings(handoff.get("verified_consumers")))
-    )
+    try:
+        if bool(args.runtime_state)!=bool(args.runtime_state_sha256):
+            raise ImpactError("Runtime state ref and hash must be supplied together")
+        source=authoritative_source(root,args.runtime_state,args.runtime_state_sha256,
+                  args.testing_source_state,args.source_change_ref) if args.runtime_state else None
+        impact = normalize(root, handoff, args.changed_file,
+                           baseline_ref=args.delta_baseline, baseline_sha256=args.delta_baseline_sha256,
+                           source=source)
+        if source and sha256_of(root/args.runtime_state)!=args.runtime_state_sha256:
+            raise ImpactError("Runtime state changed while building draft")
+    except ImpactError as exc:
+        raise BuilderError(2, str(exc)) from exc
+    changed_paths = impact["changed_paths"]
+    frontier = impact["matching_paths"]
+    completeness = impact["structural_completeness"]["effective"]
+    has_gaps = bool(impact["verification_relevant_gaps"])
     triggers_evaluated = None
     if args.trigger_evaluation is not None:
         triggers_evaluated, _ = load_object(input_path(root, args.trigger_evaluation), "--trigger-evaluation", 2)
@@ -272,7 +285,7 @@ def build(args: argparse.Namespace, root: Path) -> dict[str, Any]:
     gaps: list[dict[str, str]] = []
     snapshot_globs: list[str] = []
     for case in cases:
-        bucket, reason = classify(case, changed_paths, completeness, has_gaps, triggers_evaluated)
+        bucket, reason = classify(case, frontier, completeness, has_gaps, triggers_evaluated)
         if bucket == "excluded":
             excluded.append({"case_id": case["id"], "reason": reason})
             continue
@@ -311,10 +324,11 @@ def build(args: argparse.Namespace, root: Path) -> dict[str, Any]:
         "excluded_cases": excluded,
         "unresolved_cases": unresolved,
         "runner_profile_gaps": gaps,
-        "snapshot": {"files": snapshot_files(root, source_path, changed_paths, snapshot_globs)},
+        "snapshot": {"files": snapshot_files(root, source_path, frontier, snapshot_globs)},
         "builder": {
             "version": 1,
-            "inputs": {"plan_sha256": plan_sha256, "profiles_sha256": profiles_sha256, "changed_paths": changed_paths},
+            "inputs": {"plan_sha256": plan_sha256, "profiles_sha256": profiles_sha256,
+                       "changed_paths": changed_paths, "impact": impact},
         },
     }
 
@@ -337,7 +351,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--source-change-ref", required=True, help="Implementation/remediation report reference")
     parser.add_argument("--testing-source-state", required=True, choices=SOURCE_STATES)
     parser.add_argument("--changed-file", action="append", default=[], help="Changed workspace path. May be repeated.")
-    parser.add_argument("--impact-handoff", help="Normalized actual-delta JSON object")
+    parser.add_argument("--impact-handoff", help="Declared impact handoff JSON object")
+    parser.add_argument("--runtime-state", help="Canonical live core runtime state for current accepted source")
+    parser.add_argument("--runtime-state-sha256", help="Exact runtime state hash, paired with --runtime-state")
+    parser.add_argument("--delta-baseline", help="Existing pre-dispatch knowledge-baseline/v2 evidence ref")
+    parser.add_argument("--delta-baseline-sha256", help="Pinned hash of the existing baseline; required with ref")
     parser.add_argument("--trigger-evaluation", help="JSON object mapping trigger to boolean")
     parser.add_argument("--profiles", help=f"Profile file (default: <root>/{DEFAULT_PROFILES_REL})")
     parser.add_argument("--output", help="Also write the draft bytes to this file")

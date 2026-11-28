@@ -39,6 +39,14 @@ def candidate_errors(root, state, *, require_binding=False):
             from knowledge_lifecycle import current_binding
             if current_binding(root,workflow) is None:
                 reject("Default v6 resume requires the durable actual main-session binding")
+        from workflow_definition import b4_profile
+        if b4_profile(k):
+            from knowledge_plan_controls import registration_history,recovery_observation
+            registration_history(root,state)
+            if k.get("plan_control_window"):
+                if any(k.get(key) for key in ("outstanding_boundary","expected_review","dispatch_claim")):
+                    reject("Planner window overlaps core dispatch")
+                recovery_observation(root,state)
         records = closed(root, workflow, k)
         if b3_profile(k):
             from knowledge_retry_policy import verified_state_view

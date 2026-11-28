@@ -43,27 +43,36 @@ B2_CONTRACT_PROFILE = "knowledge-core/b2-v1"
 B2_PROFILE_WRITER_ENABLED = False  # reader-first; no automatic migration
 B3_CONTRACT_PROFILE = "knowledge-core/b3-v1"
 B3_PROFILE_WRITER_ENABLED = False  # staged, explicit release/quiescence gate required
+B4_CONTRACT_PROFILE = "knowledge-core/b4-v1"
+B4_PROFILE_WRITER_ENABLED = False  # H6/H11 staged; no release or migration
 
 
 def b2_profile(knowledge):
-    return core_contract_profile(knowledge) in (B2_CONTRACT_PROFILE, B3_CONTRACT_PROFILE)
+    return core_contract_profile(knowledge) in (B2_CONTRACT_PROFILE, B3_CONTRACT_PROFILE, B4_CONTRACT_PROFILE)
 
 
 def b3_profile(knowledge):
-    return core_contract_profile(knowledge)==B3_CONTRACT_PROFILE
+    return core_contract_profile(knowledge) in (B3_CONTRACT_PROFILE, B4_CONTRACT_PROFILE)
+
+
+def b4_profile(knowledge):
+    return core_contract_profile(knowledge)==B4_CONTRACT_PROFILE
 
 
 def core_contract_profile(knowledge):
+    planning_fields=("plan_control_window","plan_control_registration","plan_control_history","plan_control_snapshots","plan_control_recoveries")
+    if knowledge.get("contract_profile")!=B4_CONTRACT_PROFILE and any(key in knowledge for key in planning_fields):
+        raise ValueError("H6 planning controls require explicit B4 profile")
     if "contract_profile" not in knowledge:
         if "retry_policy" in knowledge or "retry_policy_ref" in knowledge or "retry_extensions" in knowledge:
             raise ValueError("Retry accounting requires explicit B3 profile")
         return None
     value=knowledge["contract_profile"]
-    if value not in (B1_CONTRACT_PROFILE,B2_CONTRACT_PROFILE,B3_CONTRACT_PROFILE):
+    if value not in (B1_CONTRACT_PROFILE,B2_CONTRACT_PROFILE,B3_CONTRACT_PROFILE,B4_CONTRACT_PROFILE):
         raise ValueError("Unsupported explicit core contract profile; compatible reader required")
-    if value != B3_CONTRACT_PROFILE and ("retry_policy" in knowledge or "retry_policy_ref" in knowledge or "retry_extensions" in knowledge):
+    if value not in (B3_CONTRACT_PROFILE,B4_CONTRACT_PROFILE) and ("retry_policy" in knowledge or "retry_policy_ref" in knowledge or "retry_extensions" in knowledge):
         raise ValueError("Retry accounting cannot mix with legacy profiles")
-    if value == B3_CONTRACT_PROFILE and not isinstance(knowledge.get("retry_policy"), dict):
+    if value in (B3_CONTRACT_PROFILE,B4_CONTRACT_PROFILE) and not isinstance(knowledge.get("retry_policy"), dict):
         raise ValueError("B3 profile requires pinned retry policy")
     return value
 
@@ -79,13 +88,18 @@ def profile_history_required(knowledge):
 
 
 def require_profile_writer(knowledge):
-    if b3_profile(knowledge) and not B3_PROFILE_WRITER_ENABLED:
+    if b4_profile(knowledge):
+        if not B4_PROFILE_WRITER_ENABLED:
+            raise ValueError("B4 planning writer remains staged; historical read only")
+    elif b3_profile(knowledge) and not B3_PROFILE_WRITER_ENABLED:
         raise ValueError("B3 retry writer remains staged; historical read only")
     if core_contract_profile(knowledge) and not default_live_enabled():
         raise ValueError("Pinned B1 profile requires a compatible active v6 writer; historical read only")
 
 
 def fresh_core_profile():
+    if B4_PROFILE_WRITER_ENABLED and default_live_enabled():
+        return B4_CONTRACT_PROFILE
     if B3_PROFILE_WRITER_ENABLED and default_live_enabled():
         return B3_CONTRACT_PROFILE
     if B2_PROFILE_WRITER_ENABLED and default_live_enabled():

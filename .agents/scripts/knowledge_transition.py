@@ -256,6 +256,8 @@ def proposal(root, state, request, *, audit=None):
     workflow = state["workflow_id"]
     if any(k.get(key) for key in ("outstanding_boundary", "expected_review", "dispatch_claim")):
         reject("Resolve outstanding core work before transition")
+    if k.get("plan_control_window"):
+        reject("Outstanding planner window blocks transition")
     worktree.require_free(root)
     worktree.require_parent_idle(root,workflow)
     source = state["current_state"]
@@ -469,6 +471,8 @@ def ordinary_update(root,state,request):
         if state["testing"].get(key)!=updated["testing"].get(key):
             reject("Ordinary update cannot change testing cycle or budget")
     k=old["project_knowledge"]
+    if k.get("plan_control_window"):
+        reject("Outstanding planner window blocks ordinary state mutation")
     from workflow_definition import require_profile_writer
     require_profile_writer(k)
     from workflow_definition import b2_profile

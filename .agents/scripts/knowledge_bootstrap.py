@@ -164,8 +164,8 @@ def propose(root, ref, state):
         profile=fresh_core_profile()
         retry_policy=None
         retry_ref=None
-        from workflow_definition import B3_CONTRACT_PROFILE
-        if profile == B3_CONTRACT_PROFILE:
+        from workflow_definition import B3_CONTRACT_PROFILE,B4_CONTRACT_PROFILE
+        if profile in (B3_CONTRACT_PROFILE,B4_CONTRACT_PROFILE):
             from knowledge_retry_policy import pin_from_config
             retry_policy=pin_from_config(root,workflow,state["workflow_name"],pointer)
             retry_raw=canonical_bytes(retry_policy)
@@ -285,9 +285,9 @@ def _publish_checked(root, ref, expected_state_sha256):
     workflow = verify_initial(root, ref, state)
     ignored_runtime_ref(root, workflow, ref)
     ignored_runtime_ref(root, workflow, policy_ref(workflow))
-    from workflow_definition import B3_CONTRACT_PROFILE, fresh_core_profile
+    from workflow_definition import B3_CONTRACT_PROFILE, B4_CONTRACT_PROFILE, fresh_core_profile
     k=state["execution"].get("project_knowledge",{})
-    if k.get("contract_profile")==B3_CONTRACT_PROFILE or fresh_core_profile()==B3_CONTRACT_PROFILE:
+    if k.get("contract_profile") in (B3_CONTRACT_PROFILE,B4_CONTRACT_PROFILE) or fresh_core_profile() in (B3_CONTRACT_PROFILE,B4_CONTRACT_PROFILE):
         ignored_runtime_ref(root,workflow,retry_policy_ref(workflow))
     proposal = publish(root, ref, expected_state_sha256)
     persisted = strict_json(evidence_bytes(root, ref), ref, "knowledge_bootstrap_invalid")

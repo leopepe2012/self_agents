@@ -38,6 +38,24 @@ class BuilderTests(unittest.TestCase):
             shutil.copy2(FIXTURES / source, self.root / target)
         self.cases = json.loads((FIXTURES / "f1_cases.json").read_text(encoding="utf-8"))
         self.write_projection()
+        # Real pre-dispatch baseline; fixture input files are not delivery paths.
+        subprocess.run(["git","init","-q"],cwd=self.root,check=True)
+        subprocess.run(["git","config","user.email","fixture@example.invalid"],cwd=self.root,check=True)
+        subprocess.run(["git","config","user.name","Fixture"],cwd=self.root,check=True)
+        (self.root/".git/info/exclude").write_text("*\n!src/\n!src/**\n",encoding="utf-8")
+        source=self.root/"src/pay/callback.py"
+        source.parent.mkdir(parents=True)
+        source.write_text("before\n",encoding="utf-8")
+        consumer=source.parent/"consumer with spaces.py"
+        consumer.write_text("consumer\n",encoding="utf-8")
+        subprocess.run(["git","add","-f","src"],cwd=self.root,check=True)
+        subprocess.run(["git","commit","-qm","baseline"],cwd=self.root,check=True)
+        sys.path.insert(0,str(ROOT/".agents/scripts"))
+        from check_knowledge_targets import capture_v2_baseline
+        raw=json.dumps(capture_v2_baseline(self.root),sort_keys=True).encode()
+        (self.root/"baseline.json").write_bytes(raw)
+        self.baseline_sha=hashlib.sha256(raw).hexdigest()
+        source.write_text("after\n",encoding="utf-8")
 
     def write_projection(self, cases=None):
         digest = hashlib.sha256(self.plan_md.read_bytes()).hexdigest()
@@ -49,7 +67,8 @@ class BuilderTests(unittest.TestCase):
         command = [sys.executable, str(SCRIPT), "--root", str(self.root)]
         if base:
             command += ["--plan", "projection.json", "--source-change-ref", "plans/report.md",
-                        "--testing-source-state", "IMPLEMENTATION"]
+                        "--testing-source-state", "IMPLEMENTATION",
+                        "--delta-baseline","baseline.json","--delta-baseline-sha256",self.baseline_sha]
         result = subprocess.run(command + list(extra), capture_output=True, text=True,
                                 encoding="utf-8", cwd=str(ROOT))
         return result
@@ -111,10 +130,73 @@ class BuilderTests(unittest.TestCase):
         self.assertEqual(draft["source_change_ref"], "plans/report.md")
         self.assertEqual(draft["testing_source_state"], "IMPLEMENTATION")
         plan_digest = hashlib.sha256(self.plan_md.read_bytes()).hexdigest()
-        self.assertEqual(draft["snapshot"], {"files": [{"path": "plans/verification-plan.md", "sha256": plan_digest}]})
+        self.assertEqual(draft["snapshot"], {"files": [
+            {"path":"plans/verification-plan.md","sha256":plan_digest},
+            {"path":"src/pay/callback.py","sha256":hashlib.sha256((self.root/"src/pay/callback.py").read_bytes()).hexdigest()}]})
         self.assertEqual(draft["builder"]["inputs"]["changed_paths"], ["src/pay/callback.py"])
         self.assertRegex(draft["builder"]["inputs"]["plan_sha256"], r"^[0-9a-f]{64}$")
         self.assertRegex(draft["builder"]["inputs"]["profiles_sha256"], r"^[0-9a-f]{64}$")
+
+    def test_b4_delta_and_consumer_frontier_are_distinct(self):
+        handoff=json.loads((self.root/"handoff.json").read_text())
+        handoff["verified_consumer_paths"]=["src/pay/consumer with spaces.py"]
+        (self.root/"handoff.json").write_text(json.dumps(handoff))
+        draft=self.parsed(self.vp009())
+        impact=draft["builder"]["inputs"]["impact"]
+        self.assertEqual(impact["changed_paths"],["src/pay/callback.py"])
+        self.assertEqual(impact["verified_consumer_paths"],["src/pay/consumer with spaces.py"])
+        self.assertEqual(len(impact["matching_paths"]),2)
+        (self.root/"src/pay/callback.py").unlink()
+        self.assertEqual(self.parsed(self.vp009())["builder"]["inputs"]["changed_paths"],["src/pay/callback.py"])
+        handoff["changed_files"]=["src/pay/consumer with spaces.py"]
+        (self.root/"handoff.json").write_text(json.dumps(handoff))
+        self.parsed(self.vp009(),2)
+
+    def test_b4_unresolved_symbols_and_unsafe_paths(self):
+        handoff=json.loads((self.root/"handoff.json").read_text())
+        handoff["verified_consumer_symbols"]=["OrderService.run"]
+        (self.root/"handoff.json").write_text(json.dumps(handoff))
+        draft=self.parsed(self.vp009())
+        self.assertEqual(draft["builder"]["inputs"]["impact"]["structural_completeness"]["effective"],"partial")
+        self.assertIn("FX-I2",[x["case_id"] for x in draft["unresolved_cases"]])
+        self.assertEqual(draft["selected_cases"]["direct"],["FX-A1","FX-A2"])
+        handoff["verified_consumer_paths"]=["../escape.py"]
+        (self.root/"handoff.json").write_text(json.dumps(handoff))
+        self.parsed(self.vp009(),2)
+
+    def test_b4_legacy_without_baseline_cannot_exclude(self):
+        result=self.run_builder("--plan","projection.json","--source-change-ref","plans/report.md",
+            "--testing-source-state","IMPLEMENTATION","--impact-handoff","handoff.json",base=False)
+        draft=self.parsed(result)
+        self.assertEqual(draft["builder"]["inputs"]["changed_paths"],[])
+        self.assertIn("FX-I2",[x["case_id"] for x in draft["unresolved_cases"]])
+
+    def test_b4_source_bound_symbol_mapping_freshness(self):
+        from impact_handoff_normalization import normalize
+        from check_knowledge_targets import canonical_digest
+        file=self.root/"src/pay/consumer with spaces.py"
+        source={"identity":{"workflow_id":"fixture","dispatch_id":"impl-1"},
+                "baseline":{"ref":"baseline.json","sha256":self.baseline_sha},
+                "changed_paths":["src/pay/callback.py"],"mutation_lineage":[]}
+        evidence={"contract":"impact-symbol-evidence/v1","producer":"explorer",
+            "source_change_digest":canonical_digest(source["identity"]),"symbol":"Example.consumer",
+            "path":"src/pay/consumer with spaces.py","file_sha256":hashlib.sha256(file.read_bytes()).hexdigest(),
+            "line":1,"line_sha256":hashlib.sha256(b"consumer").hexdigest()}
+        raw=json.dumps(evidence).encode()
+        (self.root/"mapping.json").write_bytes(raw)
+        handoff={"structural_completeness":"complete","changed_files":["src/pay/callback.py"],
+                 "verified_consumer_symbols":["Example.consumer"],
+                 "symbol_mappings":[{"symbol":"Example.consumer","evidence":{
+                     "ref":"mapping.json","sha256":hashlib.sha256(raw).hexdigest()}}]}
+        view=normalize(self.root,handoff,[],source=source)
+        self.assertEqual(view["verified_consumer_symbols"],["Example.consumer"])
+        self.assertEqual(view["verified_consumer_paths"],["src/pay/consumer with spaces.py"])
+        self.assertEqual(view["changed_paths"],["src/pay/callback.py"])
+        foreign={**source,"identity":{"workflow_id":"fixture","dispatch_id":"impl-2"}}
+        view=normalize(self.root,handoff,[],source=foreign)
+        self.assertEqual(view["verified_consumer_symbols"],[])
+        self.assertEqual(view["structural_completeness"]["effective"],"partial")
+        self.assertEqual(view["reuse_freshness"],"requires_existing_reuse_validation")
 
     def test_output_flag_writes_the_same_bytes_as_stdout(self):
         (self.root / "out").mkdir()
@@ -140,7 +222,7 @@ class BuilderTests(unittest.TestCase):
         variants.append(("partial", self.vp009("--impact-handoff", "handoff-partial.json"),
                          "FX-I2", "structural_completeness_not_complete"))
         variants.append(("gaps", self.vp009("--impact-handoff", "handoff-gaps.json"),
-                         "FX-I2", "verification_relevant_gaps_present"))
+                         "FX-I2", "structural_completeness_not_complete"))
         no_triggers = self.run_builder("--changed-file", "src/pay/callback.py", "--impact-handoff", "handoff.json",
                                        "--profiles", "p1.json")
         variants.append(("no_triggers", no_triggers, "FX-T1", "trigger_not_evaluated"))

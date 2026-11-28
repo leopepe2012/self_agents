@@ -311,6 +311,8 @@ def observe(root,state,request):
     if optional_regular_path(root,ROOT+workflow+"-bootstrap.lock") is not None:
         reject("Retained bootstrap lock requires separate recovery")
     closed(root,workflow,k)
+    if k.get("plan_control_window"):
+        reject("Resolve exact planner window before owner transfer")
     if k.get("partial_recovery"):
         reject("Resolve previously recorded partial recovery before owner transfer")
     active=k.get("outstanding_boundary") or k.get("expected_review")

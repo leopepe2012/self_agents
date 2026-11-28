@@ -323,3 +323,56 @@ test('B3 guard rejects legacy mix and policy snapshot mismatch before claim', t 
   f.put(f.stateRef,f.state);
   assert.equal(guard.before(f.event,f.ctx,{commit:false}).block,true);
 });
+
+
+test('B4 planner window requires exact native marker and correlates completion', t => {
+  const f=fixture(t);
+  execFileSync('git',['init','-q'],{cwd:f.root});
+  fs.writeFileSync(path.join(f.root,'.git/info/exclude'),'.agents/orchestration/runtime/\n');
+  fs.unlinkSync(path.join(f.root,f.leaseRef));
+  f.state.current_state='PLANNING'; f.state.active_agent='planner'; f.state.history=[];
+  const k=f.state.execution.project_knowledge;
+  delete k.outstanding_boundary; delete k.intent;
+  k.contract_profile='knowledge-core/b4-v1';
+  k.retry_policy={contract:'knowledge-core-retry-policy/v1',workflow_id:f.workflow,
+    workflow_name:f.state.workflow_name,knowledge_policy:k.policy};
+  k.retry_policy_ref=f.put('.agents/orchestration/runtime/'+f.workflow+'-evidence/core-retry-policy.json',k.retry_policy);
+  const prefix='.agents/orchestration/runtime/'+f.workflow+'-evidence/';
+  const owner=hash(Buffer.from(fs.realpathSync(f.sessionFile)));
+  const window=f.put(prefix+'core-plan-window-fixture.json',{contract:'knowledge-plan-control-window/v1',
+    workflow_id:f.workflow,dispatch_id:'planner-1',native_owner:owner,policy:k.policy,
+    declaration:{state:'PLANNING',entry_sequence:0}});
+  k.plan_control_window=window;
+  f.put(f.stateRef,f.state);
+  const deny=createCoreTaskGuard(()=>{throw Error('planner must not claim production boundary');},
+    undefined,undefined,undefined,undefined,()=>{throw Error('writer disabled');});
+  const guard=createCoreTaskGuard(()=>{throw Error('planner must not claim production boundary');},
+    undefined,undefined,undefined,undefined,(root,workflow,ref,stateHash,actualOwner)=>{
+      assert.equal(root,f.root);assert.equal(workflow,f.workflow);assert.deepEqual(ref,window);
+      assert.equal(stateHash,hash(fs.readFileSync(path.join(root,f.stateRef))));
+      assert.equal(actualOwner,owner);
+    });
+  const item=f.event.input.tasks[0];item.agent='planner';item.task='Assignment';
+  assert.equal(guard.before(f.event,f.ctx,{commit:false}).block,true);
+  item.task+='\nKNOWLEDGE_PLAN_CONTROL planner-1 '+window.sha256;
+  assert.equal(deny.before(f.event,f.ctx).block,true);
+  assert.equal(guard.before(f.event,f.ctx,{commit:false}),undefined);
+  assert.equal(guard.before(f.event,f.ctx),undefined);
+  assert.equal(guard.before(f.event,f.ctx).block,true);
+  const base=prefix+'core-plan-lifecycle-'+window.sha256;
+  const read=phase=>JSON.parse(fs.readFileSync(path.join(f.root,base+'-'+phase+'.json'),'utf8'));
+  const child=path.join(f.root,'planner-child.jsonl');fs.writeFileSync(child,'{}\n');
+  const event={parentToolCallId:'call-1',index:0,agent:'planner',id:'planner-child',sessionFile:child};
+  guard.lifecycle({...event,status:'completed'});
+  assert.equal(fs.existsSync(path.join(f.root,base+'-terminal.json')),false);
+  guard.lifecycle({...event,status:'started'});
+  assert.equal(read('started').child_id,'planner-child');
+  guard.lifecycle({...event,id:'other-child',status:'completed'});
+  assert.equal(fs.existsSync(path.join(f.root,base+'-terminal.json')),false);
+  const restarted=createCoreTaskGuard();
+  restarted.attach(f.ctx);
+  restarted.lifecycle({...event,status:'completed'});
+  assert.equal(read('terminal').status,'completed');
+  assert.deepEqual(read('admitted').window,window);
+  assert.equal(guard.before(f.event,f.ctx).block,true);
+});
