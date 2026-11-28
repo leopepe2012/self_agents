@@ -94,6 +94,8 @@ def context(root, state):
         reject("Checked plan, approval, scope and intent disagree")
     from workflow_definition import b4_profile
     if b4_profile(k):
+        from knowledge_plan_contract import verify_bound_verification
+        verify_bound_verification(root,state,plan)
         from knowledge_plan_controls import verify_current_bound
         verify_current_bound(root,state,intent,checked)
     if b3_profile(k):

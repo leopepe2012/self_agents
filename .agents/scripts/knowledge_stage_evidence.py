@@ -94,10 +94,40 @@ def tester_cycle_bindings(root,state,token):
     if slots is None or not isinstance(token,str) or not token.strip():
         reject("Current tester phase and cycle token required")
     plan_slot,report_slot,_=slots
-    return {"workflow_id":state["workflow_id"],"phase":phase,"cycle_token":token,
-            "inputs":{plan_slot:{"binding":"current_cycle","pointer":artifact_pointer(root,state,plan_slot)}},
-            "outputs":{report_slot:{"binding":"current_cycle",
+    inputs={plan_slot:{"binding":"current_cycle","pointer":artifact_pointer(root,state,plan_slot)}}
+    from workflow_definition import b4_profile
+    if b4_profile(state.get("execution",{}).get("project_knowledge",{})):
+        for slot in sorted(LOGICAL_PLAN_SLOTS):
+            inputs[slot]={"binding":"approved_revision","pointer":approved_plan_pointer(root,state,slot)}
+    return {"contract":"artifact-bindings/v1","workflow_id":state["workflow_id"],"phase":phase,"cycle_token":token,
+            "inputs":inputs,
+            "outputs":{report_slot:{"binding":"current_cycle","cycle_token":token,
                 "target":tester_output_target(root,state,{"artifact_slot":report_slot,"binding":"current_cycle"})}}}
+
+
+def approved_plan_pointer(root,state,slot):
+    """Resolve only the active approved revision, not an unbound plan slot."""
+    from knowledge_core import pointer
+    from knowledge_plan_contract import verify_bound_verification,verify_live_plan
+    k=state["execution"]["project_knowledge"]
+    workflow=state["workflow_id"]
+    plan=pointer(root,workflow,k["plan_check"])
+    intent=pointer(root,workflow,k["intent"])
+    scope=pointer(root,workflow,plan["scope_check"])
+    verify_live_plan(root,k,plan,scope)
+    if (plan["workflow_id"]!=workflow or intent.get("workflow_id")!=workflow
+            or plan["scope_check"]!={"ref":intent.get("scope_check_ref"),"sha256":intent.get("scope_check_digest")}
+            or intent.get("approval_ref")!=state["approval"].get("knowledge_approval_ref")
+            or state["approval"].get("status") not in ("approved","granted")
+            or any(plan.get(field)!=intent.get(field) for field in ("plan_ref","plan_digest","planned_paths","previous_intent_digest"))
+            or state["artifacts"].get("implementation_plan")!=plan["plan_ref"]):
+        reject("Logical plan binding differs from active approved intent")
+    verification=verify_bound_verification(root,state,plan)
+    if slot=="verification_plan":
+        return verification
+    if slot=="implementation_plan":
+        return {"ref":plan["plan_ref"],"sha256":plan["plan_digest"]}
+    reject("Unknown approved planning slot")
 
 
 def artifact_pointer(root,state,slot):
@@ -641,8 +671,14 @@ def tester_inputs(root,state,phase=None):
     from knowledge_core import pointer
     plan=pointer(root,state["workflow_id"],artifact_pointer(root,state,slot))
     key="source_snapshot_ref" if phase=="PRE_IMPLEMENT_TESTING" else "source_change_ref"
-    return {"verification_plan":dependency_pointer(root,state["artifacts"]["verification_plan"]),
-            key:dependency_pointer(root,plan.get(key))}
+    verification=dependency_pointer(root,state["artifacts"]["verification_plan"])
+    from workflow_definition import b4_profile
+    if b4_profile(state.get("execution",{}).get("project_knowledge",{})):
+        if verification!=approved_plan_pointer(root,state,"verification_plan"):
+            reject("Tester verification-plan input differs from approved revision")
+        if "verification_plan_ref" in plan and plan["verification_plan_ref"]!=verification["ref"]:
+            reject("Execution plan references another verification plan")
+    return {"verification_plan":verification,key:dependency_pointer(root,plan.get(key))}
 
 
 def dependent_evidence(root,state,payload,phase=None):

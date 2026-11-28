@@ -194,3 +194,10 @@ cleanup or dispatch retry. Pending new-head CI.
   remain pending. Existing physical references and profiles are unchanged.
 - Focused unit cases are in test_knowledge_core.py. CI pending; B4/B3 switches
   stay disabled. This is a partial H11 slice, not T16/T35/T36/T46 acceptance.
+
+## H11 C2 — prospective approved verification-plan identity
+
+- New B4 plan checks use knowledge-plan-check/v4, pinning the exact verification-plan path and bytes before approval. Binding rechecks the presented receipt and retains original bytes in the existing core-artifact store. Existing intent provenance pins the receipt. No H6 control exemption is added.
+- B4 v3 remains readable for history, not new mutation authority. V2/V3 earlier profiles are unchanged. Same approval cannot silently change verification-plan identity outside the existing direct-revision route.
+- Current tester envelope projects approved planning inputs with current-cycle execution plan and output target. Existing physical dependency pins remain unchanged.
+- Focused retention tests and B4 lifecycle fixture assertions added; CI pending. Typed declaration intake and explicit historical report resolution remain pending; H13 freshness/reuse remains out of this slice.

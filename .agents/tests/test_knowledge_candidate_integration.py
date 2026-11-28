@@ -652,6 +652,10 @@ class CandidateIntegrationTests(unittest.TestCase):
         if b1_profile:
             self.assertEqual(semantic["contract"],"knowledge-plan-check/v3")
             self.assertEqual(semantic["preparation"]["declaration"]["kind"],"targets" if preparation else "absent")
+        if b4_planning:
+            self.assertEqual(semantic["contract"],"knowledge-plan-check/v4")
+            self.assertEqual(semantic["verification_plan"]["original"]["ref"],artifacts["verification_plan"])
+            self.assertFalse((root/semantic["verification_plan"]["snapshot"]["ref"]).exists())
         checked = save(folder+"plan-check.json", semantic)
         if active_v6:
             source_state=state["current_state"]
@@ -685,6 +689,15 @@ class CandidateIntegrationTests(unittest.TestCase):
             substitute=save(folder+"substitute-plan-check.json",semantic)
             with self.assertRaisesRegex(CheckError,"exact plan check presented"):
                 bind_checked(root,state,{**req,"plan_check":substitute})
+        if b4_planning:
+            verification_path=root/artifacts["verification_plan"]
+            verification_bytes=verification_path.read_bytes()
+            verification_path.write_bytes(verification_bytes+b"\npost-review edit\n")
+            try:
+                with self.assertRaisesRegex(CheckError,"Semantic plan receipt is stale"):
+                    bind_checked(root,state,req)
+            finally:
+                verification_path.write_bytes(verification_bytes)
         intent = bind_checked(root, state, req)
         self.assertEqual(intent["outcome"], intent_outcome)
         req["intent"] = save(folder+"intent.json", intent["knowledge_intent"])
@@ -715,6 +728,15 @@ class CandidateIntegrationTests(unittest.TestCase):
         persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
         self.assertEqual(persisted["current_state"], "PLAN_REVIEW")
         self.assertEqual(context(root, persisted)[1], intent["knowledge_intent"])
+        if b4_planning:
+            pinned=semantic["verification_plan"]
+            self.assertEqual((root/pinned["snapshot"]["ref"]).read_bytes(),verification_bytes)
+            verification_path.write_bytes(verification_bytes+b"\npost-approval edit\n")
+            try:
+                with self.assertRaisesRegex(CheckError,"verification plan differs"):
+                    context(root,persisted)
+            finally:
+                verification_path.write_bytes(verification_bytes)
         stages = [
             ("PREPARE_CODEBASE", "implementer", "implementer.prepare", "codebase_prepared", "preparation_blocked"),
             ("PRE_IMPLEMENT_TESTING", "tester", "tester.pre", "baseline_ready", "pre_testing_blocked"),
@@ -975,6 +997,13 @@ class CandidateIntegrationTests(unittest.TestCase):
                             opened=stage_tool("open","--case-id","VP-001","--requirement-id","REQ-001",*extra)
                             token=opened["cycle_token"]
                             persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
+                            if b4_planning:
+                                envelope=json.loads((root/opened["envelope_path"]).read_text(encoding="utf-8"))
+                                bindings=envelope["artifact_bindings"]
+                                self.assertEqual(bindings["cycle_token"],token)
+                                self.assertEqual(bindings["inputs"]["verification_plan"]["pointer"],
+                                                 persisted["execution"]["dispatch_return"]["inputs"]["verification_plan"])
+                                self.assertEqual(bindings["inputs"]["implementation_plan"]["binding"],"approved_revision")
                             # A stage-open plan cannot be silently rewritten before arm.
                             plan_slot="pre_test_execution_plan" if stage=="PRE_IMPLEMENT_TESTING" else "test_execution_plan"
                             plan_path=root/persisted["artifacts"][plan_slot]

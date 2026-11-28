@@ -77,6 +77,42 @@ class LogicalArtifactBindingTests(unittest.TestCase):
         with self.assertRaises(CheckError):
             logical_reference(value)
 
+    def test_approved_verification_identity_and_retained_bytes(self):
+        import tempfile
+        import subprocess
+        from knowledge_plan_contract import verification_identity,verify_bound_verification,verify_retained_verification
+        from knowledge_delivery_revision import snapshot_ref
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            subprocess.run(["git","init","-q",str(root)],check=True)
+            (root/".gitignore").write_text(".agents/orchestration/runtime/\n",encoding="utf-8")
+            (root/".agents/orchestration/runtime/w-evidence").mkdir(parents=True)
+            (root/"plans").mkdir()
+            path=root/"plans/verification.md"
+            raw=b"VP-001 original\n"
+            path.write_bytes(raw)
+            state={"workflow_id":"w","artifacts":{"implementation_plan":"plans/implementation.md",
+                                                  "verification_plan":"plans/verification.md"}}
+            identity=verification_identity(root,state)
+            self.assertEqual(identity["snapshot"],snapshot_ref("w",identity["original"]["sha256"]))
+            plan={"contract":"knowledge-plan-check/v4","workflow_id":"w","plan_ref":"plans/implementation.md",
+                  "verification_plan":identity}
+            with self.assertRaises(CheckError):
+                verify_bound_verification(root,state,plan)
+            self.assertEqual(verify_bound_verification(root,state,plan,retain=True),identity["original"])
+            path.write_bytes(b"VP-001 edited\n")
+            with self.assertRaisesRegex(CheckError,"approved revision"):
+                verify_bound_verification(root,state,plan)
+            self.assertEqual(verify_retained_verification(root,plan,historical=True),raw)
+            (root/identity["snapshot"]["ref"]).write_bytes(b"corrupt")
+            with self.assertRaises(CheckError):
+                verify_retained_verification(root,plan,historical=True)
+            with self.assertRaises(CheckError):
+                verify_bound_verification(root,state,{**plan,"contract":"knowledge-plan-check/v3"})
+            state["artifacts"]["verification_plan"]="plans/missing.md"
+            with self.assertRaises(CheckError):
+                verification_identity(root,state)
+
     def test_current_cycle_absent_output_missing_input_and_instance_isolation(self):
         import json
         import subprocess

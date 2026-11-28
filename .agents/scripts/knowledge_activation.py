@@ -69,7 +69,7 @@ def plan_check(root, state, request):
     preparation=None
     try:
         raw=evidence_bytes(root,checked["plan_ref"],checked["plan_digest"])
-        if contract=="knowledge-plan-check/v3":
+        if contract in ("knowledge-plan-check/v3","knowledge-plan-check/v4"):
             preparation=preparation_identity(raw,checked["planned_paths"])
         else:
             parse_preparation_declaration(raw,checked["planned_paths"])
@@ -104,6 +104,15 @@ def plan_check(root, state, request):
     if preparation_issue:
         output["findings"].append(preparation_issue)
         output["outcome"]="failed"
+    verification=None
+    if contract=="knowledge-plan-check/v4":
+        from knowledge_plan_contract import verification_identity
+        try:
+            verification=verification_identity(root,state)
+        except (CheckError,ValueError,OSError,TypeError) as exc:
+            output["findings"].append({"code":"verification_plan_identity_invalid","detail":str(exc),
+                                       "path":state["artifacts"].get("verification_plan")})
+            output["outcome"]="failed"
     if output["findings"]:
         return output
     output.update(contract=contract, workflow_id=workflow,
@@ -111,6 +120,8 @@ def plan_check(root, state, request):
                   plan_ref=checked["plan_ref"], plan_digest=checked["plan_digest"],
                   planned_paths=checked["planned_paths"], previous_intent_digest=(previous or {}).get("sha256"),
                   opt_in_proposal=opt_in, superseded_rationales=sorted(set(superseded)))
+    if verification is not None:
+        output["verification_plan"]=verification
     if preparation is not None:
         output["preparation"]=preparation
         from knowledge_plan_contract import verify_plan_contract
@@ -240,6 +251,10 @@ def bind_checked(root, state, request):
             reject("Direct revision must retain the prior approval without supersession")
         authorize_direct_revision(root,state,request,old,checked)
         direct_revision = True
+    if previous and not direct_revision and approval_ref==old["approval_ref"] and plan["contract"]=="knowledge-plan-check/v4":
+        prior=pointer(root,workflow,k["plan_check"])
+        if prior.get("verification_plan")!=plan["verification_plan"]:
+            reject("Same approval cannot silently revise verification plan")
     last, _ = latest(root, workflow, k) if previous else (None, None)
     strict_v6_git_boundary(root)
     if not previous and baseline_value != capture_v2_baseline(root):
@@ -276,6 +291,8 @@ def bind_fragment(root, state, request):
     from workflow_definition import b4_profile
     plan_snapshot=None
     if b4_profile(k):
+        from knowledge_plan_contract import verify_bound_verification
+        verify_bound_verification(root,state,pointer(root,workflow,request["plan_check"]),retain=True)
         from knowledge_plan_controls import snapshot_for_binding
         plan_snapshot=snapshot_for_binding(root,state,request)
         updated.setdefault("plan_control_snapshots",[]).append(plan_snapshot)

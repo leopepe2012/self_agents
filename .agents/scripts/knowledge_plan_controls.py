@@ -625,6 +625,13 @@ def verify_current_bound(root,state,intent,scope):
             reject("Approved plan predecessor provenance differs")
         prior_scope=scope if i==len(refs)-1 else pointer(root,state["workflow_id"],
             {"ref":item["scope_check_ref"],"sha256":item["scope_check_digest"]})
+        from knowledge_plan_contract import verify_plan_contract,verify_retained_verification
+        checked_plan=pointer(root,state["workflow_id"],prov["plan_check"])
+        verify_plan_contract(k,checked_plan,prior_scope)
+        if (checked_plan.get("plan_ref")!=item["plan_ref"] or checked_plan.get("plan_digest")!=item["plan_digest"]
+                or checked_plan.get("scope_check")!={"ref":item["scope_check_ref"],"sha256":item["scope_check_digest"]}):
+            reject("Approved plan predecessor differs from bound intent")
+        verify_retained_verification(root,checked_plan)
         result=verify_bound_snapshot(root,state,refs[i],item,prior_scope,intent_ref=intent_ref,
             previous=refs[i-1] if i else None,registrations=registrations)
     return result
