@@ -1538,8 +1538,10 @@ class CandidateIntegrationTests(unittest.TestCase):
                             "cycle_token": token, "report_ref": report["ref"] if report else None,
                             "manifest_ref": manifest["ref"] if manifest else None}}
                     elif variant == "tester.verify":
+                        # Non-lifecycle compatibility fixtures intentionally have no
+                        # canonical implementation report or final report case rows.
                         case_results=[{"case_id":"VP-001","result":"passed","evidence_mode":"executed",
-                                       "evidence_refs":[persisted["artifacts"]["implementation_report"]]}]
+                                       "evidence_refs":[persisted["artifacts"]["implementation_report"]]}] if lifecycle else []
                         if static_reuse:
                             if reuse_origin:
                                 log=reuse_origin["log"]["ref"]
