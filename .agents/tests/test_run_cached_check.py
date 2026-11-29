@@ -101,6 +101,16 @@ class ReuseCycleTests(RunCachedCheckTestCase):
         self.assertEqual(witness["exit_code"],0)
         self.assertEqual(witness["log"]["ref"],verdict["log_path"])
         self.assertNotIn("execution_witness_ref",self.verdict(self.run_check(CMD_RT)))
+        # Even ignored linked inputs must not disappear from the strict witness.
+        link=self.root/".agents/scripts/fixture-linked-directory"
+        try:
+            link.symlink_to(self.root/".agents/agent_instructions",target_is_directory=True)
+        except (OSError,NotImplementedError):
+            return
+        result=subprocess.run([sys.executable,str(SCRIPT),"--root",str(self.root),
+            "--workflow-id","wf-cache","--command",CMD_RT,"--json","--evidence-case-id","VP-002",
+            "--cycle-token","test-linked"],capture_output=True,text=True,encoding="utf-8")
+        self.assertEqual(result.returncode,2,result.stdout+result.stderr)
 
     def test_second_run_reuses_with_origin_log(self) -> None:
         first = self.assert_executed_pass(CMD_RT)

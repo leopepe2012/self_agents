@@ -1037,6 +1037,15 @@ class CandidateIntegrationTests(unittest.TestCase):
                                 else:
                                     self.assertEqual(observed["identity"]["adapter"],"settled_implementer_parent")
                                     self.assertEqual(observed["changed_paths"],[] if static_reuse else [source])
+                                    if not static_reuse:
+                                        from knowledge_reuse_freshness import no_change_lineage
+                                        from knowledge_core import closed
+                                        records=closed(root,workflow,persisted["execution"]["project_knowledge"],historical=True)
+                                        # Current post digest alone cannot certify a prior
+                                        # check across a known nonempty committed mutation.
+                                        with self.assertRaisesRegex(CheckError,"Intervening mutation"):
+                                            no_change_lineage(root,workflow,records[-1:],
+                                                observed["identity"]["mutation_delta"]["post_workspace_digest"])
                                     target=root/source
                                     original=target.read_bytes()
                                     try:
