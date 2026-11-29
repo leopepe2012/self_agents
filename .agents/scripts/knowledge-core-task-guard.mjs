@@ -52,6 +52,64 @@ function binding(root) {
   const state=read(root,value.state_ref).value,k=state.execution?.project_knowledge;
   if(k?.recovery_authority || k?.owner_transfers) {
     const a=evidence(root,value.workflow_id,k.recovery_authority);
+    // A distinct contract fails closed in old readers; local assertions are
+    // cooperative only, never independent attestation or host fencing.
+    if(a.contract==='knowledge-core-recovery-authority/local-operator-v1') {
+      const workflow=value.workflow_id, get=ref=>evidence(root,workflow,ref);
+      const snapshot=(kind,digest)=>get({ref:ROOT+workflow+'-evidence/core-owner-'+kind+'-'+digest+'.bin',sha256:digest});
+      const original=snapshot('binding',a.binding_sha256),choice=get(a.trust_choice);
+      if(Object.hasOwn(value,'recovery_public_key_sha256')||Object.hasOwn(original,'recovery_public_key_sha256')||
+         !isDeepStrictEqual(original,value)||a.workflow_id!==workflow||a.initial_owner!==value.session_sha256||
+         a.binding_sha256!==hash(read(root,BINDING).raw)||a.mode!=='local_operator_cooperative'||
+         choice.answer?.recovery_mode!==a.mode||typeof choice.accepted_assurance_limit!=='string'||!choice.accepted_assurance_limit.trim())
+        throw new Error('invalid local recovery authority or trust choice');
+      let owner=a.initial_owner,previous=null,end=0;
+      const seen=new Set([owner]),prefix=[],history=k.boundary_history||[];
+      if(!Array.isArray(k.owner_transfers||[])) throw new Error('invalid local transfer list');
+      for(const ref of k.owner_transfers||[]) {
+        const commit=get(ref),v=get(commit.declaration);
+        if(commit.contract!=='knowledge-core-operator-commit/v1'||commit.workflow_id!==workflow||!samePointer(commit.authority,k.recovery_authority)||
+           commit.assurance!==a.mode||commit.independently_attested!==false||
+           !Array.isArray(commit.transcript)||commit.transcript.length!==1||
+           commit.transcript[0].answer!==workflow+' '+commit.declaration.sha256.slice(0,12)||!commit.committed_at||
+           v.contract!=='knowledge-core-operator-retirement/v1'||v.workflow_id!==workflow||!samePointer(v.authority,k.recovery_authority)||
+           v.binding_sha256!==a.binding_sha256||v.assurance!==a.mode||v.independently_attested!==false||
+           v.old_owner!==owner||!SHA.test(v.new_owner)||seen.has(v.new_owner)||
+           !isDeepStrictEqual(v.previous_transfer,previous)||!Number.isInteger(v.boundary_count)||v.boundary_count<end||v.boundary_count>history.length||
+           v.all_execution_stopped!==true||v.restart_prevented!==true||typeof v.reason!=='string'||!v.reason.trim()||
+           !v.operator?.declared_by||!v.operator.os_user||!v.operator.host||!Number.isInteger(v.operator.pid)||v.operator.pid<=0||
+           !v.operator.started_at||!v.operator.declared_at||!Array.isArray(v.transcript)||v.transcript.length!==5||
+           !Array.isArray(v.operator_evidence)||!Array.isArray(v.markers))
+          throw new Error('invalid local operator recovery lineage');
+        const names=['workflow_id','authority','binding_sha256','previous_transfer','old_owner','new_owner','state_sha256','history_digest',
+          'history_count','boundary_count','intent','boundary','claim','native_lifecycle','markers','lease','observed_snapshot'];
+        const observation={contract:'knowledge-core-owner-retirement/v1'};
+        for(const name of names) observation[name]=v[name];
+        if(!isDeepStrictEqual(v.transcript.map(row=>row.answer),[workflow+' '+canonicalDigest(observation).slice(0,12),'STOPPED','NO-RESTART',v.reason,v.operator.declared_by]))
+          throw new Error('invalid local declaration transcript');
+        for(const p of v.operator_evidence) {
+          if(!p||Object.keys(p).sort().join(',')!=='ref,sha256'||typeof p.ref!=='string'||
+             !p.ref.startsWith(ROOT+workflow+'-evidence/')||!SHA.test(p.sha256||'')||hash(fs.readFileSync(safeFile(root,p.ref)))!==p.sha256)
+            throw new Error('invalid local operator source evidence');
+        }
+        const prior=snapshot('state',v.state_sha256),pk=prior.execution?.project_knowledge;
+        if(prior.workflow_id!==workflow||!liveCandidate(prior)||!pk||!isDeepStrictEqual(pk.recovery_authority,k.recovery_authority)||
+           !isDeepStrictEqual(pk.owner_transfers||[],prefix)||!isDeepStrictEqual(pk.boundary_history||[],history.slice(0,v.boundary_count))||
+           !isDeepStrictEqual(pk.intent??null,v.intent)||!isDeepStrictEqual(pk.outstanding_boundary||pk.expected_review||null,v.boundary)||
+           !isDeepStrictEqual(pk.dispatch_claim??null,v.claim)||!Number.isInteger(v.history_count)||v.history_count!==(prior.history||[]).length||
+           canonicalDigest(prior.history||[])!==v.history_digest)
+          throw new Error('local recovery differs from retained observation');
+        if(v.boundary!==null) {
+          const e=get(history[v.boundary_count]);
+          if(!samePointer(e.operator_cessation,ref)||e.external_cessation!=null||!samePointer(e.boundary,v.boundary)||!samePointer(e.claim,v.claim)||e.outcome!=='interrupted')
+            throw new Error('local recovery lacks exact abandoned claim');
+        } else if(v.claim!==null||v.native_lifecycle!==null||v.lease!==null||v.observed_snapshot!==null||v.markers.length)
+          throw new Error('idle local recovery contains execution evidence');
+        end=v.boundary_count+(v.boundary===null?0:1);
+        owner=v.new_owner;seen.add(owner);previous=ref;prefix.push(ref);
+      }
+      return {...value,session_sha256:owner};
+    }
     if(a.contract!=='knowledge-core-recovery-authority/v1'||a.workflow_id!==value.workflow_id||
        a.initial_owner!==value.session_sha256||a.binding_sha256!==hash(read(root,BINDING).raw)||
        value.recovery_public_key_sha256!==hash(Buffer.from(a.public_key,'utf8')))
@@ -132,6 +190,12 @@ const ID = /^[A-Za-z0-9_-]{1,80}$/;
 const DISPATCH = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const MARKER = 'KNOWLEDGE_CORE_BOUNDARY ';
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+function canonicalDigest(value) {
+  const encode=item=>Array.isArray(item)?'['+item.map(encode).join(',')+']':
+    item!==null&&typeof item==='object'?'{'+Object.keys(item).sort().map(key=>encode(key)+':'+encode(item[key])).join(',')+'}':
+    JSON.stringify(item).replace(/[\u007f-\uffff]/g,char=>'\\u'+char.charCodeAt(0).toString(16).padStart(4,'0'));
+  return hash(Buffer.from(encode(value),'utf8'));
+}
 const fail = reason => ({ block: true, reason: 'Knowledge core candidate: ' + reason });
 
 function safeFile(root, ref, missing = false) {
@@ -612,7 +676,7 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
     const root = fs.realpathSync(ctx.cwd), session = sessionIdentity(ctx);
     const existing = binding(root);
     if (existing && (existing.workflow_id !== workflow || existing.session_sha256 !== session))
-      throw new Error('worktree already bound; never silently transfer ownership');
+      throw new Error('worktree already bound; never silently transfer ownership; requesting_session_sha256='+session);
     const current = read(root, ROOT + workflow + '.json');
     if (!liveCandidate(current.value) || current.value.workflow_id !== workflow)
       throw new Error('binding requires live v6 delivery candidate');
@@ -669,6 +733,14 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
     try {
       const root=fs.realpathSync(ctx.cwd), owner=binding(root);
       if(!owner) return undefined;
+      // Refuse executor invocations, not task prose or read/compile tools.
+      // Same-OS callers can bypass this cooperating hook; it is not a sandbox.
+      if(!['task','read','grep','glob','find','ls'].includes(event?.toolName)) {
+        const input=event.input||{};
+        const commands=[input.command,input.code,input.script,Array.isArray(input.args)?input.args.join(' '):null].filter(x=>typeof x==='string');
+        if(commands.some(command=>/(?:^|[\s"'/\\])knowledge_operator_recovery(?:\.py)?["']?\s+["']?(?:recover|commit)(?=[\s"']|$)/.test(command)))
+          return fail('local owner recovery requires the operator console command outside agent tools');
+      }
       const recovery=read(root,owner.state_ref).value.execution?.project_knowledge?.owner_transfers;
       if(recovery?.length && ctx.agent?.kind==='main' && sessionIdentity(ctx)!==owner.session_sha256 &&
          !['read','grep','glob','find','ls'].includes(event?.toolName))
@@ -698,6 +770,7 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
          ref.startsWith(ROOT+owner.workflow_id+'-evidence/core-artifact-') ||
          ref.startsWith(ROOT+owner.workflow_id+'-evidence/core-transition-') ||
          ref.startsWith(ROOT+owner.workflow_id+'-evidence/core-recovery-authority-') ||
+         ref.startsWith(ROOT+owner.workflow_id+'-evidence/core-operator-') ||
          ref.startsWith(ROOT+owner.workflow_id+'-evidence/core-owner-'))
         return fail('bound runtime writes must use guarded publication, not direct write/edit');
     } catch(error) {return fail(error.message);}
@@ -729,7 +802,7 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
       if (!liveCandidate(boundState) || boundState.workflow_id !== owner.workflow_id || boundState.status !== 'running')
         return fail('bound workflow is not running; explicit terminal/recovery review required');
       const boundKnowledge = pinnedPolicy(ctx.cwd,owner.workflow_id,boundState);
-      if(owner.recovery_public_key_sha256 && !boundKnowledge.recovery_authority)
+      if(owner.recovery_public_key_sha256 && (!boundKnowledge.recovery_authority || evidence(ctx.cwd,owner.workflow_id,boundKnowledge.recovery_authority).contract!=='knowledge-core-recovery-authority/v1'))
         return fail('operator-provisioned recovery authority must be enrolled before first task');
       if (['PRE_IMPLEMENT_TESTING','TESTING'].includes(boundState.current_state)) {
         if (items.length!==1 || items[0]?.agent!==boundState.active_agent)

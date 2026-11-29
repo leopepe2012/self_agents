@@ -225,10 +225,10 @@ def verify(root,state,intents,intent_refs,ordered,records):
                     or (actual_bound and not k.get("recovery_authority") and b.get("native_owner")!=value["native_owner"])):
                 reject("Historical boundary differs from immutable intent approval")
         if k.get("recovery_authority"):
-            from knowledge_owner_recovery import authority,transfers
+            from knowledge_owner_recovery import lineage_authority,transfers
             chain=transfers(root,workflow,k,historical=True)
             epoch=value.get("owner_epoch")
-            if type(epoch) is not int or not 0<=epoch<=len(chain) or value["native_owner"]!=(chain[epoch-1][1]["new_owner"] if epoch else authority(root,workflow,k,historical=True)["initial_owner"]):
+            if type(epoch) is not int or not 0<=epoch<=len(chain) or value["native_owner"]!=(chain[epoch-1][1]["new_owner"] if epoch else lineage_authority(root,workflow,k,historical=True)["initial_owner"]):
                 reject("Historical intent owner differs from recovery epoch")
         values[digest]=value
         prior=value

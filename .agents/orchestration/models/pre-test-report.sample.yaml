@@ -16,7 +16,7 @@ context_preflight:
   skills_loaded: []
 
 pre_test_report:
-  status: ready | failed | blocked
+  status: ready                   # ready, failed or blocked
   cycle_token: <dispatched stage-return token>
   pre_test_execution_plan_ref: <current PRE execution plan>
   manifest_ref: <current base-spec manifest>
@@ -24,11 +24,11 @@ pre_test_report:
   observations:
     - artifact_id: <manifest entry id>
       requirement_or_case_ids: []
-      observation: expected_red | passed | not_executed | blocked
-      reason: behavioral_mismatch | planned_missing_contract | null
+      observation: expected_red   # observation: expected_red | passed | not_executed | blocked
+      reason: behavioral_mismatch # or planned_missing_contract; omit when absent
       diagnostic: <exact failing assertion or missing surface>
       command: <approved command>
-      exit_code: <code or null>
+      exit_code: 1                # omit when not executed
       evidence_refs: []
   artifact_changes: []   # {path, action: reuse | extend | create, reason}
   blockers: []           # {classification, detail, evidence_ref}; `production_code` is not used at this phase

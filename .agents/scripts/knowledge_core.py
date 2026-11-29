@@ -167,12 +167,13 @@ def closed(root, workflow, k, *, historical=False):
                     or diagnostic.get("workflow_id")!=workflow or diagnostic.get("boundary")!=entry["boundary"]
                     or diagnostic.get("dispatch_id")!=boundary["dispatch_id"]
                     or diagnostic.get("native_lifecycle")!=entry.get("native_lifecycle")
-                    or (not entry.get("external_cessation") and (entry.get("native_lifecycle") or {}).get("status") not in ("completed","failed","aborted"))
+                    or (not entry.get("external_cessation") and not entry.get("operator_cessation") and (entry.get("native_lifecycle") or {}).get("status") not in ("completed","failed","aborted"))
                     or diagnostic.get("outcome")!="interrupted"
                     or entry.get("claim") is None
                     or any(entry.get(field) is not None for field in ("receipt","return","acceptance"))):
                 reject("Invalid interrupted execution diagnostic")
-            if diagnostic.get("external_cessation")!=entry.get("external_cessation"):
+            if (diagnostic.get("external_cessation")!=entry.get("external_cessation")
+                    or diagnostic.get("operator_cessation")!=entry.get("operator_cessation")):
                 reject("Interrupted cessation evidence differs")
             if ("infrastructure_evidence" in diagnostic)!=("infrastructure_evidence" in entry) or diagnostic.get("infrastructure_evidence")!=entry.get("infrastructure_evidence"):
                 reject("Interrupted infrastructure evidence differs")
@@ -213,7 +214,7 @@ def closed(root, workflow, k, *, historical=False):
                 reject("Historical dispatch claim differs from resolution")
         if boundary.get("native_owner") is not None and entry.get("claim") is not None and entry.get("native_lifecycle") is None:
             reject("Bound historical claim lacks native lifecycle")
-        if entry.get("external_cessation") is not None:
+        if entry.get("external_cessation") is not None or entry.get("operator_cessation") is not None:
             if entry["outcome"]!="interrupted" or entry.get("partial_recovery") is not None:
                 reject("External cessation cannot establish ordinary/no-start result")
             from knowledge_owner_recovery import verify_abandoned

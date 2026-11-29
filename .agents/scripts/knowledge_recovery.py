@@ -652,14 +652,14 @@ def historical(root, state):
     journal(root,state)
     records = closed(root, workflow, k, historical=True)
     if k.get("recovery_authority") or k.get("owner_transfers"):
-        from knowledge_owner_recovery import authority,transfers,owner_for_boundary
-        authority(root,workflow,k,historical=True)
+        from knowledge_owner_recovery import lineage_authority,transfers,owner_for_boundary
+        lineage_authority(root,workflow,k,historical=True)
         for _,v,_ in transfers(root,workflow,k,historical=True):
             if v["history_count"]>len(state.get("history",[])) or canonical_digest(state["history"][:v["history_count"]])!=v["history_digest"]:
                 reject("Historical owner transfer differs from ordinary history prefix")
         for ordinal,(b,e) in enumerate(records):
             if b.get("native_owner")!=owner_for_boundary(root,workflow,k,b.get("owner_epoch"),ordinal,historical=True):
-                reject("Historical boundary owner differs from signed recovery epoch")
+                reject("Historical boundary owner differs from recovery epoch")
     current = k.get("intent")
     intents = {}
     intent_refs={}

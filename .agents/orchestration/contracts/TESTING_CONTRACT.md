@@ -219,6 +219,15 @@ artifacts:
 - `codebase_preparation_manifest` (JSON): `workflow_id`, `implementation_plan_ref` with revision/content identity, `entries[] {surface_id, path, symbol, kind: file|class|method|dto|route|schema, task_ids[], signature}`, `gaps[] {surface_id, path_or_symbol, reason}`, `no_scaffold_rationale` (required when `entries` is empty), and `compile_validation_ref`. See the [illustrative manifest](../models/codebase-preparation.sample.json): its refs and digests are placeholders that must be replaced with actual workspace-relative evidence and measured hashes; its optional `reconciliation_report_ref` only locates an approved completed cleanup disposition retained in report/history and is not a new required field. A target can instead have an approved completed reconciliation disposition retained in report/history; cleanup-only targets need no surviving symbol and are not missing-contract gaps.
 - `verification_plan` adds optional `zero_obligation_rationale` (string or null).
 
+### Restricted PRE report grammar
+
+The canonical Markdown has exactly one closed fenced `pre_test_report:` mapping; preceding prose and a separate context-preflight fence are allowed. Fields use two-space indentation, nonblank single-line plain or quoted scalars, and flat block-list mappings for observations, blockers and artifact_changes. Empty sections use `[]`; requirement/case IDs and evidence_refs use inline scalar lists. Comments and blank lines are allowed. Plain `null` or `~` is allowed only for top-level `manifest_ref` on an unsuccessful report; omit other absent optional fields. Quote scalar text containing YAML punctuation.
+
+Reject flow mappings, nested mappings/lists inside items (including execution_summary children), block scalars, anchors, aliases, tags, plain null elsewhere, duplicate keys, multiple PRE blocks and unclosed fences. This is a restricted projection, not general YAML; malformed incident reports are never made acceptable. Preseal validation still precedes delivery snapshots or state publication.
+
+The first offending line in document order reports `PRE report <field_path> at line <N>: <reason>`. Paths are `pre_test_report.<key>` or `pre_test_report.<section>[<zero-based-index>].<key>` (the item path when no key parses); document-level errors name `pre_test_report` and the offending fence. Lines are 1-based in the original document after removing a BOM, count CRLF as one break and include preceding prose/fences.
+
+
 ### Single canonical report artifact
 
 - Each testing slot persists exactly one canonical file, in exactly one format: `codebase_preparation_manifest` JSON, `test_execution_plan` JSON, `base_spec_test_manifest` JSON, `pre_test_report` Markdown (fenced YAML), and `test_report` JSON. Never persist a second format twin of the same report (for example a Markdown copy beside the canonical JSON report).

@@ -107,27 +107,35 @@ def is_domain_doc(path: str) -> bool:
     return path.startswith(DOMAIN) and path != INDEX
 
 
+def fenced_parts_with_offsets(text: str):
+    """Yield (lines, closed, first content line) in original document order."""
+    lines=[]
+    delimiter=""
+    fence_indent=0
+    start=1
+    for number,line in enumerate(text.splitlines(),1):
+        match=FENCE.fullmatch(line)
+        if not delimiter and match and not (match[1][0]=="`" and "`" in match[2]):
+            yield lines,None,start
+            lines=[]
+            delimiter=match[1]
+            fence_indent=match.start(1)
+            start=number+1
+        elif delimiter and match and match[1].startswith(delimiter) and not match[2].strip():
+            yield lines,True,start
+            lines=[]
+            delimiter=""
+            start=number+1
+        else:
+            indent=len(line)-len(line.lstrip(" "))
+            lines.append(line[min(indent,fence_indent):] if delimiter else line)
+    yield lines,False if delimiter else None,start
+
+
 def fenced_parts(text: str):
     """Yield (text lines, fence closed), with None for unfenced Markdown."""
-    lines = []
-    delimiter = ""
-    fence_indent = 0
-    for line in text.splitlines():
-        match = FENCE.fullmatch(line)
-        if not delimiter and match and not (match[1][0] == "`" and "`" in match[2]):
-            yield lines, None
-            lines = []
-            delimiter = match[1]
-            fence_indent = match.start(1)
-        elif delimiter and match and match[1].startswith(delimiter) and not match[2].strip():
-            yield lines, True
-            lines = []
-            delimiter = ""
-        else:
-            indent = len(line) - len(line.lstrip(" "))
-            lines.append(line[min(indent, fence_indent):] if delimiter else line)
-    yield lines, False if delimiter else None
-
+    for lines,closed,_ in fenced_parts_with_offsets(text):
+        yield lines,closed
 
 def unquote_cell(cell: str) -> str:
     cell = cell.strip()

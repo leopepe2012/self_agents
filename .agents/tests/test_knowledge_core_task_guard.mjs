@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createCoreTaskGuard, coreNestedReason, reserveCoreWriter, releaseCoreWriter } from '../scripts/knowledge-core-task-guard.mjs';
 
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
@@ -375,4 +375,176 @@ test('B4 planner window requires exact native marker and correlates completion',
   assert.equal(read('terminal').status,'completed');
   assert.deepEqual(read('admitted').window,window);
   assert.equal(guard.before(f.event,f.ctx).block,true);
+});
+
+const SUPPORT_TASK = {agent:'req_analyzer', task:'analysis'};
+function freshSupport(f) {
+  fs.unlinkSync(path.join(f.root,f.bindingRef));
+  fs.unlinkSync(path.join(f.root,f.leaseRef));
+  f.state.current_state='QUICK_ANALYSIS';
+  f.state.active_agent='req_analyzer';
+  delete f.state.execution.project_knowledge.intent;
+  delete f.state.execution.project_knowledge.outstanding_boundary;
+  f.put(f.stateRef,f.state);
+}
+
+test('fresh explicit bind keyless binding has no key pin and admits support role without recovery authority', t=>{
+  const f=fixture(t);
+  freshSupport(f);
+  const saved=process.env.KNOWLEDGE_CORE_RECOVERY_PUBLIC_KEY;
+  delete process.env.KNOWLEDGE_CORE_RECOVERY_PUBLIC_KEY;
+  t.after(()=>{ if(saved!==undefined) process.env.KNOWLEDGE_CORE_RECOVERY_PUBLIC_KEY=saved; });
+  const guard=createCoreTaskGuard(()=>assert.fail('must not claim'),()=>{},root=>path.join(root,f.bindingRef));
+  assert.equal(guard.bind(f.workflow,f.ctx).status,'bound');
+  const bound=JSON.parse(fs.readFileSync(path.join(f.root,f.bindingRef),'utf8'));
+  assert.equal(bound.recovery_public_key_sha256,undefined);
+  assert.equal(guard.before({...f.event,input:SUPPORT_TASK},f.ctx),undefined);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(f.root,f.stateRef),'utf8')).execution.project_knowledge.recovery_authority,undefined);
+});
+
+test('fresh explicit bind keyed binding pins the key digest and refuses tasks until authority is enrolled', t=>{
+  const f=fixture(t);
+  freshSupport(f);
+  const publicKey=crypto.generateKeyPairSync('ed25519').publicKey.export({format:'der',type:'spki'}).toString('base64');
+  const saved=process.env.KNOWLEDGE_CORE_RECOVERY_PUBLIC_KEY;
+  process.env.KNOWLEDGE_CORE_RECOVERY_PUBLIC_KEY=publicKey;
+  t.after(()=>{ if(saved===undefined) delete process.env.KNOWLEDGE_CORE_RECOVERY_PUBLIC_KEY; else process.env.KNOWLEDGE_CORE_RECOVERY_PUBLIC_KEY=saved; });
+  const guard=createCoreTaskGuard(()=>assert.fail('must not claim'),()=>{},root=>path.join(root,f.bindingRef));
+  assert.equal(guard.bind(f.workflow,f.ctx).status,'bound');
+  const bound=JSON.parse(fs.readFileSync(path.join(f.root,f.bindingRef),'utf8'));
+  assert.equal(bound.recovery_public_key_sha256,hash(Buffer.from(publicKey,'utf8')));
+  const verdict=guard.before({...f.event,input:SUPPORT_TASK},f.ctx);
+  assert.equal(verdict.block,true);
+  assert.match(verdict.reason,/operator-provisioned recovery authority must be enrolled before first task/);
+});
+
+test('foreign bind refusal reports requesting session digest', t=>{
+  const f=fixture(t);
+  const other=path.join(f.root,'other.jsonl');
+  fs.writeFileSync(other,'{}\n');
+  const digest=hash(Buffer.from(fs.realpathSync(other)));
+  const before=fs.readFileSync(path.join(f.root,f.bindingRef));
+  const guard=createCoreTaskGuard(()=>assert.fail('must not claim'));
+  assert.throws(()=>guard.bind(f.workflow,{...f.ctx,sessionManager:{getSessionFile:()=>other}}),error=>{
+    assert.match(error.message,/never silently transfer ownership/);
+    assert.ok(error.message.includes('requesting_session_sha256='+digest),'message must report '+digest+': '+error.message);
+    return true;
+  });
+  assert.deepEqual(fs.readFileSync(path.join(f.root,f.bindingRef)),before);
+});
+
+test('operator recovery command and records are agent-refused but compile-only call is not', t=>{
+  const f=fixture(t);
+  const guard=createCoreTaskGuard();
+  const bash=command=>guard.guardWrite({toolName:'bash',input:{command}},f.ctx);
+  for(const sub of ['recover','commit'])
+    assert.equal(bash('python .agents/scripts/knowledge_operator_recovery.py '+sub+' --root . --workflow '+f.workflow)?.block,true,sub+' must be refused');
+  assert.equal(bash('python -m py_compile .agents/scripts/knowledge_operator_recovery.py'),undefined);
+  const record='.agents/orchestration/runtime/'+f.workflow+'-evidence/core-operator-retirement-'+'a'.repeat(64)+'.json';
+  assert.equal(guard.guardWrite({toolName:'write',input:{path:record}},f.ctx)?.block,true);
+});
+
+// Real fresh local enrollment plus the canonical operator console command (scripted only through the in-process
+// seam) produce the committed lineage; the guard then reads genuine strict records.
+function localTransfer(t){
+  const tests=path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/,'$1'));
+  const code=[
+    'import json,unittest',
+    'from test_knowledge_operator_recovery import BoundWorkflow, ScriptedConsole',
+    'w=BoundWorkflow(unittest.TestCase())',
+    'w.ws.base._finalizer.detach()',
+    'w.must_enroll_local()',
+    'rc,out=w.recover(ScriptedConsole(w.workflow))',
+    'assert rc==0,out',
+    'print(json.dumps({"root":str(w.root),"base":str(w.ws.outside),"workflow":w.workflow,"old":str(w.old_session),"new":str(w.new_session),"state_ref":w.state_ref}))',
+  ].join('\n');
+  const out=spawnSync('python',['-c',code],{cwd:tests,encoding:'utf8',env:{...process.env,PYTHONPATH:tests}});
+  assert.equal(out.status,0,out.stdout+out.stderr);
+  const info=JSON.parse(out.stdout.trim().split(/\r?\n/).pop());
+  t.after(()=>fs.rmSync(info.base,{recursive:true,force:true}));
+  return info;
+}
+
+test('local operator owner transfer revokes original task admission',t=>{
+  const info=localTransfer(t),root=info.root,workflow=info.workflow,folder='.agents/orchestration/runtime/'+workflow+'-evidence/';
+  const readJson=ref=>JSON.parse(fs.readFileSync(path.join(root,ref),'utf8'));
+  const put=(ref,value)=>{const raw=Buffer.from(JSON.stringify(value));fs.writeFileSync(path.join(root,ref),raw);return {ref,sha256:hash(raw)};};
+  const ctxFor=file=>({cwd:root,agent:{kind:'main'},sessionManager:{getSessionFile:()=>file}});
+  const oldCtx=ctxFor(info.old),newCtx=ctxFor(info.new);
+  const newOwner=hash(Buffer.from(fs.realpathSync(info.new)));
+  const state=readJson(info.state_ref),k=state.execution.project_knowledge;
+  assert.equal(k.owner_transfers.length,1);
+  assert.equal(readJson(k.owner_transfers[0].ref).contract,'knowledge-core-operator-commit/v1');
+  const guard=createCoreTaskGuard();
+  const support={toolName:'task',toolCallId:'call-1',input:SUPPORT_TASK};
+  assert.match(guard.before(support,oldCtx,{commit:false}).reason,/not the bound core owner/);
+  assert.equal(guard.before(support,newCtx,{commit:false}),undefined);
+  assert.throws(()=>guard.bind(workflow,oldCtx),/never silently transfer ownership/);
+  assert.equal(guard.bind(workflow,newCtx).status,'already_bound');
+  const originalBoundary={contract:'knowledge-core-boundary/v1',workflow_id:workflow,dispatch_id:'d1',role:'req_analyzer',
+    state:state.current_state,intent_digest:'a'.repeat(64),allowed_paths:['src/a.py'],
+    baseline:{ref:folder+'baseline.json',sha256:'b'.repeat(64)}};
+  k.intent={sha256:'a'.repeat(64)};
+  const lease=boundary=>put('.agents/orchestration/runtime/.knowledge-core-worktree-lease.json',
+    {contract:'knowledge-core-worktree-lease/v1',workflow_id:workflow,boundary});
+  const arm=value=>{
+    k.outstanding_boundary=put(folder+'next-boundary.json',value);
+    put(info.state_ref,state);lease(k.outstanding_boundary);
+    return {toolName:'task',toolCallId:'call-2',input:{tasks:[{agent:'req_analyzer',
+      task:'Assignment\nKNOWLEDGE_CORE_BOUNDARY d1 '+k.outstanding_boundary.sha256}]}};
+  };
+  // The next boundary carries owner_epoch 1 and the new owner; the retired owner and a stale epoch are refused.
+  const next=arm({...originalBoundary,native_owner:newOwner,owner_epoch:1});
+  assert.equal(guard.before(next,newCtx,{commit:false}),undefined);
+  assert.match(guard.before(next,oldCtx,{commit:false}).reason,/not the bound core owner/);
+  assert.equal(guard.guardWrite({toolName:'write',input:{path:'src/a.py'}},oldCtx).block,true);
+  assert.match(guard.guardWrite({toolName:'write',input:{path:'src/a.py'}},oldCtx).reason,/retired main session/);
+  const stale=arm({...originalBoundary,native_owner:newOwner,owner_epoch:0});
+  assert.equal(guard.before(stale,newCtx,{commit:false}).block,true);
+});
+
+test('mixed signed and local lineage is refused by the guard binding reader', t=>{
+  const build=(pinned,envelope)=>{
+    const f=fixture(t),folder='.agents/orchestration/runtime/'+f.workflow+'-evidence/';
+    const original=JSON.parse(fs.readFileSync(path.join(f.root,f.bindingRef),'utf8'));
+    if(pinned){original.recovery_public_key_sha256='c'.repeat(64);f.put(f.bindingRef,original);}
+    const bindingSha=hash(fs.readFileSync(path.join(f.root,f.bindingRef)));
+    fs.writeFileSync(path.join(f.root,folder+'core-owner-binding-'+bindingSha+'.bin'),fs.readFileSync(path.join(f.root,f.bindingRef)));
+    const k=f.state.execution.project_knowledge;
+    const choice=f.put(folder+'trust-choice.json',{answer:{recovery_mode:'local_operator_cooperative'},accepted_assurance_limit:'cooperative limit'});
+    k.recovery_authority=f.put(folder+'authority.json',{contract:'knowledge-core-recovery-authority/local-operator-v1',
+      workflow_id:f.workflow,initial_owner:original.session_sha256,binding_sha256:bindingSha,mode:'local_operator_cooperative',trust_choice:choice});
+    if(envelope) k.owner_transfers=[f.put(folder+'signed-envelope.json',{statement:'e30=',signature:'AA=='})];
+    f.put(f.stateRef,f.state);
+    return f;
+  };
+  for(const [label,pinned,envelope] of [['key-pinned binding with local authority',true,false],['local lineage with signed envelope',false,true]]){
+    const f=build(pinned,envelope);
+    const guard=createCoreTaskGuard();
+    assert.throws(()=>guard.bind(f.workflow,f.ctx),undefined,label+' must be refused by bind');
+    const verdict=guard.before(f.event,f.ctx,{commit:false});
+    assert.equal(verdict?.block,true,label+' must block task admission');
+    assert.doesNotMatch(verdict.reason,/^$/);
+  }
+});
+
+test('signed authority with a local commit record in its lineage is refused by the guard binding reader', t=>{
+  const f=fixture(t),folder='.agents/orchestration/runtime/'+f.workflow+'-evidence/';
+  const original=JSON.parse(fs.readFileSync(path.join(f.root,f.bindingRef),'utf8'));
+  const pair=crypto.generateKeyPairSync('ed25519');
+  const publicKey=pair.publicKey.export({format:'der',type:'spki'}).toString('base64');
+  original.recovery_public_key_sha256=hash(Buffer.from(publicKey));
+  f.put(f.bindingRef,original);
+  const bindingSha=hash(fs.readFileSync(path.join(f.root,f.bindingRef)));
+  fs.writeFileSync(path.join(f.root,folder+'core-owner-binding-'+bindingSha+'.bin'),fs.readFileSync(path.join(f.root,f.bindingRef)));
+  const k=f.state.execution.project_knowledge;
+  k.recovery_authority=f.put(folder+'authority.json',{contract:'knowledge-core-recovery-authority/v1',
+    workflow_id:f.workflow,initial_owner:original.session_sha256,binding_sha256:bindingSha,public_key:publicKey});
+  const declaration=f.put(folder+'core-operator-retirement-fixture.json',{contract:'knowledge-core-operator-retirement/v1',workflow_id:f.workflow});
+  k.owner_transfers=[f.put(folder+'core-operator-commit-fixture.json',{contract:'knowledge-core-operator-commit/v1',
+    workflow_id:f.workflow,authority:k.recovery_authority,declaration})];
+  f.put(f.stateRef,f.state);
+  const guard=createCoreTaskGuard();
+  assert.throws(()=>guard.bind(f.workflow,f.ctx));
+  assert.equal(guard.before(f.event,f.ctx,{commit:false})?.block,true);
 });

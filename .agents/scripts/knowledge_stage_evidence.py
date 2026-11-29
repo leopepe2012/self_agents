@@ -488,43 +488,109 @@ def yaml_ids(value):
 
 
 def pre_projection(raw):
-    blocks=[]
-    for lines, closed in fenced_parts(raw.decode("utf-8-sig")):
-        if closed and any(re.match(r"^pre_test_report:\s*$",line) for line in lines):
-            blocks.append(lines)
-    if len(blocks)!=1:
-        reject("Expected one fenced canonical PRE report")
-    lines=blocks[0]
-    start=next(i for i,line in enumerate(lines) if re.match(r"^pre_test_report:\s*$",line))
+    from check_knowledge_targets import fenced_parts_with_offsets, mapping_field
+
+    def fail(path,line,reason):
+        reject(f"PRE report {path} at line {line}: {reason}")
+
     values={}
-    sections={}
-    current=None
-    for line in lines[start+1:]:
-        if not line.strip() or line.lstrip().startswith("#"):
+    found=False
+    for lines,closed,offset in fenced_parts_with_offsets(raw.decode("utf-8-sig")):
+        starts=[i for i,line in enumerate(lines) if re.match(r"^pre_test_report:\s*$",line)]
+        if closed is None or not starts:
             continue
-        if not line.startswith(" "):
-            break
-        match=re.fullmatch(r"  ([a-z_]+):\s*(.*)",line)
-        if match:
-            key,value=match.groups()
-            if key in values or key in sections:
-                reject("Duplicate PRE field: "+key)
-            if key in ("observations","blockers","artifact_changes"):
-                sections[key]=[key+": "+value]
-                current=key
+        if found:
+            fail("pre_test_report",offset-1,"Expected one fenced canonical PRE report")
+        if not closed:
+            fail("pre_test_report",offset-1,"Unclosed PRE report fence")
+        found=True
+        start=starts[0]
+        sections={}
+        current=None
+        section_lines=[]
+        item_index=-1
+        item_keys=set()
+        last_path="pre_test_report"
+        last_number=offset+start
+        for index in range(start+1,len(lines)):
+            line=lines[index]
+            number=offset+index
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            if not line.startswith(" "):
+                if re.match(r"^pre_test_report:\s*$",line):
+                    fail("pre_test_report",number,"Duplicate PRE report")
+                break
+            match=re.fullmatch(r"  ([a-z_]+):\s*(.*)",line)
+            if match:
+                if current and section_lines:
+                    try:
+                        parse_fields(section_lines,(current,))
+                    except ValueError as exc:
+                        fail(last_path,last_number,str(exc))
+                key,value=match.groups()
+                path="pre_test_report."+key
+                if key in values or key in sections:
+                    fail(path,number,"Duplicate PRE field: "+key)
+                if key in ("observations","blockers","artifact_changes"):
+                    sections[key]=[]
+                    section_lines=[key+": "+value]
+                    current=key
+                    item_index=-1
+                    item_keys=set()
+                    try:
+                        parse_fields(section_lines,(key,))
+                    except ValueError as exc:
+                        if str(exc)!="A bare declaration key needs block list entries":
+                            fail(path,number,str(exc))
+                else:
+                    try:
+                        values[key]=None if key=="manifest_ref" and value.strip() in ("null","~") else yaml_scalar(value)
+                    except (ValueError,CheckError) as exc:
+                        fail(path,number,str(exc))
+                    current=None
+                last_path,last_number=path,number
+            elif current:
+                body=line.lstrip(" ")
+                entry=re.fullmatch(r"-(?:( +)(.*))?",body)
+                if entry:
+                    item_index+=1
+                    item_keys=set()
+                    field_text=entry[2] or ""
+                else:
+                    field_text=body
+                path=f"pre_test_report.{current}[{max(item_index,0)}]"
+                try:
+                    if field_text and not field_text.startswith("#"):
+                        key,value=mapping_field(field_text)
+                        if not re.fullmatch(r"[a-z_]+",key):
+                            raise ValueError("Expected a flat mapping field")
+                        path+="."+key
+                        if key in item_keys:
+                            raise ValueError("Repeated mapping field: "+key)
+                        if key in ("requirement_or_case_ids","evidence_refs"):
+                            yaml_ids(value)
+                        else:
+                            yaml_scalar(value)
+                        item_keys.add(key)
+                    candidate=section_lines+[line[2:]]
+                    parsed=parse_fields(candidate,(current,))[current]
+                except (ValueError,CheckError) as exc:
+                    fail(path,number,str(exc))
+                section_lines=candidate
+                sections[current]=parsed
+                last_path,last_number=path,number
             else:
-                # A failed/blocked return may legitimately have no manifest.
-                values[key]=None if key=="manifest_ref" and value.strip() in ("null","~") else yaml_scalar(value)
-                current=None
-        elif current:
-            sections[current].append(line[2:])
-        else:
-            reject("Unsupported PRE report shape")
-    for key in ("observations","blockers"):
-        if key not in sections:
-            values[key]=[]
-        else:
-            values[key]=parse_fields(sections[key],(key,))[key]
+                fail("pre_test_report",number,"Unsupported PRE report shape")
+        if current:
+            try:
+                sections[current]=parse_fields(section_lines,(current,))[current]
+            except ValueError as exc:
+                fail(last_path,last_number,str(exc))
+        for key in ("observations","blockers"):
+            values[key]=sections.get(key,[])
+    if not found:
+        fail("pre_test_report",1,"Expected one fenced canonical PRE report")
     return values
 
 

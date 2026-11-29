@@ -68,6 +68,13 @@ def validate_request(operation,request):
 
     if not isinstance(request,dict):
         reject("request_field_invalid","request","object","inspect_operation_request")
+    if operation=="enroll-recovery-authority":
+        if set(request)=={"mode","trust_choice"} and request.get("mode")=="local_operator_cooperative":
+            fields={"mode":"nonblank string","trust_choice":"EvidencePointer"}
+        elif set(request)!={"public_key"}:
+            reject("request_field_invalid","request","public_key or local mode and trust_choice only","inspect_operation_request")
+    if operation in ("recover-owner","recover-owner-cleanup") and set(request)!={"retirement"}:
+        reject("request_field_invalid","request","retirement only","remove_extra_confirmation_fields")
     if operation=="transition-publish":
         if request.get("target")=="COMPLETED":
             fields={**fields,"completion":"EvidencePointer"}

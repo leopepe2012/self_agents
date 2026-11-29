@@ -1,6 +1,7 @@
 """Real Git/CLI candidate planning and intent publication, not installed OMP."""
 import json
 import re
+import contextlib
 import copy
 import shutil
 import subprocess
@@ -389,7 +390,7 @@ class CandidateIntegrationTests(unittest.TestCase):
         self.run_stages(lifecycle=False)
 
     def test_candidate_approval_to_atomic_completion_with_actual_tester_open_close(self):
-        self.run_stages(lifecycle=True)
+        self.run_stages(lifecycle=True,active_v6=True,incident_close=True)
 
     def test_candidate_preparation_to_atomic_completion(self):
         self.run_stages(lifecycle=True, preparation=True)
@@ -441,6 +442,160 @@ class CandidateIntegrationTests(unittest.TestCase):
     def test_external_unknown_execution_and_idle_owner_transfer(self):
         self.run_stages(lifecycle=True,preparation=True,owner_recovery="unknown")
 
+    def test_scheduled_early_retry_reservation_and_reapproval(self):
+        self.run_stages(lifecycle=True,active_v6=True,capture="greenfield",schedule_retry=True)
+
+    def test_scheduled_writer_retry_and_earlier_dispatch_after_writer_refusals(self):
+        self.run_stages(lifecycle=True,active_v6=True,capture="greenfield",schedule_retry="writer")
+
+    def test_local_operator_claimed_recovery_refusals_partial_cleanup_and_audit(self):
+        self.run_stages(lifecycle=True,preparation=True,owner_recovery="started",active_v6=True,local_operator=True)
+
+    def local_claimed_family(self,*,root,ws,save,workflow,folder,state_ref,active,claim,did,agent,stage,source,dispatch,status):
+        """PRE-O-008/009/012 (REQ-006, REQ-011, VP-006/007/010): local operator recovery of one claimed boundary."""
+        from test_knowledge_operator_recovery import ScriptedConsole, operator_module, session_digest
+        from knowledge_owner_recovery import effective_owner
+        import io
+        from contextlib import redirect_stdout
+        persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
+        old="a"*64
+        # The v6 driver pre-records a completed native chain; this family needs a claimed boundary that only started.
+        (root/lifecycle_ref(workflow,active,"terminal")).unlink()
+        admission=save(lifecycle_ref(workflow,active,"admitted"),{"contract":"knowledge-core-native-admission/v1",
+            "workflow_id":workflow,"boundary":active,"claim":claim,"dispatch_id":did,"role":agent,"state":stage,
+            "owner":old,"tool_call_id":"call","index":0})
+        started=save(lifecycle_ref(workflow,active,"started"),{"contract":"knowledge-core-native-start/v1",
+            "admission":admission,"child_id":"child","session_sha256":"b"*64})
+        parent=save(folder+"core-parent-live.json",{"contract":"knowledge-core-parent/v1","workflow_id":workflow,
+            "owner":old,"state":stage,"role":agent,"entry":"fixture","claim":claim,"boundary":active,"id":"child",
+            "session_sha256":"b"*64,"call_id":"call"})
+        worker=save(folder+"core-delegated-writer-live.json",{"contract":"knowledge-core-delegated-writer/v1",
+            "workflow_id":workflow,"parent_id":"child","child_id":"child.worker","parent_tool_call_id":"nested",
+            "claim":claim,"allowed_paths":[source]})
+        operator_module(self)
+        new_session=root.parent/"local-new-main.jsonl"  # outside the workspace so it is no baseline delta
+        new_session.write_text("{}\n")
+        new_owner=session_digest(new_session)
+        def run(console,*extra,command="recover"):
+            module=operator_module(self)
+            out=io.StringIO()
+            with redirect_stdout(out):
+                code=module.main([command,"--root",str(root),"--workflow",workflow,*extra],console=console)
+            return code,out.getvalue()+"\n"+console.text
+        def recover(**kw):
+            return run(ScriptedConsole(workflow,**kw),"--new-owner",new_owner)
+        def unchanged(label,expected_exit=1,pattern=None):
+            before=(root/state_ref).read_bytes()
+            code,output=recover()
+            self.assertEqual(code,expected_exit,label+": "+output[-500:])
+            if pattern: self.assertRegex(output,pattern,label)
+            self.assertEqual((root/state_ref).read_bytes(),before,label)
+        # Refusal variants: injected, asserted, then removed again.
+        outputs=persisted["metadata"]["raw_context"]["agent_outputs"]
+        persisted["metadata"]["raw_context"]["agent_outputs"]=outputs+[{"dispatch_id":did}]
+        original=(root/state_ref).read_bytes()
+        save(state_ref,persisted)
+        unchanged("indexed return",pattern="indexed_return_requires_ordinary_reconciliation")
+        (root/state_ref).write_bytes(original)
+        lock=root/(".agents/orchestration/runtime/"+workflow+"-bootstrap.lock")
+        lock.write_text("{}")
+        unchanged("retained bootstrap lock",pattern="(?i)bootstrap lock")
+        lock.unlink()
+        k=persisted["execution"]["project_knowledge"]
+        # The planner-window refusal needs a genuine B4-profiled state; this unprofiled staged fixture cannot reach it
+        # without stubbing production gates, so it is reported as a gap, not asserted here.
+        for field,pattern in (("partial_recovery","(?i)partial recovery"),):
+            mutated=json.loads(original); mutated["execution"]["project_knowledge"][field]=claim
+            save(state_ref,mutated)
+            unchanged(field,pattern=pattern)
+            (root/state_ref).write_bytes(original)
+        foreign=json.loads((root/parent["ref"]).read_text(encoding="utf-8")); foreign["claim"]={"ref":"x","sha256":"c"*64}
+        save(parent["ref"],foreign)
+        unchanged("foreign marker",pattern="(?i)marker")
+        (root/parent["ref"]).write_bytes(json.dumps({"contract":"knowledge-core-parent/v1","workflow_id":workflow,
+            "owner":old,"state":stage,"role":agent,"entry":"fixture","claim":claim,"boundary":active,"id":"child",
+            "session_sha256":"b"*64,"call_id":"call"},separators=(",",":")).encode())
+        save(parent["ref"],json.loads((root/parent["ref"]).read_text(encoding="utf-8")))
+        veto=save(lifecycle_ref(workflow,active,"vetoed"),{"contract":"knowledge-core-native-veto/v1","workflow_id":workflow,
+            "boundary":active,"claim":claim,"dispatch_id":did,"role":agent,"state":stage,"owner":old,
+            "tool_call_id":"call","index":0,"reason":"fixture veto"})
+        # A known no-start is a claimed boundary with a veto and no admission/start; hide those records for this refusal only.
+        hidden={r["ref"]:(root/r["ref"]).read_bytes() for r in (admission,started)}
+        for ref in hidden: (root/ref).unlink()
+        unchanged("known no-start",pattern="core-no-start")
+        for ref,raw in hidden.items(): (root/ref).write_bytes(raw)
+        (root/veto["ref"]).unlink()
+        # Partial workspace delta: captured before restoration, exit 3, no state change; commit refused until restored.
+        source_path=root/source
+        baseline_bytes=source_path.read_bytes() if source_path.exists() else None
+        ws.write(source,"abandoned partial mutation\n")
+        before=(root/state_ref).read_bytes()
+        code,output=recover()
+        self.assertEqual(code,3,output[-600:])
+        self.assertEqual((root/state_ref).read_bytes(),before)
+        declarations=sorted((root/folder).glob("core-operator-*retirement*"))
+        self.assertTrue(declarations,"declaration with the observed delta must be retained")
+        declaration=declarations[-1]
+        self.assertIn(source,declaration.read_text(encoding="utf-8"))
+        ref={"ref":str(declaration.relative_to(root)).replace("\\","/"),"sha256":sha256(declaration.read_bytes())}
+        commit_args=("--declaration",ref["ref"])
+        code,output=run(ScriptedConsole(workflow),*commit_args,command="commit")
+        self.assertEqual(code,1,"commit before restoration must be refused: "+output[-500:])
+        self.assertEqual((root/state_ref).read_bytes(),before)
+        if baseline_bytes is None: source_path.unlink()
+        else: source_path.write_bytes(baseline_bytes)
+        crash=patch("knowledge_owner_recovery.cleanup",side_effect=OSError("fixture crash"))
+        with crash:
+            try:
+                run(ScriptedConsole(workflow),*commit_args,command="commit")
+            except OSError:
+                pass
+        persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
+        k=persisted["execution"]["project_knowledge"]
+        self.assertEqual(len(k["owner_transfers"]),1,"post-CAS crash must leave the transfer committed")
+        self.assertIn(source,declaration.read_text(encoding="utf-8"),"declaration still retains the delta")
+        resolution=json.loads((root/k["boundary_history"][-1]["ref"]).read_text(encoding="utf-8"))
+        self.assertEqual(resolution["outcome"],"interrupted")
+        self.assertEqual(resolution["operator_cessation"],k["owner_transfers"][-1])
+        self.assertNotIn("external_cessation",[n for n,v in resolution.items() if v])
+        self.assertIsNone(resolution["return"]); self.assertIsNone(resolution["acceptance"])
+        self.assertEqual(k["results"],[])
+        self.assertTrue((root/parent["ref"]).exists(),"cleanup crashed before removing recorded controls")
+        before=save(state_ref,persisted)
+        cleanup=publish_update(root,state_ref,before["sha256"],"recover-owner-cleanup",{"retirement":k["owner_transfers"][-1]})
+        self.assertEqual(cleanup["outcome"],"owner_recovery_cleanup")
+        require_free(root)
+        self.assertFalse((root/parent["ref"]).exists()); self.assertFalse((root/worker["ref"]).exists())
+        again=publish_update(root,state_ref,sha256((root/state_ref).read_bytes()),"recover-owner-cleanup",{"retirement":k["owner_transfers"][-1]})
+        self.assertEqual(again["outcome"],"owner_recovery_cleanup")
+        self.assertEqual(sha256((root/state_ref).read_bytes()),before["sha256"],"replayed cleanup is a state-byte no-op")
+        self.assertEqual(current_binding(root,workflow)["session_sha256"],new_owner)
+        # VP-005: the next real prepared boundary after the local recovery carries owner_epoch 1 and the new owner.
+        from knowledge_core import prepare
+        retry=copy.deepcopy(dispatch); retry["dispatch_id"]="local-owner-retry"
+        next_boundary=prepare(root,persisted,{"dispatch":save(folder+"local-retry-dispatch.json",retry),
+                                              "allowed_paths":[source]})["boundary"]
+        self.assertEqual(next_boundary["owner_epoch"],1)
+        self.assertEqual(next_boundary["native_owner"],new_owner)
+        return {"persisted":persisted,"resolution":k["boundary_history"][-1],"declaration":declaration,
+                "commit_path":root/k["owner_transfers"][-1]["ref"]}
+
+    def local_historical_audit(self,*,root,workflow,persisted,declaration,commit_path,active,historical):
+        """VP-010: the retained local lineage audits clean at a real terminal state, and each tamper is refused."""
+        self.assertEqual(historical(root,persisted)["resolution_count"],1)
+        boundary_path=root/active["ref"]
+        for label,target in (("declaration",declaration),("commit record",commit_path),("boundary owner_epoch",boundary_path)):
+            original_bytes=target.read_bytes()
+            if label=="boundary owner_epoch":
+                tampered=json.loads(original_bytes); tampered["owner_epoch"]=tampered.get("owner_epoch",0)+1
+                target.write_bytes(json.dumps(tampered).encode())
+            else:
+                target.write_bytes(original_bytes+b" ")
+            with self.assertRaises(CheckError,msg="tampered "+label):
+                historical(root,persisted)
+            target.write_bytes(original_bytes)
+        self.assertEqual(historical(root,persisted)["resolution_count"],1)
+
     def test_recovered_no_start_can_block_and_cancel_without_fabricated_return(self):
         self.run_stages(lifecycle=True,recovery_cancel=True)
 
@@ -453,8 +608,52 @@ class CandidateIntegrationTests(unittest.TestCase):
     def test_candidate_scope_expanding_remediation_approval(self):
         self.run_stages(lifecycle=True, remediation="production", expand_scope=True)
 
+    INCIDENT_FIXTURE=REPO_ROOT/".agents/tests/fixtures/pre_incident_n4/pre-test-report.md"
+    INCIDENT_SHA="3b31b18fcdcf1cb6c351c3cb4a12047be408357640eee7086c208d1582129cd6"
+
+    def close_refuses_incident_fixture(self,root,state_ref,folder,report_path,raw_report,stage_tool):
+        """PRE-O-014 / VP-012 + VP-016: exact incident bytes in the canonical PRE slot, refused before any publication."""
+        fixture=CandidateIntegrationTests.INCIDENT_FIXTURE.read_bytes()
+        self.assertEqual(sha256(fixture.replace(b"\r\n",b"\n")),CandidateIntegrationTests.INCIDENT_SHA)
+        first=next(n for n,line in enumerate(fixture.decode("utf-8").splitlines(),1) if line.startswith("    - {"))
+        def snapshot():
+            state=json.loads((root/state_ref).read_text(encoding="utf-8"))
+            return {"state":(root/state_ref).read_bytes(),"history":state["history"],
+                    "outputs":state["metadata"]["raw_context"]["agent_outputs"],"artifacts":state["artifacts"],
+                    "listing":sorted(p.name for p in (root/folder).iterdir())}
+        # The incident report carries its own cycle token. Adopt that token as this fixture cycle's token (state and
+        # envelope) so the stage-return guard accepts the report as current and close reaches preseal validation.
+        incident_token=re.search(rb"cycle_token: (pre-[0-9a-f]{32})",fixture).group(1).decode()
+        original_state=(root/state_ref).read_bytes()
+        envelope_path=root/(folder+"tester-dispatch-envelope.json")
+        original_envelope=envelope_path.read_bytes()
+        aligned=json.loads(original_state)
+        aligned["execution"]["dispatch_return"]["cycle_token"]=incident_token
+        (root/state_ref).write_bytes(canonical_bytes(aligned))
+        envelope=json.loads(original_envelope)
+        envelope["cycle_token"]=incident_token
+        envelope_path.write_bytes(json.dumps(envelope).encode("utf-8"))
+        before=snapshot()
+        report_path.write_bytes(fixture)
+        try:
+            refused=stage_tool("close",expected=1)
+            after=snapshot()
+        finally:
+            report_path.write_bytes(raw_report)
+            (root/state_ref).write_bytes(original_state)
+            envelope_path.write_bytes(original_envelope)
+        self.assertFalse(refused["runtime_updated"])
+        self.assertRegex(refused["errors"][0],
+            r"^PRE report pre_test_report\.observations\[0\] at line "+str(first)+": .+")
+        self.assertEqual(after["state"],before["state"])
+        for key in ("history","outputs","artifacts"):
+            self.assertEqual(after[key],before[key],key)
+        self.assertEqual(sorted(set(after["listing"])-set(before["listing"])),[],
+                         "refused close must not publish a delivery revision, artifact snapshot or seal")
+        self.assertEqual(report_path.read_bytes(),raw_report)
+
     def run_stages(self, *, lifecycle, preparation=False, remediation=None, workflow_name="wf_feature_development", advisor_only=False,
-                   resume=False, revision=False, expand_scope=False,recovery_cancel=False,owner_recovery=False,active_v6=False,supplied_plan=False,capture=None,b1_profile=False,b2_profile=False,reject_review=False,reject_mutation=False,reject_artifact=False,sealed_recovery=False,b3_infrastructure=False,b3_delivery=False,b4_planning=False,static_reuse=False,reuse_origin=None,shared_workspace=None):
+                   resume=False, revision=False, expand_scope=False,recovery_cancel=False,owner_recovery=False,active_v6=False,supplied_plan=False,capture=None,b1_profile=False,b2_profile=False,reject_review=False,reject_mutation=False,reject_artifact=False,sealed_recovery=False,b3_infrastructure=False,b3_delivery=False,b4_planning=False,static_reuse=False,reuse_origin=None,shared_workspace=None,incident_close=False,local_operator=False,schedule_retry=False):
         b2_profile=b2_profile or b3_delivery or b4_planning
         # Real Git and checker; fixture child returns (not installed agents).
         # This is not an authorized workflow transition or installed agent test.
@@ -502,7 +701,8 @@ class CandidateIntegrationTests(unittest.TestCase):
                      f"  - capability: {REFUND}\n    doc: {doc}\n"
                      f"    operation: register\n    sources: [{sources}]\n    tasks: [TASK-001]\n")
                 staging=save(folder+"staging.json",{"writer_dispatch_id":"implementation-1-1",
-                                                    "before_writer_dispatch_ids":["pre_implement_testing-1-1"]})["ref"]
+                    "before_writer_dispatch_ids":["pre_implement_testing-1-1"]+(
+                        ["pre_implement_testing-1-2"] if schedule_retry else [])})["ref"]
                 semantic_outcome="passed"
             else:
                 self.assertEqual(capture,"no-capture")
@@ -603,6 +803,16 @@ class CandidateIntegrationTests(unittest.TestCase):
             save(state_ref,state)
             save(BINDING,{"contract":"knowledge-core-session-binding/v1","workflow_id":workflow,
                           "state_ref":state_ref,"workspace":str(root.resolve()),"session_sha256":owner})
+            if local_operator:
+                from test_knowledge_operator_recovery import operator_module
+                operator_module(self)  # readiness: approved operator surface must exist
+                # Fresh keyless local enrollment through the real API, before any transition (DEC-002).
+                choice=save(folder+"local-trust-choice.json",{"answer":{"recovery_mode":"local_operator_cooperative"},
+                            "accepted_assurance_limit":"cooperative limit"})
+                enrolled=publish_update(root,state_ref,sha256((root/state_ref).read_bytes()),
+                    "enroll-recovery-authority",{"mode":"local_operator_cooperative","trust_choice":choice})
+                self.assertEqual(enrolled["outcome"],"recovery_authority_pinned")
+                state=json.loads((root/state_ref).read_text(encoding="utf-8"))
             if owner_recovery=="sealed" or b3_infrastructure:
                 from knowledge_owner_recovery import observe
                 keys=json.loads(subprocess.run(["node","-e",
@@ -725,7 +935,7 @@ class CandidateIntegrationTests(unittest.TestCase):
         req["intent"] = save(folder+"intent.json", intent["knowledge_intent"])
         state_ref = f".agents/orchestration/runtime/{workflow}.json"
         original = save(state_ref, state)
-        if owner_recovery and owner_recovery!="sealed":
+        if owner_recovery and owner_recovery!="sealed" and not local_operator:
             from knowledge_owner_recovery import observe
             from knowledge_lifecycle import BINDING
             owner="a"*64
@@ -1221,6 +1431,38 @@ class CandidateIntegrationTests(unittest.TestCase):
                     active = save(prefix+"boundary.json", boundary)
                     request["boundary"] = active
                     armed = publish_update(root, state_ref, before["sha256"], "review-arm" if review else "arm", request)
+                    if schedule_retry and stage==("PRE_IMPLEMENT_TESTING" if schedule_retry is True else "IMPLEMENTATION"):
+                        # PRE-O-015 (REQ-012, VP-013): ordered reserved early retry; unprofiled (B3 off) staged workflow.
+                        persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
+                        claim=save(prefix+"claim.json",{"contract": CLAIM,"workflow_id":workflow,"boundary":active,
+                                   "dispatch_id":did,"intent_digest":req["intent"]["sha256"]})
+                        publish_update(root,state_ref,armed["state_sha256"],"claim",{"boundary":active,"claim":claim})
+                        persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
+                        save(lifecycle_ref(workflow,active,"vetoed"),{"contract":"knowledge-core-native-veto/v1",
+                            "workflow_id":workflow,"boundary":active,"claim":claim,"dispatch_id":did,"role":agent,
+                            "state":stage,"owner":owner,"tool_call_id":"call","index":0,"reason":"fixture E unsuccessful"})
+                        d=save(prefix+"veto-diagnostic.json",no_start(root,persisted,{})["diagnostic"])
+                        r=save(prefix+"veto-resolution.json",no_start(root,persisted,{"diagnostic":d})["resolution"])
+                        before=save(state_ref,persisted)
+                        publish_update(root,state_ref,before["sha256"],"no-start",{"diagnostic":d,"resolution":r})
+                        persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
+                        def attempt_of(dispatch_id):
+                            copy_dispatch=copy.deepcopy(dispatch);copy_dispatch["dispatch_id"]=dispatch_id
+                            return prepare(root,persisted,{"dispatch":save(folder+dispatch_id+"-dispatch.json",copy_dispatch),
+                                                           "allowed_paths":request["allowed_paths"]})["boundary"]
+                        if schedule_retry=="writer":
+                            # VP-013: W resolved unsuccessfully; a W retry and an earlier dispatch after W are refused.
+                            with self.assertRaisesRegex(CheckError,"Scheduled retry requires reserved earlier ID or explicit reapproval"):
+                                attempt_of("implementation-1-2")
+                            with self.assertRaisesRegex(CheckError,"Earlier dispatch after writer deadline"):
+                                attempt_of("pre_implement_testing-1-2")
+                            return
+                        reserved=attempt_of("pre_implement_testing-1-2")
+                        self.assertEqual(reserved["attempt"],2)
+                        self.assertNotIn("retry_reservation",reserved)
+                        with self.assertRaisesRegex(CheckError,"Scheduled retry requires reserved earlier ID or explicit reapproval"):
+                            attempt_of("pre_implement_testing-unreserved-retry")
+                        return
                     if recovery_cancel and stage=="IMPLEMENTATION":
                         persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
                         diag=save(prefix+"no-start.json",{"contract":"knowledge-core-no-start/v1","workflow_id":workflow,
@@ -1356,6 +1598,20 @@ class CandidateIntegrationTests(unittest.TestCase):
                         (root/proof["ref"]).write_bytes(b"{}")
                         with self.assertRaises(CheckError):
                             historical(root,persisted)
+                        return
+                    if owner_recovery and owner_recovery!="sealed" and local_operator:
+                        self.assertEqual(stage,"PREPARE_CODEBASE")
+                        family=self.local_claimed_family(root=root,ws=ws,save=save,workflow=workflow,folder=folder,
+                            state_ref=state_ref,active=active,claim=claim,did=did,agent=agent,stage=stage,
+                            source=source,dispatch=dispatch,status=owner_recovery)
+                        persisted=family["persisted"]
+                        ordinary=copy.deepcopy(persisted)
+                        ordinary["execution"]["blocker"]={"resume_target":stage,"reason":"local operator recovery fixture"}
+                        ordinary_update(ordinary,"local-owner-recovery-blocker")
+                        advance("preparation_blocked","BLOCKED",recovery_resolution=family["resolution"])
+                        advance("cancelled","CANCELLED")
+                        self.local_historical_audit(root=root,workflow=workflow,persisted=persisted,active=active,
+                            declaration=family["declaration"],commit_path=family["commit_path"],historical=historical)
                         return
                     if owner_recovery and owner_recovery!="sealed":
                         self.assertEqual(stage,"PREPARE_CODEBASE")
@@ -1697,6 +1953,10 @@ class CandidateIntegrationTests(unittest.TestCase):
                                 self.assertEqual(sha256((root/state_ref).read_bytes()),before["sha256"])
                             finally:
                                 report_path.write_bytes(raw_report)
+                            if variant=="tester.pre" and incident_close:
+                                # Own subTest: a red diagnostic must not abort the rest of the lifecycle.
+                                with self.subTest(obligation="PRE-O-014 incident close"):
+                                    CandidateIntegrationTests.close_refuses_incident_fixture(self,root,state_ref,folder,report_path,raw_report,stage_tool)
                         closed_stage=stage_tool("close")
                         self.assertTrue(closed_stage["delivered"])
                         persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
