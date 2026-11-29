@@ -1064,6 +1064,63 @@ class CandidateIntegrationTests(unittest.TestCase):
                                         report_path.write_bytes(original_report)
                                     with self.assertRaisesRegex(ImpactError,"Declared changed paths differ"):
                                         normalize(root,{"changed_files":[verification]},[],source=observed)
+                                if remediation and not static_reuse:
+                                    # Use the actual settled runtime source, not an invented
+                                    # authoritative dictionary. Builder remains advisory.
+                                    from build_test_execution_plan import build,build_parser,BuilderError
+                                    from check_knowledge_targets import canonical_digest
+                                    from test_check_knowledge_targets import SRC_A
+                                    vp=persisted["artifacts"]["verification_plan"]
+                                    projection={"source":{"path":vp,"sha256":sha256((root/vp).read_bytes())},
+                                        "verification_plan":{"cases":[
+                                            {"id":"VP-001","selection_policy":"always"},
+                                            {"id":"FX-CONSUMER","selection_policy":"impact_based","impact_paths":[SRC_A]},
+                                            {"id":"FX-UNRELATED","selection_policy":"impact_based","impact_paths":["never/**"]},
+                                            {"id":"FX-TRIGGER","selection_policy":"trigger_based","triggers":["risk"]}]}}
+                                    projection_ref=save(prefix+"c7-projection.json",projection)["ref"]
+                                    triggers=save(prefix+"c7-triggers.json",{"risk":True})["ref"]
+                                    handoff={"structural_completeness":"complete",
+                                             "verified_consumer_symbols":["Fixture.print"],
+                                             "semantic_selector":{"mode":"disabled","excluded_cases":["VP-001","FX-TRIGGER"]}}
+                                    if observed["identity"]:
+                                        raw_file=(root/SRC_A).read_bytes()
+                                        mapping={"contract":"impact-symbol-evidence/v1","producer":"explorer",
+                                            "source_change_digest":canonical_digest(observed["identity"]),"symbol":"Fixture.print",
+                                            "path":SRC_A,"file_sha256":sha256(raw_file),"line":1,
+                                            "line_sha256":sha256(raw_file.splitlines()[0])}
+                                        mapping_ref=save(prefix+"c7-mapping.json",mapping)
+                                        handoff["symbol_mappings"]=[{"symbol":"Fixture.print","evidence":mapping_ref}]
+                                    handoff_ref=save(prefix+"c7-handoff.json",handoff)["ref"]
+                                    args=build_parser().parse_args(["--plan",projection_ref,
+                                        "--source-change-ref",source_ref,"--testing-source-state",source_state,
+                                        "--runtime-state",state_ref,"--runtime-state-sha256",state_digest,
+                                        "--impact-handoff",handoff_ref,"--trigger-evaluation",triggers])
+                                    draft=build(args,root)
+                                    impact=draft["builder"]["inputs"]["impact"]
+                                    self.assertTrue(draft["draft"])
+                                    self.assertEqual(draft["selected_cases"]["direct"],["VP-001"])
+                                    self.assertEqual(draft["selected_cases"]["conditional"],["FX-TRIGGER"])
+                                    self.assertEqual(impact["mutation_lineage"],observed["mutation_lineage"])
+                                    self.assertEqual(impact["changed_paths"],observed["changed_paths"] or [])
+                                    if observed["identity"]:
+                                        self.assertEqual(impact["verified_consumer_paths"],[SRC_A])
+                                        self.assertNotIn(SRC_A,impact["changed_paths"])
+                                        self.assertEqual(draft["selected_cases"]["impacted_regression"],["FX-CONSUMER"])
+                                        foreign=save(".agents/orchestration/runtime/foreign-evidence/c7-mapping.json",mapping)
+                                        handoff["symbol_mappings"][0]["evidence"]=foreign
+                                        degraded=normalize(root,handoff,[],source=observed)
+                                        self.assertEqual(degraded["verified_consumer_paths"],[])
+                                        self.assertEqual(degraded["structural_completeness"]["effective"],"partial")
+                                    else:
+                                        self.assertEqual(impact["structural_completeness"]["effective"],"partial")
+                                        self.assertIn("FX-UNRELATED",[x["case_id"] for x in draft["unresolved_cases"]])
+                                    # Identical bytes at another path are not an approved revision.
+                                    other=prefix+"c7-other-verification.md"
+                                    (root/other).write_bytes((root/vp).read_bytes())
+                                    projection["source"]["path"]=other
+                                    save(projection_ref,projection)
+                                    with self.assertRaisesRegex(BuilderError,"runtime approved verification revision"):
+                                        build(args,root)
                                 self.assertIsNotNone(explicit_pre)
                                 plan_path=persisted["artifacts"]["test_execution_plan"]
                                 test_plan=json.loads((root/plan_path).read_text(encoding="utf-8"))
