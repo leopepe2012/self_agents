@@ -155,7 +155,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
-    witness=bool(args.evidence_case_id or args.cycle_token)
+    witness=args.evidence_case_id is not None or args.cycle_token is not None
     before=None
     if witness:
         if not all(isinstance(v,str) and v.strip() and v==v.strip() for v in (args.evidence_case_id,args.cycle_token)):
@@ -172,6 +172,21 @@ def main(argv: list[str] | None = None) -> int:
     script_rel, slug = ALLOWLIST[args.command]
     fingerprint, file_count = workspace_fingerprint(root)
     key = cache_key(args.command, root, fingerprint)
+
+    if witness:
+        # Preflight outputs before executing or mutating the legacy cache/log.
+        from knowledge_reuse_freshness import witness_ref
+        from check_knowledge_targets import CheckError,ignored_runtime_ref,optional_regular_path
+        ref=witness_ref(workflow_id,args.cycle_token,args.evidence_case_id,args.command)
+        prefix=(RUNTIME_REL/f"{workflow_id}-evidence").as_posix()
+        try:
+            for target in (ref,prefix+"/check-cache.json",prefix+f"/cached-checks/{slug}-{key[:12]}.log"):
+                ignored_runtime_ref(root,workflow_id,target)
+            if optional_regular_path(root,ref) is not None:
+                raise CheckError("static_witness_invalid","Original execution witness already exists")
+        except (CheckError,OSError,ValueError) as exc:
+            print(f"refused: {exc}",file=sys.stderr)
+            return 2
 
     evidence_dir = (root / RUNTIME_REL / f"{workflow_id}-evidence").resolve()
     evidence_dir.mkdir(parents=True, exist_ok=True)

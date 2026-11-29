@@ -181,6 +181,29 @@ class LogicalArtifactBindingTests(unittest.TestCase):
         with self.assertRaisesRegex(CheckError,"fresh execution required"):
             logical_requirements(Path("."),state,plan,"PRE_IMPLEMENT_TESTING")
 
+    def test_typed_current_cycle_report_cannot_change_execution_mode(self):
+        from knowledge_stage_evidence import verify_final_report
+        state={"workflow_id":"w","current_state":"TESTING","testing":{"source_state":"IMPLEMENTATION"},
+               "execution":{"project_knowledge":{"contract_profile":"knowledge-core/b4-v1","retry_policy":{}}},
+               "artifacts":{"verification_plan":"vp.md","test_execution_plan":"plan.json"}}
+        plan={"source_change_ref":"change.md","selected_cases":{"direct":["VP-001"]},
+              "decisions":[{"case_id":"VP-001","mode":"execute","evidence_requirement":{
+                  "artifact_slot":"test_report","binding":"current_cycle","case_id":"VP-001"}}]}
+        row={"case_id":"VP-001","result":"passed","evidence_mode":"reused","evidence_refs":["check.log"],
+             "origin_evidence_ref":"check.log","validity_rationale":"claimed valid"}
+        report={"status":"passed","verification_plan_ref":"vp.md","test_execution_plan_ref":"plan.json",
+                "source_change_ref":"change.md","testing_source_state":"IMPLEMENTATION","case_results":[row],
+                "conclusion":{"result":"passed","blocking_failures":[]},"failures":[]}
+        with patch("knowledge_stage_evidence.evidence_bytes",return_value=b"fixture"):
+            with self.assertRaisesRegex(CheckError,"Typed execution decision differs"):
+                verify_final_report(Path("."),state,plan,report)
+            row["evidence_mode"]="executed"
+            row.pop("origin_evidence_ref")
+            self.assertEqual(verify_final_report(Path("."),state,plan,report),set())
+            plan["decisions"][0]["mode"]="reuse"
+            with self.assertRaisesRegex(CheckError,"Typed execution decision differs"):
+                verify_final_report(Path("."),state,plan,report)
+
     def test_current_cycle_absent_output_missing_input_and_instance_isolation(self):
         import json
         import subprocess

@@ -243,7 +243,18 @@ def snapshot_files(
                 relative = (Path(directory) / name).relative_to(root).as_posix()
                 if any(fnmatchcase(relative, glob) for glob in snapshot_globs):
                     paths.add(relative)
-    return [{"path": path, "sha256": sha256_of(root / path)} for path in sorted(paths)]
+    # Snapshot globs are not authority to follow links outside the workspace.
+    from check_knowledge_targets import CheckError,evidence_bytes
+    from impact_handoff_normalization import path_identity
+    try:
+        result=[]
+        for path in sorted(paths):
+            if path_identity(root,path) is None:
+                raise ImpactError("Snapshot input disappeared: "+path)
+            result.append({"path":path,"sha256":hashlib.sha256(evidence_bytes(root,path)).hexdigest()})
+        return result
+    except (CheckError,ImpactError,OSError,ValueError) as exc:
+        raise BuilderError(2,f"Unsafe or missing draft snapshot input: {exc}") from exc
 
 
 def build(args: argparse.Namespace, root: Path) -> dict[str, Any]:

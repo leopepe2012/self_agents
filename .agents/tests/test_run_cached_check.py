@@ -101,6 +101,23 @@ class ReuseCycleTests(RunCachedCheckTestCase):
         self.assertEqual(witness["exit_code"],0)
         self.assertEqual(witness["log"]["ref"],verdict["log_path"])
         self.assertNotIn("execution_witness_ref",self.verdict(self.run_check(CMD_RT)))
+        immutable=self.root/verdict["execution_witness_ref"]
+        original_log=self.root/verdict["log_path"]
+        cache=self.evidence/"check-cache.json"
+        before=[p.read_bytes() for p in (immutable,original_log,cache)]
+        repeated=subprocess.run([sys.executable,str(SCRIPT),"--root",str(self.root),
+            "--workflow-id","wf-cache","--command",CMD_RT,"--json","--evidence-case-id","VP-002",
+            "--cycle-token","test-fresh"],capture_output=True,text=True,encoding="utf-8")
+        self.assertEqual(repeated.returncode,2,repeated.stdout+repeated.stderr)
+        self.assertIn("already exists",repeated.stderr)
+        self.assertEqual([p.read_bytes() for p in (immutable,original_log,cache)],before)
+        subprocess.run(["git","add","-f","--",verdict["log_path"]],cwd=self.root,check=True)
+        tracked=subprocess.run([sys.executable,str(SCRIPT),"--root",str(self.root),
+            "--workflow-id","wf-cache","--command",CMD_RT,"--json","--evidence-case-id","VP-002",
+            "--cycle-token","test-tracked"],capture_output=True,text=True,encoding="utf-8")
+        self.assertEqual(tracked.returncode,2,tracked.stdout+tracked.stderr)
+        self.assertEqual([p.read_bytes() for p in (immutable,original_log,cache)],before)
+        subprocess.run(["git","reset","-q","HEAD","--",verdict["log_path"]],cwd=self.root,check=True)
         # Even ignored linked inputs must not disappear from the strict witness.
         link=self.root/".agents/scripts/fixture-linked-directory"
         try:

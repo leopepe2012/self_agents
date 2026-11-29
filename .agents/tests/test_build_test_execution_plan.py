@@ -195,6 +195,20 @@ class BuilderTests(unittest.TestCase):
         self.assertEqual(draft["builder"]["inputs"]["changed_paths"],[])
         self.assertIn("FX-I2",[x["case_id"] for x in draft["unresolved_cases"]])
 
+    def test_snapshot_glob_refuses_linked_file(self):
+        from build_test_execution_plan import snapshot_files,BuilderError
+        import tempfile
+        with tempfile.TemporaryDirectory() as outside:
+            external=Path(outside)/"external.txt"
+            external.write_text("not a workspace input",encoding="utf-8")
+            target=self.root/"src/pay/linked.txt"
+            try:
+                target.symlink_to(external)
+            except (OSError,NotImplementedError):
+                self.skipTest("Symlink unavailable on this host")
+            with self.assertRaisesRegex(BuilderError,"Unsafe or missing draft snapshot"):
+                snapshot_files(self.root,"plans/verification-plan.md",[],["src/pay/*.txt"])
+
     def test_b4_explicit_empty_delta_and_prior_completeness(self):
         handoff=json.loads((self.root/"handoff.json").read_text())
         handoff["changed_files"]=[]

@@ -423,13 +423,16 @@ def verify_final_report(root,state,plan,report,*,require_success=True,reuse_path
         explicit=None
         if b4_profile(state.get("execution",{}).get("project_knowledge",{})):
             decisions=[d for d in plan.get("decisions",[]) if isinstance(d,dict) and d.get("case_id")==row["case_id"]]
-            typed=[d for d in decisions if any(binding=="explicit_evidence" for _,_,binding in row_requirements(d))]
+            typed=[d for d in decisions if any(row_requirements(d))]
             if typed:
                 if len(decisions)!=1:
                     reject("Ambiguous typed case decision")
-                explicit=typed[0]
-                if (mode=="reused")!=(explicit.get("mode")=="reuse") and observed:
+                decision=typed[0]
+                if observed and (decision.get("mode") not in ("execute","reuse")
+                        or (mode=="reused")!=(decision["mode"]=="reuse")):
                     reject("Typed execution decision differs from report evidence mode")
+                if any(binding=="explicit_evidence" for _,_,binding in row_requirements(decision)):
+                    explicit=decision
         if explicit is not None and mode=="reused":
             from knowledge_reuse_freshness import validate_explicit_reuse
             proof=validate_explicit_reuse(root,state,plan,explicit)
