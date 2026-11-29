@@ -92,7 +92,7 @@ def verify(root,workflow,boundary,resolution,receipt,*,historical):
 
 
 
-def resolve_explicit_report(root,state,reference):
+def resolve_explicit_report(root,state,reference,*,include_lineage=False):
     """Resolve an exact committed report revision, not a freshness verdict.
 
     Source selection is explicit. A different instance must have a verified
@@ -161,4 +161,8 @@ def resolve_explicit_report(root,state,reference):
             reject("Explicit PRE source lacks the requested case")
     if report.get("cycle_token")!=source["cycle_token"]:
         reject("Explicit source report token differs from retained revision")
-    return {"pointer":v["snapshot"],"raw":raw}
+    result={"pointer":v["snapshot"],"raw":raw}
+    if include_lineage:
+        result.update(source_state=source_state,records=records,boundary=b,resolution=e,
+                      revision=v,selected_revision=revisions[-1][1],report=report)
+    return result

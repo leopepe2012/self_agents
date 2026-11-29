@@ -256,12 +256,18 @@ def build(args: argparse.Namespace, root: Path) -> dict[str, Any]:
     from knowledge_stage_evidence import approved_evidence_requirements,logical_reference
     from check_knowledge_targets import CheckError
     try:
-        declarations=approved_evidence_requirements((root/source_path).read_bytes())
+        approved_raw=(root/source_path).read_bytes()
+        declarations=approved_evidence_requirements(approved_raw)
+        reuse_policies=approved_evidence_requirements(approved_raw,reuse_policies=True)
         declared={case:requirement for (phase,case),requirement in declarations.items() if phase=="TESTING"}
         if not set(declared)<={case["id"] for case in cases}:
             raise BuilderError(1,"Approved evidence requirement is missing from verification projection")
         for case in cases:
             requirement=declared.get(case["id"])
+            if case["id"] in reuse_policies:
+                if case.get("freshness_policy","reuse_if_valid")!="reuse_if_valid":
+                    raise BuilderError(1,f"Case {case['id']}: projection contradicts approved freshness policy")
+                case["freshness_policy"]="reuse_if_valid"
             if requirement is not None:
                 if "evidence_requirement" in case and case["evidence_requirement"]!=requirement:
                     raise BuilderError(1,f"Case {case['id']}: projection changes approved evidence requirement")

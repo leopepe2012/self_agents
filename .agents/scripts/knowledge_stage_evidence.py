@@ -98,7 +98,7 @@ def local_legacy_ref(state,ref):
     return ref
 
 
-def approved_evidence_requirements(raw):
+def approved_evidence_requirements(raw,*,reuse_policies=False):
     """Read one reserved, closed JSON declaration block from approved Markdown.
 
     No generic Markdown/YAML projection, URI syntax or interpolation. Legacy
@@ -106,6 +106,7 @@ def approved_evidence_requirements(raw):
     of the reserved keys rather than silently treating them as legacy.
     """
     declarations={}
+    policies={}
     found=False
     marker=re.compile(r'(?<![\w])["\']?evidence_requirements?["\']?\s*:')
     for lines,closed in fenced_parts(raw.decode("utf-8-sig")):
@@ -116,8 +117,21 @@ def approved_evidence_requirements(raw):
             reject("Expected one closed evidence_requirements JSON block")
         found=True
         value=strict_json(body.encode("utf-8"),"verification-plan declaration","candidate_stage_evidence_invalid")
-        if not isinstance(value,dict) or set(value)!={"evidence_requirements"} or not isinstance(value["evidence_requirements"],list):
+        if (not isinstance(value,dict) or set(value)-{"evidence_requirements","static_reuse"}
+                or not isinstance(value.get("evidence_requirements"),list)
+                or not isinstance(value.get("static_reuse",[]),list)):
             reject("Invalid approved evidence_requirements declaration")
+        from run_cached_check import ALLOWLIST
+        for policy in value.get("static_reuse",[]):
+            if (not isinstance(policy,dict) or set(policy)!={"case_id","freshness_policy","command","expectation"}
+                    or not isinstance(policy["case_id"],str) or not policy["case_id"].strip()
+                    or policy["case_id"]!=policy["case_id"].strip()
+                    or policy["case_id"] in policies
+                    or policy["freshness_policy"]!="reuse_if_valid"
+                    or not isinstance(policy["command"],str) or policy["command"] not in ALLOWLIST
+                    or not isinstance(policy["expectation"],str) or not policy["expectation"].strip()):
+                reject("Invalid approved static reuse policy")
+            policies[policy["case_id"]]=policy
         for row in value["evidence_requirements"]:
             if not isinstance(row,dict) or set(row)!={"phase","evidence_requirement"} or row["phase"] not in CYCLE_SLOTS:
                 reject("Invalid approved evidence requirement phase or shape")
@@ -131,7 +145,9 @@ def approved_evidence_requirements(raw):
             if key in declarations:
                 reject("Duplicate approved evidence requirement for case/phase")
             declarations[key]=requirement
-    return declarations
+    if any(("TESTING",case) not in declarations for case in policies):
+        reject("Static reuse policy requires a declared final case")
+    return policies if reuse_policies else declarations
 
 
 def verify_requirement_projection(plan,phase,declarations):
@@ -207,12 +223,21 @@ def logical_requirements(root,state,plan,phase):
             elif binding=="approved_revision":
                 pointer=approved_plan_pointer(root,state,slot)
             else:
-                if row.get("mode")!="execute":
-                    reject("Explicit evidence is identity-only; fresh execution required pending H13")
                 if not assigned:
                     reject("Explicit PRE input requires exact case identity")
                 exact={**ref,"case_id":assigned}
-                pointer=resolve_explicit_report(root,state,exact)["pointer"]
+                if row.get("mode")=="reuse" and phase=="TESTING":
+                    from knowledge_reuse_freshness import validate_explicit_reuse
+                    proof=validate_explicit_reuse(root,state,plan,row)
+                    for item in proof["inputs"]:
+                        if item["ref"] in pointers and pointers[item["ref"]]!=item:
+                            reject("Conflicting logical evidence pointers")
+                        pointers[item["ref"]]=item
+                    pointer=proof["report"]
+                elif row.get("mode")=="execute":
+                    pointer=resolve_explicit_report(root,state,exact)["pointer"]
+                else:
+                    reject("Explicit evidence is identity-only; fresh execution required")
             if pointer["ref"] in pointers and pointers[pointer["ref"]]!=pointer:
                 reject("Conflicting logical evidence pointers")
             pointers[pointer["ref"]]=pointer
@@ -317,7 +342,7 @@ def string_ids(values,label):
 FAILURE_CLASSES={"production_code","test_artifact","environment_or_tooling","verification_plan_gap","unknown"}
 
 
-def verify_final_report(root,state,plan,report,*,require_success=True):
+def verify_final_report(root,state,plan,report,*,require_success=True,reuse_paths=None):
     """Shared final delivery checks; only success requires all selected cases passed."""
     slots=state["artifacts"]
     status=report.get("status")
@@ -388,6 +413,28 @@ def verify_final_report(root,state,plan,report,*,require_success=True):
         refs=row.get("evidence_refs",[])
         if not isinstance(refs,list) or (observed and not refs):
             reject("Case evidence references required")
+        from workflow_definition import b4_profile
+        explicit=None
+        if b4_profile(state.get("execution",{}).get("project_knowledge",{})):
+            decisions=[d for d in plan.get("decisions",[]) if isinstance(d,dict) and d.get("case_id")==row["case_id"]]
+            typed=[d for d in decisions if any(binding=="explicit_evidence" for _,_,binding in row_requirements(d))]
+            if typed:
+                if len(decisions)!=1:
+                    reject("Ambiguous typed case decision")
+                explicit=typed[0]
+                if (mode=="reused")!=(explicit.get("mode")=="reuse") and observed:
+                    reject("Typed execution decision differs from report evidence mode")
+        if explicit is not None and mode=="reused":
+            from knowledge_reuse_freshness import validate_explicit_reuse
+            proof=validate_explicit_reuse(root,state,plan,explicit)
+            origin=proof["origin"]["ref"]
+            if (row["result"]!="passed" or not row.get("validity_rationale")
+                    or row.get("origin_evidence_ref")!=origin or refs!=[origin]):
+                reject("Explicit reuse report must identify the original executed log")
+            evidence_bytes(root,origin,proof["origin"]["sha256"])
+            if reuse_paths is not None:
+                reuse_paths.add(origin)
+            continue
         for ref in string_ids(refs,"case evidence"):
             evidence_bytes(root,report_evidence_ref(state,plan,ref))
         if mode=="reused":
@@ -399,7 +446,7 @@ def verify_final_report(root,state,plan,report,*,require_success=True):
                 for decision in plan.get("decisions",[]):
                     if (isinstance(decision,dict) and decision.get("case_id")==row["case_id"]
                             and any(binding=="explicit_evidence" for _,_,binding in row_requirements(decision))):
-                        reject("Explicit evidence cannot authorize reused result pending H13")
+                        reject("Explicit evidence requires verified freshness and original execution")
             evidence_bytes(root,row["origin_evidence_ref"])
     return {row["classification"] for row in failures}
 
@@ -589,6 +636,7 @@ def validate_tester_delivery(root,state,raw,*,result=None,event=None):
     token=block.get("cycle_token")
     plan_ref=tester_plan(root,state)
     plan=pointer(root,state["workflow_id"],plan_ref)
+    reuse_paths=set()
     if phase=="PRE_IMPLEMENT_TESTING":
         report=pre_projection(raw)
         projection={"cycle_token":token,"manifest_ref":state["artifacts"].get("base_spec_test_manifest")}
@@ -598,7 +646,7 @@ def validate_tester_delivery(root,state,raw,*,result=None,event=None):
         report=strict_json(raw,"test-report.json","candidate_stage_evidence_invalid")
         if not isinstance(report,dict):
             reject("Final report must be an object")
-        classes=verify_final_report(root,state,plan,report,require_success=False)
+        classes=verify_final_report(root,state,plan,report,require_success=False,reuse_paths=reuse_paths)
 
     if not isinstance(token,str) or not token or report.get("cycle_token")!=token:
         reject("Tester report differs from current cycle token")
@@ -633,7 +681,7 @@ def validate_tester_delivery(root,state,raw,*,result=None,event=None):
                 paths.update(row.get(key,[]))
     from workflow_definition import b4_profile
     if b4_profile(state.get("execution",{}).get("project_knowledge",{})):
-        for path in paths:
+        for path in paths-reuse_paths:
             local_legacy_ref(state,path)
     refs["report_evidence"]=[dependency_pointer(root,ref) for ref in sorted(paths)]
     return refs
