@@ -94,6 +94,8 @@ def context(root, state):
         reject("Checked plan, approval, scope and intent disagree")
     from workflow_definition import b4_profile
     if b4_profile(k):
+        from knowledge_plan_contract import verify_bound_verification
+        verify_bound_verification(root,state,plan)
         from knowledge_plan_controls import verify_current_bound
         verify_current_bound(root,state,intent,checked)
     if b3_profile(k):
@@ -307,6 +309,16 @@ def closed(root, workflow, k, *, historical=False):
                         or not isinstance(ref["ref"], str) or not ref["ref"].startswith(PREFIX+workflow+"-evidence/")
                         or not re.fullmatch(r"[0-9a-f]{64}", ref.get("sha256", ""))):
                     reject("Invalid completed review report pointer")
+        if boundary["contract"]==MUTATION and entry.get("receipt") and "mutation_delta" in receipt:
+            from workflow_definition import b4_profile
+            from impact_handoff_normalization import committed_delta,ImpactError
+            if not b4_profile(k):
+                reject("Mutation delta pin requires staged B4")
+            try:
+                if committed_delta(root,workflow,boundary,entry,receipt,historical=historical) is None:
+                    reject("Mutation delta pin lacks committed ordinary mutation")
+            except ImpactError as exc:
+                reject(str(exc))
         from knowledge_artifact_history import verify as verify_artifacts
         verify_artifacts(root,workflow,boundary,entry,receipt if entry.get("receipt") is not None and boundary["contract"]==MUTATION else None,historical=historical)
         records.append((boundary, entry))
@@ -820,6 +832,13 @@ def _resolve(root, state, request, *, review=False):
     receipt = reconcile(root, workflow, k, intent, "result", boundary=boundary, pending=pending)
     receipt.update(boundary=active, ordinary_return=request["return"], ordinary_evidence=request["ordinary_evidence"],
                    ordinary_acceptance=request["acceptance"], ordinary_success=success, dispatch_claim=claim)
+    from workflow_definition import b4_profile
+    if b4_profile(k):
+        from impact_handoff_normalization import capture_mutation_delta,ImpactError
+        try:
+            receipt["mutation_delta"]=capture_mutation_delta(root,state,boundary,actual)
+        except ImpactError as exc:
+            reject(str(exc))
     if boundary["state"]=="PREPARE_CODEBASE" and success and state.get("execution",{}).get("max_review_cycles") is not None:
         from knowledge_stage_evidence import verify_preparation, dependent_evidence
         verify_preparation(root,state,payload)

@@ -99,6 +99,30 @@ class BuilderTests(unittest.TestCase):
     def decision(self, draft, case_id):
         return next(item for item in draft["decisions"] if item["case_id"] == case_id)
 
+    def test_approved_markdown_evidence_requirement_projection(self):
+        requirement={"artifact_slot":"test_report","binding":"current_cycle","case_id":"FX-A1"}
+        declaration={"evidence_requirements":[{"phase":"TESTING","evidence_requirement":requirement}]}
+        self.plan_md.write_text("# Verification\n```json\n"+json.dumps(declaration)+"\n```\n",encoding="utf-8")
+        self.write_projection()
+        draft=self.parsed(self.vp009())
+        self.assertEqual(self.decision(draft,"FX-A1")["evidence_requirement"],requirement)
+        cases=copy.deepcopy(self.cases)
+        cases["cases"][0]["evidence_requirement"]={"artifact_slot":"verification_plan","binding":"approved_revision"}
+        self.write_projection(cases)
+        self.parsed(self.vp009(),1)
+
+    def test_unknown_current_mutation_cannot_use_caller_delta_or_exclude(self):
+        from impact_handoff_normalization import normalize,ImpactError
+        source={"identity":None,"baseline":None,"changed_paths":None,"mutation_lineage":[],
+                "source_gap":"TEST_REMEDIATION_NOT_YET_SETTLED"}
+        result=normalize(self.root,{"structural_completeness":"complete","changed_files":["src/pay/callback.py"]},[],source=source)
+        self.assertEqual(result["changed_paths"],[])
+        self.assertEqual(result["structural_completeness"]["effective"],"partial")
+        self.assertIsNone(result["source_change_digest"])
+        self.assertIn("TEST_REMEDIATION_NOT_YET_SETTLED",[g["code"] for g in result["verification_relevant_gaps"]])
+        with self.assertRaises(ImpactError):
+            normalize(self.root,{},[],source=source,baseline_ref="baseline.json",baseline_sha256=self.baseline_sha)
+
     def test_vp009_deterministic_draft_selects_and_excludes(self):
         first, second = self.vp009(), self.vp009()
         draft = self.parsed(first)
@@ -171,6 +195,46 @@ class BuilderTests(unittest.TestCase):
         self.assertEqual(draft["builder"]["inputs"]["changed_paths"],[])
         self.assertIn("FX-I2",[x["case_id"] for x in draft["unresolved_cases"]])
 
+    def test_snapshot_glob_refuses_linked_file(self):
+        from build_test_execution_plan import snapshot_files,BuilderError
+        import tempfile
+        with tempfile.TemporaryDirectory() as outside:
+            external=Path(outside)/"external.txt"
+            external.write_text("not a workspace input",encoding="utf-8")
+            target=self.root/"src/pay/linked.txt"
+            try:
+                target.symlink_to(external)
+            except (OSError,NotImplementedError):
+                self.skipTest("Symlink unavailable on this host")
+            with self.assertRaisesRegex(BuilderError,"Unsafe or missing draft snapshot"):
+                snapshot_files(self.root,"plans/verification-plan.md",[],["src/pay/*.txt"])
+
+    def test_b4_explicit_empty_delta_and_prior_completeness(self):
+        handoff=json.loads((self.root/"handoff.json").read_text())
+        handoff["changed_files"]=[]
+        (self.root/"handoff.json").write_text(json.dumps(handoff))
+        self.parsed(self.vp009(),2)
+        handoff.pop("changed_files")
+        handoff["structural_completeness"]={"declared":"complete","effective":"unknown"}
+        (self.root/"handoff.json").write_text(json.dumps(handoff))
+        draft=self.parsed(self.vp009())
+        self.assertEqual(draft["builder"]["inputs"]["impact"]["structural_completeness"]["effective"],"unknown")
+        self.assertIn("FX-I2",[x["case_id"] for x in draft["unresolved_cases"]])
+        self.assertEqual(draft["selected_cases"]["direct"],["FX-A1","FX-A2"])
+
+    def test_b4_malformed_impact_and_trigger_fields_never_exclude(self):
+        cases=copy.deepcopy(self.cases)
+        for case in cases["cases"]:
+            if case["id"]=="FX-I2":
+                case["impact_paths"]=["src/ledger/**",42]
+            if case["id"]=="FX-T1":
+                case["triggers"]=["schema_changed",False]
+        self.write_projection(cases)
+        draft=self.parsed(self.vp009())
+        self.assertEqual({x["case_id"] for x in draft["unresolved_cases"]},{"FX-I2","FX-T1"})
+        self.assertEqual(draft["selected_cases"]["direct"],["FX-A1","FX-A2"])
+        self.assertIn("FX-I1",draft["selected_cases"]["impacted_regression"])
+
     def test_b4_source_bound_symbol_mapping_freshness(self):
         from impact_handoff_normalization import normalize
         from check_knowledge_targets import canonical_digest
@@ -197,6 +261,13 @@ class BuilderTests(unittest.TestCase):
         self.assertEqual(view["verified_consumer_symbols"],[])
         self.assertEqual(view["structural_completeness"]["effective"],"partial")
         self.assertEqual(view["reuse_freshness"],"requires_existing_reuse_validation")
+        evidence["line_sha256"]="0"*64
+        raw=json.dumps(evidence).encode()
+        (self.root/"mapping.json").write_bytes(raw)
+        handoff["symbol_mappings"][0]["evidence"]["sha256"]=hashlib.sha256(raw).hexdigest()
+        view=normalize(self.root,handoff,[],source=source)
+        self.assertEqual(view["verified_consumer_symbols"],[])
+        self.assertEqual(view["structural_completeness"]["effective"],"partial")
 
     def test_output_flag_writes_the_same_bytes_as_stdout(self):
         (self.root / "out").mkdir()

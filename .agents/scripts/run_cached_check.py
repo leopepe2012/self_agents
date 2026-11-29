@@ -134,6 +134,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--workflow-id", required=True, help="Workflow id owning the cache")
     parser.add_argument("--command", required=True, help="Exact allowlisted command string")
     parser.add_argument("--json", action="store_true", help="Print the verdict as JSON")
+    parser.add_argument("--evidence-case-id", help="Force fresh execution and record a cycle-bound static witness")
+    parser.add_argument("--cycle-token", help="Exact tester cycle token for a fresh witness")
     return parser
 
 
@@ -153,15 +155,44 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
+    witness=args.evidence_case_id is not None or args.cycle_token is not None
+    before=None
+    if witness:
+        if not all(isinstance(v,str) and v.strip() and v==v.strip() for v in (args.evidence_case_id,args.cycle_token)):
+            print("refused: evidence case and cycle token must be provided together",file=sys.stderr)
+            return 2
+        from knowledge_reuse_freshness import static_snapshot
+        from check_knowledge_targets import CheckError,valid_workflow_id
+        try:
+            valid_workflow_id(workflow_id)
+            before=static_snapshot(root)
+        except (CheckError,OSError,ValueError) as exc:
+            print(f"refused: {exc}",file=sys.stderr)
+            return 2
     script_rel, slug = ALLOWLIST[args.command]
     fingerprint, file_count = workspace_fingerprint(root)
     key = cache_key(args.command, root, fingerprint)
+
+    if witness:
+        # Preflight outputs before executing or mutating the legacy cache/log.
+        from knowledge_reuse_freshness import witness_ref
+        from check_knowledge_targets import CheckError,ignored_runtime_ref,optional_regular_path
+        ref=witness_ref(workflow_id,args.cycle_token,args.evidence_case_id,args.command)
+        prefix=(RUNTIME_REL/f"{workflow_id}-evidence").as_posix()
+        try:
+            for target in (ref,prefix+"/check-cache.json",prefix+f"/cached-checks/{slug}-{key[:12]}.log"):
+                ignored_runtime_ref(root,workflow_id,target)
+            if optional_regular_path(root,ref) is not None:
+                raise CheckError("static_witness_invalid","Original execution witness already exists")
+        except (CheckError,OSError,ValueError) as exc:
+            print(f"refused: {exc}",file=sys.stderr)
+            return 2
 
     evidence_dir = (root / RUNTIME_REL / f"{workflow_id}-evidence").resolve()
     evidence_dir.mkdir(parents=True, exist_ok=True)
     cache = load_cache(evidence_dir, warnings)
     entry = cache["entries"].get(key)
-    if isinstance(entry, dict) and entry.get("status") == "passed":
+    if not witness and isinstance(entry, dict) and entry.get("status") == "passed":
         verdict = {
             "workflow_id": workflow_id,
             "command": args.command,
@@ -219,6 +250,27 @@ def main(argv: list[str] | None = None) -> int:
         "key": key,
         "ran_at": ran_at,
     }
+    if witness:
+        from knowledge_reuse_freshness import static_snapshot,witness_ref
+        from check_knowledge_targets import CheckError,ignored_runtime_ref,digest_bytes
+        try:
+            after=static_snapshot(root)
+            if before!=after or fingerprint!=before["fingerprint"]:
+                raise CheckError("static_witness_invalid","Static execution inputs changed")
+            if process.returncode==0:
+                ref=witness_ref(workflow_id,args.cycle_token,args.evidence_case_id,args.command)
+                ignored_runtime_ref(root,workflow_id,ref)
+                value={"contract":"static-execution-witness/v1","workflow_id":workflow_id,
+                       "cycle_token":args.cycle_token,"case_id":args.evidence_case_id,
+                       "command":args.command,"status":"executed","exit_code":0,
+                       "snapshot":before,"log":{"ref":verdict["log_path"],"sha256":digest_bytes(log_path.read_bytes())},
+                       "key":key,"ran_at":ran_at}
+                with (root/ref).open("xb") as handle:
+                    handle.write((json.dumps(value,sort_keys=True)+"\n").encode("utf-8"))
+                verdict["execution_witness_ref"]=ref
+        except (CheckError,OSError,ValueError) as exc:
+            print(f"refused: {exc}",file=sys.stderr)
+            return 2
     if args.json:
         print(json.dumps(verdict, indent=2))
     else:
