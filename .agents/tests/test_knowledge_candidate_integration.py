@@ -1010,6 +1010,15 @@ class CandidateIntegrationTests(unittest.TestCase):
                                 state_digest=save(state_ref,persisted)["sha256"]
                                 source_ref=persisted["artifacts"]["implementation_report"]
                                 observed=authoritative_source(root,state_ref,state_digest,source_state,source_ref)
+                                # The marker is a refusal fixture only; never
+                                # fabricate a trusted delegated completion.
+                                live=root/(folder+"core-delegated-writer-live.json")
+                                live.write_bytes(b"unresolved fixture marker")
+                                try:
+                                    with self.assertRaisesRegex(ImpactError,"delegated writer lifecycle"):
+                                        authoritative_source(root,state_ref,state_digest,source_state,source_ref)
+                                finally:
+                                    live.unlink()
                                 if source_state=="TEST_REMEDIATION":
                                     self.assertIsNone(observed["baseline"])
                                     self.assertEqual(normalize(root,{"structural_completeness":"complete"},[],source=observed)["structural_completeness"]["effective"],"partial")
@@ -1024,6 +1033,16 @@ class CandidateIntegrationTests(unittest.TestCase):
                                             authoritative_source(root,state_ref,state_digest,source_state,source_ref)
                                     finally:
                                         target.write_bytes(original)
+                                    report_path=root/source_ref
+                                    original_report=report_path.read_bytes()
+                                    try:
+                                        report_path.write_bytes(original_report+b"stale report")
+                                        with self.assertRaisesRegex(ImpactError,"drifted"):
+                                            authoritative_source(root,state_ref,state_digest,source_state,source_ref)
+                                    finally:
+                                        report_path.write_bytes(original_report)
+                                    with self.assertRaisesRegex(ImpactError,"Declared changed paths differ"):
+                                        normalize(root,{"changed_files":[verification]},[],source=observed)
                                 self.assertIsNotNone(explicit_pre)
                                 plan_path=persisted["artifacts"]["test_execution_plan"]
                                 test_plan=json.loads((root/plan_path).read_text(encoding="utf-8"))

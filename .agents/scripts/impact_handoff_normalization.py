@@ -141,13 +141,13 @@ def authoritative_source(root, state_ref, state_sha256, source_state, source_ref
             raise ImpactError("No committed source dispatch")
         boundary,resolution=records[-1]
         lineage=[]
-        for old,entry in records:
+        for ordinal,(old,entry) in enumerate(records):
             if old["contract"]!=MUTATION:
                 continue
             receipt=pointer(root,workflow,entry["receipt"]) if entry.get("receipt") else {}
             evidence=committed_delta(root,workflow,old,entry,receipt)
             item={"dispatch_id":old["dispatch_id"],"state":old["state"],
-                  "boundary":entry["boundary"],"resolution":k["boundary_history"][records.index((old,entry))],
+                  "boundary":entry["boundary"],"resolution":k["boundary_history"][ordinal],
                   "outcome":entry["outcome"],"changed_paths":evidence["changed_paths"] if evidence else None,
                   "mutation_delta":evidence["pin"] if evidence else None}
             lineage.append(item)
@@ -161,6 +161,8 @@ def authoritative_source(root, state_ref, state_sha256, source_state, source_ref
             entry_sequence,proof=None,None
         if boundary["contract"]!=MUTATION:
             if b4_profile(k) and source_state=="TEST_REMEDIATION":
+                if proof["entry"]["from_state"]=="CODE_REVIEW" and proof.get("resolution")!=k["boundary_history"][-1]:
+                    raise ImpactError("Test remediation entry differs from latest reviewer resolution")
                 # Review/approval is not a mutation. The upcoming tester has
                 # not yet made a committed correction; do not reuse prior delta.
                 return unknown("TEST_REMEDIATION_NOT_YET_SETTLED")
@@ -195,13 +197,16 @@ def authoritative_source(root, state_ref, state_sha256, source_state, source_ref
                 return unknown("SOURCE_REPORT_NOT_PINNED_AT_SETTLEMENT")
             if pin["source_report"]!=report_pointer or canonical_digest(capture_v2_baseline(root))!=pin["post_workspace_digest"]:
                 raise ImpactError("Current source report or workspace bytes drifted after settlement")
+        if adapter=="settled_tester_mutation" and receipt.get("stage_dependencies",{}).get("source_change_ref")!=report_pointer:
+            raise ImpactError("Settled tester source differs from pinned execution-plan source")
         identity={"workflow_id":workflow,"dispatch_id":boundary["dispatch_id"],
                   "intent_digest":boundary["intent_digest"],"boundary":resolution["boundary"],
                   "resolution":k["boundary_history"][-1],"source_report":report_pointer}
         if pin is not None:
             identity.update(adapter=adapter,mutation_delta=pin)
         return {"identity":identity,"baseline":boundary["baseline"],"changed_paths":evidence["changed_paths"],
-                "mutation_lineage":lineage,"source_gap":None if pin else "UNPINNED_POST_MUTATION_SNAPSHOT",
+                "mutation_lineage":lineage,"source_gap":("UNPINNED_POST_MUTATION_SNAPSHOT" if pin is None else
+                    "FAILED_CURRENT_MUTATION" if resolution["outcome"]!="accepted" else None),
                 "state":{"ref":state_ref,"sha256":state_sha256}}
     except (CheckError,OSError,ValueError,KeyError,TypeError,AttributeError) as exc:
         raise ImpactError(f"Authoritative source unavailable: {exc}") from exc
