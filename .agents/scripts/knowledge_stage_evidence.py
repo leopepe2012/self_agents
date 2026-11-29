@@ -108,8 +108,12 @@ def approved_evidence_requirements(raw,*,reuse_policies=False):
     declarations={}
     policies={}
     found=False
-    marker=re.compile(r'(?<![\w])["\']?evidence_requirements?["\']?\s*:')
-    for lines,closed in fenced_parts(raw.decode("utf-8-sig")):
+    marker=re.compile(r'(?<![\w])["\']?(?:evidence_requirements?|static_reuse)["\']?\s*:')
+    try:
+        text=raw.decode("utf-8-sig")
+    except UnicodeError:
+        reject("Approved evidence declaration requires UTF-8 verification bytes")
+    for lines,closed in fenced_parts(text):
         body="\n".join(lines)
         if not marker.search(body):
             continue
@@ -133,7 +137,8 @@ def approved_evidence_requirements(raw,*,reuse_policies=False):
                 reject("Invalid approved static reuse policy")
             policies[policy["case_id"]]=policy
         for row in value["evidence_requirements"]:
-            if not isinstance(row,dict) or set(row)!={"phase","evidence_requirement"} or row["phase"] not in CYCLE_SLOTS:
+            if (not isinstance(row,dict) or set(row)!={"phase","evidence_requirement"}
+                    or not isinstance(row["phase"],str) or row["phase"] not in CYCLE_SLOTS):
                 reject("Invalid approved evidence requirement phase or shape")
             requirement=row["evidence_requirement"]
             slot,binding=logical_reference(requirement)
@@ -187,7 +192,8 @@ def logical_requirements(root,state,plan,phase):
     """Consume selected execution-plan requirements; return pointer-only inputs.
 
     Output requirements do not read a report before dispatch. Explicit evidence
-    is identity-only until H13 validates the actual freshness/reuse decision.
+    is identity-only for execute; the narrow static reuse path revalidates H13
+    freshness and approval, retaining exact pointer-only dependencies.
     """
     from knowledge_artifact_history import resolve_explicit_report
     slots=CYCLE_SLOTS[phase]
@@ -895,9 +901,10 @@ def tester_inputs(root,state,phase=None):
             reject("Tester verification-plan input differs from approved revision")
         if "verification_plan_ref" in plan and plan["verification_plan_ref"]!=verification["ref"]:
             reject("Execution plan references another verification plan")
-    inputs={"verification_plan":verification,key:dependency_pointer(root,plan.get(key))}
     if b4_profile(state.get("execution",{}).get("project_knowledge",{})):
         local_legacy_ref(state,plan.get(key))
+    inputs={"verification_plan":verification,key:dependency_pointer(root,plan.get(key))}
+    if b4_profile(state.get("execution",{}).get("project_knowledge",{})):
         declarations=approved_evidence_requirements(evidence_bytes(root,verification["ref"],verification["sha256"]))
         verify_requirement_projection(plan,phase,declarations)
         logical=logical_requirements(root,state,plan,phase)

@@ -150,6 +150,9 @@ class LogicalArtifactBindingTests(unittest.TestCase):
               {"phase":"TESTING","evidence_requirement":final}]
         def block(rows):
             return ("```json\n"+json.dumps({"evidence_requirements":rows})+"\n```\n").encode()
+        for raw in (b"\xff",b"static_reuse: invalid",block([{"phase":[],"evidence_requirement":pre}])):
+            with self.assertRaises(CheckError):
+                approved_evidence_requirements(raw)
         declared=approved_evidence_requirements(block(rows))
         self.assertEqual(approved_evidence_requirements(b"# Legacy VP-001"),{})
         for raw in (block(rows+rows),block(rows)[:-4],b"evidence_requirement: invalid",b"```yaml\nevidence_requirement: invalid\n```"):

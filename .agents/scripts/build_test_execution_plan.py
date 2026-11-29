@@ -98,7 +98,7 @@ def load_object(
     return value, data
 
 
-def load_projection(root: Path, plan_path: Path) -> tuple[str, list[dict[str, Any]], list[Any], str]:
+def load_projection(root: Path, plan_path: Path) -> tuple[str, list[dict[str, Any]], list[Any], str, str]:
     # A projection that cannot be parsed is unreadable (refusal), not malformed content.
     projection, data = load_object(plan_path, "--plan", 2, 2)
     source = projection.get("source")
@@ -125,7 +125,7 @@ def load_projection(root: Path, plan_path: Path) -> tuple[str, list[dict[str, An
     if sha256_of(target) != source["sha256"]:
         raise BuilderError(2, f"source.sha256 does not match {source_path}; rebuild the projection from the approved plan")
     mapping = plan.get("verification_mapping")
-    return source_path, cases, mapping if isinstance(mapping, list) else [], hashlib.sha256(data).hexdigest()
+    return source_path, cases, mapping if isinstance(mapping, list) else [], hashlib.sha256(data).hexdigest(), source["sha256"]
 
 
 def load_profiles(path: Path) -> tuple[list[dict[str, Any]] | None, str | None]:
@@ -200,8 +200,8 @@ def classify(
     """Return (bucket, reason); bucket is a selected-cases key, ``excluded`` or ``unresolved``."""
     policy = case.get("selection_policy")
     if policy == "impact_based":
-        globs = strings(case.get("impact_paths"))
-        if not globs:
+        globs = case.get("impact_paths")
+        if not isinstance(globs,list) or not globs or any(not isinstance(g,str) or not g.strip() for g in globs):
             return "unresolved", "impact_paths_missing"
         for glob in globs:
             hit = next((path for path in changed_paths if fnmatchcase(path, glob)), None)
@@ -214,9 +214,10 @@ def classify(
             return "unresolved", "verification_relevant_gaps_present"
         return "excluded", f"no changed path matches impact_paths {globs}; {len(changed_paths)} path(s) compared"
     if policy == "trigger_based":
-        triggers = strings(case.get("triggers"))
+        triggers = case.get("triggers")
         evaluated = triggers_evaluated or {}
-        if not triggers or any(not isinstance(evaluated.get(trigger), bool) for trigger in triggers):
+        if (not isinstance(triggers,list) or not triggers
+                or any(not isinstance(trigger,str) or not trigger.strip() or not isinstance(evaluated.get(trigger), bool) for trigger in triggers)):
             return "unresolved", "trigger_not_evaluated"
         active = [trigger for trigger in triggers if evaluated[trigger]]
         if active:
@@ -249,14 +250,17 @@ def build(args: argparse.Namespace, root: Path) -> dict[str, Any]:
     for path in args.changed_file:
         if not is_workspace_path(path):
             raise BuilderError(2, f"--changed-file {path!r}: unsafe workspace path")
-    source_path, cases, mapping, plan_sha256 = load_projection(root, input_path(root, args.plan))
+    source_path, cases, mapping, plan_sha256, approved_sha256 = load_projection(root, input_path(root, args.plan))
     if args.verification_plan_ref is not None and args.verification_plan_ref != source_path:
         raise BuilderError(1, f"--verification-plan-ref {args.verification_plan_ref!r} differs from source.path {source_path!r}")
 
     from knowledge_stage_evidence import approved_evidence_requirements,logical_reference
-    from check_knowledge_targets import CheckError
+    from check_knowledge_targets import CheckError,evidence_bytes
     try:
-        approved_raw=(root/source_path).read_bytes()
+        approved_raw=evidence_bytes(root,source_path,approved_sha256)
+    except (CheckError,OSError,ValueError) as exc:
+        raise BuilderError(2,f"Approved verification input changed or is unsafe: {exc}") from exc
+    try:
         declarations=approved_evidence_requirements(approved_raw)
         reuse_policies=approved_evidence_requirements(approved_raw,reuse_policies=True)
         declared={case:requirement for (phase,case),requirement in declarations.items() if phase=="TESTING"}
@@ -287,6 +291,8 @@ def build(args: argparse.Namespace, root: Path) -> dict[str, Any]:
             raise ImpactError("Runtime state ref and hash must be supplied together")
         source=authoritative_source(root,args.runtime_state,args.runtime_state_sha256,
                   args.testing_source_state,args.source_change_ref) if args.runtime_state else None
+        if source and source.get("verification_plan") is not None and source["verification_plan"]!={"ref":source_path,"sha256":approved_sha256}:
+            raise ImpactError("Projection differs from the runtime approved verification revision")
         impact = normalize(root, handoff, args.changed_file,
                            baseline_ref=args.delta_baseline, baseline_sha256=args.delta_baseline_sha256,
                            source=source)
@@ -323,7 +329,7 @@ def build(args: argparse.Namespace, root: Path) -> dict[str, Any]:
             "case_id": case["id"],
             "mode": None if case.get("freshness_policy") == "reuse_if_valid" else "execute",
             "selection_source": (
-                "deterministic" if case.get("selection_policy") in {"always", "impact_based", "trigger_based"}
+                "deterministic" if case.get("selection_policy") in ("always", "impact_based", "trigger_based")
                 else "fallback_conservative"
             ),
             "assessment_ref": None,
@@ -342,6 +348,21 @@ def build(args: argparse.Namespace, root: Path) -> dict[str, Any]:
             snapshot_globs.extend(profile["snapshot_globs"])
         decisions.append(decision)
 
+    snapshot=snapshot_files(root,source_path,frontier,snapshot_globs)
+    try:
+        evidence_bytes(root,source_path,approved_sha256)
+        if source:
+            evidence_bytes(root,args.runtime_state,args.runtime_state_sha256)
+            identity=source.get("identity") or {}
+            if identity.get("mutation_delta"):
+                from check_knowledge_targets import capture_v2_baseline,canonical_digest,strict_v6_git_boundary
+                strict_v6_git_boundary(root)
+                report=identity["source_report"]
+                evidence_bytes(root,report["ref"],report["sha256"])
+                if canonical_digest(capture_v2_baseline(root))!=identity["mutation_delta"]["post_workspace_digest"]:
+                    raise ImpactError("Source workspace drifted before draft publication")
+    except (CheckError,ImpactError,OSError,ValueError) as exc:
+        raise BuilderError(2,f"Draft source changed or is unsafe: {exc}") from exc
     return {
         "draft": True,
         "source_change_ref": args.source_change_ref,
@@ -352,7 +373,7 @@ def build(args: argparse.Namespace, root: Path) -> dict[str, Any]:
         "excluded_cases": excluded,
         "unresolved_cases": unresolved,
         "runner_profile_gaps": gaps,
-        "snapshot": {"files": snapshot_files(root, source_path, frontier, snapshot_globs)},
+        "snapshot": {"files": snapshot},
         "builder": {
             "version": 1,
             "inputs": {"plan_sha256": plan_sha256, "profiles_sha256": profiles_sha256,

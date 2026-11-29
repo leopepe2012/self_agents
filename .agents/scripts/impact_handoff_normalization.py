@@ -125,6 +125,8 @@ def authoritative_source(root, state_ref, state_sha256, source_state, source_ref
         raw=evidence_bytes(root,state_ref,state_sha256)
         state=strict_json(raw,state_ref,"impact_state_invalid")
         k,intent,workflow=context(root,state)
+        from knowledge_stage_evidence import approved_plan_pointer
+        verification=approved_plan_pointer(root,state,"verification_plan") if b4_profile(k) else None
         ignored_runtime_ref(root,workflow,state_ref)
         if (state_ref!=f".agents/orchestration/runtime/{workflow}.json"
                 or state["current_state"]!="TESTING"
@@ -154,6 +156,7 @@ def authoritative_source(root, state_ref, state_sha256, source_state, source_ref
         def unknown(reason):
             return {"identity":None,"baseline":None,"changed_paths":None,
                     "mutation_lineage":lineage,"source_gap":reason,
+                    "verification_plan":verification,
                     "state":{"ref":state_ref,"sha256":state_sha256}}
         if b4_profile(k):
             entry_sequence,proof=testing_entry(root,state,k,records,source_state)
@@ -207,6 +210,7 @@ def authoritative_source(root, state_ref, state_sha256, source_state, source_ref
         return {"identity":identity,"baseline":boundary["baseline"],"changed_paths":evidence["changed_paths"],
                 "mutation_lineage":lineage,"source_gap":("UNPINNED_POST_MUTATION_SNAPSHOT" if pin is None else
                     "FAILED_CURRENT_MUTATION" if resolution["outcome"]!="accepted" else None),
+                "verification_plan":verification,
                 "state":{"ref":state_ref,"sha256":state_sha256}}
     except (CheckError,OSError,ValueError,KeyError,TypeError,AttributeError) as exc:
         raise ImpactError(f"Authoritative source unavailable: {exc}") from exc
@@ -231,7 +235,14 @@ def normalize(root, handoff, cli_paths, *, baseline_ref=None, baseline_sha256=No
                 raise ImpactError("Case-alias impact paths")
             result.add(value)
         return result
-    declared_sets=[exact_paths(seq) for seq in (list(cli_paths),values("changed_files"),values("changed_paths"))]
+    # Explicit empty arrays assert no change; omission is different.
+    cli=list(cli_paths)
+    declared_sets=[exact_paths(cli)] if cli else []
+    for key in ("changed_files","changed_paths"):
+        if key in handoff:
+            paths=values(key)
+            if isinstance(handoff[key],list):
+                declared_sets.append(exact_paths(paths))
     declared=set().union(*declared_sets)
     if source is not None:
         if baseline_ref is not None or baseline_sha256 is not None:
@@ -257,7 +268,7 @@ def normalize(root, handoff, cli_paths, *, baseline_ref=None, baseline_sha256=No
         except (CheckError,OSError,ValueError) as exc:
             raise ImpactError(f"Delta evidence unusable: {exc}") from exc
         baseline={"ref":baseline_ref,"sha256":baseline_sha256}
-        if any(paths and paths!=actual for paths in declared_sets):
+        if any(paths!=actual for paths in declared_sets):
             raise ImpactError("Declared changed paths differ from verified Git delta")
         if source is not None and actual!=set(source["changed_paths"]):
             raise ImpactError("Workspace delta drifted after committed source resolution")
@@ -315,6 +326,10 @@ def normalize(root, handoff, cli_paths, *, baseline_ref=None, baseline_sha256=No
             if not isinstance(ref,dict) or set(ref)!={"ref","sha256"}:
                 raise ImpactError("Invalid mapping evidence pointer")
             path_identity(root,ref["ref"])
+            if ref["ref"].casefold().startswith(".agents/orchestration/runtime/"):
+                ignored_runtime_ref(root,source["identity"]["workflow_id"],ref["ref"])
+            if not isinstance(ref["sha256"],str) or not re.fullmatch(r"[0-9a-f]{64}",ref["sha256"]):
+                raise ImpactError("Invalid mapping evidence digest")
             raw=evidence_bytes(root,ref["ref"],ref["sha256"])
             evidence=strict_json(raw,ref["ref"],"impact_symbol_evidence_invalid")
             fields={"contract","producer","source_change_digest","symbol","path","file_sha256","line","line_sha256"}
@@ -356,12 +371,21 @@ def normalize(root, handoff, cli_paths, *, baseline_ref=None, baseline_sha256=No
         for item in values(key):
             gap("DECLARED_"+key.upper(),item)
     declared_completeness=handoff.get("structural_completeness","unknown")
+    prior_effective=None
     if isinstance(declared_completeness,dict):
+        prior_effective=declared_completeness.get("effective")
         declared_completeness=declared_completeness.get("declared","unknown")
+        if prior_effective is not None and prior_effective not in ("complete","partial","unknown"):
+            gap("INVALID_EFFECTIVE_COMPLETENESS",prior_effective)
+            prior_effective="unknown"
     if declared_completeness not in ("complete","partial","unknown"):
         gap("INVALID_COMPLETENESS",declared_completeness)
         declared_completeness="unknown"
     effective=("partial" if gaps and declared_completeness=="complete" else declared_completeness)
+    if prior_effective in ("partial","unknown"):
+        gap("PRIOR_STRUCTURAL_COMPLETENESS",prior_effective)
+        rank={"unknown":0,"partial":1,"complete":2}
+        effective=min((effective,prior_effective),key=rank.__getitem__)
     if source and source.get("identity") and source["identity"].get("mutation_delta"):
         from check_knowledge_targets import capture_v2_baseline,strict_v6_git_boundary
         strict_v6_git_boundary(root)

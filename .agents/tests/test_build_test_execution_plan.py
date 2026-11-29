@@ -195,6 +195,32 @@ class BuilderTests(unittest.TestCase):
         self.assertEqual(draft["builder"]["inputs"]["changed_paths"],[])
         self.assertIn("FX-I2",[x["case_id"] for x in draft["unresolved_cases"]])
 
+    def test_b4_explicit_empty_delta_and_prior_completeness(self):
+        handoff=json.loads((self.root/"handoff.json").read_text())
+        handoff["changed_files"]=[]
+        (self.root/"handoff.json").write_text(json.dumps(handoff))
+        self.parsed(self.vp009(),2)
+        handoff.pop("changed_files")
+        handoff["structural_completeness"]={"declared":"complete","effective":"unknown"}
+        (self.root/"handoff.json").write_text(json.dumps(handoff))
+        draft=self.parsed(self.vp009())
+        self.assertEqual(draft["builder"]["inputs"]["impact"]["structural_completeness"]["effective"],"unknown")
+        self.assertIn("FX-I2",[x["case_id"] for x in draft["unresolved_cases"]])
+        self.assertEqual(draft["selected_cases"]["direct"],["FX-A1","FX-A2"])
+
+    def test_b4_malformed_impact_and_trigger_fields_never_exclude(self):
+        cases=copy.deepcopy(self.cases)
+        for case in cases["cases"]:
+            if case["id"]=="FX-I2":
+                case["impact_paths"]=["src/ledger/**",42]
+            if case["id"]=="FX-T1":
+                case["triggers"]=["schema_changed",False]
+        self.write_projection(cases)
+        draft=self.parsed(self.vp009())
+        self.assertEqual({x["case_id"] for x in draft["unresolved_cases"]},{"FX-I2","FX-T1"})
+        self.assertEqual(draft["selected_cases"]["direct"],["FX-A1","FX-A2"])
+        self.assertIn("FX-I1",draft["selected_cases"]["impacted_regression"])
+
     def test_b4_source_bound_symbol_mapping_freshness(self):
         from impact_handoff_normalization import normalize
         from check_knowledge_targets import canonical_digest
@@ -221,6 +247,13 @@ class BuilderTests(unittest.TestCase):
         self.assertEqual(view["verified_consumer_symbols"],[])
         self.assertEqual(view["structural_completeness"]["effective"],"partial")
         self.assertEqual(view["reuse_freshness"],"requires_existing_reuse_validation")
+        evidence["line_sha256"]="0"*64
+        raw=json.dumps(evidence).encode()
+        (self.root/"mapping.json").write_bytes(raw)
+        handoff["symbol_mappings"][0]["evidence"]["sha256"]=hashlib.sha256(raw).hexdigest()
+        view=normalize(self.root,handoff,[],source=source)
+        self.assertEqual(view["verified_consumer_symbols"],[])
+        self.assertEqual(view["structural_completeness"]["effective"],"partial")
 
     def test_output_flag_writes_the_same_bytes_as_stdout(self):
         (self.root / "out").mkdir()
