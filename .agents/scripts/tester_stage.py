@@ -646,6 +646,10 @@ def open_stage(args: argparse.Namespace) -> int:
         try:
             candidate["execution"]["dispatch_return"]["plan"] = artifact_pointer(root, state, PLAN_SLOT[phase])
             candidate["execution"]["dispatch_return"]["inputs"] = tester_inputs(root,state)
+            from workflow_definition import b4_profile
+            if b4_profile(state["execution"]["project_knowledge"]):
+                from knowledge_stage_evidence import tester_cycle_bindings
+                envelope["artifact_bindings"] = tester_cycle_bindings(root,state,token)
         except (CheckError, OSError, ValueError, TypeError, KeyError) as exc:
             return failed([str(exc)])
     candidate["metadata"]["updated_at"] = now

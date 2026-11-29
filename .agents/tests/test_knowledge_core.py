@@ -45,5 +45,195 @@ class CoreBoundaryTests(unittest.TestCase):
             core.pointer(Path("."), "w", {"ref": "elsewhere.json", "sha256": "a"*64})
 
 
+class LogicalArtifactBindingTests(unittest.TestCase):
+    def test_typed_slot_mode_and_shape(self):
+        from knowledge_stage_evidence import logical_reference
+        self.assertEqual(logical_reference({"artifact_slot":"verification_plan","binding":"approved_revision"}),
+                         ("verification_plan","approved_revision"))
+        for value in (
+            {"artifact_slot":"unknown","binding":"current_cycle"},
+            {"artifact_slot":"test_report","binding":"latest"},
+            {"artifact_slot":"verification_plan","binding":"current_cycle"},
+            {"artifact_slot":"test_execution_plan","binding":"approved_revision"},
+            {"artifact_slot":"test_report","binding":"current_cycle","target":"caller-chosen"},
+            {"artifact_slot":"test_report","binding":"explicit_evidence"},
+            {"artifact_slot":[],"binding":"current_cycle"},
+        ):
+            with self.subTest(value=value), self.assertRaises(CheckError):
+                logical_reference(value)
+
+    def test_explicit_reference_requires_exact_retained_identity(self):
+        from knowledge_stage_evidence import logical_reference
+        digest="a"*64
+        value={"artifact_slot":"test_report","binding":"explicit_evidence","source":{
+            "workflow_id":"w","dispatch_id":"d","cycle_token":"test-x","delivery_revision":1,
+            "pointer":{"ref":f".agents/orchestration/runtime/w-evidence/core-artifact-{digest}.bin","sha256":digest}}}
+        self.assertEqual(logical_reference(value),("test_report","explicit_evidence"))
+        value["source"]["delivery_revision"]=True
+        with self.assertRaises(CheckError):
+            logical_reference(value)
+        value["source"]["delivery_revision"]=1
+        value["source"]["pointer"]["ref"]=".agents/orchestration/runtime/w-evidence/test-report.json"
+        with self.assertRaises(CheckError):
+            logical_reference(value)
+
+    def test_approved_verification_identity_and_retained_bytes(self):
+        import tempfile
+        import subprocess
+        from knowledge_plan_contract import verification_identity,verify_bound_verification,verify_retained_verification
+        from knowledge_delivery_revision import snapshot_ref
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            subprocess.run(["git","init","-q",str(root)],check=True)
+            (root/".gitignore").write_text(".agents/orchestration/runtime/\n",encoding="utf-8")
+            (root/".agents/orchestration/runtime/w-evidence").mkdir(parents=True)
+            (root/"plans").mkdir()
+            path=root/"plans/verification.md"
+            raw=b"VP-001 original\n"
+            path.write_bytes(raw)
+            state={"workflow_id":"w","artifacts":{"implementation_plan":"plans/implementation.md",
+                                                  "verification_plan":"plans/verification.md"}}
+            identity=verification_identity(root,state)
+            self.assertEqual(identity["snapshot"],snapshot_ref("w",identity["original"]["sha256"]))
+            plan={"contract":"knowledge-plan-check/v4","workflow_id":"w","plan_ref":"plans/implementation.md",
+                  "verification_plan":identity}
+            with self.assertRaises(CheckError):
+                verify_bound_verification(root,state,plan)
+            self.assertEqual(verify_bound_verification(root,state,plan,retain=True),identity["original"])
+            path.write_bytes(b"VP-001 edited\n")
+            with self.assertRaisesRegex(CheckError,"approved revision"):
+                verify_bound_verification(root,state,plan)
+            self.assertEqual(verify_retained_verification(root,plan,historical=True),raw)
+            (root/identity["snapshot"]["ref"]).write_bytes(b"corrupt")
+            with self.assertRaises(CheckError):
+                verify_retained_verification(root,plan,historical=True)
+            with self.assertRaises(CheckError):
+                verify_bound_verification(root,state,{**plan,"contract":"knowledge-plan-check/v3"})
+            state["artifacts"]["verification_plan"]="plans/missing.md"
+            with self.assertRaises(CheckError):
+                verification_identity(root,state)
+
+    def test_logical_requirement_output_and_foreign_legacy_rejection(self):
+        import tempfile
+        import subprocess
+        from knowledge_stage_evidence import logical_requirements,local_legacy_ref
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            subprocess.run(["git","init","-q",str(root)],check=True)
+            (root/".gitignore").write_text(".agents/orchestration/runtime/\n",encoding="utf-8")
+            state={"workflow_id":"w","current_state":"TESTING","artifacts":{}}
+            requirement={"artifact_slot":"test_report","binding":"current_cycle","case_id":"VP-001"}
+            decision={"case_id":"VP-001","mode":"execute","evidence_requirement":requirement}
+            plan={"selected_cases":{"direct":["VP-001"]},"decisions":[decision]}
+            self.assertEqual(logical_requirements(root,state,plan,"TESTING"),[])
+            self.assertEqual(local_legacy_ref(state,"plans/check.log"),"plans/check.log")
+            with self.assertRaises(CheckError):
+                local_legacy_ref(state,".agents/orchestration/runtime/foreign-evidence/test-report.json")
+            for bad in ({"artifact_slot":"pre_test_report"},{"case_id":"VP-002"},{"binding":"latest"}):
+                decision["evidence_requirement"]={**requirement,**bad}
+                with self.assertRaises(CheckError):
+                    logical_requirements(root,state,plan,"TESTING")
+            decision["evidence_requirement"]={**requirement,"binding":"explicit_evidence",
+                "source":{"workflow_id":"other","dispatch_id":"d","cycle_token":"t","delivery_revision":1,
+                          "pointer":{"ref":".agents/orchestration/runtime/other-evidence/core-artifact-"+"a"*64+".bin",
+                                     "sha256":"a"*64}}}
+            decision["mode"]="reuse"
+            with self.assertRaisesRegex(CheckError,"fresh execution required"):
+                logical_requirements(root,state,plan,"TESTING")
+
+    def test_approved_declaration_projection_and_explicit_pre_transport(self):
+        import json
+        from knowledge_stage_evidence import approved_evidence_requirements,verify_requirement_projection,logical_requirements,report_evidence_ref
+        pre={"artifact_slot":"pre_test_report","binding":"current_cycle","case_id":"VP-001"}
+        final={"artifact_slot":"test_report","binding":"current_cycle","case_id":"VP-001"}
+        rows=[{"phase":"PRE_IMPLEMENT_TESTING","evidence_requirement":pre},
+              {"phase":"TESTING","evidence_requirement":final}]
+        def block(rows):
+            return ("```json\n"+json.dumps({"evidence_requirements":rows})+"\n```\n").encode()
+        for raw in (b"\xff",b"static_reuse: invalid",block([{"phase":[],"evidence_requirement":pre}])):
+            with self.assertRaises(CheckError):
+                approved_evidence_requirements(raw)
+        declared=approved_evidence_requirements(block(rows))
+        self.assertEqual(approved_evidence_requirements(b"# Legacy VP-001"),{})
+        for raw in (block(rows+rows),block(rows)[:-4],b"evidence_requirement: invalid",b"```yaml\nevidence_requirement: invalid\n```"):
+            with self.assertRaises(CheckError):
+                approved_evidence_requirements(raw)
+        for phase,plan,field in (
+            ("PRE_IMPLEMENT_TESTING",{"obligations":[{"requirement_or_case_ids":["VP-001"],"evidence_requirement":pre}]},"obligations"),
+            ("TESTING",{"selected_cases":{"direct":["VP-001"]},"decisions":[{"case_id":"VP-001","evidence_requirement":final}]},"decisions")):
+            verify_requirement_projection(plan,phase,declared)
+            for rows in ([],[dict(plan[field][0],evidence_requirement={"artifact_slot":"verification_plan","binding":"approved_revision"})],plan[field]*2):
+                with self.assertRaisesRegex(CheckError,"omits or changes"):
+                    verify_requirement_projection({**plan,field:rows},phase,declared)
+        digest="a"*64
+        pointer={"ref":f".agents/orchestration/runtime/w-evidence/core-artifact-{digest}.bin","sha256":digest}
+        explicit={"artifact_slot":"test_report","binding":"explicit_evidence","case_id":"VP-001","source":{
+            "workflow_id":"w","dispatch_id":"d","cycle_token":"t","delivery_revision":1,"pointer":pointer}}
+        state={"workflow_id":"w","current_state":"PRE_IMPLEMENT_TESTING","execution":{"project_knowledge":{
+            "contract_profile":"knowledge-core/b4-v1","retry_policy":{}}}}
+        plan={"obligations":[{"requirement_or_case_ids":["VP-001"],"mode":"execute","evidence_requirement":explicit}]}
+        with patch("knowledge_artifact_history.resolve_explicit_report",return_value={"pointer":pointer}) as resolver:
+            self.assertEqual(logical_requirements(Path("."),state,plan,"PRE_IMPLEMENT_TESTING"),[pointer])
+            resolver.assert_called_once()
+        with self.assertRaisesRegex(CheckError,"Historical input"):
+            report_evidence_ref(state,plan,pointer["ref"])
+        plan["obligations"][0]["mode"]="reuse"
+        with self.assertRaisesRegex(CheckError,"fresh execution required"):
+            logical_requirements(Path("."),state,plan,"PRE_IMPLEMENT_TESTING")
+
+    def test_typed_current_cycle_report_cannot_change_execution_mode(self):
+        from knowledge_stage_evidence import verify_final_report
+        state={"workflow_id":"w","current_state":"TESTING","testing":{"source_state":"IMPLEMENTATION"},
+               "execution":{"project_knowledge":{"contract_profile":"knowledge-core/b4-v1","retry_policy":{}}},
+               "artifacts":{"verification_plan":"vp.md","test_execution_plan":"plan.json"}}
+        plan={"source_change_ref":"change.md","selected_cases":{"direct":["VP-001"]},
+              "decisions":[{"case_id":"VP-001","mode":"execute","evidence_requirement":{
+                  "artifact_slot":"test_report","binding":"current_cycle","case_id":"VP-001"}}]}
+        row={"case_id":"VP-001","result":"passed","evidence_mode":"reused","evidence_refs":["check.log"],
+             "origin_evidence_ref":"check.log","validity_rationale":"claimed valid"}
+        report={"status":"passed","verification_plan_ref":"vp.md","test_execution_plan_ref":"plan.json",
+                "source_change_ref":"change.md","testing_source_state":"IMPLEMENTATION","case_results":[row],
+                "conclusion":{"result":"passed","blocking_failures":[]},"failures":[]}
+        with patch("knowledge_stage_evidence.evidence_bytes",return_value=b"fixture"):
+            with self.assertRaisesRegex(CheckError,"Typed execution decision differs"):
+                verify_final_report(Path("."),state,plan,report)
+            row["evidence_mode"]="executed"
+            row.pop("origin_evidence_ref")
+            self.assertEqual(verify_final_report(Path("."),state,plan,report),set())
+            plan["decisions"][0]["mode"]="reuse"
+            with self.assertRaisesRegex(CheckError,"Typed execution decision differs"):
+                verify_final_report(Path("."),state,plan,report)
+
+    def test_current_cycle_absent_output_missing_input_and_instance_isolation(self):
+        import json
+        import subprocess
+        import tempfile
+        from knowledge_stage_evidence import tester_cycle_bindings
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            subprocess.run(["git","init","-q",str(root)],check=True)
+            (root/".gitignore").write_text(".agents/orchestration/runtime/\n",encoding="utf-8")
+            for workflow in ("w1","w2"):
+                for phase,plan,report,filename in (
+                    ("PRE_IMPLEMENT_TESTING","pre_test_execution_plan","pre_test_report","pre-test-report.md"),
+                    ("TESTING","test_execution_plan","test_report","test-report.json"),
+                ):
+                    with self.subTest(workflow=workflow,phase=phase):
+                        prefix=f".agents/orchestration/runtime/{workflow}-evidence/"
+                        plan_ref=prefix+plan+".json"
+                        state={"workflow_id":workflow,"current_state":phase,"artifacts":{plan:plan_ref,report:None}}
+                        (root/plan_ref).parent.mkdir(parents=True,exist_ok=True)
+                        with self.assertRaises(CheckError):
+                            tester_cycle_bindings(root,state,"cycle")
+                        (root/plan_ref).write_text(json.dumps({"case":"VP-001"}),encoding="utf-8")
+                        value=tester_cycle_bindings(root,state,"cycle")
+                        self.assertEqual(value["inputs"][plan]["pointer"]["ref"],plan_ref)
+                        self.assertEqual(value["outputs"][report]["target"],prefix+filename)
+                        self.assertFalse((root/(prefix+filename)).exists())
+                        state["artifacts"][report]=".agents/orchestration/runtime/foreign-evidence/"+filename
+                        with self.assertRaises(CheckError):
+                            tester_cycle_bindings(root,state,"cycle")
+
+
 if __name__ == "__main__":
     unittest.main()

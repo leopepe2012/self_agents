@@ -454,16 +454,23 @@ class CandidateIntegrationTests(unittest.TestCase):
         self.run_stages(lifecycle=True, remediation="production", expand_scope=True)
 
     def run_stages(self, *, lifecycle, preparation=False, remediation=None, workflow_name="wf_feature_development", advisor_only=False,
-                   resume=False, revision=False, expand_scope=False,recovery_cancel=False,owner_recovery=False,active_v6=False,supplied_plan=False,capture=None,b1_profile=False,b2_profile=False,reject_review=False,reject_mutation=False,reject_artifact=False,sealed_recovery=False,b3_infrastructure=False,b3_delivery=False,b4_planning=False):
+                   resume=False, revision=False, expand_scope=False,recovery_cancel=False,owner_recovery=False,active_v6=False,supplied_plan=False,capture=None,b1_profile=False,b2_profile=False,reject_review=False,reject_mutation=False,reject_artifact=False,sealed_recovery=False,b3_infrastructure=False,b3_delivery=False,b4_planning=False,static_reuse=False,reuse_origin=None,shared_workspace=None):
         b2_profile=b2_profile or b3_delivery or b4_planning
         # Real Git and checker; fixture child returns (not installed agents).
         # This is not an authorized workflow transition or installed agent test.
         name = workflow_name
-        ws = Workspace(self, index=False)
+        ws = shared_workspace or Workspace(self, index=False)
         root = ws.root
+        static_command="python .agents/scripts/validate_runtime_state.py"
+        reuse_case="VP-002"
+        if static_reuse:
+            self.assertTrue(b4_planning and supplied_plan and lifecycle and active_v6)
+            if shared_workspace is None:
+                ws.write("src/refund/new.py","fixture unchanged source\n")
+                ws.write("tests/test_refund.py","fixture unchanged verification\n")
         with (root / ".git/info/exclude").open("a", encoding="utf-8") as handle:
             handle.write("\n.agents/orchestration/runtime/\n")
-        workflow = WORKFLOW_ID
+        workflow = "b4-reuse-consumer" if reuse_origin else WORKFLOW_ID
         folder = f".agents/orchestration/runtime/{workflow}-evidence/"
         def save(ref, value):
             raw = canonical_bytes(value)
@@ -514,13 +521,23 @@ class CandidateIntegrationTests(unittest.TestCase):
             shutil.copy2(REPO_ROOT / ".agents/orchestration/runtime-state.common.schema.json", orch)
             for slot in ("spec", "tasks", "verification_plan"):
                 ws.write(f".agents/plans/b07/{slot}.md", "REQ-001 VP-001 TASK-001\n")
+            if b4_planning:
+                declarations={"evidence_requirements":[
+                    {"phase":"PRE_IMPLEMENT_TESTING","evidence_requirement":{"artifact_slot":"pre_test_report","binding":"current_cycle","case_id":"VP-001"}},
+                    {"phase":"TESTING","evidence_requirement":{"artifact_slot":"test_report","binding":"current_cycle","case_id":"VP-001"}}]}
+                if static_reuse:
+                    declarations["evidence_requirements"].append({"phase":"TESTING","evidence_requirement":{
+                        "artifact_slot":"test_report","binding":"current_cycle","case_id":reuse_case}})
+                    declarations["static_reuse"]=[{"case_id":reuse_case,"freshness_policy":"reuse_if_valid",
+                                                   "command":static_command,"expectation":"Runtime schema validator exits zero"}]
+                ws.write(".agents/plans/b07/verification_plan.md","REQ-001 VP-001 VP-002 TASK-001\n```json\n"+json.dumps(declarations)+"\n```\n")
             ws.write(".agents/plans/b07/implementation-report.md", "fixture actual implementation report\n")
         shutil.copytree(REPO_ROOT / DATA_REL, root / DATA_REL, dirs_exist_ok=True)
         (root / GATE).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO_ROOT / GATE, root / GATE)
-        if not b4_planning or supplied_plan:
+        if (not b4_planning or supplied_plan) and shared_workspace is None:
             subprocess.run(["git", "add", "-f", "--", plan], cwd=root, check=True, capture_output=True)
-        ws.commit("plan fixture",) if not b4_planning or supplied_plan else None
+            ws.commit("plan fixture")
         if not capture:
             ws.write(".agents/project-knowledge.json", '{"mode":"disabled"}')
         status = {}
@@ -562,6 +579,11 @@ class CandidateIntegrationTests(unittest.TestCase):
                 "obligations":[{"requirement_or_case_ids":["REQ-001","VP-001"],"expected_result":"fixture"}]})
             save(folder+"test-plan.json",{"selected_cases":{"direct":["VP-001"],"impacted_regression":[],"conditional":[]},"unresolved_cases":[],
                 "source_change_ref":template["artifacts"]["implementation_report"]})
+            if b4_planning:
+                pre_plan=json.loads((root/template["artifacts"]["pre_test_execution_plan"]).read_text(encoding="utf-8"))
+                pre_plan["obligations"][0]["evidence_requirement"]={
+                    "artifact_slot":"pre_test_report","binding":"current_cycle","case_id":"VP-001"}
+                save(template["artifacts"]["pre_test_execution_plan"],pre_plan)
             state=template
             artifacts=state["artifacts"]
         state_ref = f".agents/orchestration/runtime/{workflow}.json"
@@ -652,6 +674,10 @@ class CandidateIntegrationTests(unittest.TestCase):
         if b1_profile:
             self.assertEqual(semantic["contract"],"knowledge-plan-check/v3")
             self.assertEqual(semantic["preparation"]["declaration"]["kind"],"targets" if preparation else "absent")
+        if b4_planning:
+            self.assertEqual(semantic["contract"],"knowledge-plan-check/v4")
+            self.assertEqual(semantic["verification_plan"]["original"]["ref"],artifacts["verification_plan"])
+            self.assertFalse((root/semantic["verification_plan"]["snapshot"]["ref"]).exists())
         checked = save(folder+"plan-check.json", semantic)
         if active_v6:
             source_state=state["current_state"]
@@ -685,6 +711,15 @@ class CandidateIntegrationTests(unittest.TestCase):
             substitute=save(folder+"substitute-plan-check.json",semantic)
             with self.assertRaisesRegex(CheckError,"exact plan check presented"):
                 bind_checked(root,state,{**req,"plan_check":substitute})
+        if b4_planning:
+            verification_path=root/artifacts["verification_plan"]
+            verification_bytes=verification_path.read_bytes()
+            verification_path.write_bytes(verification_bytes+b"\npost-review edit\n")
+            try:
+                with self.assertRaisesRegex(CheckError,"Semantic plan receipt is stale"):
+                    bind_checked(root,state,req)
+            finally:
+                verification_path.write_bytes(verification_bytes)
         intent = bind_checked(root, state, req)
         self.assertEqual(intent["outcome"], intent_outcome)
         req["intent"] = save(folder+"intent.json", intent["knowledge_intent"])
@@ -715,6 +750,15 @@ class CandidateIntegrationTests(unittest.TestCase):
         persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
         self.assertEqual(persisted["current_state"], "PLAN_REVIEW")
         self.assertEqual(context(root, persisted)[1], intent["knowledge_intent"])
+        if b4_planning:
+            pinned=semantic["verification_plan"]
+            self.assertEqual((root/pinned["snapshot"]["ref"]).read_bytes(),verification_bytes)
+            verification_path.write_bytes(verification_bytes+b"\npost-approval edit\n")
+            try:
+                with self.assertRaisesRegex(CheckError,"verification plan differs"):
+                    context(root,persisted)
+            finally:
+                verification_path.write_bytes(verification_bytes)
         stages = [
             ("PREPARE_CODEBASE", "implementer", "implementer.prepare", "codebase_prepared", "preparation_blocked"),
             ("PRE_IMPLEMENT_TESTING", "tester", "tester.pre", "baseline_ready", "pre_testing_blocked"),
@@ -935,6 +979,8 @@ class CandidateIntegrationTests(unittest.TestCase):
             persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
             advance("approved","PREPARE_CODEBASE" if preparation else "PRE_IMPLEMENT_TESTING")
         visits={}
+        explicit_pre=None
+        explicit_final=None
         for stage, agent, variant, passed_event, failed_event in stages:
             visits[stage]=visits.get(stage,0)+1
             with self.subTest(stage=stage):
@@ -970,11 +1016,178 @@ class CandidateIntegrationTests(unittest.TestCase):
                     token=did
                     if agent == "tester":
                         if lifecycle:
+                            if b4_planning and stage=="TESTING":
+                                from impact_handoff_normalization import authoritative_source,normalize,ImpactError
+                                source_state=persisted["testing"]["source_state"]
+                                state_digest=save(state_ref,persisted)["sha256"]
+                                source_ref=persisted["artifacts"]["implementation_report"]
+                                observed=authoritative_source(root,state_ref,state_digest,source_state,source_ref)
+                                # The marker is a refusal fixture only; never
+                                # fabricate a trusted delegated completion.
+                                live=root/(folder+"core-delegated-writer-live.json")
+                                live.write_bytes(b"unresolved fixture marker")
+                                try:
+                                    with self.assertRaisesRegex(ImpactError,"delegated writer lifecycle"):
+                                        authoritative_source(root,state_ref,state_digest,source_state,source_ref)
+                                finally:
+                                    live.unlink()
+                                if source_state=="TEST_REMEDIATION":
+                                    self.assertIsNone(observed["baseline"])
+                                    self.assertEqual(normalize(root,{"structural_completeness":"complete"},[],source=observed)["structural_completeness"]["effective"],"partial")
+                                else:
+                                    self.assertEqual(observed["identity"]["adapter"],"settled_implementer_parent")
+                                    self.assertEqual(observed["changed_paths"],[] if static_reuse else [source])
+                                    if not static_reuse:
+                                        from knowledge_reuse_freshness import no_change_lineage
+                                        from knowledge_core import closed
+                                        records=closed(root,workflow,persisted["execution"]["project_knowledge"],historical=True)
+                                        # Current post digest alone cannot certify a prior
+                                        # check across a known nonempty committed mutation.
+                                        with self.assertRaisesRegex(CheckError,"Intervening mutation"):
+                                            no_change_lineage(root,workflow,records[-1:],
+                                                observed["identity"]["mutation_delta"]["post_workspace_digest"])
+                                    target=root/source
+                                    original=target.read_bytes()
+                                    try:
+                                        target.write_bytes(original+b"same-path drift")
+                                        with self.assertRaisesRegex(ImpactError,"drifted"):
+                                            authoritative_source(root,state_ref,state_digest,source_state,source_ref)
+                                    finally:
+                                        target.write_bytes(original)
+                                    report_path=root/source_ref
+                                    original_report=report_path.read_bytes()
+                                    try:
+                                        report_path.write_bytes(original_report+b"stale report")
+                                        with self.assertRaisesRegex(ImpactError,"drifted"):
+                                            authoritative_source(root,state_ref,state_digest,source_state,source_ref)
+                                    finally:
+                                        report_path.write_bytes(original_report)
+                                    with self.assertRaisesRegex(ImpactError,"Declared changed paths differ"):
+                                        normalize(root,{"changed_files":[verification]},[],source=observed)
+                                if remediation and not static_reuse:
+                                    # Use the actual settled runtime source, not an invented
+                                    # authoritative dictionary. Builder remains advisory.
+                                    from build_test_execution_plan import build,build_parser,BuilderError
+                                    from check_knowledge_targets import canonical_digest
+                                    from test_check_knowledge_targets import SRC_A
+                                    vp=persisted["artifacts"]["verification_plan"]
+                                    projection={"source":{"path":vp,"sha256":sha256((root/vp).read_bytes())},
+                                        "verification_plan":{"cases":[
+                                            {"id":"VP-001","selection_policy":"always"},
+                                            {"id":"FX-CONSUMER","selection_policy":"impact_based","impact_paths":[SRC_A]},
+                                            {"id":"FX-UNRELATED","selection_policy":"impact_based","impact_paths":["never/**"]},
+                                            {"id":"FX-TRIGGER","selection_policy":"trigger_based","triggers":["risk"]}]}}
+                                    projection_ref=save(prefix+"c7-projection.json",projection)["ref"]
+                                    triggers=save(prefix+"c7-triggers.json",{"risk":True})["ref"]
+                                    handoff={"structural_completeness":"complete",
+                                             "verified_consumer_symbols":["Fixture.print"],
+                                             "semantic_selector":{"mode":"disabled","excluded_cases":["VP-001","FX-TRIGGER"]}}
+                                    if observed["identity"]:
+                                        raw_file=(root/SRC_A).read_bytes()
+                                        mapping={"contract":"impact-symbol-evidence/v1","producer":"explorer",
+                                            "source_change_digest":canonical_digest(observed["identity"]),"symbol":"Fixture.print",
+                                            "path":SRC_A,"file_sha256":sha256(raw_file),"line":1,
+                                            "line_sha256":sha256(raw_file.splitlines()[0])}
+                                        mapping_ref=save(prefix+"c7-mapping.json",mapping)
+                                        handoff["symbol_mappings"]=[{"symbol":"Fixture.print","evidence":mapping_ref}]
+                                    handoff_ref=save(prefix+"c7-handoff.json",handoff)["ref"]
+                                    args=build_parser().parse_args(["--plan",projection_ref,
+                                        "--source-change-ref",source_ref,"--testing-source-state",source_state,
+                                        "--runtime-state",state_ref,"--runtime-state-sha256",state_digest,
+                                        "--impact-handoff",handoff_ref,"--trigger-evaluation",triggers])
+                                    draft=build(args,root)
+                                    impact=draft["builder"]["inputs"]["impact"]
+                                    self.assertTrue(draft["draft"])
+                                    self.assertEqual(draft["selected_cases"]["direct"],["VP-001"])
+                                    self.assertEqual(draft["selected_cases"]["conditional"],["FX-TRIGGER"])
+                                    self.assertEqual(impact["mutation_lineage"],observed["mutation_lineage"])
+                                    self.assertEqual(impact["changed_paths"],observed["changed_paths"] or [])
+                                    if observed["identity"]:
+                                        self.assertEqual(impact["verified_consumer_paths"],[SRC_A])
+                                        self.assertNotIn(SRC_A,impact["changed_paths"])
+                                        self.assertEqual(draft["selected_cases"]["impacted_regression"],["FX-CONSUMER"])
+                                        foreign=save(".agents/orchestration/runtime/foreign-evidence/c7-mapping.json",mapping)
+                                        handoff["symbol_mappings"][0]["evidence"]=foreign
+                                        degraded=normalize(root,handoff,[],source=observed)
+                                        self.assertEqual(degraded["verified_consumer_paths"],[])
+                                        self.assertEqual(degraded["structural_completeness"]["effective"],"partial")
+                                    else:
+                                        self.assertEqual(impact["structural_completeness"]["effective"],"partial")
+                                        self.assertIn("FX-UNRELATED",[x["case_id"] for x in draft["unresolved_cases"]])
+                                    # Identical bytes at another path are not an approved revision.
+                                    other=prefix+"c7-other-verification.md"
+                                    (root/other).write_bytes((root/vp).read_bytes())
+                                    projection["source"]["path"]=other
+                                    save(projection_ref,projection)
+                                    with self.assertRaisesRegex(BuilderError,"runtime approved verification revision"):
+                                        build(args,root)
+                                self.assertIsNotNone(explicit_pre)
+                                plan_path=persisted["artifacts"]["test_execution_plan"]
+                                test_plan=json.loads((root/plan_path).read_text(encoding="utf-8"))
+                                test_plan["decisions"]=[{"case_id":"VP-001","mode":"execute",
+                                                        "evidence_requirement":{"artifact_slot":"test_report","binding":"current_cycle","case_id":"VP-001"},
+                                                        "historical_input":explicit_pre}]
+                                if static_reuse:
+                                    test_plan["selected_cases"]["impacted_regression"]=[reuse_case]
+                                    static_decision={"case_id":reuse_case,"mode":"reuse" if reuse_origin else "execute",
+                                        "evidence_requirement":{"artifact_slot":"test_report","binding":"current_cycle","case_id":reuse_case}}
+                                    if reuse_origin:
+                                        static_decision.update(historical_input=reuse_origin["reference"],
+                                            validity_assessment="Exact approved static check and unchanged full lineage")
+                                    test_plan["decisions"].append(static_decision)
+                                save(plan_path,test_plan)
+                                if reuse_origin:
+                                    from knowledge_reuse_freshness import validate_explicit_reuse
+                                    proof=validate_explicit_reuse(root,persisted,test_plan,static_decision)
+                                    self.assertEqual(proof["origin"],reuse_origin["log"])
+                                    # Same current selection cannot justify stale original bytes.
+                                    current=root/source
+                                    original=current.read_bytes()
+                                    try:
+                                        current.write_bytes(original+b"reuse stale probe")
+                                        with self.assertRaisesRegex(CheckError,"fresh execution required"):
+                                            validate_explicit_reuse(root,persisted,test_plan,static_decision)
+                                    finally:
+                                        current.write_bytes(original)
+                                    with self.assertRaises(CheckError):
+                                        validate_explicit_reuse(root,persisted,test_plan,{**static_decision,
+                                            "historical_input":{**reuse_origin["reference"],"source":{
+                                                **reuse_origin["reference"]["source"],"cycle_token":"foreign-cycle"}}})
                             save(state_ref,persisted)
                             extra=["--testing-source-state",persisted["testing"]["source_state"],"--report",persisted["artifacts"]["implementation_report"]] if stage=="TESTING" else []
+                            if b4_planning:
+                                from knowledge_stage_evidence import tester_inputs
+                                slot="pre_test_execution_plan" if stage=="PRE_IMPLEMENT_TESTING" else "test_execution_plan"
+                                plan_ref=persisted["artifacts"][slot]
+                                plan_raw=(root/plan_ref).read_bytes()
+                                omitted=json.loads(plan_raw)
+                                omitted["obligations" if stage=="PRE_IMPLEMENT_TESTING" else "decisions"][0].pop("evidence_requirement")
+                                save(plan_ref,omitted)
+                                try:
+                                    with self.assertRaisesRegex(CheckError,"omits or changes approved"):
+                                        tester_inputs(root,persisted)
+                                finally:
+                                    (root/plan_ref).write_bytes(plan_raw)
+                            if static_reuse and stage=="TESTING":
+                                extra+=["--case-id",reuse_case]
                             opened=stage_tool("open","--case-id","VP-001","--requirement-id","REQ-001",*extra)
                             token=opened["cycle_token"]
                             persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
+                            if b4_planning:
+                                envelope=json.loads((root/opened["envelope_path"]).read_text(encoding="utf-8"))
+                                bindings=envelope["artifact_bindings"]
+                                self.assertEqual(bindings["cycle_token"],token)
+                                self.assertEqual(bindings["inputs"]["verification_plan"]["pointer"],
+                                                 persisted["execution"]["dispatch_return"]["inputs"]["verification_plan"])
+                                self.assertEqual(bindings["inputs"]["implementation_plan"]["binding"],"approved_revision")
+                                if stage=="TESTING":
+                                    logical=persisted["execution"]["dispatch_return"]["inputs"]["logical_inputs"]
+                                    self.assertIn(explicit_pre["source"]["pointer"],logical)
+                                    if reuse_origin:
+                                        self.assertIn(reuse_origin["log"],logical)
+                                        self.assertIn(reuse_origin["reference"]["source"]["pointer"],logical)
+                                    else:
+                                        self.assertEqual(logical,[explicit_pre["source"]["pointer"]])
                             # A stage-open plan cannot be silently rewritten before arm.
                             plan_slot="pre_test_execution_plan" if stage=="PRE_IMPLEMENT_TESTING" else "test_execution_plan"
                             plan_path=root/persisted["artifacts"][plan_slot]
@@ -1339,7 +1552,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                         self.assertEqual(historical(root,persisted)["resolution_count"],4 if review else 2)
                         return
                     changed = []
-                    if success and not review and not (stage=="TESTING" and (reject_artifact in (True,"dependency","projection") or sealed_recovery or owner_recovery=="sealed")):
+                    if success and not review and not static_reuse and not (stage=="TESTING" and (reject_artifact in (True,"dependency","projection") or sealed_recovery or owner_recovery=="sealed")):
                         target = verification if agent == "tester" else (
                             expanded_source if expand_scope and stage=="REMEDIATION" else source)
                         ws.write(target, did+"\n")
@@ -1382,13 +1595,31 @@ class CandidateIntegrationTests(unittest.TestCase):
                             "cycle_token": token, "report_ref": report["ref"] if report else None,
                             "manifest_ref": manifest["ref"] if manifest else None}}
                     elif variant == "tester.verify":
+                        # Non-lifecycle compatibility fixtures intentionally have no
+                        # canonical implementation report or final report case rows.
+                        case_results=[{"case_id":"VP-001","result":"passed","evidence_mode":"executed",
+                                       "evidence_refs":[persisted["artifacts"]["implementation_report"]]}] if lifecycle else []
+                        if static_reuse:
+                            if reuse_origin:
+                                log=reuse_origin["log"]["ref"]
+                                case_results.append({"case_id":reuse_case,"result":"passed","evidence_mode":"reused",
+                                    "evidence_refs":[log],"origin_evidence_ref":log,
+                                    "validity_rationale":"Verified exact original static execution"})
+                            else:
+                                run=subprocess.run([sys.executable,str(root/".agents/scripts/run_cached_check.py"),"--root",str(root),
+                                    "--workflow-id",workflow,"--command",static_command,"--evidence-case-id",reuse_case,
+                                    "--cycle-token",token,"--json"],capture_output=True,text=True,encoding="utf-8")
+                                self.assertEqual(run.returncode,0,run.stdout+run.stderr)
+                                verdict=json.loads(run.stdout)
+                                self.assertEqual(verdict["status"],"executed")
+                                case_results.append({"case_id":reuse_case,"result":"passed","evidence_mode":"executed",
+                                    "evidence_refs":[verdict["log_path"],verdict["execution_witness_ref"]]})
                         report = save(folder+"test-report.json",{"status":"passed","cycle_token":token,
                             "verification_plan_ref":persisted["artifacts"]["verification_plan"],
                             "test_execution_plan_ref":folder+"test-plan.json",
                             "source_change_ref":persisted["artifacts"]["implementation_report"],
                             "testing_source_state":persisted["testing"]["source_state"],
-                            "case_results":[{"case_id":"VP-001","result":"passed","evidence_mode":"executed",
-                                             "evidence_refs":[persisted["artifacts"]["implementation_report"]]}],
+                            "case_results":case_results,
                             "conclusion":{"result":"passed","blocking_failures":[]},"failures":[]}) if lifecycle else (
                                 save(prefix+"test-report.json", {"status": "passed"}) if success else None)
                         payload["result"] = {"test_report": {"status": "passed" if success else "blocked",
@@ -1801,6 +2032,45 @@ class CandidateIntegrationTests(unittest.TestCase):
                     require_free(root)
                     persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
                     self.assertEqual(persisted["current_state"], stage)
+                    if b4_planning and stage=="TESTING" and success:
+                        from impact_handoff_normalization import authoritative_source
+                        observed=authoritative_source(root,state_ref,sha256((root/state_ref).read_bytes()),
+                            persisted["testing"]["source_state"],persisted["artifacts"]["implementation_report"])
+                        self.assertEqual(observed["identity"]["adapter"],"settled_tester_mutation")
+                        self.assertEqual(observed["changed_paths"],[] if static_reuse else [verification])
+                        self.assertEqual(observed["mutation_lineage"][-1]["changed_paths"],[] if static_reuse else [verification])
+                    if (b4_planning or b3_delivery) and agent=="tester" and success:
+                        from knowledge_artifact_history import resolve_explicit_report
+                        from knowledge_delivery_revision import chain
+                        ref={"artifact_slot":"pre_test_report" if stage=="PRE_IMPLEMENT_TESTING" else "test_report",
+                             "binding":"explicit_evidence","source":{"workflow_id":workflow,"dispatch_id":did,
+                             "cycle_token":token,"delivery_revision":revision["revision"],"pointer":revision["snapshot"]}}
+                        ref["case_id"]="VP-001"
+                        if b4_planning:
+                            if stage=="TESTING":
+                                explicit_final=copy.deepcopy(ref)
+                                if static_reuse:
+                                    explicit_final["case_id"]=reuse_case
+                                    if not reuse_origin:
+                                        origin_log=next(p["snapshot"] for p in revision["dependency_snapshots"]
+                                                        if p["original"]["ref"]==verdict["log_path"])
+                            else:
+                                explicit_pre=copy.deepcopy(ref)
+                        alias=root/revision["report"]["ref"]
+                        raw=alias.read_bytes()
+                        try:
+                            alias.write_bytes(b"later canonical report")
+                            self.assertEqual(resolve_explicit_report(root,persisted,ref)["raw"],raw)
+                            for _,older,older_raw in chain(root,workflow,boundary,resolved["resolution"]["delivery_revision"],historical=True):
+                                older_ref={**ref,"source":{**ref["source"],"delivery_revision":older["revision"],
+                                                          "pointer":older["snapshot"]}}
+                                self.assertEqual(resolve_explicit_report(root,persisted,older_ref)["raw"],older_raw)
+                            for invalid in ({"dispatch_id":"foreign-dispatch"},{"cycle_token":"superseded"},
+                                            {"delivery_revision":revision["revision"]+1}):
+                                with self.assertRaises(CheckError):
+                                    resolve_explicit_report(root,persisted,{**ref,"source":{**ref["source"],**invalid}})
+                        finally:
+                            alias.write_bytes(raw)
                     if b3_delivery and agent=="tester":
                         from knowledge_retry_policy import tester_telemetry
                         current=next(x for x in tester_telemetry(root,persisted)["attempts"] if x["cycle_token"]==token)
@@ -1888,6 +2158,27 @@ class CandidateIntegrationTests(unittest.TestCase):
             self.assertEqual(persisted["current_state"],"COMPLETED")
             self.assertEqual(persisted["execution"]["project_knowledge"]["completion"],completion)
             self.assertEqual(historical(root,persisted)["resolution_count"],expected_count)
+            if b4_planning:
+                from knowledge_artifact_history import resolve_explicit_report
+                self.assertIsNotNone(explicit_final)
+                # New consumer instance may read an exact verified source;
+                # this returns bytes, not a reuse decision or authorization.
+                consumer={"workflow_id":"new-consumer"}
+                self.assertEqual(resolve_explicit_report(root,consumer,explicit_final)["pointer"],
+                                 explicit_final["source"]["pointer"])
+                from knowledge_stage_evidence import logical_requirements
+                pre_consumer={**consumer,"current_state":"PRE_IMPLEMENT_TESTING"}
+                pre_plan={"obligations":[{"requirement_or_case_ids":[explicit_final["case_id"]],"mode":"execute",
+                                          "historical_input":explicit_final}]}
+                self.assertEqual(logical_requirements(root,pre_consumer,pre_plan,"PRE_IMPLEMENT_TESTING"),
+                                 [explicit_final["source"]["pointer"]])
+                original=(root/state_ref).read_bytes()
+                try:
+                    (root/state_ref).write_bytes(canonical_bytes({**persisted,"current_state":"CANCELLED","status":"cancelled"}))
+                    with self.assertRaisesRegex(CheckError,"completed workflow"):
+                        resolve_explicit_report(root,consumer,explicit_final)
+                finally:
+                    (root/state_ref).write_bytes(original)
             if b1_profile:
                 altered=copy.deepcopy(persisted)
                 altered["execution"]["project_knowledge"].pop("contract_profile")
@@ -1980,6 +2271,13 @@ class CandidateIntegrationTests(unittest.TestCase):
                 self.assertEqual(validator.returncode,0,validator.stdout+validator.stderr)
                 verified=subprocess.run([sys.executable,str(REPO_ROOT/".agents/scripts/knowledge_runtime.py"),"--root",str(root),"--state",state_ref,"--phase","verify"],capture_output=True,text=True)
                 self.assertEqual(verified.returncode,0,verified.stdout+verified.stderr)
+            if static_reuse and not reuse_origin:
+                # Two actual staged lifecycle runs in the same unchanged Git
+                # workspace; source returns remain synthetic fixtures except
+                # the static check, which actually runs via its wrapper.
+                CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,
+                    supplied_plan=True,b4_planning=True,static_reuse=True,
+                    shared_workspace=ws,reuse_origin={"reference":explicit_final,"log":origin_log})
 
 if __name__ == "__main__":
     unittest.main()

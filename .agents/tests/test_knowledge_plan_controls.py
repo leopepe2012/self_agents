@@ -155,12 +155,21 @@ class PlanControlTests(unittest.TestCase):
                           previous_intent_ref=previous["ref"] if previous else None,
                           previous_intent_digest=previous["sha256"] if previous else None)
             intent_ptr=self.evidence("bound-"+intent["plan_digest"],intent)
-            plan_ptr=self.evidence("plan-check-"+intent["plan_digest"],{"scope_check":scope_ptr})
+            # H6 historical receipts were v3. Retain an actual contract-shaped
+            # predecessor so H11 can verify it without inventing V4 evidence.
+            from knowledge_plan_contract import preparation_identity,verify_plan_contract,verify_live_plan
+            plan_check={key:checked[key] for key in ("workflow_id","policy_digest","plan_ref","plan_digest","planned_paths")}
+            plan_check.update(contract="knowledge-plan-check/v3",scope_check=scope_ptr,
+                              preparation=preparation_identity((self.root/plan).read_bytes(),checked["planned_paths"]))
+            verify_plan_contract(st["execution"]["project_knowledge"],plan_check,checked)
+            with self.assertRaisesRegex(CheckError,"Unsupported plan-check version"):
+                verify_live_plan(self.root,st["execution"]["project_knowledge"],plan_check,checked)
+            plan_ptr=self.evidence("plan-check-"+intent["plan_digest"],plan_check)
             snap=snapshot_for_binding(self.root,st,{"intent":intent_ptr,"plan_check":plan_ptr})
             k=st["execution"]["project_knowledge"]
             k.setdefault("plan_control_snapshots",[]).append(snap)
             k.setdefault("intent_provenance",[]).append(self.evidence("prov-"+intent["plan_digest"],
-                {"intent":intent_ptr,"plan_snapshot":snap}))
+                {"intent":intent_ptr,"plan_snapshot":snap,"plan_check":plan_ptr}))
             k["intent"]=intent_ptr
             persist(st)
             verify_current_bound(self.root,st,intent,checked)

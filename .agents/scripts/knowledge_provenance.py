@@ -137,9 +137,10 @@ def verify(root,state,intents,intent_refs,ordered,records):
             reject("Historical intent approval or stage lineage differs")
         previous_end=entry
         plan=pointer(root,workflow,value["plan_check"],historical=True)
-        from knowledge_plan_contract import verify_plan_contract
+        from knowledge_plan_contract import verify_plan_contract,verify_retained_verification
         scope=pointer(root,workflow,plan["scope_check"],historical=True)
         verify_plan_contract(k,plan,scope)
+        verify_retained_verification(root,plan,historical=True)
         if typed:
             if value.get("plan_snapshot")!=snapshots[i]:
                 reject("Historical provenance differs from approved snapshot")
@@ -188,6 +189,10 @@ def verify(root,state,intents,intent_refs,ordered,records):
             for ptr in decision["evidence"]:
                 pointer(root,workflow,retained_evidence_pointer(ptr,retained),json=False,historical=True)
         elif same_approval:
+            if plan["contract"]=="knowledge-plan-check/v4":
+                prior_plan=pointer(root,workflow,prior["plan_check"],historical=True)
+                if prior_plan.get("verification_plan")!=plan["verification_plan"]:
+                    reject("Historical same approval silently revised verification plan")
             old=intents[ordered[i-1]]
             old_scope=pointer(root,workflow,{"ref":old["scope_check_ref"],"sha256":old["scope_check_digest"]},historical=True)
             new_scope=pointer(root,workflow,plan["scope_check"],historical=True)

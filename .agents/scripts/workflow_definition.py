@@ -78,7 +78,10 @@ def core_contract_profile(knowledge):
 
 
 def plan_check_contract(knowledge):
-    return "knowledge-plan-check/v3" if core_contract_profile(knowledge) else "knowledge-plan-check/v2"
+    profile=core_contract_profile(knowledge)
+    if profile==B4_CONTRACT_PROFILE:
+        return "knowledge-plan-check/v4"
+    return "knowledge-plan-check/v3" if profile else "knowledge-plan-check/v2"
 
 
 def profile_history_required(knowledge):
