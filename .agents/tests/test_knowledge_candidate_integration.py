@@ -454,16 +454,23 @@ class CandidateIntegrationTests(unittest.TestCase):
         self.run_stages(lifecycle=True, remediation="production", expand_scope=True)
 
     def run_stages(self, *, lifecycle, preparation=False, remediation=None, workflow_name="wf_feature_development", advisor_only=False,
-                   resume=False, revision=False, expand_scope=False,recovery_cancel=False,owner_recovery=False,active_v6=False,supplied_plan=False,capture=None,b1_profile=False,b2_profile=False,reject_review=False,reject_mutation=False,reject_artifact=False,sealed_recovery=False,b3_infrastructure=False,b3_delivery=False,b4_planning=False):
+                   resume=False, revision=False, expand_scope=False,recovery_cancel=False,owner_recovery=False,active_v6=False,supplied_plan=False,capture=None,b1_profile=False,b2_profile=False,reject_review=False,reject_mutation=False,reject_artifact=False,sealed_recovery=False,b3_infrastructure=False,b3_delivery=False,b4_planning=False,static_reuse=False,reuse_origin=None,shared_workspace=None):
         b2_profile=b2_profile or b3_delivery or b4_planning
         # Real Git and checker; fixture child returns (not installed agents).
         # This is not an authorized workflow transition or installed agent test.
         name = workflow_name
-        ws = Workspace(self, index=False)
+        ws = shared_workspace or Workspace(self, index=False)
         root = ws.root
+        static_command="python .agents/scripts/validate_runtime_state.py"
+        reuse_case="VP-002"
+        if static_reuse:
+            self.assertTrue(b4_planning and supplied_plan and lifecycle and active_v6)
+            if shared_workspace is None:
+                ws.write("src/refund/new.py","fixture unchanged source\n")
+                ws.write("tests/test_refund.py","fixture unchanged verification\n")
         with (root / ".git/info/exclude").open("a", encoding="utf-8") as handle:
             handle.write("\n.agents/orchestration/runtime/\n")
-        workflow = WORKFLOW_ID
+        workflow = "b4-reuse-consumer" if reuse_origin else WORKFLOW_ID
         folder = f".agents/orchestration/runtime/{workflow}-evidence/"
         def save(ref, value):
             raw = canonical_bytes(value)
@@ -518,14 +525,19 @@ class CandidateIntegrationTests(unittest.TestCase):
                 declarations={"evidence_requirements":[
                     {"phase":"PRE_IMPLEMENT_TESTING","evidence_requirement":{"artifact_slot":"pre_test_report","binding":"current_cycle","case_id":"VP-001"}},
                     {"phase":"TESTING","evidence_requirement":{"artifact_slot":"test_report","binding":"current_cycle","case_id":"VP-001"}}]}
-                ws.write(".agents/plans/b07/verification_plan.md","REQ-001 VP-001 TASK-001\n```json\n"+json.dumps(declarations)+"\n```\n")
+                if static_reuse:
+                    declarations["evidence_requirements"].append({"phase":"TESTING","evidence_requirement":{
+                        "artifact_slot":"test_report","binding":"current_cycle","case_id":reuse_case}})
+                    declarations["static_reuse"]=[{"case_id":reuse_case,"freshness_policy":"reuse_if_valid",
+                                                   "command":static_command,"expectation":"Runtime schema validator exits zero"}]
+                ws.write(".agents/plans/b07/verification_plan.md","REQ-001 VP-001 VP-002 TASK-001\n```json\n"+json.dumps(declarations)+"\n```\n")
             ws.write(".agents/plans/b07/implementation-report.md", "fixture actual implementation report\n")
         shutil.copytree(REPO_ROOT / DATA_REL, root / DATA_REL, dirs_exist_ok=True)
         (root / GATE).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO_ROOT / GATE, root / GATE)
-        if not b4_planning or supplied_plan:
+        if (not b4_planning or supplied_plan) and shared_workspace is None:
             subprocess.run(["git", "add", "-f", "--", plan], cwd=root, check=True, capture_output=True)
-        ws.commit("plan fixture",) if not b4_planning or supplied_plan else None
+            ws.commit("plan fixture")
         if not capture:
             ws.write(".agents/project-knowledge.json", '{"mode":"disabled"}')
         status = {}
@@ -1024,7 +1036,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                                     self.assertEqual(normalize(root,{"structural_completeness":"complete"},[],source=observed)["structural_completeness"]["effective"],"partial")
                                 else:
                                     self.assertEqual(observed["identity"]["adapter"],"settled_implementer_parent")
-                                    self.assertEqual(observed["changed_paths"],[source])
+                                    self.assertEqual(observed["changed_paths"],[] if static_reuse else [source])
                                     target=root/source
                                     original=target.read_bytes()
                                     try:
@@ -1049,7 +1061,32 @@ class CandidateIntegrationTests(unittest.TestCase):
                                 test_plan["decisions"]=[{"case_id":"VP-001","mode":"execute",
                                                         "evidence_requirement":{"artifact_slot":"test_report","binding":"current_cycle","case_id":"VP-001"},
                                                         "historical_input":explicit_pre}]
+                                if static_reuse:
+                                    test_plan["selected_cases"]["impacted_regression"]=[reuse_case]
+                                    static_decision={"case_id":reuse_case,"mode":"reuse" if reuse_origin else "execute",
+                                        "evidence_requirement":{"artifact_slot":"test_report","binding":"current_cycle","case_id":reuse_case}}
+                                    if reuse_origin:
+                                        static_decision.update(historical_input=reuse_origin["reference"],
+                                            validity_assessment="Exact approved static check and unchanged full lineage")
+                                    test_plan["decisions"].append(static_decision)
                                 save(plan_path,test_plan)
+                                if reuse_origin:
+                                    from knowledge_reuse_freshness import validate_explicit_reuse
+                                    proof=validate_explicit_reuse(root,persisted,test_plan,static_decision)
+                                    self.assertEqual(proof["origin"],reuse_origin["log"])
+                                    # Same current selection cannot justify stale original bytes.
+                                    current=root/source
+                                    original=current.read_bytes()
+                                    try:
+                                        current.write_bytes(original+b"reuse stale probe")
+                                        with self.assertRaisesRegex(CheckError,"fresh execution required"):
+                                            validate_explicit_reuse(root,persisted,test_plan,static_decision)
+                                    finally:
+                                        current.write_bytes(original)
+                                    with self.assertRaises(CheckError):
+                                        validate_explicit_reuse(root,persisted,test_plan,{**static_decision,
+                                            "historical_input":{**reuse_origin["reference"],"source":{
+                                                **reuse_origin["reference"]["source"],"cycle_token":"foreign-cycle"}}})
                             save(state_ref,persisted)
                             extra=["--testing-source-state",persisted["testing"]["source_state"],"--report",persisted["artifacts"]["implementation_report"]] if stage=="TESTING" else []
                             if b4_planning:
@@ -1065,6 +1102,8 @@ class CandidateIntegrationTests(unittest.TestCase):
                                         tester_inputs(root,persisted)
                                 finally:
                                     (root/plan_ref).write_bytes(plan_raw)
+                            if static_reuse and stage=="TESTING":
+                                extra+=["--case-id",reuse_case]
                             opened=stage_tool("open","--case-id","VP-001","--requirement-id","REQ-001",*extra)
                             token=opened["cycle_token"]
                             persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
@@ -1076,8 +1115,13 @@ class CandidateIntegrationTests(unittest.TestCase):
                                                  persisted["execution"]["dispatch_return"]["inputs"]["verification_plan"])
                                 self.assertEqual(bindings["inputs"]["implementation_plan"]["binding"],"approved_revision")
                                 if stage=="TESTING":
-                                    self.assertEqual(persisted["execution"]["dispatch_return"]["inputs"]["logical_inputs"],
-                                                     [explicit_pre["source"]["pointer"]])
+                                    logical=persisted["execution"]["dispatch_return"]["inputs"]["logical_inputs"]
+                                    self.assertIn(explicit_pre["source"]["pointer"],logical)
+                                    if reuse_origin:
+                                        self.assertIn(reuse_origin["log"],logical)
+                                        self.assertIn(reuse_origin["reference"]["source"]["pointer"],logical)
+                                    else:
+                                        self.assertEqual(logical,[explicit_pre["source"]["pointer"]])
                             # A stage-open plan cannot be silently rewritten before arm.
                             plan_slot="pre_test_execution_plan" if stage=="PRE_IMPLEMENT_TESTING" else "test_execution_plan"
                             plan_path=root/persisted["artifacts"][plan_slot]
@@ -1442,7 +1486,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                         self.assertEqual(historical(root,persisted)["resolution_count"],4 if review else 2)
                         return
                     changed = []
-                    if success and not review and not (stage=="TESTING" and (reject_artifact in (True,"dependency","projection") or sealed_recovery or owner_recovery=="sealed")):
+                    if success and not review and not static_reuse and not (stage=="TESTING" and (reject_artifact in (True,"dependency","projection") or sealed_recovery or owner_recovery=="sealed")):
                         target = verification if agent == "tester" else (
                             expanded_source if expand_scope and stage=="REMEDIATION" else source)
                         ws.write(target, did+"\n")
@@ -1485,13 +1529,29 @@ class CandidateIntegrationTests(unittest.TestCase):
                             "cycle_token": token, "report_ref": report["ref"] if report else None,
                             "manifest_ref": manifest["ref"] if manifest else None}}
                     elif variant == "tester.verify":
+                        case_results=[{"case_id":"VP-001","result":"passed","evidence_mode":"executed",
+                                       "evidence_refs":[persisted["artifacts"]["implementation_report"]]}]
+                        if static_reuse:
+                            if reuse_origin:
+                                log=reuse_origin["log"]["ref"]
+                                case_results.append({"case_id":reuse_case,"result":"passed","evidence_mode":"reused",
+                                    "evidence_refs":[log],"origin_evidence_ref":log,
+                                    "validity_rationale":"Verified exact original static execution"})
+                            else:
+                                run=subprocess.run([sys.executable,str(root/".agents/scripts/run_cached_check.py"),"--root",str(root),
+                                    "--workflow-id",workflow,"--command",static_command,"--evidence-case-id",reuse_case,
+                                    "--cycle-token",token,"--json"],capture_output=True,text=True,encoding="utf-8")
+                                self.assertEqual(run.returncode,0,run.stdout+run.stderr)
+                                verdict=json.loads(run.stdout)
+                                self.assertEqual(verdict["status"],"executed")
+                                case_results.append({"case_id":reuse_case,"result":"passed","evidence_mode":"executed",
+                                    "evidence_refs":[verdict["log_path"],verdict["execution_witness_ref"]]})
                         report = save(folder+"test-report.json",{"status":"passed","cycle_token":token,
                             "verification_plan_ref":persisted["artifacts"]["verification_plan"],
                             "test_execution_plan_ref":folder+"test-plan.json",
                             "source_change_ref":persisted["artifacts"]["implementation_report"],
                             "testing_source_state":persisted["testing"]["source_state"],
-                            "case_results":[{"case_id":"VP-001","result":"passed","evidence_mode":"executed",
-                                             "evidence_refs":[persisted["artifacts"]["implementation_report"]]}],
+                            "case_results":case_results,
                             "conclusion":{"result":"passed","blocking_failures":[]},"failures":[]}) if lifecycle else (
                                 save(prefix+"test-report.json", {"status": "passed"}) if success else None)
                         payload["result"] = {"test_report": {"status": "passed" if success else "blocked",
@@ -1909,8 +1969,8 @@ class CandidateIntegrationTests(unittest.TestCase):
                         observed=authoritative_source(root,state_ref,sha256((root/state_ref).read_bytes()),
                             persisted["testing"]["source_state"],persisted["artifacts"]["implementation_report"])
                         self.assertEqual(observed["identity"]["adapter"],"settled_tester_mutation")
-                        self.assertEqual(observed["changed_paths"],[verification])
-                        self.assertEqual(observed["mutation_lineage"][-1]["changed_paths"],[verification])
+                        self.assertEqual(observed["changed_paths"],[] if static_reuse else [verification])
+                        self.assertEqual(observed["mutation_lineage"][-1]["changed_paths"],[] if static_reuse else [verification])
                     if (b4_planning or b3_delivery) and agent=="tester" and success:
                         from knowledge_artifact_history import resolve_explicit_report
                         from knowledge_delivery_revision import chain
@@ -1921,6 +1981,11 @@ class CandidateIntegrationTests(unittest.TestCase):
                         if b4_planning:
                             if stage=="TESTING":
                                 explicit_final=copy.deepcopy(ref)
+                                if static_reuse:
+                                    explicit_final["case_id"]=reuse_case
+                                    if not reuse_origin:
+                                        origin_log=next(p["snapshot"] for p in revision["dependency_snapshots"]
+                                                        if p["original"]["ref"]==verdict["log_path"])
                             else:
                                 explicit_pre=copy.deepcopy(ref)
                         alias=root/revision["report"]["ref"]
@@ -2035,7 +2100,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                                  explicit_final["source"]["pointer"])
                 from knowledge_stage_evidence import logical_requirements
                 pre_consumer={**consumer,"current_state":"PRE_IMPLEMENT_TESTING"}
-                pre_plan={"obligations":[{"requirement_or_case_ids":["VP-001"],"mode":"execute",
+                pre_plan={"obligations":[{"requirement_or_case_ids":[explicit_final["case_id"]],"mode":"execute",
                                           "historical_input":explicit_final}]}
                 self.assertEqual(logical_requirements(root,pre_consumer,pre_plan,"PRE_IMPLEMENT_TESTING"),
                                  [explicit_final["source"]["pointer"]])
@@ -2138,6 +2203,13 @@ class CandidateIntegrationTests(unittest.TestCase):
                 self.assertEqual(validator.returncode,0,validator.stdout+validator.stderr)
                 verified=subprocess.run([sys.executable,str(REPO_ROOT/".agents/scripts/knowledge_runtime.py"),"--root",str(root),"--state",state_ref,"--phase","verify"],capture_output=True,text=True)
                 self.assertEqual(verified.returncode,0,verified.stdout+verified.stderr)
+            if static_reuse and not reuse_origin:
+                # Two actual staged lifecycle runs in the same unchanged Git
+                # workspace; source returns remain synthetic fixtures except
+                # the static check, which actually runs via its wrapper.
+                CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,
+                    supplied_plan=True,b4_planning=True,static_reuse=True,
+                    shared_workspace=ws,reuse_origin={"reference":explicit_final,"log":origin_log})
 
 if __name__ == "__main__":
     unittest.main()

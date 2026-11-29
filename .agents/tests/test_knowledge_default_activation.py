@@ -256,6 +256,12 @@ class DefaultActivationTests(unittest.TestCase):
                     integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,
                         b4_planning=True,remediation=kind)
 
+    def test_b4_explicit_static_reuse_across_completed_instances(self):
+        from unittest.mock import patch
+        with patch("workflow_definition.B4_PROFILE_WRITER_ENABLED",True):
+            integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,
+                b4_planning=True,supplied_plan=True,static_reuse=True)
+
     def test_b2_profile_rejects_wrong_tester_projection(self):
         integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,b2_profile=True,reject_artifact="projection")
 

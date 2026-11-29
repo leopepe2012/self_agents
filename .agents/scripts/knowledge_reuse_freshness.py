@@ -59,6 +59,50 @@ def retained_dependency(root,workflow,revision,ref,*,json=False):
     return matches[0],pointer(root,workflow,matches[0],json=json,historical=True)
 
 
+def production_source(root,state,records,source_state,report_pointer,intent_digest,*,entry_limit=None,historical=False):
+    from knowledge_core import pointer,MUTATION
+    from knowledge_transition_history import verify_entry
+    from knowledge_result_lineage import committed_evidence_map
+    workflow=state["workflow_id"]
+    k=state["execution"]["project_knowledge"]
+    history=state["history"]
+    entries=[i for i,h in enumerate(history[:entry_limit]) if h["to_state"]=="TESTING"
+             and h["from_state"] not in ("TESTING","BLOCKED")]
+    if not entries or len(k.get("transition_provenance",[]))!=len(history):
+        reject("No verified testing entry")
+    i=entries[-1]
+    _,proof=verify_entry(root,state,i,k["transition_provenance"][i],strict=True,historical=historical,
+                        retained=committed_evidence_map(root,workflow,records,historical=historical))
+    matches=[(b,e) for j,(b,e) in enumerate(records) if k["boundary_history"][j]==proof.get("resolution")]
+    if history[i]["from_state"]!=source_state or source_state not in ("IMPLEMENTATION","REMEDIATION") or len(matches)!=1:
+        reject("Source marker differs from actual production entry")
+    b,e=matches[0]
+    pin=pointer(root,workflow,e["receipt"],historical=historical).get("mutation_delta")
+    if (b["contract"]!=MUTATION or b["role"]!="implementer" or b["state"]!=source_state
+            or b["intent_digest"]!=intent_digest or e["outcome"]!="accepted"
+            or not pin or pin["source_report"]!=report_pointer):
+        reject("Source change is not the verified committed production source")
+    return i
+
+
+def first_post_base_case(root,state,records,case):
+    """Do not let a caller reclassify PRE base obligations as regression."""
+    from knowledge_core import pointer
+    from knowledge_delivery_revision import chain
+    if state.get("testing",{}).get("cycle",0)>1:
+        return False
+    workflow=state["workflow_id"]
+    k=state["execution"]["project_knowledge"]
+    candidates=[(b,e) for b,e in records if b["state"]=="PRE_IMPLEMENT_TESTING"
+                and b["intent_digest"]==k["intent"]["sha256"] and e["outcome"]=="accepted"]
+    if len(candidates)!=1:
+        reject("First post cycle lacks exact accepted PRE obligations")
+    b,e=candidates[0]
+    revision=chain(root,workflow,b,e["delivery_revision"],historical=True)[-1][1]
+    _,plan=retained_dependency(root,workflow,revision,b["tester_plan"]["ref"],json=True)
+    return any(case in row.get("requirement_or_case_ids",[]) for row in plan["obligations"])
+
+
 def validate_explicit_reuse(root,state,plan,decision):
     """Read-only, re-derived at open, prepare, seal, resolve and completion."""
     try:
@@ -148,32 +192,24 @@ def _validate(root,state,plan,decision):
     if lp["sha256"]!=w["log"].get("sha256") or not log.replace(b"\r\n",b"\n").startswith(header):
         reject("Original log hash or execution result differs")
     records=closed(root,workflow,k,historical=True)
+    if first_post_base_case(root,state,records,case):
+        reject("First post-implementation base obligation must execute")
     origins=source["records"]
+    production_source(root,old,origins,source["report"].get("testing_source_state"),
+                      revision["dependencies"]["source_change_ref"],b["intent_digest"],
+                      entry_limit=b["entry_sequence"],historical=True)
     index=next(i for i,(ob,oe) in enumerate(origins) if ob["dispatch_id"]==b["dispatch_id"])
     no_change_lineage(root,origin_workflow,origins[index:],workspace)
     if origin_workflow!=workflow:
         no_change_lineage(root,workflow,records,workspace)
     # Current source is bound to the actual production entry, not a caller
     # supplied delta or a previous workflow's current alias.
-    history=state["history"]
-    entries=[i for i,h in enumerate(history) if h["to_state"]=="TESTING" and h["from_state"] not in ("TESTING","BLOCKED")]
-    if not entries or len(k.get("transition_provenance",[]))!=len(history):
-        reject("No verified current testing entry")
-    i=entries[-1]
-    _,proof=verify_entry(root,state,i,k["transition_provenance"][i],strict=True,historical=False,
-                        retained=committed_evidence_map(root,workflow,records,historical=False))
-    source_state=state["testing"]["source_state"]
-    matches=[(cb,ce) for j,(cb,ce) in enumerate(records) if k["boundary_history"][j]==proof.get("resolution")]
-    if history[i]["from_state"]!=source_state or len(matches)!=1:
-        reject("Current source marker differs from actual entry")
-    cb,ce=matches[0]
-    cp=pointer(root,workflow,ce["receipt"],historical=True).get("mutation_delta")
     report_ref=plan.get("source_change_ref")
-    if (cb["contract"]!=MUTATION or cb["role"]!="implementer" or cb["state"]!=source_state
-            or cb["intent_digest"]!=k["intent"]["sha256"] or ce["outcome"]!="accepted"
-            or not cp or cp["source_report"]!={"ref":report_ref,"sha256":digest_bytes(evidence_bytes(root,report_ref))}
-            or report_ref!=state["artifacts"].get("implementation_report")):
-        reject("Current source change is not the verified committed source")
+    if report_ref!=state["artifacts"].get("implementation_report"):
+        reject("Current source report differs from runtime slot")
+    production_source(root,state,records,state["testing"]["source_state"],
+                      {"ref":report_ref,"sha256":digest_bytes(evidence_bytes(root,report_ref))},
+                      k["intent"]["sha256"])
     # Active tester changes also invalidate reuse, even if the current
     # production delta or selected matching frontier is empty.
     active=k.get("outstanding_boundary")

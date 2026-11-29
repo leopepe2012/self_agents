@@ -81,6 +81,27 @@ class ReuseCycleTests(RunCachedCheckTestCase):
             self.assertIn(field, entry)
         self.assertEqual(entry["status"], "passed")
 
+    def test_cycle_bound_witness_forces_execution(self) -> None:
+        subprocess.run(["git","init","-q"],cwd=self.root,check=True)
+        subprocess.run(["git","config","user.email","fixture@example.invalid"],cwd=self.root,check=True)
+        subprocess.run(["git","config","user.name","Fixture"],cwd=self.root,check=True)
+        (self.root/".gitignore").write_text(".agents/orchestration/runtime/\n__pycache__/\n*.pyc\n",encoding="utf-8")
+        subprocess.run(["git","add","-A"],cwd=self.root,check=True)
+        subprocess.run(["git","commit","-qm","fixture"],cwd=self.root,check=True)
+        self.assert_executed_pass(CMD_RT)
+        result=subprocess.run([sys.executable,str(SCRIPT),"--root",str(self.root),
+            "--workflow-id","wf-cache","--command",CMD_RT,"--json","--evidence-case-id","VP-002",
+            "--cycle-token","test-fresh"],capture_output=True,text=True,encoding="utf-8")
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        verdict=self.verdict(result)
+        self.assertEqual(verdict["status"],"executed")
+        witness=json.loads((self.root/verdict["execution_witness_ref"]).read_text(encoding="utf-8"))
+        self.assertEqual((witness["workflow_id"],witness["case_id"],witness["cycle_token"]),
+                         ("wf-cache","VP-002","test-fresh"))
+        self.assertEqual(witness["exit_code"],0)
+        self.assertEqual(witness["log"]["ref"],verdict["log_path"])
+        self.assertNotIn("execution_witness_ref",self.verdict(self.run_check(CMD_RT)))
+
     def test_second_run_reuses_with_origin_log(self) -> None:
         first = self.assert_executed_pass(CMD_RT)
         result = self.run_check(CMD_RT)
