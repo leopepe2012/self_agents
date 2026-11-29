@@ -53,6 +53,45 @@ class DefaultActivationTests(unittest.TestCase):
         ws.write(ref,raw.decode("utf-8"))
         return sha256(raw)
 
+    def test_staged_release_boundary_and_profile_reader_compatibility(self):
+        # Current staged-release checkpoint, not installed OMP certification.
+        # Historical readers must remain independent of enrollment switches.
+        import workflow_definition as wd
+        self.assertEqual(wd.DELIVERY,frozenset(("wf_feature_development","wf_bug_resolving","wf_quick_update")))
+        self.assertEqual(wd.CURRENT_DEFINITION_VERSION,6)
+        self.assertFalse(any((wd.B1_PROFILE_WRITER_ENABLED,wd.B2_PROFILE_WRITER_ENABLED,
+                              wd.B3_PROFILE_WRITER_ENABLED,wd.B4_PROFILE_WRITER_ENABLED)))
+        self.assertIsNone(wd.fresh_core_profile())
+        for profile in (None,wd.B1_CONTRACT_PROFILE,wd.B2_CONTRACT_PROFILE,
+                        wd.B3_CONTRACT_PROFILE,wd.B4_CONTRACT_PROFILE):
+            with self.subTest(profile=profile):
+                k=fragment(None)
+                if profile is not None:
+                    k["contract_profile"]=profile
+                if profile in (wd.B3_CONTRACT_PROFILE,wd.B4_CONTRACT_PROFILE):
+                    k["retry_policy"]={}
+                before=copy.deepcopy(k)
+                self.assertEqual(wd.core_contract_profile(k),profile)
+                self.assertEqual(wd.plan_check_contract(k),"knowledge-plan-check/v4" if
+                                 profile==wd.B4_CONTRACT_PROFILE else
+                                 "knowledge-plan-check/v3" if profile else "knowledge-plan-check/v2")
+                self.assertTrue(wd.profile_history_required(k))
+                state={"workflow_definition_version":6,"workflow_name":"wf_feature_development",
+                       "current_state":"COMPLETED","execution":{"project_knowledge":k}}
+                self.assertEqual(wd.phase_kind(state,"core-history"),"core")
+                with self.assertRaisesRegex(ValueError,"Historical state is read-only"):
+                    wd.phase_kind(state,"core-commit")
+                if profile in (wd.B3_CONTRACT_PROFILE,wd.B4_CONTRACT_PROFILE):
+                    with self.assertRaisesRegex(ValueError,"writer remains staged"):
+                        wd.phase_kind({**state,"current_state":"TESTING"},"core-commit")
+                self.assertEqual(k,before)
+        with self.assertRaisesRegex(ValueError,"Unsupported explicit core contract profile"):
+            wd.core_contract_profile({"contract_profile":"knowledge-core/unknown"})
+        self.assertEqual(wd.lifecycle_kind({"workflow_definition_version":6,
+            "workflow_name":"wf_code_review","execution":{}}),"excluded")
+        self.assertIsNotNone(wd.definition_error({"workflow_definition_version":5},False))
+        self.assertIsNone(wd.definition_error({"workflow_definition_version":5},True))
+
     def test_current_templates_and_default_bootstrap_all_delivery_routes(self):
         self.assertEqual(CURRENT_DEFINITION_VERSION,6)
         for name in sorted(DELIVERY):
@@ -74,6 +113,8 @@ class DefaultActivationTests(unittest.TestCase):
                 self.assertEqual(proposal["policy_snapshot"]["initial_registry_status"],"missing")
                 self.assertFalse((root/"docs/domain/index.md").exists())
                 state=json.loads((root/ref).read_text(encoding="utf-8"))
+                self.assertNotIn("contract_profile",state["execution"]["project_knowledge"])
+                self.assertNotIn("retry_policy",state["execution"]["project_knowledge"])
                 refused=self.cli(root,"validate_runtime_state.py","--state",ref,ok=False)
                 self.assertIn("binding",refused.stderr)
                 self.save(ws,BINDING,{"contract":"knowledge-core-session-binding/v1","workflow_id":workflow,
