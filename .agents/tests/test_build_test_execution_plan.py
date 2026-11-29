@@ -111,6 +111,18 @@ class BuilderTests(unittest.TestCase):
         self.write_projection(cases)
         self.parsed(self.vp009(),1)
 
+    def test_unknown_current_mutation_cannot_use_caller_delta_or_exclude(self):
+        from impact_handoff_normalization import normalize,ImpactError
+        source={"identity":None,"baseline":None,"changed_paths":None,"mutation_lineage":[],
+                "source_gap":"TEST_REMEDIATION_NOT_YET_SETTLED"}
+        result=normalize(self.root,{"structural_completeness":"complete","changed_files":["src/pay/callback.py"]},[],source=source)
+        self.assertEqual(result["changed_paths"],[])
+        self.assertEqual(result["structural_completeness"]["effective"],"partial")
+        self.assertIsNone(result["source_change_digest"])
+        self.assertIn("TEST_REMEDIATION_NOT_YET_SETTLED",[g["code"] for g in result["verification_relevant_gaps"]])
+        with self.assertRaises(ImpactError):
+            normalize(self.root,{},[],source=source,baseline_ref="baseline.json",baseline_sha256=self.baseline_sha)
+
     def test_vp009_deterministic_draft_selects_and_excludes(self):
         first, second = self.vp009(), self.vp009()
         draft = self.parsed(first)

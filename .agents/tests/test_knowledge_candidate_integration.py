@@ -1005,6 +1005,25 @@ class CandidateIntegrationTests(unittest.TestCase):
                     if agent == "tester":
                         if lifecycle:
                             if b4_planning and stage=="TESTING":
+                                from impact_handoff_normalization import authoritative_source,normalize,ImpactError
+                                source_state=persisted["testing"]["source_state"]
+                                state_digest=save(state_ref,persisted)["sha256"]
+                                source_ref=persisted["artifacts"]["implementation_report"]
+                                observed=authoritative_source(root,state_ref,state_digest,source_state,source_ref)
+                                if source_state=="TEST_REMEDIATION":
+                                    self.assertIsNone(observed["baseline"])
+                                    self.assertEqual(normalize(root,{"structural_completeness":"complete"},[],source=observed)["structural_completeness"]["effective"],"partial")
+                                else:
+                                    self.assertEqual(observed["identity"]["adapter"],"settled_implementer_parent")
+                                    self.assertEqual(observed["changed_paths"],[source])
+                                    target=root/source
+                                    original=target.read_bytes()
+                                    try:
+                                        target.write_bytes(original+b"same-path drift")
+                                        with self.assertRaisesRegex(ImpactError,"drifted"):
+                                            authoritative_source(root,state_ref,state_digest,source_state,source_ref)
+                                    finally:
+                                        target.write_bytes(original)
                                 self.assertIsNotNone(explicit_pre)
                                 plan_path=persisted["artifacts"]["test_execution_plan"]
                                 test_plan=json.loads((root/plan_path).read_text(encoding="utf-8"))
@@ -1866,6 +1885,13 @@ class CandidateIntegrationTests(unittest.TestCase):
                     require_free(root)
                     persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
                     self.assertEqual(persisted["current_state"], stage)
+                    if b4_planning and stage=="TESTING" and success:
+                        from impact_handoff_normalization import authoritative_source
+                        observed=authoritative_source(root,state_ref,sha256((root/state_ref).read_bytes()),
+                            persisted["testing"]["source_state"],persisted["artifacts"]["implementation_report"])
+                        self.assertEqual(observed["identity"]["adapter"],"settled_tester_mutation")
+                        self.assertEqual(observed["changed_paths"],[verification])
+                        self.assertEqual(observed["mutation_lineage"][-1]["changed_paths"],[verification])
                     if (b4_planning or b3_delivery) and agent=="tester" and success:
                         from knowledge_artifact_history import resolve_explicit_report
                         from knowledge_delivery_revision import chain

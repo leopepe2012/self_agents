@@ -96,6 +96,10 @@ actual_delta:
 
 `unknowns` must remain explicit. Unknown or unverifiable relationships lower structural confidence/completeness rather than being silently inferred by the semantic resolver.
 
+### Staged B4 authoritative mutation source (D09)
+
+Use the exact canonical runtime state and hash with the existing draft builder. For staged B4 the settled mutation receipt pins its dispatch baseline, ordinary verified changed paths, post-settlement workspace digest and source report identity when available. A production source is the current accepted implementer parent boundary (including its settled delegated writes, never independently trusted worker index entries). Live parent/delegated writer or pending boundary blocks this adapter. A settled tester mutation belongs to the actual current TESTING entry, including failed ordinary returns with verified mutation; do not select an older retry. TEST_REMEDIATION is a testing source marker, not a new state: before any committed tester correction, use unknown/conservative scope rather than the preceding production delta. No source report pin, unsupported or interrupted mutation, and legacy missing post snapshot cannot establish complete coverage. Same-path byte drift and mismatched declared delta are refused. Historical receipts without the new versioned pin remain readable; no retroactive synthesis. Ordered mutation lineage is separate from current delta; H13-02 must still establish full relevant freshness before reuse. No change to Jev rollout or orchestrator decision authority.
+
 ## 4. Deterministic Classification
 
 Apply deterministic classification before candidate construction:

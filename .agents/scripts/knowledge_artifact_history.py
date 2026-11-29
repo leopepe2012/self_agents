@@ -34,6 +34,8 @@ def originals(boundary,resolution,receipt):
         if receipt:
             for field in ("tester_plan","tester_delivery","stage_dependencies"):
                 collect(receipt.get(field))
+            if receipt.get("mutation_delta"):
+                collect(receipt["mutation_delta"].get("source_report"))
     unique={}
     for item in values:
         old=unique.get(item["ref"])
