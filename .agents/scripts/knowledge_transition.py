@@ -15,6 +15,7 @@ from knowledge_candidate_validation import candidate_errors
 from knowledge_core import context, closed, pointer, logical_slot, ROLES, PASS, complete
 from workflow_definition import requires_default, TERMINAL, default_live_enabled
 from runtime_state_publication import state_lock, replace_locked
+import knowledge_worktree as worktree
 
 
 CORE = set(ROLES) | {"CODE_REVIEW"}
@@ -257,6 +258,7 @@ def proposal(root, state, request, *, audit=None):
         reject("Resolve outstanding core work before transition")
     if k.get("plan_control_window"):
         reject("Outstanding planner window blocks transition")
+    worktree.require_parent_idle(root,workflow)
     source = state["current_state"]
     from knowledge_request_validation import validate_request
     validate_request("transition-publish",request)

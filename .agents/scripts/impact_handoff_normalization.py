@@ -120,6 +120,7 @@ def authoritative_source(root, state_ref, state_sha256, source_state, source_ref
     from knowledge_core import context, closed, pointer, MUTATION, logical_slot
     from workflow_definition import b4_profile
     from check_knowledge_targets import capture_v2_baseline,strict_v6_git_boundary
+    import knowledge_worktree as worktree
     try:
         raw=evidence_bytes(root,state_ref,state_sha256)
         state=strict_json(raw,state_ref,"impact_state_invalid")
@@ -134,10 +135,7 @@ def authoritative_source(root, state_ref, state_sha256, source_state, source_ref
                 or any(k.get(key) for key in ("outstanding_boundary","expected_review",
                     "dispatch_claim","partial_recovery"))):
             raise ImpactError("Expected settled current TESTING source and canonical runtime state")
-        # A settled source cannot coexist with its own unresolved worker lifecycle.
-        if any(optional_regular_path(root,f".agents/orchestration/runtime/{workflow}-evidence/{name}") is not None
-                for name in ("core-parent-live.json","core-delegated-writer-live.json")):
-            raise ImpactError("Actual core parent/delegated writer lifecycle still live or unresolved")
+        worktree.require_parent_idle(root,workflow)
         strict_v6_git_boundary(root)
         records=closed(root,workflow,k)
         if not records:

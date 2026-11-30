@@ -318,6 +318,7 @@ def enroll(root,state,request):
     record=raw_binding(root,workflow)
     if not record:
         reject("Recovery authority requires original native binding")
+    worktree.require_parent_idle(root,workflow)
     if state.get("metadata",{}).get("raw_context",{}).get("agent_outputs")!=[]:
         reject("Recovery authority requires an empty original output index")
     local=set(request)=={"mode","trust_choice"}

@@ -65,6 +65,15 @@ jobs:
           python -m unittest discover -s .agents/tests -p "test_runtime_state_publication.py" -v
       - name: Test active v6 runtime-state evidence validation
         run: PYTHONPATH=.agents/tests python -m unittest -v test_runtime_state_schema.FullValidatorKnowledgeEvidenceTests test_runtime_state_schema.ModelStateValidationTests
+      - name: Test active v6 core lifecycle integration
+        run: |
+          PYTHONPATH=.agents/tests python -m unittest -v \
+            test_knowledge_candidate_integration.CandidateIntegrationTests.test_candidate_approval_to_atomic_completion_with_actual_tester_open_close \
+            test_knowledge_candidate_integration.CandidateIntegrationTests.test_external_owner_retirement_partial_mutation_and_crash_cleanup \
+            test_knowledge_candidate_integration.CandidateIntegrationTests.test_external_unknown_execution_and_idle_owner_transfer \
+            test_knowledge_candidate_integration.CandidateIntegrationTests.test_scheduled_early_retry_reservation_and_reapproval \
+            test_knowledge_candidate_integration.CandidateIntegrationTests.test_scheduled_writer_retry_and_earlier_dispatch_after_writer_refusals \
+            test_knowledge_candidate_integration.CandidateIntegrationTests.test_local_operator_claimed_recovery_refusals_partial_cleanup_and_audit
 
   v5-compatibility-fixtures:
     runs-on: ubuntu-latest

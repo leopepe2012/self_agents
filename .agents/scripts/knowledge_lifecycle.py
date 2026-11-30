@@ -123,9 +123,10 @@ def inspect_lifecycle(root, workflow, active, boundary, claim, *, historical=Fal
 
 
 def for_resolution(root, workflow, active, boundary, claim):
-    owner = boundary.get("native_owner")
+    binding = current_binding(root, workflow)
+    owner = boundary.get("native_owner") or (binding["session_sha256"] if binding else None)
     chain=inspect_lifecycle(root,workflow,active,boundary,claim,owner=owner)
-    if owner is None and chain["status"]=="unknown":
+    if not binding and owner is None and chain["status"]=="unknown":
         return None  # unbound staged fixtures are not installed certification
     if chain["status"] not in ("completed","failed","aborted"):
         reject("Actual native terminal lifecycle is not established; retain claim")

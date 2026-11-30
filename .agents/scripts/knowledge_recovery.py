@@ -12,6 +12,7 @@ from check_result_contract import extract_payload
 from check_knowledge_targets import canonical_digest, RECONCILE_CONTRACT
 from knowledge_bootstrap import verify_default_policy
 from workflow_definition import requires_default, TERMINAL
+import knowledge_worktree as worktree
 
 
 def reject(message):
@@ -303,6 +304,7 @@ def partial_mutation(root,state,request):
     """Record terminal mutation without ordinary return before operator restores the baseline."""
     k,_,workflow=context(root,state)
     closed(root,workflow,k)
+    worktree.require_parent_idle(root,workflow)
     status=recovery_status(root,state)
     if status["status"] not in ("completed","failed","aborted") or not k.get("outstanding_boundary"):
         reject("Partial mutation recording requires terminal native mutation")
@@ -356,6 +358,7 @@ def interrupted(root,state,request):
     Never manufacture a return, receipt or no-start declaration.
     """
     k,intent,workflow=context(root,state)
+    worktree.require_parent_idle(root,workflow)
     closed(root,workflow,k)
     status=recovery_status(root,state)
     active=status.get("boundary")

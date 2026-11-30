@@ -15,6 +15,7 @@ from knowledge_bootstrap import canonical_bytes, verify_default_policy, _tempora
 from knowledge_core import arm, commit_resolution, context, latest, pointer, closed, approved_scope, claim_dispatch, complete
 from check_result_contract import extract_payload
 from workflow_definition import requires_default, TERMINAL, default_live_enabled
+import knowledge_worktree as worktree
 from runtime_state_publication import state_lock, replace_locked
 from knowledge_recovery import commit_no_start, committed_owner, commit_interrupted, recover_parent, recover_writer, commit_partial
 
@@ -388,6 +389,8 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
             return recover_parent(root,state,request)
         if operation not in operations:
             reject("Unsupported state publication operation")
+        if operation not in ("claim","recover-plan-controls"):
+            worktree.require_parent_idle(root, workflow)
         k = state["execution"]["project_knowledge"]
         if k.get("plan_control_window") and operation not in ("register-plan-controls","recover-plan-controls"):
             reject("Outstanding planner window blocks unrelated publication")

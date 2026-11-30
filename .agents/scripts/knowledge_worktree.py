@@ -1,9 +1,9 @@
-"""Historical worktree-lease identity reader; new dispatches use runtime CAS."""
+"""Historical lease identity reader and per-workflow lifecycle integrity checks."""
 from __future__ import annotations
 
 
 from check_knowledge_targets import (
-    CheckError, valid_workflow_id,
+    CheckError, optional_regular_path, valid_workflow_id,
 )
 
 REF = ".agents/orchestration/runtime/.knowledge-core-worktree-lease.json"
@@ -24,3 +24,11 @@ def identity(workflow, boundary):
         refuse("Expected exact immutable boundary identity")
     return {"contract": "knowledge-core-worktree-lease/v1", "workflow_id": workflow,
             "boundary": boundary}
+
+
+def require_parent_idle(root, workflow):
+    valid_workflow_id(workflow)
+    for name in ("core-parent-live.json","core-delegated-writer-live.json"):
+        ref = f".agents/orchestration/runtime/{workflow}-evidence/{name}"
+        if optional_regular_path(root, ref) is not None:
+            refuse("Actual core parent/delegated writer lifecycle still live or unresolved")

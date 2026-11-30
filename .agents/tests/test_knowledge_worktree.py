@@ -26,12 +26,21 @@ class WorktreeLeaseTests(unittest.TestCase):
         self.first = {"ref": ".agents/orchestration/runtime/w1-evidence/boundary.json", "sha256": "a"*64}
         self.second = {"ref": ".agents/orchestration/runtime/w2-evidence/boundary.json", "sha256": "b"*64}
 
+    def test_require_parent_idle_is_per_workflow(self):
+        lease.require_parent_idle(self.root, "w1")
+        marker = self.runtime / "w1-evidence/core-parent-live.json"
+        marker.parent.mkdir(parents=True)
+        marker.write_text("{}", encoding="utf-8")
+        with self.assertRaises(CheckError):
+            lease.require_parent_idle(self.root, "w1")
+        lease.require_parent_idle(self.root, "w2")
+
     def test_identity_is_exact_and_stale_state_publish_is_rejected(self):
         self.assertEqual(lease.identity("w1", self.first),
                          {"contract": "knowledge-core-worktree-lease/v1", "workflow_id": "w1", "boundary": self.first})
         with self.assertRaises(CheckError):
             lease.identity("w1", self.second)
-        for retired in ("acquire", "release", "require_owner", "require_free", "require_parent_idle"):
+        for retired in ("acquire", "release", "require_owner", "require_free"):
             self.assertFalse(hasattr(lease, retired), retired)
         ref = ".agents/orchestration/runtime/w1.json"
         state = {"execution": {"project_knowledge": {}}, "current_state": "IMPLEMENTATION"}

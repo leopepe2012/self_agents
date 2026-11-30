@@ -104,6 +104,7 @@ def orphan_arm(root,state,request,*,guard=None):
     k,_,workflow=context(root,state)
     if any(k.get(key) for key in ("outstanding_boundary","expected_review","dispatch_claim","partial_recovery")):
         reject("Unpublished arm recovery cannot close an active dispatch")
+    worktree.require_parent_idle(root,workflow)
     diagnostic=pointer(root,workflow,request["diagnostic"])
     _,ref,target=identity(root,state)
     record=diagnostic.get("record",{})
@@ -151,6 +152,7 @@ def retained_binding(root,state,request,*,under_lock=False):
     if strict_json(evidence_bytes(root,ref),ref,"core_control_recovery_invalid")!=state:
         reject("Runtime state changed during binding recovery")
     historical(root,state)
+    worktree.require_parent_idle(root,workflow)
     if (optional_regular_path(root,PREFIX+workflow+"-bootstrap.lock") is not None
             or (not under_lock and optional_regular_path(root,PREFIX+workflow+"-core-update.lock") is not None)):
         reject("Binding recovery requires no retained publication lock")

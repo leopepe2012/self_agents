@@ -118,11 +118,13 @@ def publish_extension(root, state, request):
     from workflow_definition import b3_profile
     from knowledge_core import context, closed, pointer
     from knowledge_retry_policy import pinned_policy, replay_verified_lineage
+    from knowledge_worktree import require_parent_idle
     k, _, workflow = context(root, state)
     if not b3_profile(k):
         reject("Budget extension requires B3 profile")
     if any(k.get(key) for key in ("outstanding_boundary", "expected_review", "dispatch_claim", "partial_recovery")):
         reject("Settle or reconcile outstanding allocation before extension")
+    require_parent_idle(root,workflow)
     records = closed(root,workflow,k)
     if not records:
         reject("Extension requires exhausted settled lineage")

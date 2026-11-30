@@ -244,8 +244,10 @@ def redeliver(root,state,request):
     from knowledge_lifecycle import for_resolution
     from knowledge_stage_evidence import validate_tester_delivery
     from knowledge_result_lineage import index,matches,verified_record
+    import knowledge_worktree as worktree
     k,_,workflow=context(root,state)
     active,b,claim=active_boundary(root,state)
+    worktree.require_parent_idle(root,workflow)
     if not for_resolution(root,workflow,active,b,claim):
         reject("Redelivery requires actual terminal native execution")
     block=copy.deepcopy(state["execution"]["dispatch_return"])

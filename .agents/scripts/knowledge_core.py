@@ -15,6 +15,7 @@ from check_knowledge_targets import (
     reconcile_intent, scope_matches_intent, strict_v6_git_boundary, strict_json,
 )
 from knowledge_bootstrap import verify_default_policy
+import knowledge_worktree as worktree
 from workflow_definition import requires_default, TERMINAL, b3_profile
 from check_result_contract import build_report, dispatch_problems, extract_payload, registry_problems, match_row, Refusal
 
@@ -439,6 +440,7 @@ def logical_slot(state, intent_digest):
 
 def prepare(root, state, request, *, review=False):
     k, intent, workflow = context(root, state)
+    worktree.require_parent_idle(root,workflow)
     if k.get("outstanding_boundary") is not None or k.get("expected_review") is not None or k.get("dispatch_claim") is not None:
         reject("Outstanding boundary or dispatch claim must be resolved first")
     records = closed(root, workflow, k)
@@ -747,6 +749,7 @@ def resolve(root,state,request,*,review=False):
 
 def _resolve(root, state, request, *, review=False):
     k, intent, workflow = context(root, state)
+    worktree.require_parent_idle(root,workflow)
     closed(root, workflow, k)
     key = "expected_review" if review else "outstanding_boundary"
     active = k.get(key)

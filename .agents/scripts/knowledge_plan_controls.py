@@ -764,7 +764,9 @@ def verify_prewrite(root,state,window):
     admission readiness requires an exact pre-write workspace.
     """
     from knowledge_core import pointer
+    from knowledge_worktree import require_parent_idle
     workflow=state["workflow_id"]
+    require_parent_idle(root,workflow)
     decl=window["declaration"]
     strict_v6_git_boundary(root)
     slots=planner_slots(root,state["artifacts"],window["planned_paths"])
@@ -857,6 +859,7 @@ def publish_recovery(root,state,request):
         reject("Restore exact pre-write workspace, index and planning slots before recovery")
     # Only the exact planner parent marker may be retired after positive
     # terminal/cessation evidence. Never clear a delegated writer reservation.
+    from knowledge_worktree import require_parent_idle
     parent=f"{RUNTIME_PREFIX}{workflow}-evidence/core-parent-live.json"
     writer=f"{RUNTIME_PREFIX}{workflow}-evidence/core-delegated-writer-live.json"
     if optional_regular_path(root,writer) is not None:
@@ -902,6 +905,7 @@ def publish_recovery(root,state,request):
             target=root/parent
             target.unlink()
             _sync_dir(target.parent)
+    require_parent_idle(root,workflow)
     raw=evidence_bytes(root,RUNTIME_PREFIX+workflow+".json",observation["state_sha256"])
     receipt={"contract":RECOVERY,"workflow_id":workflow,"observation":observation,
              "state_snapshot":retain_bytes(root,workflow,raw),"cessation":proof,
