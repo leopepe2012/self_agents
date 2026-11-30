@@ -138,8 +138,25 @@ def committed_pointer(root,workflow,boundary,resolution,field,*,historical=False
 
 def committed_evidence_map(root,workflow,records,*,historical):
     """Exact (path, digest) map for already verified ordinary decision evidence."""
+    from knowledge_core import pointer
+    from check_knowledge_targets import digest_bytes, relative_posix
+    from knowledge_delivery_revision import snapshot_ref
     retained={}
     for boundary,resolution in records:
+        # Each stage-artifact pair is self-verifying: the snapshot is the
+        # content-addressed copy of exactly the original digest. A later
+        # overwrite of the canonical path cannot change what was accepted.
+        for pair in resolution.get("artifact_snapshots",[]):
+            original=pair.get("original") if isinstance(pair,dict) else None
+            saved=pair.get("snapshot") if isinstance(pair,dict) else None
+            if (not isinstance(original,dict) or set(original)!={"ref","sha256"}
+                    or not isinstance(original["ref"],str) or not isinstance(original["sha256"],str)
+                    or not relative_posix(original["ref"])
+                    or saved!=snapshot_ref(workflow,original["sha256"])):
+                reject("Stage artifact snapshot identity differs")
+            if digest_bytes(pointer(root,workflow,saved,json=False,historical=historical))!=original["sha256"]:
+                reject("Stage artifact snapshot bytes differ")
+            retained[(original["ref"],original["sha256"])]=saved
         if "result_candidate" not in resolution:
             continue
         record=verify_committed_candidate(root,workflow,boundary,resolution,historical=historical)

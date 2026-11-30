@@ -12,6 +12,46 @@ import knowledge_core as core
 import knowledge_recovery as recovery
 from check_knowledge_targets import CheckError, digest_bytes
 import knowledge_lifecycle as lifecycle
+import knowledge_result_lineage as lineage
+
+
+class RetainedArtifactSnapshotTests(unittest.TestCase):
+    def setup(self, tmp):
+        root = Path(tmp)
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        (root / ".git/info/exclude").write_text(".agents/orchestration/runtime/\n")
+        folder = root / ".agents/orchestration/runtime/w-evidence"
+        folder.mkdir(parents=True)
+        old = b'{"report":"old"}\n'
+        original = {"ref": ".agents/orchestration/runtime/w-evidence/test-report.json", "sha256": digest_bytes(old)}
+        snap = {"ref": f".agents/orchestration/runtime/w-evidence/core-artifact-{digest_bytes(old)}.bin",
+                "sha256": digest_bytes(old)}
+        (root / original["ref"]).write_bytes(b'{"report":"new"}\n')  # canonical slot overwritten
+        (root / snap["ref"]).write_bytes(old)
+        return root, original, snap, [({}, {"artifact_snapshots": [{"original": original, "snapshot": snap}]})]
+
+    def test_overwritten_canonical_report_resolves_to_retained_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, original, snap, records = self.setup(tmp)
+            retained = lineage.committed_evidence_map(root, "w", records, historical=True)
+            self.assertEqual(lineage.retained_evidence_pointer(original, retained), snap)
+            self.assertEqual(core.pointer(root, "w", lineage.retained_evidence_pointer(original, retained),
+                                          json=False, historical=True), b'{"report":"old"}\n')
+            # A different digest at the same path is never mapped by pathname.
+            other = {"ref": original["ref"], "sha256": "c" * 64}
+            self.assertEqual(lineage.retained_evidence_pointer(other, retained), other)
+
+    def test_tampered_or_misnamed_snapshot_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, original, snap, records = self.setup(tmp)
+            (root / snap["ref"]).write_bytes(b"tampered\n")
+            with self.assertRaises(CheckError):
+                lineage.committed_evidence_map(root, "w", records, historical=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            root, original, snap, records = self.setup(tmp)
+            records[0][1]["artifact_snapshots"][0]["snapshot"] = {"ref": original["ref"], "sha256": original["sha256"]}
+            with self.assertRaises(CheckError):
+                lineage.committed_evidence_map(root, "w", records, historical=True)
 
 
 class RecoveryTests(unittest.TestCase):
