@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Test-only workflow lifecycle harness for orchestration smoke tests."""
+"""Test-only workflow lifecycle harness for orchestration smoke tests.
+
+Snapshots are validated in-process through validate_model_state: structural
+model evidence only, never core or native runtime completion evidence.
+"""
 
 from __future__ import annotations
 
 import copy
 import json
 import re
-import subprocess
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -14,7 +17,11 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-RUNTIME_VALIDATOR = REPO_ROOT / ".agents" / "scripts" / "validate_runtime_state.py"
+SCRIPTS_DIR = REPO_ROOT / ".agents" / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from validate_runtime_state import validate_model_state  # noqa: E402
 
 
 class LifecycleError(RuntimeError):
@@ -158,12 +165,11 @@ class WorkflowLifecycle:
         if not isinstance(workflow_name, str) or not workflow_name:
             raise LifecycleError("persisted state is missing workflow_name")
 
-        validator_result = cls._run_validator(root, resolved)
-        if validator_result.returncode != 0:
+        issues = validate_model_state(root, resolved)
+        if issues:
             raise LifecycleError(
                 "persisted runtime state failed validation before resume:\n"
-                + validator_result.stdout
-                + validator_result.stderr
+                + "\n".join(issues)
             )
 
         instance = cls.__new__(cls)
@@ -177,24 +183,6 @@ class WorkflowLifecycle:
         )
         return instance
 
-    @staticmethod
-    def _run_validator(root: Path, state_path: Path) -> subprocess.CompletedProcess[str]:
-        relative = state_path.resolve().relative_to(root)
-        return subprocess.run(
-            [
-                sys.executable,
-                str(RUNTIME_VALIDATOR),
-                "--root",
-                str(root),
-                "--state",
-                str(relative),
-            ],
-            cwd=REPO_ROOT,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-
     def _touch_updated_at(self) -> str:
         stamp = self._start_time + timedelta(seconds=self._tick)
         value = stamp.isoformat()
@@ -205,11 +193,9 @@ class WorkflowLifecycle:
         self.path.write_text(json.dumps(self.state, indent=2) + "\n", encoding="utf-8")
 
     def validate(self) -> None:
-        result = self._run_validator(self.root, self.path)
-        if result.returncode != 0:
-            raise LifecycleError(
-                "runtime state failed validation:\n" + result.stdout + result.stderr
-            )
+        issues = validate_model_state(self.root, self.path)
+        if issues:
+            raise LifecycleError("runtime state failed validation:\n" + "\n".join(issues))
 
     def legal_transitions(self, event: str) -> list[TransitionDefinition]:
         current = self.state["current_state"]

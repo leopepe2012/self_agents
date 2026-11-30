@@ -307,6 +307,62 @@ class OperatorConsoleTests(unittest.TestCase):
         self.assertEqual((w.state_bytes(), w.raw(BINDING)), (state, binding))
 
 
+class PlannerWindowTests(unittest.TestCase):
+    """VP-006 / REQ-020: operator recover refuses a genuine B4 planner window; fixture-scoped B4 opt-in only."""
+
+    def test_operator_recover_refuses_open_b4_planner_window(self):
+        import workflow_definition as wd
+        from unittest.mock import patch
+        from check_knowledge_targets import capture_v2_baseline
+        from knowledge_bootstrap import retry_policy_ref
+        from knowledge_retry_policy import pin
+        flags = (wd.B1_PROFILE_WRITER_ENABLED, wd.B2_PROFILE_WRITER_ENABLED,
+                 wd.B3_PROFILE_WRITER_ENABLED, wd.B4_PROFILE_WRITER_ENABLED)
+        self.assertEqual(flags, (False, False, False, False))
+        operator_module(self)
+        w = BoundWorkflow(self)
+        plan = ".agents/plans/b4/implementation.md"
+        source = "src/refund/new.py"
+        with patch("workflow_definition.B4_PROFILE_WRITER_ENABLED", True):
+            state = w.load()
+            policy = state["execution"]["project_knowledge"]["policy"]
+            retry = pin(w.workflow, state["workflow_name"], policy)
+            state["execution"]["project_knowledge"] = fragment(
+                policy, profile=wd.B4_CONTRACT_PROFILE, retry_policy=retry,
+                retry_ref=w.save(retry_policy_ref(w.workflow), retry))
+            state.update(current_state="QUICK_PLANNING", active_agent="planner", artifacts={"implementation_plan": plan})
+            w.save(w.state_ref, state)
+
+            def publish(operation, request):
+                return publish_update(w.root, w.state_ref, sha256(w.state_bytes()), operation, request)
+
+            choice = w.trust_choice()
+            enrolled = publish("enroll-recovery-authority", {"mode": LOCAL, "trust_choice": choice})
+            self.assertEqual(enrolled["outcome"], "recovery_authority_pinned")
+            baseline = w.save(w.folder + "planner-baseline.json", capture_v2_baseline(w.root))
+            declared = publish("declare-plan-controls", {"dispatch_id": "planner-window-1", "planned_paths": [source],
+                                                          "control_paths": [plan], "baseline": baseline})
+            self.assertTrue(declared["window"])
+            k = w.load()["execution"]["project_knowledge"]
+            self.assertEqual(k["contract_profile"], wd.B4_CONTRACT_PROFILE)
+            self.assertTrue(k["plan_control_window"])
+            state_before, binding_before = w.state_bytes(), w.raw(BINDING)
+            rc, output = w.recover(ScriptedConsole(w.workflow))
+            self.assertEqual(rc, 1, output[-600:])
+            self.assertRegex(output, "planner_window")
+            rc, status_out = w.operator_run("status", "--root", str(w.root), "--workflow", w.workflow,
+                                            console=ScriptedConsole(w.workflow))
+            self.assertEqual(rc, 0, status_out)
+            status = json.loads(status_out[:status_out.rindex("}") + 1])
+            self.assertEqual(status["blockers"], ["planner_window"])
+            self.assertIn("Resolve exact planner window before owner transfer", status["diagnostic"])
+            self.assertEqual(w.state_bytes(), state_before)
+            self.assertEqual(w.raw(BINDING), binding_before)
+            self.assertEqual(w.operator_records(), [])
+        self.assertEqual((wd.B1_PROFILE_WRITER_ENABLED, wd.B2_PROFILE_WRITER_ENABLED,
+                          wd.B3_PROFILE_WRITER_ENABLED, wd.B4_PROFILE_WRITER_ENABLED), (False, False, False, False))
+
+
 class IdleTransferTests(unittest.TestCase):
     """PRE-O-006 (REQ-005, REQ-006, VP-005)."""
 

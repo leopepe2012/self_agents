@@ -27,7 +27,7 @@ Run the lifecycle smoke suite after changing transition semantics, approval hand
 python -m unittest discover -s .agents/tests -p "test_workflow_lifecycle_smoke.py" -v
 ```
 
-The smoke harness is test-only. It replays explicit legal/illegal events against the Markdown transition table and validates persisted state after each simulated transition; it does not dispatch agents, infer whether natural-language guards are true, or act as a production workflow engine.
+The smoke harness is test-only. It checks model snapshots through `validate_runtime_state.validate_model_state` and replays legal, illegal, ambiguous and guarded events through its existing `WorkflowLifecycle` against the Markdown transition table, including persistence and resume. This is model/structural evidence, not core or native runtime completion evidence. Real bootstrap, binding, policy, provenance and terminal evidence belongs to active_v6 integration and the full persisted-state validator. The harness does not dispatch agents, infer whether natural-language guards are true, or act as a production workflow engine.
 
 Neither validator executes workflows, infers business guards, generates state models, or replaces manual review of workflow semantics. CI runs the validators and lifecycle smoke suite together with `validate_agent_contracts.py`.
 

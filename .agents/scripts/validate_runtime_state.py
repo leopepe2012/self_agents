@@ -518,7 +518,7 @@ def validate_agent_output_entries(state: dict[str, Any], source_path: Path) -> N
             accepted[record_id] = entry
 
 
-def validate_semantics(
+def _validate_semantics(
     state: dict[str, Any],
     workflow_name: str,
     states: dict[str, tuple[str, bool, bool]],
@@ -526,6 +526,7 @@ def validate_semantics(
     *,
     persisted: bool,
     candidate_v6: bool = False,
+    model_only: bool = False,
 ) -> None:
     current = state.get("current_state")
     previous = state.get("previous_state")
@@ -579,15 +580,16 @@ def validate_semantics(
             )
 
         validate_agent_output_entries(state, source_path)
-        for issue in advisor_reconciliation_errors(ROOT, state):
-            fail(source_path, f"$.execution.advisor_reconciliation: {issue}")
-        if candidate_v6:
-            from knowledge_candidate_validation import candidate_errors
-            knowledge_issues = candidate_errors(ROOT, state, require_binding=default_live_enabled())
-        else:
-            knowledge_issues = knowledge_runtime_errors(ROOT, state)
-        for issue in knowledge_issues:
-            fail(source_path, f"$.execution.project_knowledge: {issue}")
+        if not model_only:
+            for issue in advisor_reconciliation_errors(ROOT, state):
+                fail(source_path, f"$.execution.advisor_reconciliation: {issue}")
+            if candidate_v6:
+                from knowledge_candidate_validation import candidate_errors
+                knowledge_issues = candidate_errors(ROOT, state, require_binding=default_live_enabled())
+            else:
+                knowledge_issues = knowledge_runtime_errors(ROOT, state)
+            for issue in knowledge_issues:
+                fail(source_path, f"$.execution.project_knowledge: {issue}")
 
     if state.get("workflow_name") != workflow_name:
         fail(
@@ -596,7 +598,22 @@ def validate_semantics(
         )
 
 
-def validate_persisted_state(path: Path, *, candidate_v6=False) -> None:
+def validate_semantics(
+    state: dict[str, Any],
+    workflow_name: str,
+    states: dict[str, tuple[str, bool, bool]],
+    source_path: Path,
+    *,
+    persisted: bool,
+    candidate_v6: bool = False,
+) -> None:
+    _validate_semantics(
+        state, workflow_name, states, source_path,
+        persisted=persisted, candidate_v6=candidate_v6,
+    )
+
+
+def _validate_persisted_state(path: Path, *, candidate_v6=False, model_only=False) -> None:
     state = load_json(path)
     if state is None:
         return
@@ -622,7 +639,35 @@ def validate_persisted_state(path: Path, *, candidate_v6=False) -> None:
         return
 
     validate_value(state, schema, schema_path, "$")
-    validate_semantics(state, workflow_name, states, path, persisted=True, candidate_v6=candidate_v6)
+    _validate_semantics(
+        state, workflow_name, states, path,
+        persisted=True, candidate_v6=candidate_v6, model_only=model_only,
+    )
+
+
+def validate_persisted_state(path: Path, *, candidate_v6=False) -> None:
+    _validate_persisted_state(path, candidate_v6=candidate_v6)
+
+
+def validate_model_state(root: Path, state_path: Path) -> list[str]:
+    """Return structural diagnostics for a model snapshot JSON file; [] means valid.
+
+    Relative state paths resolve from root. Reuses persisted schema, identity,
+    agent-output shape and definition-policy rules, omitting only execution and
+    knowledge evidence. Event legality and guards belong to WorkflowLifecycle.
+    This is model evidence, never core or native runtime completion evidence.
+    Each sequential call has fresh diagnostics/cache and restores validator globals.
+    """
+    global ROOT, ORCHESTRATION_DIR, errors, _schema_cache
+    saved = ROOT, ORCHESTRATION_DIR, errors, _schema_cache
+    errors, _schema_cache = [], {}
+    try:
+        configure_root(root)
+        path = state_path if state_path.is_absolute() else ROOT / state_path
+        _validate_persisted_state(path.resolve(), model_only=True)
+        return errors
+    finally:
+        ROOT, ORCHESTRATION_DIR, errors, _schema_cache = saved
 
 
 def configure_root(root: Path) -> None:

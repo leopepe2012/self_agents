@@ -1,5 +1,7 @@
 """Real Git/CLI candidate planning and intent publication, not installed OMP."""
 import json
+import os
+import stat
 import re
 import contextlib
 import copy
@@ -26,6 +28,14 @@ from knowledge_recovery_control import retained_lock, orphan_arm, retained_bindi
 from runtime_state_publication import state_lock
 from check_knowledge_targets import CheckError
 import argparse
+
+
+def remove_git_dir(path):
+    """Remove a fixture .git directory; Git object files are read-only on Windows."""
+    def writable(func, target, _error):
+        os.chmod(target, stat.S_IWRITE)
+        func(target)
+    shutil.rmtree(path, onexc=writable)
 
 
 class CandidateIntegrationTests(unittest.TestCase):
@@ -200,7 +210,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                         retry_ref=save(folder+"retry-dispatch.json",retry)
                         self.assertEqual(prepare(root,persisted,{"dispatch":retry_ref,"allowed_paths":[source]})["boundary"]["attempt"],2)
                         persisted.update(current_state="DEFERRED",status="deferred")
-                        shutil.rmtree(root/".git")
+                        remove_git_dir(root/".git")
                         self.assertEqual(historical(root,persisted)["resolution_count"],1)
                         continue
                     with self.assertRaisesRegex(CheckError,"native terminal lifecycle"):
@@ -296,7 +306,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                     self.assertFalse((root/residue).exists())
                     for ref,raw in protected.items():
                         self.assertEqual((root/ref).read_bytes(),raw)
-                    shutil.rmtree(root/".git")
+                    remove_git_dir(root/".git")
                     self.assertEqual(historical(root,persisted)["resolution_count"],1)
                     (root/terminal["ref"]).write_bytes(b"{}")
                     with self.assertRaises(CheckError):
@@ -437,10 +447,10 @@ class CandidateIntegrationTests(unittest.TestCase):
             completed_blocked_review(root,state,boundary)
 
     def test_external_owner_retirement_partial_mutation_and_crash_cleanup(self):
-        self.run_stages(lifecycle=True,preparation=True,owner_recovery="started")
+        self.run_stages(lifecycle=True,preparation=True,owner_recovery="started",active_v6=True)
 
     def test_external_unknown_execution_and_idle_owner_transfer(self):
-        self.run_stages(lifecycle=True,preparation=True,owner_recovery="unknown")
+        self.run_stages(lifecycle=True,preparation=True,owner_recovery="unknown",active_v6=True)
 
     def test_scheduled_early_retry_reservation_and_reapproval(self):
         self.run_stages(lifecycle=True,active_v6=True,capture="greenfield",schedule_retry=True)
@@ -546,10 +556,12 @@ class CandidateIntegrationTests(unittest.TestCase):
         else: source_path.write_bytes(baseline_bytes)
         crash=patch("knowledge_owner_recovery.cleanup",side_effect=OSError("fixture crash"))
         with crash:
-            try:
-                run(ScriptedConsole(workflow),*commit_args,command="commit")
-            except OSError:
-                pass
+            code,output=run(ScriptedConsole(workflow),*commit_args,command="commit")
+        self.assertEqual(code,0,"post-CAS cleanup crash must report committed: "+output[-500:])
+        crash_result=[json.loads(line) for line in output.splitlines() if line.startswith("{") and "publication_status" in line]
+        self.assertEqual(len(crash_result),1,output[-500:])
+        self.assertEqual(crash_result[0]["publication_status"],"committed")
+        self.assertTrue(crash_result[0]["cleanup_pending"])
         persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
         k=persisted["execution"]["project_knowledge"]
         self.assertEqual(len(k["owner_transfers"]),1,"post-CAS crash must leave the transfer committed")
@@ -813,7 +825,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                     "enroll-recovery-authority",{"mode":"local_operator_cooperative","trust_choice":choice})
                 self.assertEqual(enrolled["outcome"],"recovery_authority_pinned")
                 state=json.loads((root/state_ref).read_text(encoding="utf-8"))
-            if owner_recovery=="sealed" or b3_infrastructure:
+            if owner_recovery=="sealed" or b3_infrastructure or (owner_recovery and not local_operator):
                 from knowledge_owner_recovery import observe
                 keys=json.loads(subprocess.run(["node","-e",
                     "const c=require('node:crypto');const k=c.generateKeyPairSync('ed25519');process.stdout.write(JSON.stringify({pub:k.publicKey.export({format:'der',type:'spki'}).toString('base64'),priv:k.privateKey.export({format:'der',type:'pkcs8'}).toString('base64')}));"],
@@ -821,10 +833,20 @@ class CandidateIntegrationTests(unittest.TestCase):
                 save(BINDING,{"contract":"knowledge-core-session-binding/v1","workflow_id":workflow,
                     "state_ref":state_ref,"workspace":str(root.resolve()),"session_sha256":owner,
                     "recovery_public_key_sha256":sha256(keys["pub"].encode("utf-8"))})
+                signed_recovery=bool(owner_recovery) and owner_recovery!="sealed"
+                if signed_recovery:
+                    # Signed in-stage recovery: pin fresh before any transition or intent; refusals checked here.
+                    with self.assertRaises(CheckError):
+                        observe(root,state,{"new_owner":"e"*64})
+                    with self.assertRaisesRegex(CheckError,"operator-provisioned"):
+                        publish_update(root,state_ref,sha256((root/state_ref).read_bytes()),"enroll-recovery-authority",{"public_key":"invalid"})
                 enrolled=publish_update(root,state_ref,sha256((root/state_ref).read_bytes()),
                     "enroll-recovery-authority",{"public_key":keys["pub"]})
                 self.assertEqual(enrolled["outcome"],"recovery_authority_pinned")
                 state=json.loads((root/state_ref).read_text(encoding="utf-8"))
+                if signed_recovery:
+                    with self.assertRaises(CheckError):
+                        publish_update(root,state_ref,sha256((root/state_ref).read_bytes()),"enroll-recovery-authority",{"public_key":keys["pub"]})
             if supplied_plan and name=="wf_bug_resolving":
                 updated=copy.deepcopy(state)
                 updated["planning"].update(mode="full",complexity="complex",risk_level="high")
@@ -935,26 +957,6 @@ class CandidateIntegrationTests(unittest.TestCase):
         req["intent"] = save(folder+"intent.json", intent["knowledge_intent"])
         state_ref = f".agents/orchestration/runtime/{workflow}.json"
         original = save(state_ref, state)
-        if owner_recovery and owner_recovery!="sealed" and not local_operator:
-            from knowledge_owner_recovery import observe
-            from knowledge_lifecycle import BINDING
-            owner="a"*64
-            keys=json.loads(subprocess.run(["node","-e",
-                "const c=require('node:crypto');const k=c.generateKeyPairSync('ed25519');process.stdout.write(JSON.stringify({pub:k.publicKey.export({format:'der',type:'spki'}).toString('base64'),priv:k.privateKey.export({format:'der',type:'pkcs8'}).toString('base64')}));"],
-                capture_output=True,text=True,check=True).stdout)
-            save(BINDING,{"contract":"knowledge-core-session-binding/v1","workflow_id":workflow,
-                          "state_ref":state_ref,"workspace":str(root.resolve()),"session_sha256":owner,
-                          "recovery_public_key_sha256":sha256(keys["pub"].encode("utf-8"))})
-            with self.assertRaises(CheckError):
-                observe(root,state,{"new_owner":"e"*64})
-            with self.assertRaisesRegex(CheckError,"operator-provisioned"):
-                publish_update(root,state_ref,original["sha256"],"enroll-recovery-authority",{"public_key":"invalid"})
-            enroll=publish_update(root,state_ref,original["sha256"],"enroll-recovery-authority",{"public_key":keys["pub"]})
-            self.assertEqual(enroll["outcome"],"recovery_authority_pinned")
-            state=json.loads((root/state_ref).read_text(encoding="utf-8"))
-            original=save(state_ref,state)
-            with self.assertRaises(CheckError):
-                publish_update(root,state_ref,original["sha256"],"enroll-recovery-authority",{"public_key":keys["pub"]})
         result = publish_update(root, state_ref, original["sha256"], "bind", req)
         self.assertFalse(result["transition_authorized"])
         persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
@@ -1489,7 +1491,8 @@ class CandidateIntegrationTests(unittest.TestCase):
                     claim = save(prefix+"claim.json", {"contract": CLAIM, "workflow_id": workflow,
                         "boundary": active, "dispatch_id": did, "intent_digest": req["intent"]["sha256"]})
                     publish_update(root, state_ref, armed["state_sha256"], "claim", {"boundary": active, "claim": claim})
-                    if active_v6:
+                    # Signed recovery modes stage their own unknown/started native chain below; a pre-recorded completed chain would hide it.
+                    if active_v6 and not (owner_recovery and owner_recovery!="sealed" and not local_operator):
                         admission=save(lifecycle_ref(workflow,active,"admitted"),{
                             "contract":"knowledge-core-native-admission/v1","workflow_id":workflow,
                             "boundary":active,"claim":claim,"dispatch_id":did,"role":agent,"state":stage,
@@ -1593,7 +1596,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                         advance("preparation_blocked","BLOCKED",recovery_resolution=resolution)
                         advance("cancelled","CANCELLED")
                         self.assertEqual(historical(root,persisted)["resolution_count"],3)
-                        shutil.rmtree(root/".git")
+                        remove_git_dir(root/".git")
                         self.assertEqual(historical(root,persisted)["resolution_count"],3)
                         (root/proof["ref"]).write_bytes(b"{}")
                         with self.assertRaises(CheckError):
@@ -1664,8 +1667,11 @@ class CandidateIntegrationTests(unittest.TestCase):
                         require_owner(root,workflow,active)
                         self.assertEqual(current_binding(root,workflow)["session_sha256"],old)
                         with patch("knowledge_owner_recovery.cleanup",side_effect=OSError("fixture crash")):
-                            with self.assertRaisesRegex(OSError,"fixture crash"):
-                                publish_update(root,state_ref,before["sha256"],"recover-owner",{"retirement":proof})
+                            # Post-CAS cleanup crash is committed and reported as cleanup_pending (baseline publish contract).
+                            crashed=publish_update(root,state_ref,before["sha256"],"recover-owner",{"retirement":proof})
+                        self.assertEqual(crashed["outcome"],"owner_recovered")
+                        self.assertTrue(crashed["cleanup_pending"])
+                        self.assertEqual(crashed["publication_status"],"committed")
                         persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
                         self.assertEqual(current_binding(root,workflow)["session_sha256"],"e"*64)
                         self.assertEqual(current_binding(root,workflow,raw=True)["session_sha256"],old)
@@ -1691,7 +1697,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                               "cessation_evidence":[external],"all_execution_stopped":True,"restart_prevented":True}
                         recycled=save(folder+"recycled-owner.json",sign({**idle,"new_owner":old}))
                         before=save(state_ref,persisted)
-                        with self.assertRaisesRegex(CheckError,"reuses retired owner"):
+                        with self.assertRaisesRegex(CheckError,"Expected distinct actual new main session path digest"):
                             publish_update(root,state_ref,before["sha256"],"recover-owner",{"retirement":recycled})
                         idle_proof=save(folder+"idle-retirement.json",sign(idle))
                         self.assertEqual(publish_update(root,state_ref,before["sha256"],"recover-owner",{"retirement":idle_proof})["outcome"],"owner_recovered")
@@ -1712,7 +1718,17 @@ class CandidateIntegrationTests(unittest.TestCase):
                         terminal_state=save(state_ref,persisted)
                         diag=save(folder+"retired-binding.json",retained_binding(root,persisted,{})["diagnostic"])
                         self.assertEqual(publish_update(root,state_ref,terminal_state["sha256"],"recover-binding",{"diagnostic":diag})["outcome"],"binding_recovered")
-                        shutil.rmtree(root/".git")
+                        # CR-001: this signed branch returns early, so the end-of-run full CLI never runs for it.
+                        # Run the actual full validator and knowledge verify on this valid signed CANCELLED
+                        # terminal state before the destructive tamper assertions below.
+                        terminal_validator=subprocess.run([sys.executable,str(REPO_ROOT/".agents/scripts/validate_runtime_state.py"),"--root",str(root),"--state",state_ref],capture_output=True,text=True)
+                        self.assertEqual(terminal_validator.returncode,0,terminal_validator.stdout+terminal_validator.stderr)
+                        terminal_verify=subprocess.run([sys.executable,str(REPO_ROOT/".agents/scripts/knowledge_runtime.py"),"--root",str(root),"--state",state_ref,"--phase","verify"],capture_output=True,text=True)
+                        self.assertEqual(terminal_verify.returncode,0,terminal_verify.stdout+terminal_verify.stderr)
+                        print("SIGNED_TERMINAL_CLI owner_recovery=%s validate_exit=%d verify_exit=%d validate_out=%r verify_out=%r"%(
+                            owner_recovery,terminal_validator.returncode,terminal_verify.returncode,
+                            terminal_validator.stdout.strip()[-200:],terminal_verify.stdout.strip()[-200:]),file=sys.stderr)
+                        remove_git_dir(root/".git")
                         self.assertEqual(historical(root,persisted)["resolution_count"],1)
                         from knowledge_owner_recovery import snapshot_ref
                         authority_ref=persisted["execution"]["project_knowledge"]["recovery_authority"]

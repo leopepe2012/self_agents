@@ -733,5 +733,254 @@ class PreImplementTestingSchemaTests(RuntimeSchemaFixtureMixin, unittest.TestCas
         )
 
 
+class ModelStateValidationTests(RuntimeSchemaFixtureMixin, unittest.TestCase):
+    """VP-017 (REQ-015): validate_model_state accepts valid snapshots and rejects structural defects with the
+    full CLI's own rule messages. Structural evidence only; core evidence is proven by the full-CLI class below."""
+
+    WORKFLOW = "wf_feature_development"
+
+    def setUp(self) -> None:
+        scripts = str(REPO_ROOT / ".agents" / "scripts")
+        if scripts not in sys.path:
+            sys.path.insert(0, scripts)
+        import validate_runtime_state
+
+        self.validator = validate_runtime_state
+
+    def snapshot(self, root: Path, workflow: str | None = None, mutate=None, name: str = "model") -> Path:
+        workflow = workflow or self.WORKFLOW
+        state = self.load_template(root, workflow)
+        state["workflow_id"] = f"fixture-{name}"
+        state["metadata"]["updated_at"] = "2026-09-29T10:00:00+07:00"
+        if mutate:
+            mutate(state)
+        path = root / ".agents" / "orchestration" / "runtime" / f"{name}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+        return path
+
+    def model(self, root: Path, path: Path) -> list[str]:
+        import contextlib
+        import io
+
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            issues = self.validator.validate_model_state(root, path.relative_to(root))
+        self.assertEqual((out.getvalue(), err.getvalue()), ("", ""), "the model API prints nothing")
+        return issues
+
+    def test_valid_snapshots_are_accepted_for_every_workflow(self) -> None:
+        root = self.make_fixture()
+        for workflow in sorted(p.name for p in (root / ".agents" / "orchestration").glob("wf_*")):
+            with self.subTest(workflow=workflow):
+                self.assertEqual(self.model(root, self.snapshot(root, workflow, name=workflow)), [])
+
+    def test_absolute_state_path_is_accepted(self) -> None:
+        root = self.make_fixture()
+        path = self.snapshot(root)
+        self.assertEqual(self.validator.validate_model_state(root, path.resolve()), [])
+
+    def test_structural_defects_are_rejected_with_the_full_cli_rule_message(self) -> None:
+        def approval(state):
+            state.update(previous_state="PLANNING", current_state="PLAN_REVIEW", active_agent="main")
+            state["approval"]["required"] = False
+
+        def terminal(state):
+            state.update(previous_state="RE_REVIEW", current_state="COMPLETED", active_agent="main", status="running")
+
+        def no_raw_context(state):
+            del state["metadata"]["raw_context"]
+
+        cases = {
+            "unknown current state": (self.WORKFLOW, lambda s: s.update(current_state="NOPE"),
+                                      "$.current_state: unknown state 'NOPE'"),
+            "unknown previous state": (self.WORKFLOW, lambda s: s.update(previous_state="NOPE"),
+                                       "$.previous_state: unknown state 'NOPE'"),
+            "wrong owner": (self.WORKFLOW, lambda s: s.update(active_agent="planner"),
+                            "$.active_agent: 'planner' does not match 'REQUIREMENT_ANALYSIS' owner 'req_analyzer'"),
+            "approval flag mismatch": (self.WORKFLOW, approval,
+                                       "$.approval.required: must be True while current_state is 'PLAN_REVIEW'"),
+            "empty workflow_id": (self.WORKFLOW, lambda s: s.update(workflow_id=""),
+                                  "$.workflow_id: persisted runtime state requires a non-empty string"),
+            "empty updated_at": (self.WORKFLOW, lambda s: s["metadata"].update(updated_at=""),
+                                 "$.metadata.updated_at: persisted runtime state requires a non-empty string"),
+            "missing materialized metadata": (self.WORKFLOW, no_raw_context,
+                                              "$.metadata: missing required property 'raw_context'"),
+            "runtime schema version": (self.WORKFLOW, lambda s: s.update(runtime_schema_version=2),
+                                       "$.runtime_schema_version: expected const 1, got 2"),
+            "stale definition version": (self.WORKFLOW, lambda s: s.update(workflow_definition_version=5),
+                                         "$.workflow_definition_version: nonterminal record has 5"),
+            "terminal state without terminal status": ("wf_code_review", terminal,
+                                                       "$.status: terminal state 'COMPLETED' requires status 'completed'"),
+        }
+        for label, (workflow, mutate, expected) in cases.items():
+            with self.subTest(defect=label):
+                root = self.make_fixture()
+                path = self.snapshot(root, workflow, mutate)
+                issues = self.model(root, path)
+                self.assertTrue(any(expected in issue for issue in issues), (label, issues))
+                cli = self.run_validator(root, path.relative_to(root))
+                self.assertNotEqual(cli.returncode, 0)
+                self.assertIn(expected, cli.stdout + cli.stderr, "the full CLI gives the same rule message")
+
+    def test_corrupt_snapshot_is_reported_not_raised(self) -> None:
+        root = self.make_fixture()
+        path = self.snapshot(root)
+        path.write_text("{not json", encoding="utf-8")
+        issues = self.model(root, path)
+        self.assertEqual(len(issues), 1)
+        self.assertIn("invalid JSON", issues[0])
+        missing = path.with_name("absent.json")
+        self.assertEqual(self.validator.validate_model_state(root, missing.relative_to(root)),
+                         [f".agents/orchestration/runtime/absent.json: missing required JSON file"])
+
+    def test_invalid_then_valid_and_different_roots_do_not_leak_diagnostics(self) -> None:
+        bad_root, good_root = self.make_fixture(), self.make_fixture()
+        bad = self.snapshot(bad_root, mutate=lambda s: s.update(active_agent="planner"), name="bad")
+        good = self.snapshot(good_root, name="good")
+        saved = (self.validator.ROOT, self.validator.ORCHESTRATION_DIR, self.validator.errors,
+                 self.validator._schema_cache)
+        first = self.model(bad_root, bad)
+        self.assertTrue(first)
+        self.assertEqual(self.model(good_root, good), [])
+        self.assertEqual(self.model(bad_root, bad), first)
+        self.assertEqual(self.model(good_root, good), [])
+        self.assertTrue(first, "an earlier returned list is not cleared by later calls")
+        self.assertEqual((self.validator.ROOT, self.validator.ORCHESTRATION_DIR, self.validator.errors,
+                          self.validator._schema_cache), saved, "validator globals are restored")
+
+
+class FullValidatorKnowledgeEvidenceTests(RuntimeSchemaFixtureMixin, unittest.TestCase):
+    """VP-017 (REQ-016): the full default entry and CLI reject missing or corrupt policy/binding evidence on a
+    canonical v6 runtime state. Each rejection must reach its intended cause, not an unrelated setup error."""
+
+    WORKFLOW_ID = "wf-schema-core-1"
+    PASSED = "Runtime-state validation passed"
+
+    def setUp(self) -> None:
+        scripts = str(REPO_ROOT / ".agents" / "scripts")
+        if scripts not in sys.path:
+            sys.path.insert(0, scripts)
+        from test_check_knowledge_targets import Workspace
+        from check_knowledge_targets import status_preview
+        from knowledge_bootstrap import canonical_bytes, fragment
+        from knowledge_lifecycle import BINDING
+        import argparse
+        import hashlib
+
+        self.canonical_bytes, self.BINDING, self.fragment, self.hashlib = canonical_bytes, BINDING, fragment, hashlib
+        self.ws = Workspace(self, index=False)
+        self.root = self.ws.root
+        with (self.root / ".git/info/exclude").open("a", encoding="utf-8") as handle:
+            handle.write("\n.agents/orchestration/runtime/\n")
+        shutil.copytree(REPO_ROOT / ".agents" / "orchestration", self.root / ".agents" / "orchestration",
+                        dirs_exist_ok=True)
+        from test_check_result_contract import DATA_REL, GATE
+        shutil.copytree(REPO_ROOT / DATA_REL, self.root / DATA_REL, dirs_exist_ok=True)
+        (self.root / GATE).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO_ROOT / GATE, self.root / GATE)
+        self.ws.write(".agents/project-knowledge.json", '{"mode":"disabled"}')
+        status = {}
+        status_preview(self.root, argparse.Namespace(policy_snapshot=None), status)
+        self.policy_value = status["policy_snapshot"]
+        self.state_ref = f".agents/orchestration/runtime/{self.WORKFLOW_ID}.json"
+        self.policy = self.save(f".agents/orchestration/runtime/{self.WORKFLOW_ID}-evidence/knowledge-policy.json",
+                                self.policy_value)
+        self.template = self.load_template(self.root, "wf_feature_development")
+        self.template.update(workflow_id=self.WORKFLOW_ID)
+        self.template["metadata"]["updated_at"] = "2026-09-29T10:00:00+07:00"
+        self.template["execution"]["project_knowledge"] = fragment(self.policy)
+        self.write_state(self.template)
+        self.save(BINDING, {"contract": "knowledge-core-session-binding/v1", "workflow_id": self.WORKFLOW_ID,
+                            "state_ref": self.state_ref, "workspace": str(self.root.resolve()),
+                            "session_sha256": "a" * 64})
+
+    def save(self, ref: str, value) -> dict:
+        raw = self.canonical_bytes(value)
+        self.ws.write(ref, raw.decode("utf-8"))
+        return {"ref": ref, "sha256": self.hashlib.sha256(raw).hexdigest()}
+
+    def write_state(self, state: dict) -> None:
+        self.save(self.state_ref, state)
+
+    def default_entry(self) -> subprocess.CompletedProcess[str]:
+        """The module's default persisted-state entry (main), as opposed to the argparse CLI."""
+        code = ("import sys;from pathlib import Path;sys.path.insert(0,sys.argv[1]);"
+                "import validate_runtime_state as v;"
+                "sys.exit(v.main(Path(sys.argv[2]),[Path(sys.argv[3])]))")
+        return subprocess.run([sys.executable, "-c", code, str(VALIDATOR.parent), str(self.root), self.state_ref],
+                              cwd=REPO_ROOT, capture_output=True, text=True, check=False)
+
+    def assert_rejected(self, expected: str, *, forbidden: str | None = None) -> None:
+        before = (self.root / self.state_ref).read_bytes()
+        for label, result in (("cli", self.run_validator(self.root, Path(self.state_ref))),
+                              ("default entry", self.default_entry())):
+            output = result.stdout + result.stderr
+            self.assertNotEqual(result.returncode, 0, label + ": " + output)
+            self.assertNotIn(self.PASSED, output, label)
+            self.assertIn(expected, output, label + " must reach the intended cause")
+            if forbidden:
+                self.assertNotIn(forbidden, output, label + " reached an unrelated cause")
+        self.assertEqual((self.root / self.state_ref).read_bytes(), before, "state bytes unchanged")
+
+    def test_legitimate_canonical_setup_passes_both_entries(self) -> None:
+        for result in (self.run_validator(self.root, Path(self.state_ref)), self.default_entry()):
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn(self.PASSED, result.stdout + result.stderr)
+
+    def test_missing_or_null_policy_pointer_is_rejected(self) -> None:
+        for label, change in (("missing", lambda k: k.pop("policy")), ("null", lambda k: k.update(policy=None))):
+            with self.subTest(policy=label):
+                state = json.loads(json.dumps(self.template))
+                change(state["execution"]["project_knowledge"])
+                self.write_state(state)
+                self.assert_rejected("Invalid canonical policy pointer")
+
+    def assert_passes_again(self) -> None:
+        for result in (self.run_validator(self.root, Path(self.state_ref)), self.default_entry()):
+            self.assertEqual(result.returncode, 0, "restoring only the corrupted evidence must pass: "
+                             + result.stdout + result.stderr)
+
+    def test_corrupt_policy_alone_causes_rejection(self) -> None:
+        """Only the policy evidence changes (binding byte-identical); both entries reject with the existing
+        generic diagnostics, and restoring only the policy makes both pass. The diagnostics do not name the path."""
+        path = self.root / self.policy["ref"]
+        good, binding = path.read_bytes(), (self.root / self.BINDING).read_bytes()
+        path.write_bytes(good + b" ")
+        self.assert_rejected("Missing evidence or SHA-256 mismatch", forbidden="binding")
+        self.assertEqual((self.root / self.BINDING).read_bytes(), binding)
+        path.write_bytes(good)
+        self.assert_passes_again()
+        garbage = b"{not json"
+        path.write_bytes(garbage)
+        state = json.loads(json.dumps(self.template))
+        state["execution"]["project_knowledge"]["policy"]["sha256"] = self.hashlib.sha256(garbage).hexdigest()
+        self.write_state(state)
+        self.assert_rejected("Invalid JSON", forbidden="binding")
+        self.assertEqual((self.root / self.BINDING).read_bytes(), binding)
+        path.write_bytes(good)
+        self.write_state(self.template)
+        self.assert_passes_again()
+
+    def test_missing_or_corrupt_binding_alone_causes_rejection(self) -> None:
+        """Only the binding changes (policy byte-identical); both entries reject with the existing generic
+        diagnostics and never the policy-pointer cause; restoring only the binding makes both pass."""
+        binding = self.root / self.BINDING
+        raw, policy = binding.read_bytes(), (self.root / self.policy["ref"]).read_bytes()
+        variants = (
+            ("missing", binding.unlink, "Default v6 resume requires the durable actual main-session binding"),
+            ("corrupt", lambda: binding.write_bytes(b"{garbage"), "Invalid JSON"),
+            ("foreign", lambda: binding.write_bytes(raw.replace(self.WORKFLOW_ID.encode(), b"wf-other-1")),
+             "Foreign or invalid durable core session binding"),
+        )
+        for label, change, expected in variants:
+            with self.subTest(binding=label):
+                change()
+                self.assert_rejected(expected, forbidden="Invalid canonical policy pointer")
+                self.assertEqual((self.root / self.policy["ref"]).read_bytes(), policy)
+                binding.write_bytes(raw)
+                self.assert_passes_again()
+
+
 if __name__ == "__main__":
     unittest.main()
