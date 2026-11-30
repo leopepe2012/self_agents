@@ -115,10 +115,6 @@ class DefaultActivationTests(unittest.TestCase):
                 state=json.loads((root/ref).read_text(encoding="utf-8"))
                 self.assertNotIn("contract_profile",state["execution"]["project_knowledge"])
                 self.assertNotIn("retry_policy",state["execution"]["project_knowledge"])
-                refused=self.cli(root,"validate_runtime_state.py","--state",ref,ok=False)
-                self.assertIn("binding",refused.stderr)
-                self.save(ws,BINDING,{"contract":"knowledge-core-session-binding/v1","workflow_id":workflow,
-                                      "state_ref":ref,"workspace":str(root.resolve()),"session_sha256":"a"*64})
                 self.cli(root,"validate_runtime_state.py","--state",ref)
                 self.cli(root,"knowledge_runtime.py","--state",ref,"--phase","verify")
                 request_ref=RUNTIME+workflow+"-evidence/missing-scope-request.json"
@@ -158,8 +154,7 @@ class DefaultActivationTests(unittest.TestCase):
                 self.save(ws,alias,state)
                 refused=self.cli(root,"knowledge_runtime.py","--state",alias,"--phase","verify",ok=False)
                 self.assertIn("canonical state reference",refused.stdout)
-                (root/BINDING).unlink()
-                self.cli(root,"validate_runtime_state.py","--state",ref,"--candidate-v6",ok=False)
+                self.cli(root,"validate_runtime_state.py","--state",ref,"--candidate-v6")
 
     def test_active_early_cancellation_has_real_transition_lineage(self):
         ws=self.workspace()
@@ -315,7 +310,7 @@ class DefaultActivationTests(unittest.TestCase):
     def test_b2_profile_rejects_indexed_dependency_mismatch(self):
         integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,b2_profile=True,reject_artifact="dependency")
 
-    def test_b2_profile_sealed_interruption_and_lease_recovery(self):
+    def test_b2_profile_sealed_interruption_and_recovery(self):
         integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,b2_profile=True,sealed_recovery=True)
 
     def test_b2_profile_sealed_owner_retirement(self):

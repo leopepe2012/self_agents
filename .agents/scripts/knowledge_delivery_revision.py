@@ -19,13 +19,11 @@ def reject(message):
 
 def active_boundary(root,state):
     from knowledge_core import pointer, require_claim
-    import knowledge_worktree as worktree
     k=state["execution"]["project_knowledge"]
     workflow=state["workflow_id"]
     active=k.get("outstanding_boundary")
     if not b2_profile(k) or not active or k.get("partial_recovery"):
         reject("Delivery revision requires pinned B2 tester boundary")
-    worktree.require_owner(root,workflow,active)
     b=pointer(root,workflow,active)
     if (b["role"]!="tester" or b["state"]!=state["current_state"]
             or b["intent_digest"]!=k["intent"]["sha256"]):
@@ -246,10 +244,8 @@ def redeliver(root,state,request):
     from knowledge_lifecycle import for_resolution
     from knowledge_stage_evidence import validate_tester_delivery
     from knowledge_result_lineage import index,matches,verified_record
-    import knowledge_worktree as worktree
     k,_,workflow=context(root,state)
     active,b,claim=active_boundary(root,state)
-    worktree.require_parent_idle(root,workflow)
     if not for_resolution(root,workflow,active,b,claim):
         reject("Redelivery requires actual terminal native execution")
     block=copy.deepcopy(state["execution"]["dispatch_return"])

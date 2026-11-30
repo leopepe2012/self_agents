@@ -277,7 +277,7 @@ def knowledge_runtime_errors(root: Path, state: dict) -> list[str]:
             if not default_live_enabled():
                 return ["Default v6 execution is staged; activation requires later batches"]
             from knowledge_candidate_validation import candidate_errors
-            return candidate_errors(root,state,require_binding=True)
+            return candidate_errors(root,state)
     except (CheckError,OSError,ValueError,TypeError,KeyError,AttributeError) as exc:
         return [str(exc)]
     if not isinstance(execution, dict):
@@ -477,15 +477,6 @@ def main(argv: list[str] | None = None) -> int:
             if args.state != f".agents/orchestration/runtime/{workflow}.json":
                 refuse("Core operation requires canonical state reference")
             journal(root,state)
-        # Lock inspection/recovery may be needed after a crash during initial
-        # bootstrap, before a durable session binding exists. Its own exact
-        # lock/state/OS-guard checks grant no dispatch or transition authority.
-        prebind_control = args.phase == "core-recover-lock" or (
-            args.phase == "activation-publish" and args.publish_operation == "recover-lock")
-        if kind == "core" and default_live_enabled() and state.get("current_state") not in TERMINAL and args.phase not in ("bootstrap","bootstrap-publish") and not prebind_control:
-            from knowledge_lifecycle import current_binding
-            if current_binding(root,state["workflow_id"]) is None:
-                refuse("Default v6 requires the durable actual main-session binding before core operations")
         if kind == "core" and args.phase == "activation-publish" and state.get("current_state") in TERMINAL and args.publish_operation not in ("recover-lock","recover-binding"):
             refuse("Historical state is read-only except exact control cleanup")
         if args.phase != "scope-plan" and (args.control_path or args.staging_ref):

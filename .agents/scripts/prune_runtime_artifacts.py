@@ -194,12 +194,11 @@ def verify_candidate_retention(root: Path, state_path: Path, state: dict, workfl
     """Conservative v6 retention until historical semantics are certified.
 
     Do not destroy diagnostics merely because the structural graph has no edge
-    to them. Refuse a held lease or publication lock (including incomplete ones).
+    to them. Refuse a retained per-record publication lock.
     Historical validation deliberately does not replay Git or the current registry.
     """
     from check_knowledge_targets import optional_regular_path, valid_workflow_id
     from knowledge_recovery import historical
-    from knowledge_worktree import REF as LEASE_REF
 
     valid_workflow_id(workflow_id)
     ref = (RUNTIME_REL / f"{workflow_id}.json").as_posix()
@@ -208,12 +207,10 @@ def verify_candidate_retention(root: Path, state_path: Path, state: dict, workfl
     status = {"COMPLETED": "completed", "DEFERRED": "deferred", "CANCELLED": "cancelled"}
     if state.get("status") != status.get(state.get("current_state")):
         raise PruneRefusal("Candidate terminal status differs from state")
-    for protected in (LEASE_REF, (RUNTIME_REL / f"{workflow_id}-bootstrap.lock").as_posix(),
-                      (RUNTIME_REL / f"{workflow_id}-core-update.lock").as_posix(),
-                      (RUNTIME_REL / f"{workflow_id}-evidence/core-parent-live.json").as_posix(),
-                      (RUNTIME_REL / f"{workflow_id}-evidence/core-delegated-writer-live.json").as_posix()):
+    for protected in ((RUNTIME_REL / f"{workflow_id}-bootstrap.lock").as_posix(),
+                      (RUNTIME_REL / f"{workflow_id}-core-update.lock").as_posix()):
         if optional_regular_path(root, protected) is not None:
-            raise PruneRefusal("Candidate retention blocked by unresolved lease/publication lock")
+            raise PruneRefusal("Candidate retention blocked by unresolved publication lock")
     historical(root, state)
 
 

@@ -119,28 +119,19 @@ class RecoveryTests(unittest.TestCase):
     def test_recover_requires_matching_committed_boundary(self):
         active = {"ref": "a", "sha256": "b"}
         with patch.object(recovery, "context", return_value=({}, {}, "w")), \
-                patch.object(recovery.worktree, "require_owner"), \
                 patch.object(recovery, "closed", return_value=[]):
             with self.assertRaises(CheckError):
                 recovery.committed_owner(Path("."), {}, active)
         with patch.object(recovery, "context", return_value=({}, {}, "w")), \
-                patch.object(recovery.worktree, "require_owner") as owner, \
-                patch.object(recovery, "optional_regular_path", return_value=Path("lease.json")), \
-                patch.object(recovery, "closed", return_value=[({}, {"boundary": active})]):
-            self.assertEqual(recovery.committed_owner(Path("."), {}, active)["outcome"], "lease_recovered")
-            owner.assert_called_once_with(Path("."), "w", active)
+                patch.object(recovery, "closed", return_value=[({}, {"boundary": {"ref": "other", "sha256": "c"}})]):
+            with self.assertRaises(CheckError):
+                recovery.committed_owner(Path("."), {}, active)
         with patch.object(recovery, "context", return_value=({}, {}, "w")), \
-                patch.object(recovery.worktree, "require_free") as free, \
-                patch.object(recovery.worktree, "require_owner") as owner, \
-                patch.object(recovery, "optional_regular_path", return_value=None), \
                 patch.object(recovery, "closed", return_value=[({}, {"boundary": active})]):
             self.assertEqual(recovery.committed_owner(Path("."), {}, active)["outcome"], "lease_already_released")
-            free.assert_called_once_with(Path("."))
-            owner.assert_not_called()
 
     def test_outstanding_blocks_committed_lease_recovery(self):
-        with patch.object(recovery, "context", return_value=({"expected_review": {"ref": "a"}}, {}, "w")), \
-                patch.object(recovery.worktree, "require_owner"):
+        with patch.object(recovery, "context", return_value=({"expected_review": {"ref": "a"}}, {}, "w")):
             with self.assertRaises(CheckError):
                 recovery.committed_owner(Path("."), {}, {})
 
@@ -158,7 +149,6 @@ class RecoveryTests(unittest.TestCase):
                     "role": "implementer", "intent_digest": "i", "dispatch_id": "d"}
         with patch.object(recovery, "context", return_value=(k, {}, "w")), \
                 patch.object(recovery, "closed", return_value=[]), \
-                patch.object(recovery.worktree, "require_owner"), \
                 patch.object(recovery, "pointer", side_effect=[boundary, {"outcome": "unknown"}]):
             with self.assertRaises(CheckError):
                 recovery.no_start(Path("."), state, {"diagnostic": {}})

@@ -48,12 +48,13 @@ def capture(root,state,request,*,plan_snapshot=None):
     k=state["execution"]["project_knowledge"]
     history=state.get("history",[])
     binding=current_binding(root,workflow)
+    owner=binding["session_sha256"] if binding else None
     value={"contract":"knowledge-core-intent-provenance/v1","workflow_id":workflow,
            "intent":request["intent"],"plan_check":request["plan_check"],
            "previous_intent":k.get("intent"),"approval":copy.deepcopy(state["approval"]),
            "source_state":state["current_state"],"entry_sequence":len(history),
            "history_digest":canonical_digest(history),"revision_decision":request.get("revision_decision"),
-           "native_owner":binding["session_sha256"] if binding else None}
+           "native_owner":owner}
     if "contract_profile" in k:
         value["contract_profile"]=k["contract_profile"]
     if k.get("recovery_authority"):
@@ -86,14 +87,11 @@ def check_live(root,state,intent):
             reject("Current provenance differs from approved plan snapshot")
     elif "plan_snapshot" in value:
         reject("Legacy provenance cannot carry B4 snapshot")
-    binding=current_binding(root,workflow)
-    owner=binding["session_sha256"] if binding else None
+    owner=value.get("native_owner")
     if k.get("recovery_authority"):
+        current_binding(root,workflow)  # Validate retained recovery lineage, not writer ownership.
         from knowledge_owner_recovery import owner_for_boundary
-        if owner_for_boundary(root,workflow,k,len(k.get("owner_transfers",[])),len(k.get("boundary_history",[])))!=owner:
-            reject("Current owner differs from recovery lineage")
-    elif value.get("native_owner") is not None and value["native_owner"]!=owner:
-        reject("Bound intent owner is missing or differs from actual session")
+        owner=owner_for_boundary(root,workflow,k,len(k.get("owner_transfers",[])),len(k.get("boundary_history",[])))
     return ref,owner
 
 

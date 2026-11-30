@@ -297,6 +297,7 @@ def native_chain(root,workflow,window,decl,*,historical=False):
 
 def require_window_context(root,state):
     from workflow_definition import b4_profile,require_profile_writer
+    from check_knowledge_targets import canonical_digest
     from knowledge_lifecycle import current_binding
     k=state["execution"]["project_knowledge"]
     if not b4_profile(k):
@@ -305,13 +306,12 @@ def require_window_context(root,state):
     if any(k.get(key) for key in ("outstanding_boundary","expected_review","dispatch_claim","partial_recovery")):
         reject("Reconcile active core allocation before planning")
     binding=current_binding(root,state["workflow_id"])
-    if binding is None:
-        reject("H6 requires durable native main-session binding")
-    return k,binding["session_sha256"]
+    owner=binding["session_sha256"] if binding else canonical_digest({"workflow_id":state["workflow_id"],"policy":k["policy"]})
+    return k,owner
 
 
 def publish_declaration(root,state,request):
-    """Run only inside existing state CAS and idle-worktree guard."""
+    """Run only inside existing per-record state CAS."""
     from copy import deepcopy
     from knowledge_core import pointer
     from knowledge_provenance import store
@@ -369,7 +369,7 @@ def publish_registration(root,state,request):
     value=pointer(root,workflow,ref)
     decl=value["declaration"]
     if (value.get("contract")!=WINDOW or value.get("workflow_id")!=workflow
-            or value.get("native_owner")!=owner or value.get("policy")!=k["policy"]
+            or value.get("policy")!=k["policy"]
             or value.get("previous_intent")!=k.get("intent")
             or state.get("active_agent")!="planner" or state.get("current_state")!=decl["state"]
             or len(state.get("history",[]))!=decl["entry_sequence"]):
@@ -764,14 +764,7 @@ def verify_prewrite(root,state,window):
     admission readiness requires an exact pre-write workspace.
     """
     from knowledge_core import pointer
-    from knowledge_worktree import require_free,require_parent_idle
-    from knowledge_lifecycle import current_binding
     workflow=state["workflow_id"]
-    binding=current_binding(root,workflow)
-    if binding is None or binding["session_sha256"]!=window["native_owner"]:
-        reject("Planner admission differs from actual bound owner")
-    require_free(root)
-    require_parent_idle(root,workflow)
     decl=window["declaration"]
     strict_v6_git_boundary(root)
     slots=planner_slots(root,state["artifacts"],window["planned_paths"])
@@ -838,7 +831,7 @@ def publish_recovery(root,state,request):
         reject("Recovery requires exact pending planner window")
     window=pointer(root,workflow,ref)
     decl=window["declaration"]
-    if (window["native_owner"]!=owner or window["policy"]!=k["policy"]
+    if (window["policy"]!=k["policy"]
             or window["previous_intent"]!=k.get("intent") or decl["state"]!=state["current_state"]
             or decl["history_digest"]!=canonical_digest(state.get("history",[]))):
         reject("Planner recovery differs from pending window identity")
@@ -864,7 +857,6 @@ def publish_recovery(root,state,request):
         reject("Restore exact pre-write workspace, index and planning slots before recovery")
     # Only the exact planner parent marker may be retired after positive
     # terminal/cessation evidence. Never clear a delegated writer reservation.
-    from knowledge_worktree import require_parent_idle
     parent=f"{RUNTIME_PREFIX}{workflow}-evidence/core-parent-live.json"
     writer=f"{RUNTIME_PREFIX}{workflow}-evidence/core-delegated-writer-live.json"
     if optional_regular_path(root,writer) is not None:
@@ -910,7 +902,6 @@ def publish_recovery(root,state,request):
             target=root/parent
             target.unlink()
             _sync_dir(target.parent)
-    require_parent_idle(root,workflow)
     raw=evidence_bytes(root,RUNTIME_PREFIX+workflow+".json",observation["state_sha256"])
     receipt={"contract":RECOVERY,"workflow_id":workflow,"observation":observation,
              "state_snapshot":retain_bytes(root,workflow,raw),"cessation":proof,

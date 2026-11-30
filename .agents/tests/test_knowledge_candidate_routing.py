@@ -75,7 +75,7 @@ class CandidateRoutingTests(unittest.TestCase):
             verify.assert_not_called()
             with patch.object(definitions,"CURRENT_DEFINITION_VERSION",6):
                 self.assertEqual(runtime.knowledge_runtime_errors(Path("."),state),["fixture refusal"])
-            verify.assert_called_once_with(Path("."),state,require_binding=True)
+            verify.assert_called_once_with(Path("."),state)
 
     def test_normal_tester_routes_core_when_definition_switches(self):
         from knowledge_bootstrap import fragment
@@ -84,23 +84,12 @@ class CandidateRoutingTests(unittest.TestCase):
         with patch.object(definitions,"CURRENT_DEFINITION_VERSION",5):
             with self.assertRaisesRegex(tester_stage.Refusal,"candidate-v6"):
                 tester_stage.verify_candidate_stage(Path("."),state,opening=True,explicit=False)
-        with patch.object(definitions,"CURRENT_DEFINITION_VERSION",6), patch("knowledge_candidate_validation.candidate_errors",return_value=[]) as verify, patch("knowledge_worktree.require_free"):
+        with patch.object(definitions,"CURRENT_DEFINITION_VERSION",6), patch("knowledge_candidate_validation.candidate_errors",return_value=[]) as verify:
             self.assertTrue(tester_stage.verify_candidate_stage(Path("."),state,opening=True,explicit=False))
-            verify.assert_called_once_with(Path("."),state,require_binding=True)
+            verify.assert_called_once_with(Path("."),state)
         with self.assertRaisesRegex(tester_stage.Refusal,"claimed core boundary"):
             with patch("knowledge_candidate_validation.candidate_errors",return_value=[]):
                 tester_stage.verify_candidate_stage(Path("."),state,opening=False,explicit=True)
-
-    def test_candidate_flag_does_not_bypass_active_binding(self):
-        from knowledge_bootstrap import fragment
-        from knowledge_candidate_validation import candidate_errors
-        state={"workflow_definition_version":6,"workflow_name":"wf_quick_update",
-               "workflow_id":"w","current_state":"QUICK_ANALYSIS",
-               "execution":{"project_knowledge":fragment({"ref":"policy","sha256":"a"*64})}}
-        with patch.object(definitions,"CURRENT_DEFINITION_VERSION",6), patch("knowledge_candidate_validation.verify_default_policy"), patch("knowledge_candidate_validation.ignored_runtime_ref"), patch("knowledge_lifecycle.current_binding",return_value=None):
-            self.assertIn("durable actual main-session binding",candidate_errors(Path("."),state)[0])
-            with self.assertRaisesRegex(tester_stage.Refusal,"durable actual main-session binding"):
-                tester_stage.verify_candidate_stage(Path("."),state,opening=True,explicit=True)
 
     def test_slot_is_stable_across_self_loop_and_blocked_resume(self):
         state = {"workflow_id": "w", "current_state": "IMPLEMENTATION", "history": [
@@ -124,7 +113,7 @@ class CandidateRoutingTests(unittest.TestCase):
         with self.assertRaises(CheckError):
             core.require_claim(Path("."), "w", {}, {}, {})
 
-    def test_claim_publication_keeps_worktree_lease(self):
+    def test_claim_publication_is_cas_only_and_rejects_stale_state(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             ref = ".agents/orchestration/runtime/w.json"
@@ -136,15 +125,15 @@ class CandidateRoutingTests(unittest.TestCase):
             target.write_bytes(raw)
             with patch.object(activation, "candidate", return_value=(k, "w")), \
                     patch.object(activation, "ignored_runtime_ref"), \
-                    patch.object(activation.worktree, "require_owner") as owner, \
-                    patch.object(activation.worktree, "release") as release, \
                     patch.object(activation, "claim_dispatch", return_value={
                         "outcome": "claimed", "project_knowledge": {**k, "dispatch_claim": {"ref": "claim"}}}):
                 result = activation.publish_update(root, ref, digest_bytes(raw), "claim", {"boundary": boundary})
-                owner.assert_called_once_with(root, "w", boundary)
-                release.assert_not_called()
                 self.assertFalse(result["transition_authorized"])
                 self.assertIn(b'"dispatch_claim"', target.read_bytes())
+                published = target.read_bytes()
+                with self.assertRaises(CheckError):
+                    activation.publish_update(root, ref, digest_bytes(raw), "claim", {"boundary": boundary})
+                self.assertEqual(target.read_bytes(), published)
 
     def test_core_epoch_unavailable_during_armed_dispatch(self):
         with tempfile.TemporaryDirectory() as tmp:

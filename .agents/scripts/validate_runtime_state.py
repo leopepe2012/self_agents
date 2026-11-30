@@ -585,7 +585,7 @@ def _validate_semantics(
                 fail(source_path, f"$.execution.advisor_reconciliation: {issue}")
             if candidate_v6:
                 from knowledge_candidate_validation import candidate_errors
-                knowledge_issues = candidate_errors(ROOT, state, require_binding=default_live_enabled())
+                knowledge_issues = candidate_errors(ROOT, state)
             else:
                 knowledge_issues = knowledge_runtime_errors(ROOT, state)
             for issue in knowledge_issues:

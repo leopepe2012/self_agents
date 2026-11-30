@@ -179,7 +179,6 @@ def ingest(root,state,request):
     from knowledge_lifecycle import for_resolution
     from knowledge_provenance import store
     from knowledge_artifact_history import retain_bytes
-    import knowledge_worktree as worktree
     k,_,workflow=context(root,state)
     if not b2_profile(k):
         reject("Protected indexing requires pinned B2 profile")
@@ -187,8 +186,6 @@ def ingest(root,state,request):
     active=k.get("outstanding_boundary") or k.get("expected_review")
     if not active or k.get("partial_recovery"):
         reject("Protected indexing requires unreconciled current boundary without partial recovery")
-    worktree.require_owner(root,workflow,active)
-    worktree.require_parent_idle(root,workflow)
     boundary=pointer(root,workflow,active)
     if boundary["state"]!=state["current_state"] or boundary["role"]!=state["active_agent"] or boundary["intent_digest"]!=k["intent"]["sha256"]:
         reject("Result indexing boundary differs from current stage")

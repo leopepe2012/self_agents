@@ -238,7 +238,6 @@ def proposal(root,state,request):
     from knowledge_lifecycle import for_resolution
     from knowledge_result_lineage import matches,verified_record
     from knowledge_delivery_revision import chain,current_revision
-    import knowledge_worktree as worktree
     k,intent,workflow=context(root,state)
     if not b2_profile(k):
         reject("Explicit return rejection requires pinned B2 profile")
@@ -246,8 +245,6 @@ def proposal(root,state,request):
     active=k.get("outstanding_boundary") or k.get("expected_review")
     if not active or k.get("partial_recovery"):
         reject("Rejection requires active boundary without unresolved partial recovery")
-    worktree.require_owner(root,workflow,active)
-    worktree.require_parent_idle(root,workflow)
     b=pointer(root,workflow,active)
     if (b["state"]!=state["current_state"] or b["role"]!=state["active_agent"]
             or b["intent_digest"]!=k["intent"]["sha256"]):

@@ -19,7 +19,7 @@ from check_knowledge_targets import (CheckError, canonical_digest, digest_bytes,
     strict_v6_git_boundary, capture_v2_baseline)
 from knowledge_bootstrap import canonical_bytes, _temporary, _sync_dir, verify_default_policy
 from knowledge_core import pointer, closed, context, require_claim, reconcile, MUTATION, REVIEW, RESOLUTION
-from knowledge_lifecycle import BINDING, inspect_lifecycle
+from knowledge_lifecycle import binding_ref, inspect_lifecycle
 from knowledge_provenance import store
 from runtime_state_publication import state_lock, replace_locked
 from workflow_definition import requires_default, TERMINAL
@@ -289,7 +289,7 @@ def effective_owner(root,workflow,k,record):
         return record["session_sha256"]
     a=lineage_authority(root,workflow,k)
     local=a["contract"]==LOCAL_AUTHORITY
-    if (a["initial_owner"]!=record["session_sha256"] or a["binding_sha256"]!=digest_bytes(evidence_bytes(root,BINDING))
+    if (a["initial_owner"]!=record["session_sha256"] or a["binding_sha256"]!=digest_bytes(evidence_bytes(root,binding_ref(root,workflow)))
             or ("recovery_public_key_sha256" in record if local else
                 record.get("recovery_public_key_sha256")!=digest_bytes(a["public_key"].encode("utf-8")))):
         reject("Recovery authority differs from original durable binding")
@@ -318,8 +318,6 @@ def enroll(root,state,request):
     record=raw_binding(root,workflow)
     if not record:
         reject("Recovery authority requires original native binding")
-    worktree.require_free(root)
-    worktree.require_parent_idle(root,workflow)
     if state.get("metadata",{}).get("raw_context",{}).get("agent_outputs")!=[]:
         reject("Recovery authority requires an empty original output index")
     local=set(request)=={"mode","trust_choice"}
@@ -331,7 +329,7 @@ def enroll(root,state,request):
         if not isinstance(request["public_key"],str) or record.get("recovery_public_key_sha256")!=digest_bytes(request["public_key"].encode("utf-8")):
             reject("Public key does not match original operator-provisioned binding pin")
         verify_signature(request["public_key"],None)
-    binding_bytes=evidence_bytes(root,BINDING)
+    binding_bytes=evidence_bytes(root,binding_ref(root,workflow))
     anchor=retain_snapshot(root,workflow,"binding",binding_bytes)
     value={"contract":LOCAL_AUTHORITY if local else "knowledge-core-recovery-authority/v1","workflow_id":workflow,
            "initial_owner":record["session_sha256"],"binding_sha256":anchor["sha256"]}
@@ -437,7 +435,6 @@ def observe(root,state,request,*,_locked=False):
         require_claim(root,workflow,k,active,b)
         if b["native_owner"]!=old or b["state"]!=state["current_state"] or b["role"]!=state["active_agent"]:
             reject("Outstanding boundary differs from original owner/stage")
-        worktree.require_owner(root,workflow,active)
         chain=inspect_lifecycle(root,workflow,active,b,claim,owner=old)
         if chain["status"] not in UNKNOWN:
             reject("Use ordinary native veto recovery for known no-start")
@@ -458,11 +455,9 @@ def observe(root,state,request,*,_locked=False):
                 reject("Original review readiness changed")
         else:
             reject("Unknown boundary type")
-        lease={"ref":worktree.REF,"sha256":digest_bytes(evidence_bytes(root,worktree.REF))}
     else:
         if claim:
             reject("Orphan claim")
-        worktree.require_free(root)
     markers=marker_observation(root,workflow,active,claim,chain or {},old)
     ref=ROOT+workflow+".json"
     raw_state=evidence_bytes(root,ref)
@@ -495,7 +490,7 @@ def verify_abandoned(root,workflow,k,b,e,*,historical=False):
     if v["intent"] is None or v["intent"]["sha256"]!=b["intent_digest"] or v["history_count"]<b["entry_sequence"]:
         reject("Signed retirement differs from original intent or stage")
     pointer(root,workflow,v["intent"],historical=historical)
-    if v["lease"]!={"ref":worktree.REF,"sha256":digest_bytes(canonical_bytes(worktree.identity(workflow,e["boundary"])))}:
+    if v.get("lease") is not None and v["lease"]!={"ref":worktree.REF,"sha256":digest_bytes(canonical_bytes(worktree.identity(workflow,e["boundary"])))}:
         reject("Signed retirement lease differs from original boundary")
     validate_markers(root,workflow,e["boundary"],e["claim"],v["native_lifecycle"],v["old_owner"],v["markers"],historical=historical)
     actual=inspect_lifecycle(root,workflow,e["boundary"],b,e["claim"],historical=historical,owner=v["old_owner"])
@@ -527,7 +522,8 @@ def cleanup(root,state,k,v):
             _sync_dir((root/ref).parent)
     if v["lease"] is not None and optional_regular_path(root,worktree.REF) is not None:
         evidence_bytes(root,worktree.REF,v["lease"]["sha256"])
-        worktree.release(root,workflow,v["boundary"])
+        (root/worktree.REF).unlink()
+        _sync_dir((root/worktree.REF).parent)
 
 
 def publish(root,state_ref,expected,operation,request,*,_operator=None):

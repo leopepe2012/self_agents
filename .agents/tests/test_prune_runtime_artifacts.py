@@ -106,7 +106,7 @@ class PruneRuntimeArtifactsTest(unittest.TestCase):
         self.assertEqual(pinned.read_bytes(), before)
         self.assertNotIn(pinned.relative_to(self.root).as_posix(), json.loads(result.stdout)["deleted"])
 
-    def test_v6_candidate_refuses_unverified_history_and_lease(self) -> None:
+    def test_v6_candidate_refuses_unverified_history(self) -> None:
         runtime = build_workspace(self.root)
         state_path = runtime / "wf-1.json"
         state = json.loads(state_path.read_text(encoding="utf-8"))
@@ -116,10 +116,6 @@ class PruneRuntimeArtifactsTest(unittest.TestCase):
         result = run_prune(self.root, "wf-1", "--apply")
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertTrue(candidate.exists())
-        (runtime / ".knowledge-core-worktree-lease.json").write_text("partial", encoding="utf-8")
-        result = run_prune(self.root, "wf-1", "--apply")
-        self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertIn("lease/publication lock", result.stderr)
         self.assertTrue(candidate.exists())
 
     def test_candidate_prune_imports_leave_no_script_bytecode(self) -> None:

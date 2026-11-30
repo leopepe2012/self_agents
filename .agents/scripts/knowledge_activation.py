@@ -15,7 +15,6 @@ from knowledge_bootstrap import canonical_bytes, verify_default_policy, _tempora
 from knowledge_core import arm, commit_resolution, context, latest, pointer, closed, approved_scope, claim_dispatch, complete
 from check_result_contract import extract_payload
 from workflow_definition import requires_default, TERMINAL, default_live_enabled
-import knowledge_worktree as worktree
 from runtime_state_publication import state_lock, replace_locked
 from knowledge_recovery import commit_no_start, committed_owner, commit_interrupted, recover_parent, recover_writer, commit_partial
 
@@ -339,9 +338,8 @@ def publish_update(root, state_ref, expected_sha, operation, request):
 def _publish_update(root, state_ref, expected_sha, operation, request):
     """CAS state publication for cooperating staged core callers.
 
-    State lock protects CAS; persistent worktree lease covers cooperating armed
-    mutation/review lifetimes. A crash or failed resolution retains the lease.
-    Neither lock intercepts independent runners or direct filesystem writes.
+    The per-runtime state lock and expected digest prevent stale overwrite.
+    Other workflows and source-file writers are not excluded.
     """
     raw = evidence_bytes(root, state_ref, expected_sha)
     state = strict_json(raw, state_ref, "activation_integration_invalid")
@@ -386,58 +384,21 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
         if operation=="recover-writer":
             return recover_writer(root,state,request)
         if operation=="recover-parent":
-            # No state transition or lease release. The durable exact terminal
-            # and pre-persisted recovery diagnostic authorize marker cleanup.
+            # The durable exact terminal and pre-persisted diagnostic authorize cleanup.
             return recover_parent(root,state,request)
         if operation not in operations:
             reject("Unsupported state publication operation")
-        if operation not in ("claim","recover-plan-controls"):
-            worktree.require_parent_idle(root, workflow)
         k = state["execution"]["project_knowledge"]
         if k.get("plan_control_window") and operation not in ("register-plan-controls","recover-plan-controls"):
             reject("Outstanding planner window blocks unrelated publication")
         arming = operation in ("arm", "review-arm")
-        resolving = operation in ("commit", "review-commit", "no-start", "interrupted", "recover-lease","reject-return")
-        key = "expected_review" if operation.startswith("review-") else "outstanding_boundary"
-        boundary = request.get("boundary") if arming or operation == "recover-lease" else k.get(key) if resolving else None
-        if operation in ("no-start","interrupted","reject-return"):
-            boundary = k.get("outstanding_boundary") or k.get("expected_review")
         if arming:
             if k.get("outstanding_boundary") or k.get("expected_review"):
-                reject("Cannot acquire another lease with an unresolved boundary")
-            # Validate pointer before acquiring; recompute baseline under the lease.
-            pointer(root, workflow, boundary)
-            worktree.acquire(root, workflow, boundary)
-        elif resolving and operation!="recover-lease":
-            worktree.require_owner(root, workflow, boundary)
-        elif operation=="recover-lease":
-            # committed_owner verifies exact resolved boundary and either the
-            # original lease or an already-free worktree under this lock.
-            pass
-        elif operation == "claim":
-            worktree.require_owner(root, workflow, request["boundary"])
-        elif operation == "record-partial":
-            worktree.require_owner(root,workflow,k.get("outstanding_boundary"))
-        elif operation in ("index-result","redeliver"):
-            worktree.require_owner(root,workflow,k.get("outstanding_boundary") or k.get("expected_review"))
-        else:
-            # Binding remains a read/check + state update, not dispatch authority.
-            # It must not proceed while another cooperating dispatch owns the worktree.
-            worktree.require_free(root)
-        try:
-            proposal = operations[operation](root, state, request)
-        except (CheckError, OSError, ValueError, TypeError, KeyError, AttributeError):
-            # A rejected arm before state publication never admits a cooperating task.
-            # Only release our exact lease if the original state is still unchanged.
-            if arming:
-                evidence_bytes(root, state_ref, expected_sha)
-                worktree.release(root, workflow, boundary)
-            raise
+                reject("Cannot arm another unresolved boundary")
+            pointer(root, workflow, request.get("boundary"))
+        proposal = operations[operation](root, state, request)
         if operation=="recover-lease":
-            # Lease cleanup does not rewrite an already committed state.
             evidence_bytes(root,state_ref,expected_sha)
-            if proposal["outcome"]=="lease_recovered":
-                worktree.release(root,workflow,boundary)
             proposal.update(state_sha256=expected_sha,transition_authorized=False)
             return proposal
         if proposal.get("outcome") in ("result_already_indexed","delivery_already_current") and operation in ("index-result","redeliver"):
@@ -463,8 +424,4 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
         finally:
             temp.unlink(missing_ok=True)
         proposal.update(state_sha256=digest_bytes(evidence_bytes(root, state_ref)), transition_authorized=False)
-        if resolving:
-            worktree.release(root, workflow, boundary)
-        if arming:
-            proposal["worktree_lease"] = worktree.REF
         return proposal

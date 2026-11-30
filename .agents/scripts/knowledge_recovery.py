@@ -12,7 +12,6 @@ from check_result_contract import extract_payload
 from check_knowledge_targets import canonical_digest, RECONCILE_CONTRACT
 from knowledge_bootstrap import verify_default_policy
 from workflow_definition import requires_default, TERMINAL
-import knowledge_worktree as worktree
 
 
 def reject(message):
@@ -32,7 +31,6 @@ def no_start(root, state, request):
         reject("Expected exactly one outstanding boundary")
     key = keys[0]
     active = k[key]
-    worktree.require_owner(root, workflow, active)
     boundary = pointer(root, workflow, active)
     if (boundary["contract"] != (MUTATION if key == "outstanding_boundary" else REVIEW)
             or boundary["workflow_id"] != workflow
@@ -45,13 +43,12 @@ def no_start(root, state, request):
     if b2_profile(k) and current_revision(root,state,active,boundary):
         reject("Sealed tester report contradicts no-start")
     claim=k.get("dispatch_claim")
-    binding=current_binding(root,workflow)
     chain=inspect_lifecycle(root,workflow,active,boundary,claim,
-                            owner=binding["session_sha256"] if binding else None)
+                            owner=boundary.get("native_owner"))
     if claim:
         from knowledge_core import require_claim
         require_claim(root,workflow,k,active,boundary)
-        if not binding or chain["status"]!="vetoed":
+        if chain["status"]!="vetoed":
             reject("Claimed execution is uncertain; exact native pre-start veto required")
         diagnostic={"contract":"knowledge-core-no-start/v1","workflow_id":workflow,
                     "boundary":active,"dispatch_id":boundary["dispatch_id"],"outcome":"not_started",
@@ -152,11 +149,8 @@ def recovery_status(root,state):
             result["recovery_guidance"]="Resume original session or use signed owner retirement with a pre-provisioned independent authority; otherwise use verified terminal closure. Do not directly rebind a live workflow."
             result["external_recovery_available"]=bool(k.get("recovery_authority"))
         return result
-    worktree.require_owner(root,workflow,active)
     b=pointer(root,workflow,active)
-    binding=current_binding(root,workflow)
-    chain=inspect_lifecycle(root,workflow,active,b,k.get("dispatch_claim"),
-                           owner=binding["session_sha256"] if binding else None)
+    chain=inspect_lifecycle(root,workflow,active,b,k.get("dispatch_claim"),owner=b.get("native_owner"))
     result.update(status=chain["status"],boundary=active,claim=k.get("dispatch_claim"),native_lifecycle=chain)
     from knowledge_delivery_revision import current_revision
     revision=current_revision(root,state,active,b)
@@ -309,7 +303,6 @@ def partial_mutation(root,state,request):
     """Record terminal mutation without ordinary return before operator restores the baseline."""
     k,_,workflow=context(root,state)
     closed(root,workflow,k)
-    worktree.require_parent_idle(root,workflow)
     status=recovery_status(root,state)
     if status["status"] not in ("completed","failed","aborted") or not k.get("outstanding_boundary"):
         reject("Partial mutation recording requires terminal native mutation")
@@ -363,7 +356,6 @@ def interrupted(root,state,request):
     Never manufacture a return, receipt or no-start declaration.
     """
     k,intent,workflow=context(root,state)
-    worktree.require_parent_idle(root,workflow)
     closed(root,workflow,k)
     status=recovery_status(root,state)
     active=status.get("boundary")
@@ -463,18 +455,14 @@ def commit_interrupted(root,state,request):
 
 
 def committed_owner(root, state, boundary):
-    """Recover only a lease whose exact boundary is already durably resolved."""
+    """Read a previously committed boundary without worktree lease authority."""
     k, _, workflow = context(root, state)
     if k.get("outstanding_boundary") or k.get("expected_review") or k.get("dispatch_claim"):
-        reject("Cannot release lease with outstanding boundary or claim")
+        reject("Outstanding boundary or claim remains unresolved")
     records = closed(root, workflow, k)
     if not records or records[-1][1]["boundary"] != boundary:
-        reject("No matching latest committed resolution; lease retained")
-    if optional_regular_path(root,worktree.REF) is None:
-        worktree.require_free(root)
-        return {"outcome":"lease_already_released","project_knowledge":copy.deepcopy(k)}
-    worktree.require_owner(root, workflow, boundary)
-    return {"outcome": "lease_recovered", "project_knowledge": copy.deepcopy(k)}
+        reject("No matching latest committed resolution")
+    return {"outcome":"lease_already_released","project_knowledge":copy.deepcopy(k)}
 
 
 def historical_stage(root,state,intent,boundary,resolution,previous):

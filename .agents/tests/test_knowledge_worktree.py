@@ -1,4 +1,4 @@
-"""R01 real-Git lease and ordinary acceptance identity regression."""
+"""Legacy worktree-lease identity reader, per-record CAS and ordinary acceptance identity regression."""
 import subprocess
 import sys
 import tempfile
@@ -26,51 +26,31 @@ class WorktreeLeaseTests(unittest.TestCase):
         self.first = {"ref": ".agents/orchestration/runtime/w1-evidence/boundary.json", "sha256": "a"*64}
         self.second = {"ref": ".agents/orchestration/runtime/w2-evidence/boundary.json", "sha256": "b"*64}
 
-    def test_cross_workflow_exclusion_and_owner(self):
-        lease.acquire(self.root, "w1", self.first)
+    def test_identity_is_exact_and_stale_state_publish_is_rejected(self):
+        self.assertEqual(lease.identity("w1", self.first),
+                         {"contract": "knowledge-core-worktree-lease/v1", "workflow_id": "w1", "boundary": self.first})
         with self.assertRaises(CheckError):
-            lease.acquire(self.root, "w2", self.second)
-        with self.assertRaises(CheckError):
-            lease.release(self.root, "w2", self.second)
-        with self.assertRaises(CheckError):
-            lease.require_free(self.root)
-        lease.require_owner(self.root, "w1", self.first)
-        lease.release(self.root, "w1", self.first)
-        lease.acquire(self.root, "w2", self.second)
-        lease.release(self.root, "w2", self.second)
-        lease.require_free(self.root)
-
-    def test_corrupt_lease_is_never_stolen(self):
-        target = self.root / lease.REF
-        target.write_bytes(b"partial")
-        with self.assertRaises(CheckError):
-            lease.acquire(self.root, "w1", self.first)
-        with self.assertRaises(CheckError):
-            lease.release(self.root, "w1", self.first)
-        self.assertEqual(target.read_bytes(), b"partial")
-
-    def test_publication_keeps_lease_through_resolution(self):
+            lease.identity("w1", self.second)
+        for retired in ("acquire", "release", "require_owner", "require_free", "require_parent_idle"):
+            self.assertFalse(hasattr(lease, retired), retired)
         ref = ".agents/orchestration/runtime/w1.json"
         state = {"execution": {"project_knowledge": {}}, "current_state": "IMPLEMENTATION"}
-        (self.root / ref).write_bytes(canonical_bytes(state))
+        raw = canonical_bytes(state)
+        (self.root / ref).write_bytes(raw)
         def candidate(root, value):
             return value["execution"]["project_knowledge"], "w1"
         armed = {"outstanding_boundary": self.first}
         with patch.object(activation, "candidate", side_effect=candidate), \
                 patch.object(activation, "pointer"), \
                 patch.object(activation, "arm", return_value={"project_knowledge": armed}):
-            out = activation.publish_update(self.root, ref, digest_bytes(canonical_bytes(state)),
-                                            "arm", {"boundary": self.first})
-        lease.require_owner(self.root, "w1", self.first)
-        with patch.object(activation, "candidate", side_effect=candidate), \
-                patch.object(activation, "commit_resolution", side_effect=CheckError("fixture", "failed")):
+            out = activation.publish_update(self.root, ref, digest_bytes(raw), "arm", {"boundary": self.first})
+            published = (self.root / ref).read_bytes()
             with self.assertRaises(CheckError):
-                activation.publish_update(self.root, ref, out["state_sha256"], "commit", {})
-        lease.require_owner(self.root, "w1", self.first)
-        with patch.object(activation, "candidate", side_effect=candidate), \
-                patch.object(activation, "commit_resolution", return_value={"project_knowledge": {"outstanding_boundary": None}}):
-            activation.publish_update(self.root, ref, out["state_sha256"], "commit", {})
-        lease.require_free(self.root)
+                activation.publish_update(self.root, ref, digest_bytes(raw), "arm", {"boundary": self.first})
+            self.assertEqual((self.root / ref).read_bytes(), published)
+        self.assertEqual(digest_bytes((self.root / ref).read_bytes()), out["state_sha256"])
+        # A publication neither creates nor requires a worktree-wide lease.
+        self.assertFalse((self.root / lease.REF).exists())
 
 
 class OrdinaryIndexTests(unittest.TestCase):

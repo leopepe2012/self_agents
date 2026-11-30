@@ -11,7 +11,7 @@ from check_knowledge_targets import (CheckError,digest_bytes,evidence_bytes,stri
     optional_regular_path,ignored_runtime_ref,tracked_exact,git,valid_workflow_id)
 from knowledge_bootstrap import _sync_dir
 from knowledge_core import pointer,context,prepare,REVIEW
-from knowledge_lifecycle import BINDING,current_binding,inspect_lifecycle
+from knowledge_lifecycle import binding_ref,current_binding,inspect_lifecycle
 from knowledge_recovery import historical
 from workflow_definition import requires_default,TERMINAL
 from runtime_state_publication import (LOCK_CONTRACT,lock_path,guard_path,
@@ -64,7 +64,6 @@ def lock_observation(root,state,guard):
         reject("Unattributable/legacy publication lock; retain for offline review")
     lease=None
     if optional_regular_path(root,worktree.REF) is not None:
-        worktree.location(root)
         lease={"ref":worktree.REF,"sha256":digest_bytes(evidence_bytes(root,worktree.REF))}
     return {"contract":"knowledge-core-lock-recovery/v1","workflow_id":workflow,
             "state_sha256":digest_bytes(raw),"lock":{"ref":lock_ref,"sha256":digest_bytes(lock_raw)},
@@ -105,7 +104,6 @@ def orphan_arm(root,state,request,*,guard=None):
     k,_,workflow=context(root,state)
     if any(k.get(key) for key in ("outstanding_boundary","expected_review","dispatch_claim","partial_recovery")):
         reject("Unpublished arm recovery cannot close an active dispatch")
-    worktree.require_parent_idle(root,workflow)
     diagnostic=pointer(root,workflow,request["diagnostic"])
     _,ref,target=identity(root,state)
     record=diagnostic.get("record",{})
@@ -122,10 +120,6 @@ def orphan_arm(root,state,request,*,guard=None):
             or record.get("contract")!=LOCK_CONTRACT or record.get("operation") not in ("arm","review-arm")
             or record.get("state_name")!=target.name):
         reject("Unpublished arm requires exact recovered pre-CAS arm lock evidence")
-    worktree.require_owner(root,workflow,active)
-    lease={"ref":worktree.REF,"sha256":digest_bytes(evidence_bytes(root,worktree.REF))}
-    if diagnostic.get("lease")!=lease:
-        reject("Unpublished arm lease differs from recovered lock observation")
     boundary=pointer(root,workflow,active)
     chain=inspect_lifecycle(root,workflow,active,boundary,None)
     if chain["status"]!="unclaimed":
@@ -147,7 +141,6 @@ def orphan_arm(root,state,request,*,guard=None):
 
 def recover_orphan_arm(root,state,request,*,guard):
     result=orphan_arm(root,state,request,guard=guard)
-    worktree.release(root,state["workflow_id"],result["boundary"])
     return {"outcome":"unpublished_arm_lease_recovered",**result}
 
 
@@ -158,8 +151,6 @@ def retained_binding(root,state,request,*,under_lock=False):
     if strict_json(evidence_bytes(root,ref),ref,"core_control_recovery_invalid")!=state:
         reject("Runtime state changed during binding recovery")
     historical(root,state)
-    worktree.require_free(root)
-    worktree.require_parent_idle(root,workflow)
     if (optional_regular_path(root,PREFIX+workflow+"-bootstrap.lock") is not None
             or (not under_lock and optional_regular_path(root,PREFIX+workflow+"-core-update.lock") is not None)):
         reject("Binding recovery requires no retained publication lock")
@@ -168,7 +159,7 @@ def retained_binding(root,state,request,*,under_lock=False):
         reject("No exact retained terminal binding")
     diagnostic={"contract":"knowledge-core-binding-recovery/v1","workflow_id":workflow,
                 "state_sha256":digest_bytes(evidence_bytes(root,ref)),
-                "binding":{"ref":BINDING,"sha256":digest_bytes(evidence_bytes(root,BINDING))},
+                "binding":{"ref":binding_ref(root,workflow),"sha256":digest_bytes(evidence_bytes(root,binding_ref(root,workflow)))},
                 "owner":binding["session_sha256"]}
     if "diagnostic" in request and pointer(root,workflow,request["diagnostic"])!=diagnostic:
         reject("Binding recovery diagnostic differs from exact terminal binding")

@@ -535,16 +535,14 @@ def verify_candidate_stage(root, state, *, opening, explicit):
     from knowledge_candidate_validation import candidate_errors
     from knowledge_core import pointer
     from check_knowledge_targets import CheckError
-    import knowledge_worktree as worktree
     try:
-        issues = candidate_errors(root, state, require_binding=default_live_enabled())
+        issues = candidate_errors(root, state)
         if issues:
             raise Refusal("; ".join(issues))
         k = state["execution"]["project_knowledge"]
         if opening:
             if any(k.get(key) for key in ("outstanding_boundary", "expected_review", "dispatch_claim")):
                 raise Refusal("Resolve previous core dispatch before opening a new tester cycle")
-            worktree.require_free(root)
         else:
             if not k.get("outstanding_boundary") or not k.get("dispatch_claim"):
                 raise Refusal("Staged tester close requires claimed core boundary")

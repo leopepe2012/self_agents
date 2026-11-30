@@ -962,24 +962,14 @@ class FullValidatorKnowledgeEvidenceTests(RuntimeSchemaFixtureMixin, unittest.Te
         self.write_state(self.template)
         self.assert_passes_again()
 
-    def test_missing_or_corrupt_binding_alone_causes_rejection(self) -> None:
-        """Only the binding changes (policy byte-identical); both entries reject with the existing generic
-        diagnostics and never the policy-pointer cause; restoring only the binding makes both pass."""
+    def test_absent_legacy_session_binding_is_not_a_validation_precondition(self) -> None:
+        """Session binding is provenance only: its absence no longer rejects persisted state, and the pinned
+        policy evidence stays validated (see test_corrupt_policy_alone_causes_rejection)."""
         binding = self.root / self.BINDING
-        raw, policy = binding.read_bytes(), (self.root / self.policy["ref"]).read_bytes()
-        variants = (
-            ("missing", binding.unlink, "Default v6 resume requires the durable actual main-session binding"),
-            ("corrupt", lambda: binding.write_bytes(b"{garbage"), "Invalid JSON"),
-            ("foreign", lambda: binding.write_bytes(raw.replace(self.WORKFLOW_ID.encode(), b"wf-other-1")),
-             "Foreign or invalid durable core session binding"),
-        )
-        for label, change, expected in variants:
-            with self.subTest(binding=label):
-                change()
-                self.assert_rejected(expected, forbidden="Invalid canonical policy pointer")
-                self.assertEqual((self.root / self.policy["ref"]).read_bytes(), policy)
-                binding.write_bytes(raw)
-                self.assert_passes_again()
+        raw = binding.read_bytes()
+        binding.unlink()
+        self.assert_passes_again()
+        binding.write_bytes(raw)
 
 
 if __name__ == "__main__":

@@ -21,7 +21,6 @@ from knowledge_core import context, prepare, resolve, CLAIM, complete, completed
 from knowledge_transition import model, publish as publish_transition
 from check_result_contract import build_report
 from test_check_result_contract import build_dispatch, build_result, build_evidence, DATA_REL, GATE
-from knowledge_worktree import require_free, require_owner
 from knowledge_recovery import historical, recovery_status, interrupted, retained_parent, retained_writer, no_start, partial_mutation
 from knowledge_lifecycle import lifecycle_ref, current_binding, for_resolution
 from knowledge_recovery_control import retained_lock, orphan_arm, retained_binding
@@ -147,28 +146,23 @@ class CandidateIntegrationTests(unittest.TestCase):
                     script=("import os,sys,json; from pathlib import Path; "
                             "sys.path.insert(0,sys.argv[1]); "
                             "from runtime_state_publication import state_lock; "
-                            "from knowledge_worktree import acquire; "
-                            "root=Path(sys.argv[2]); target=root/sys.argv[3]; boundary=json.loads(sys.argv[5]); "
+                                                        "root=Path(sys.argv[2]); target=root/sys.argv[3]; boundary=json.loads(sys.argv[5]); "
                             "lock=state_lock(target,sys.argv[4],operation='arm',boundary=boundary); "
-                            "lock.__enter__(); acquire(root,sys.argv[6],boundary); os._exit(0)")
+                            "lock.__enter__(); os._exit(0)")
                     proc=subprocess.run([sys.executable,"-c",script,str(REPO_ROOT/".agents/scripts"),str(root),
                                          state_ref,original["sha256"],json.dumps(request["boundary"]),workflow],
                                         capture_output=True,text=True)
                     self.assertEqual(proc.returncode,0,proc.stdout+proc.stderr)
-                    require_owner(root,workflow,request["boundary"])
                     lock_diag=save(folder+"orphan-lock.json",retained_lock(root,persisted,{})["diagnostic"])
                     with self.assertRaises(FileExistsError):
                         publish_update(root,state_ref,original["sha256"],"arm",request)
                     self.assertTrue(list((root/folder).glob("core-publication-rejected-*.json")))
                     recovered_lock=publish_update(root,state_ref,original["sha256"],"recover-lock",{"diagnostic":lock_diag})
                     self.assertEqual(recovered_lock["outcome"],"publication_lock_recovered")
-                    require_owner(root,workflow,request["boundary"])
                     self.assertEqual(orphan_arm(root,persisted,{"diagnostic":lock_diag})["boundary"],request["boundary"])
                     recovered_arm=publish_update(root,state_ref,original["sha256"],"recover-orphan-arm",{"diagnostic":lock_diag})
                     self.assertEqual(recovered_arm["outcome"],"unpublished_arm_lease_recovered")
-                    require_free(root)
                 armed = publish_update(root, state_ref, original["sha256"], "arm", request)
-                require_owner(root, workflow, request["boundary"])
                 claim = save(folder+"claim.json", {"contract": CLAIM, "workflow_id": workflow,
                              "boundary": request["boundary"], "dispatch_id": dispatch["dispatch_id"],
                              "intent_digest": req["intent"]["sha256"]})
@@ -203,7 +197,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                         before=save(state_ref,persisted)
                         result=publish_update(root,state_ref,before["sha256"],"no-start",{"diagnostic":diag,"resolution":resolution})
                         self.assertFalse(result["ordinary_success"])
-                        require_free(root)
                         persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
                         self.assertEqual(persisted["execution"]["project_knowledge"]["results"],[])
                         retry=copy.deepcopy(dispatch);retry["dispatch_id"]="impl-retry"
@@ -255,7 +248,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                     recovered=publish_update(root,state_ref,before["sha256"],"recover-parent",{"diagnostic":recovery_diag})
                     self.assertEqual(recovered["outcome"],"parent_marker_recovered")
                     self.assertFalse((root/parent["ref"]).exists())
-                    require_owner(root,workflow,active)
                     ws.write(source,"unreconciled partial mutation\n")
                     self.assertEqual(recovery_status(root,persisted)["unreconciled_paths"],[source])
                     with self.assertRaisesRegex(CheckError,"unresolved workspace delta"):
@@ -263,7 +255,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                     partial=save(folder+"partial-mutation.json",partial_mutation(root,persisted,{})["diagnostic"])
                     result=publish_update(root,state_ref,before["sha256"],"record-partial",{"diagnostic":partial})
                     self.assertEqual(result["outcome"],"partial_mutation_recorded")
-                    require_owner(root,workflow,active)
                     persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
                     before=save(state_ref,persisted)
                     self.assertEqual(persisted["execution"]["project_knowledge"]["partial_recovery"],partial)
@@ -273,7 +264,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                     result=publish_update(root,state_ref,before["sha256"],"interrupted",{"diagnostic":diag,"resolution":resolution})
                     self.assertFalse(result["ordinary_success"])
                     self.assertFalse(result["transition_authorized"])
-                    require_free(root)
                     persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
                     self.assertEqual(persisted["current_state"],"IMPLEMENTATION")
                     self.assertEqual(persisted["execution"]["project_knowledge"]["results"],[])
@@ -338,7 +328,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                 committed = publish_update(root, state_ref, before["sha256"], "commit", request)
                 self.assertTrue(committed["ordinary_success"])
                 self.assertFalse(committed["transition_authorized"])
-                require_free(root)
                 persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
                 self.assertIsNone(persisted["execution"]["project_knowledge"]["outstanding_boundary"])
                 self.assertNotIn("dispatch_claim", persisted["execution"]["project_knowledge"])
@@ -576,7 +565,6 @@ class CandidateIntegrationTests(unittest.TestCase):
         before=save(state_ref,persisted)
         cleanup=publish_update(root,state_ref,before["sha256"],"recover-owner-cleanup",{"retirement":k["owner_transfers"][-1]})
         self.assertEqual(cleanup["outcome"],"owner_recovery_cleanup")
-        require_free(root)
         self.assertFalse((root/parent["ref"]).exists()); self.assertFalse((root/worker["ref"]).exists())
         again=publish_update(root,state_ref,sha256((root/state_ref).read_bytes()),"recover-owner-cleanup",{"retirement":k["owner_transfers"][-1]})
         self.assertEqual(again["outcome"],"owner_recovery_cleanup")
@@ -1486,7 +1474,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                         advance("cancelled","CANCELLED")
                         self.assertEqual(persisted["status"],"cancelled")
                         self.assertEqual(historical(root,persisted)["resolution_count"],2)
-                        require_free(root)
                         return
                     claim = save(prefix+"claim.json", {"contract": CLAIM, "workflow_id": workflow,
                         "boundary": active, "dispatch_id": did, "intent_digest": req["intent"]["sha256"]})
@@ -1562,7 +1549,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                         slot=boundary["slot_id"]
                         self.assertEqual(view["slots"][slot]["executions"],attempt-1)
                         self.assertEqual(view["slots"][slot]["reserved"],0)
-                        require_free(root)
                         if attempt==1:
                             continue
                         if attempt==2:
@@ -1664,7 +1650,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                         wrong=save(folder+"wrong-signed.json",sign({**statement,"old_owner":"c"*64}))
                         with self.assertRaisesRegex(CheckError,"differs from actual"):
                             publish_update(root,state_ref,before["sha256"],"recover-owner",{"retirement":wrong})
-                        require_owner(root,workflow,active)
                         self.assertEqual(current_binding(root,workflow)["session_sha256"],old)
                         with patch("knowledge_owner_recovery.cleanup",side_effect=OSError("fixture crash")):
                             # Post-CAS cleanup crash is committed and reported as cleanup_pending (baseline publish contract).
@@ -1677,11 +1662,9 @@ class CandidateIntegrationTests(unittest.TestCase):
                         self.assertEqual(current_binding(root,workflow,raw=True)["session_sha256"],old)
                         if parent:
                             self.assertTrue((root/parent["ref"]).exists())
-                        require_owner(root,workflow,active)
                         before=save(state_ref,persisted)
                         published=publish_update(root,state_ref,before["sha256"],"recover-owner-cleanup",{"retirement":proof})
                         self.assertEqual(published["outcome"],"owner_recovery_cleanup")
-                        require_free(root)
                         if parent:
                             self.assertFalse((root/parent["ref"]).exists())
                             self.assertFalse((root/worker["ref"]).exists())
@@ -1784,7 +1767,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                                 ws.write(source,"fixture delta\n")
                                 with self.assertRaisesRegex(CheckError,"unresolved workspace delta"):
                                     reject_proposal(root,persisted,req_reject)
-                                require_owner(root,workflow,active)
                             finally:
                                 if original_source is None:
                                     source_path.unlink()
@@ -1796,7 +1778,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                         try:
                             with self.assertRaises(CheckError):
                                 reject_proposal(root,persisted,req_reject)
-                            require_owner(root,workflow,active)
                         finally:
                             terminal_path.write_bytes(terminal_bytes)
                         self.assertEqual(sha256((root/state_ref).read_bytes()),before["sha256"])
@@ -1810,7 +1791,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                         old_cycle=persisted["execution"]["review_cycle"]
                         result=publish_update(root,state_ref,before["sha256"],"reject-return",req_reject)
                         self.assertEqual(result["outcome"],"return_rejected")
-                        require_free(root)
                         persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
                         self.assertEqual(persisted["execution"]["review_cycle"],old_cycle)
                         self.assertFalse(any(e.get("dispatch_id")==did for e in persisted["metadata"]["raw_context"]["agent_outputs"]))
@@ -1941,7 +1921,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                                         if b3_delivery or b4_planning else "cycle token")
                         with self.assertRaisesRegex(CheckError, expected_error):
                             resolve(root, wrong_token, resolution_request)
-                        require_owner(root, workflow, active)
                     if review and event!="blocked":
                         report_ptr = save(prefix+"review-report.json", payload["result"])
                         persisted["artifacts"]["review_report"] = report_ptr["ref"]
@@ -2017,7 +1996,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                                     publish_update(root,state_ref,before["sha256"],"recover-owner",{"retirement":proof})
                             persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
                             resolution=persisted["execution"]["project_knowledge"]["boundary_history"][-1]
-                            require_owner(root,workflow,active)
                             before=save(state_ref,persisted)
                             for _ in range(2):
                                 self.assertEqual(publish_update(root,state_ref,before["sha256"],"recover-owner-cleanup",
@@ -2033,7 +2011,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                             try:
                                 with self.assertRaises(CheckError):
                                     interrupted(root,persisted,recovery)
-                                require_owner(root,workflow,active)
                             finally:
                                 terminal_path.write_bytes(terminal_bytes)
                             original_test=(root/verification).read_bytes()
@@ -2041,21 +2018,15 @@ class CandidateIntegrationTests(unittest.TestCase):
                                 (root/verification).write_bytes(original_test+b"\nfixture delta")
                                 with self.assertRaisesRegex(CheckError,"unresolved workspace delta"):
                                     interrupted(root,persisted,recovery)
-                                require_owner(root,workflow,active)
                             finally:
                                 (root/verification).write_bytes(original_test)
                             recovery["diagnostic"]=save(prefix+"sealed-interrupted.json",interrupted(root,persisted,recovery)["diagnostic"])
                             resolution=save(prefix+"sealed-resolution.json",interrupted(root,persisted,recovery)["resolution"])
                             recovery["resolution"]=resolution
-                            with patch("knowledge_worktree.release",side_effect=OSError("fixture crash")):
-                                with self.assertRaisesRegex(OSError,"fixture crash"):
-                                    publish_update(root,state_ref,before["sha256"],"interrupted",recovery)
+                            publish_update(root,state_ref,before["sha256"],"interrupted",recovery)
                             persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
-                            require_owner(root,workflow,active)
                             before=save(state_ref,persisted)
-                            self.assertEqual(publish_update(root,state_ref,before["sha256"],"recover-lease",{"boundary":active})["outcome"],"lease_recovered")
                             self.assertEqual(publish_update(root,state_ref,before["sha256"],"recover-lease",{"boundary":active})["outcome"],"lease_already_released")
-                        require_free(root)
                         self.assertEqual(sha256((root/state_ref).read_bytes()),before["sha256"])
                         value=json.loads((root/resolution["ref"]).read_text(encoding="utf-8"))
                         self.assertEqual(value["return_disposition"],"not_delivered")
@@ -2087,7 +2058,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                         rejection["diagnostic"]=save(prefix+"wrong-projection-diagnostic.json",diagnostic)
                         rejection["resolution"]=save(prefix+"wrong-projection-resolution.json",reject_proposal(root,persisted,rejection)["resolution"])
                         publish_update(root,state_ref,before["sha256"],"reject-return",rejection)
-                        require_free(root)
                         persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
                         ordinary_state=copy.deepcopy(persisted)
                         ordinary_state["execution"]["blocker"]={"resume_target":stage,"reason":"fixture return projection mismatch"}
@@ -2137,7 +2107,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                             publish_update(root,state_ref,before["sha256"],"reject-return",rejection)
                             persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
                             self.assertEqual(persisted["execution"]["review_cycle"],old_cycle)
-                            require_free(root)
                             ordinary_state=copy.deepcopy(persisted)
                             ordinary_state["execution"]["blocker"]={"resume_target":stage,"reason":"fixture reviewer artifact mismatch"}
                             ordinary_update(ordinary_state,"review-artifact-blocker")
@@ -2180,7 +2149,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                             req_reject["resolution"]=save(prefix+"artifact-resolution.json",reject_proposal(root,persisted,req_reject)["resolution"])
                             result=publish_update(root,state_ref,stale_sha,"reject-return",req_reject)
                             self.assertEqual(result["outcome"],"return_rejected")
-                            require_free(root)
                             persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
                             self.assertFalse(any(isinstance(e,dict) and e.get("dispatch_id")==did for e in persisted["metadata"]["raw_context"]["agent_outputs"]))
                             winner_sha=sha256((root/state_ref).read_bytes())
@@ -2305,7 +2273,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                         "review-commit" if review else "commit", resolution_request)
                     self.assertIs(result["ordinary_success"], success and event!="findings_found")
                     self.assertFalse(result["transition_authorized"])
-                    require_free(root)
                     persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
                     self.assertEqual(persisted["current_state"], stage)
                     if b4_planning and stage=="TESTING" and success:

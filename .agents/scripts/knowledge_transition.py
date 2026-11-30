@@ -15,7 +15,6 @@ from knowledge_candidate_validation import candidate_errors
 from knowledge_core import context, closed, pointer, logical_slot, ROLES, PASS, complete
 from workflow_definition import requires_default, TERMINAL, default_live_enabled
 from runtime_state_publication import state_lock, replace_locked
-import knowledge_worktree as worktree
 
 
 CORE = set(ROLES) | {"CODE_REVIEW"}
@@ -258,8 +257,6 @@ def proposal(root, state, request, *, audit=None):
         reject("Resolve outstanding core work before transition")
     if k.get("plan_control_window"):
         reject("Outstanding planner window blocks transition")
-    worktree.require_free(root)
-    worktree.require_parent_idle(root,workflow)
     source = state["current_state"]
     from knowledge_request_validation import validate_request
     validate_request("transition-publish",request)
@@ -481,14 +478,11 @@ def ordinary_update(root,state,request):
         protect_index(root,state,updated)
     active=k.get("outstanding_boundary") or k.get("expected_review")
     if active:
-        worktree.require_owner(root,workflow,active)
         for key in ("approval","testing","request","planning"):
             if state.get(key)!=updated.get(key):
                 reject("Outstanding dispatch prevents changing "+key)
         if old!=new:
             reject("Outstanding dispatch prevents ordinary execution mutation")
-    else:
-        worktree.require_free(root)
     # Updating approval outside plan/approval states would rewrite current authority.
     if state["approval"]!=updated["approval"] and state["current_state"] not in (
             "PLAN_REVIEW","PLANNING","QUICK_PLANNING","QUICK_FIX_PLANNING","FIX_PLANNING",

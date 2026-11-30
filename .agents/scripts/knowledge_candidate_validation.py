@@ -1,22 +1,20 @@
 """Shared default-v6 delivery evidence validation.
 
 Use the existing structural validator and knowledge evidence readers, not a
-second schema. Active delivery requires the durable binding; pinned-v5
-staged fixture validation is not installed certification or resume authority.
+second schema. Dispatch identity comes from the workflow and immutable boundary.
 """
 from check_knowledge_targets import CheckError, ignored_runtime_ref
 from knowledge_bootstrap import verify_default_policy
 from knowledge_core import context, closed, pointer, require_claim, ROLES, REVIEW, MUTATION
 from knowledge_recovery import historical
-from workflow_definition import lifecycle_kind, TERMINAL, default_live_enabled
-import knowledge_worktree as worktree
+from workflow_definition import lifecycle_kind, TERMINAL
 
 
 def reject(message):
     raise CheckError("candidate_validation_invalid", message)
 
 
-def candidate_errors(root, state, *, require_binding=False):
+def candidate_errors(root, state):
     try:
         if lifecycle_kind(state)!="core":
             reject("Core validation requires default v6 delivery")
@@ -35,10 +33,6 @@ def candidate_errors(root, state, *, require_binding=False):
             require_profile_writer(k)
         ignored_runtime_ref(root, workflow, f".agents/orchestration/runtime/{workflow}.json")
         ignored_runtime_ref(root, workflow, k["policy"]["ref"])
-        if require_binding or default_live_enabled():
-            from knowledge_lifecycle import current_binding
-            if current_binding(root,workflow) is None:
-                reject("Default v6 resume requires the durable actual main-session binding")
         from workflow_definition import b4_profile
         if b4_profile(k):
             from knowledge_plan_controls import registration_history,recovery_observation
@@ -81,7 +75,6 @@ def candidate_errors(root, state, *, require_binding=False):
                     or b.get("workflow_id") != workflow or b.get("state") != state["current_state"]
                     or b.get("role") != state["active_agent"] or b.get("intent_digest") != k["intent"]["sha256"]):
                 reject("Outstanding boundary identity differs from state")
-            worktree.require_owner(root, workflow, ref)
             if k.get("dispatch_claim"):
                 require_claim(root, workflow, k, ref, b)
         return []

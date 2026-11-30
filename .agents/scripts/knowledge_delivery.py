@@ -27,10 +27,6 @@ def runtime_epoch(root, ref, workflow):
             kind=lifecycle_kind(state)
         except ValueError as exc:
             unavailable(str(exc))
-        if kind=="core" and not terminal:
-            from knowledge_lifecycle import current_binding
-            if current_binding(root,workflow) is None:
-                unavailable("Unbound default core cannot certify context reuse")
         if kind=="native":
             unavailable("Native v6 is not certified")
     k = state.get("execution", {}).get("project_knowledge")

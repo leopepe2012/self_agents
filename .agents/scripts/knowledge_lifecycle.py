@@ -35,16 +35,23 @@ def lifecycle_ref(workflow, boundary, phase):
     return f"{PREFIX}{workflow}-evidence/core-lifecycle-{boundary['sha256']}-{phase}.json"
 
 
+def binding_ref(root, workflow):
+    ref=f"{PREFIX}{workflow}-evidence/core-session-binding.json"
+    return ref if optional_regular_path(root,ref) is not None else BINDING
+
+
 def current_binding(root, workflow, *, raw=False):
-    target = optional_regular_path(root,BINDING)
+    ref=binding_ref(root,workflow)
+    target = optional_regular_path(root,ref)
     if target is None:
         return None
     require_git_root(root)
-    if tracked_exact(root,BINDING) or git(root,"check-ignore","-q","--",BINDING,allowed=(0,1)).returncode:
+    if tracked_exact(root,ref) or git(root,"check-ignore","-q","--",ref,allowed=(0,1)).returncode:
         reject("Core binding must be ignored and untracked")
-    record = strict_json(evidence_bytes(root,BINDING),BINDING,"core_lifecycle_invalid")
+    record = strict_json(evidence_bytes(root,ref),ref,"core_lifecycle_invalid")
+    if record.get("workflow_id") != workflow:
+        return None
     if (record.get("contract") != "knowledge-core-session-binding/v1"
-            or record.get("workflow_id") != workflow
             or record.get("state_ref") != f"{PREFIX}{workflow}.json"
             or record.get("workspace") != str(root.resolve())
             or not SHA.fullmatch(record.get("session_sha256",""))):
@@ -116,15 +123,12 @@ def inspect_lifecycle(root, workflow, active, boundary, claim, *, historical=Fal
 
 
 def for_resolution(root, workflow, active, boundary, claim):
-    binding = current_binding(root,workflow)
-    if boundary.get("native_owner") is not None and (not binding or binding["session_sha256"]!=boundary["native_owner"]):
-        reject("Bound dispatch session is missing or differs from original owner")
-    chain=inspect_lifecycle(root,workflow,active,boundary,claim,
-                            owner=binding["session_sha256"] if binding else None)
-    if not binding and chain["status"]=="unknown":
-        return None  # existing unbound staged fixtures only; never installed certification
+    owner = boundary.get("native_owner")
+    chain=inspect_lifecycle(root,workflow,active,boundary,claim,owner=owner)
+    if owner is None and chain["status"]=="unknown":
+        return None  # unbound staged fixtures are not installed certification
     if chain["status"] not in ("completed","failed","aborted"):
-        reject("Actual native terminal lifecycle is not established; retain claim and lease")
+        reject("Actual native terminal lifecycle is not established; retain claim")
     return chain
 
 

@@ -489,7 +489,6 @@ preparation_targets:
             target.write_bytes(raw)
             with patch.object(activation, "candidate", return_value=({}, "w")), \
                     patch.object(activation, "ignored_runtime_ref"), \
-                    patch.object(activation.worktree, "require_free"), \
                     patch.object(activation, "bind_fragment", return_value={"outcome": "bound", "project_knowledge": {"intent": "fixture"}}):
                 out = activation.publish_update(root, ref, digest_bytes(raw), "bind", {})
                 self.assertFalse(out["transition_authorized"])
