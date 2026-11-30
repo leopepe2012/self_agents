@@ -134,6 +134,10 @@ def authoritative_source(root, state_ref, state_sha256, source_state, source_ref
                 or any(k.get(key) for key in ("outstanding_boundary","expected_review",
                     "dispatch_claim","partial_recovery"))):
             raise ImpactError("Expected settled current TESTING source and canonical runtime state")
+        # A settled source cannot coexist with its own unresolved worker lifecycle.
+        if any(optional_regular_path(root,f".agents/orchestration/runtime/{workflow}-evidence/{name}") is not None
+                for name in ("core-parent-live.json","core-delegated-writer-live.json")):
+            raise ImpactError("Actual core parent/delegated writer lifecycle still live or unresolved")
         strict_v6_git_boundary(root)
         records=closed(root,workflow,k)
         if not records:

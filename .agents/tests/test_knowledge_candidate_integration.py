@@ -1992,8 +1992,11 @@ class CandidateIntegrationTests(unittest.TestCase):
                                 input=json.dumps({"key":keys["priv"],"statement":encoded}),capture_output=True,text=True,check=True)
                             proof=save(prefix+"sealed-retirement.json",{"statement":encoded,"signature":proc.stdout})
                             with patch("knowledge_owner_recovery.cleanup",side_effect=OSError("fixture crash")):
-                                with self.assertRaisesRegex(OSError,"fixture crash"):
-                                    publish_update(root,state_ref,before["sha256"],"recover-owner",{"retirement":proof})
+                                # Post-CAS cleanup crash is committed and reported as cleanup_pending (baseline publish contract).
+                                crashed=publish_update(root,state_ref,before["sha256"],"recover-owner",{"retirement":proof})
+                            self.assertEqual(crashed["outcome"],"owner_recovered")
+                            self.assertTrue(crashed["cleanup_pending"])
+                            self.assertEqual(crashed["publication_status"],"committed")
                             persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
                             resolution=persisted["execution"]["project_knowledge"]["boundary_history"][-1]
                             before=save(state_ref,persisted)
