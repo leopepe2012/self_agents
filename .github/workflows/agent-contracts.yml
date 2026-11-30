@@ -63,6 +63,8 @@ jobs:
         run: |
           python -m unittest discover -s .agents/tests -p "test_knowledge_recovery.py" -v
           python -m unittest discover -s .agents/tests -p "test_runtime_state_publication.py" -v
+      - name: Test active v6 runtime-state evidence validation
+        run: PYTHONPATH=.agents/tests python -m unittest -v test_runtime_state_schema.FullValidatorKnowledgeEvidenceTests test_runtime_state_schema.ModelStateValidationTests
 
   v5-compatibility-fixtures:
     runs-on: ubuntu-latest

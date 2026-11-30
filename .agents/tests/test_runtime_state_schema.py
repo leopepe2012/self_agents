@@ -16,6 +16,18 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 VALIDATOR = REPO_ROOT / ".agents" / "scripts" / "validate_runtime_state.py"
 
 
+def _v6_definition_active() -> bool:
+    scripts = str(REPO_ROOT / ".agents" / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import workflow_definition
+
+    return workflow_definition.default_live_enabled()
+
+
+V6_ACTIVE = _v6_definition_active()
+
+
 class RuntimeSchemaFixtureMixin:
     """Fixture and validator helpers shared by the runtime-state schema test classes."""
 
@@ -815,6 +827,8 @@ class ModelStateValidationTests(RuntimeSchemaFixtureMixin, unittest.TestCase):
         }
         for label, (workflow, mutate, expected) in cases.items():
             with self.subTest(defect=label):
+                if label == "stale definition version" and not V6_ACTIVE:
+                    self.skipTest("v5 compatibility definition: a version-5 record is not stale")
                 root = self.make_fixture()
                 path = self.snapshot(root, workflow, mutate)
                 issues = self.model(root, path)
@@ -850,6 +864,7 @@ class ModelStateValidationTests(RuntimeSchemaFixtureMixin, unittest.TestCase):
                           self.validator._schema_cache), saved, "validator globals are restored")
 
 
+@unittest.skipUnless(V6_ACTIVE, "core v6 evidence is covered when the v6 definition is active; v5 is compatibility only")
 class FullValidatorKnowledgeEvidenceTests(RuntimeSchemaFixtureMixin, unittest.TestCase):
     """VP-017 (REQ-016): the full default entry and CLI reject missing or corrupt policy/binding evidence on a
     canonical v6 runtime state. Each rejection must reach its intended cause, not an unrelated setup error."""
