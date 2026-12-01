@@ -1,12 +1,141 @@
 """Historical lease identity reader and per-workflow lifecycle integrity checks."""
 from __future__ import annotations
 
+import json
+import os
+from pathlib import Path
+
 
 from check_knowledge_targets import (
-    CheckError, optional_regular_path, valid_workflow_id,
+    CheckError, optional_regular_path, valid_workflow_id, git, digest_bytes,
+    evidence_bytes, strict_json, read_optional_bytes,
 )
 
 REF = ".agents/orchestration/runtime/.knowledge-core-worktree-lease.json"
+OCCUPANT = ".agents/orchestration/runtime/.knowledge-core-worktree-occupant.json"
+
+
+def canonical(value):
+    return (json.dumps(value, sort_keys=True, ensure_ascii=True, separators=(",", ":")) + "\n").encode()
+
+
+def current_identity(root):
+    def resolved(*args):
+        return str(Path(os.fsdecode(git(root, "rev-parse", *args).stdout.strip())).resolve())
+    value = {"worktree": resolved("--show-toplevel"),
+             "git_dir": resolved("--absolute-git-dir"),
+             "common_dir": str((root / os.fsdecode(git(root, "rev-parse", "--git-common-dir").stdout.strip())).resolve())}
+    if value["git_dir"] == value["common_dir"]:
+        raise CheckError("linked_worktree_required", "linked_worktree_required: harness enrollment requires a separate linked worktree")
+    return value
+
+
+def identity_pointer(root, workflow):
+    raw = canonical(current_identity(root))
+    return {"ref": f".agents/orchestration/runtime/{workflow}-evidence/core-worktree-identity.json",
+            "sha256": digest_bytes(raw)}
+
+
+def occupant_bytes(workflow, pointer):
+    return canonical({"workflow_id": workflow, "identity": pointer})
+
+
+def retain_exact(root, ref, raw):
+    existing = read_optional_bytes(root, ref)
+    if existing is not None:
+        if existing != raw:
+            raise CheckError("worktree_identity_mismatch", "Retained identity or occupant differs; use a separate linked worktree")
+        return
+    from knowledge_bootstrap import _temporary, _sync_dir
+    target = root / ref
+    temporary = _temporary(target.parent, raw)
+    try:
+        try:
+            os.link(temporary, target)
+        except FileExistsError:
+            pass
+        if evidence_bytes(root, ref) != raw:
+            raise CheckError("worktree_identity_mismatch", "Retained identity or occupant differs; use a separate linked worktree")
+        _sync_dir(target.parent)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def enroll(root, workflow, pointer):
+    current = current_identity(root)
+    expected = identity_pointer(root, workflow)
+    if pointer != expected:
+        raise CheckError("worktree_identity_mismatch", "Git identity changed during bootstrap")
+    runtime = root / ".agents/orchestration/runtime"
+    from workflow_definition import TERMINAL
+    for path in runtime.glob("*.json"):
+        if path.name.startswith(".") or path.name == workflow + ".json":
+            continue
+        ref = path.relative_to(root).as_posix()
+        other = strict_json(evidence_bytes(root, ref), ref, "worktree_identity_mismatch")
+        if isinstance(other, dict) and other.get("workflow_id") and other.get("current_state") not in TERMINAL:
+            raise CheckError("worktree_occupied", "Worktree contains live workflow " + other["workflow_id"] + "; resume it or use a separate linked worktree")
+    occupant = read_optional_bytes(root, OCCUPANT)
+    expected_occupant = occupant_bytes(workflow, pointer)
+    if occupant is not None and occupant != expected_occupant:
+        owner = strict_json(occupant, OCCUPANT, "worktree_identity_mismatch")
+        raise CheckError("worktree_occupied", "Worktree occupied by " + str(owner.get("workflow_id")) + "; resume it or use a separate linked worktree")
+    retain_exact(root, pointer["ref"], canonical(current))
+    retain_exact(root, OCCUPANT, expected_occupant)
+
+
+def verify_identity(root, state):
+    from workflow_definition import harness_profile
+    k = state["execution"]["project_knowledge"]
+    if not harness_profile(k):
+        return
+    pointer = k.get("worktree_identity")
+    if pointer != identity_pointer(root, state["workflow_id"]):
+        raise CheckError("worktree_identity_mismatch", "Pinned linked worktree identity changed; retain bytes and use partial or quarantine-successor recovery")
+    evidence_bytes(root, pointer["ref"], pointer["sha256"])
+    if read_optional_bytes(root, OCCUPANT) != occupant_bytes(state["workflow_id"], pointer):
+        raise CheckError("worktree_identity_mismatch", "Worktree occupant changed; retain bytes and use partial or quarantine-successor recovery")
+
+
+def occupant_pointer(root):
+    raw = read_optional_bytes(root, OCCUPANT)
+    return None if raw is None else {"ref": OCCUPANT, "sha256": digest_bytes(raw)}
+
+
+def remove_occupant(root, pointer):
+    current = occupant_pointer(root)
+    if current is None:
+        return False
+    if current != pointer:
+        raise CheckError("occupant_replaced", "Worktree occupant replaced; nothing deleted")
+    (root / OCCUPANT).unlink()
+    from knowledge_bootstrap import _sync_dir
+    _sync_dir((root / OCCUPANT).parent)
+    return True
+
+
+def recover_occupant(root, state, request):
+    from workflow_definition import TERMINAL, harness_profile
+    from knowledge_lifecycle import current_binding
+    from knowledge_core import pointer as read_pointer
+    k = state["execution"]["project_knowledge"]
+    workflow = state["workflow_id"]
+    if not harness_profile(k) or state["current_state"] not in TERMINAL or current_binding(root, workflow) is not None:
+        raise CheckError("occupant_recovery_invalid", "Resume the occupant workflow or use a separate linked worktree; terminal state without binding required")
+    identity = k.get("worktree_identity")
+    if identity != identity_pointer(root, workflow):
+        raise CheckError("worktree_identity_mismatch", "Occupant identity changed")
+    evidence_bytes(root, identity["ref"], identity["sha256"])
+    expected = {"ref": OCCUPANT, "sha256": digest_bytes(occupant_bytes(workflow, identity))}
+    current = occupant_pointer(root)
+    if current is not None and current != expected:
+        raise CheckError("occupant_replaced", "Worktree occupant replaced; nothing deleted")
+    diagnostic = {"contract": "knowledge-core-occupant-recovery/v1", "workflow_id": workflow,
+                  "occupant": expected, "state_sha256": digest_bytes(evidence_bytes(root, f".agents/orchestration/runtime/{workflow}.json")),
+                  "identity": identity}
+    if "diagnostic" in request and read_pointer(root, workflow, request["diagnostic"]) != diagnostic:
+        raise CheckError("occupant_recovery_invalid", "Occupant diagnostic differs")
+    return {"diagnostic": diagnostic, "transition_authorized": False}
 
 
 def refuse(message):

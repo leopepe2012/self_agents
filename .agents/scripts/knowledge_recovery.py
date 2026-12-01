@@ -545,7 +545,7 @@ def historical_stage(root,state,intent,boundary,resolution,previous):
     from knowledge_return_rejection import is_rejected,verify
     if is_rejected(resolution):
         verify(root,workflow,boundary,resolution,historical=True)
-    if resolution["outcome"] in ("not_started","interrupted") or is_rejected(resolution):
+    if resolution["outcome"] in ("not_started", "interrupted", "uncorrectable_return") or is_rejected(resolution):
         outputs=state.get("metadata",{}).get("raw_context",{}).get("agent_outputs",[])
         if not isinstance(outputs,list) or any(isinstance(e,dict) and e.get("dispatch_id")==boundary["dispatch_id"] for e in outputs):
             reject("Historical recovery contradicts ordinary result index")
@@ -732,7 +732,12 @@ def historical(root, state):
                     or any(b["dispatch_id"] in earlier and earlier.index(b["dispatch_id"])>=earlier.index(did) for b,e in seen)):
                 reject("Historical dispatch order violates approved schedule")
             if boundary["attempt"]>1 and did not in earlier:
-                reject("Historical retry lacks reserved schedule ID")
+                from workflow_definition import harness_profile
+                post_retry = (harness_profile(k) and boundary["attempt"] == 2
+                              and boundary["role"] == "tester" and boundary["state"] == "TESTING"
+                              and any(b["dispatch_id"] == writer and e["outcome"] == "accepted" for b, e in seen))
+                if not post_retry:
+                    reject("Historical retry lacks reserved schedule ID")
             if boundary["contract"]==MUTATION and boundary.get("staging_slot")!=(did if did in [writer,*earlier] else None):
                 reject("Historical staging slot differs from schedule")
             if boundary["contract"]==REVIEW and not any(b["dispatch_id"]==writer and e["outcome"]=="accepted" for b,e in seen):
@@ -828,3 +833,132 @@ def attach_publication_failure(root,state_ref,expected,operation,error):
         error.publication_diagnostic=record_publication_failure(root,state_ref,expected,operation,error)
     except (CheckError,OSError,ValueError,TypeError,KeyError,AttributeError) as diagnostic_error:
         error.publication_diagnostic_error=str(diagnostic_error)
+
+
+ADMISSION_CODES = frozenset(("slot_attempts_exhausted", "retry_predecessor_invalid", "retry_not_eligible",
+    "earlier_after_writer_deadline", "schedule_order_violation", "writer_role_invalid",
+    "scope_exceeds_approval", "pending_schedule_missing", "worktree_identity_mismatch"))
+ADMISSION_STAGES = frozenset(("PREPARE_CODEBASE", "PRE_IMPLEMENT_TESTING", "IMPLEMENTATION", "TESTING"))
+
+
+def admission_observation(root, state, did, *, excluded=(), own_lock=None, guard=None):
+    """Observe uncertainty before reproducing an error; an error is not no-start proof."""
+    from check_knowledge_targets import canonical_digest, capture_v2_baseline, read_optional_bytes
+    from knowledge_worktree import occupant_pointer
+    workflow = state["workflow_id"]
+    k = state["execution"]["project_knowledge"]
+    prefix = f".agents/orchestration/runtime/{workflow}-evidence/"
+    excluded = {(p["ref"], p["sha256"]) for p in excluded}
+    files = {}
+    for path in (root / prefix).rglob("*"):
+        if path.is_symlink():
+            raise CheckError("core_admission_uncertain", "Symlink evidence is uncertain; retain bytes for partial or quarantine-successor recovery")
+        if not path.is_file():
+            continue
+        ref = path.relative_to(root).as_posix()
+        raw = evidence_bytes(root, ref)
+        try:
+            value = strict_json(raw, ref, "core_admission_uncertain")
+        except CheckError:
+            value = None
+        files[ref] = (raw, value)
+    def bound(value, seen):
+        if isinstance(value, dict):
+            if value.get("dispatch_id") == did:
+                return True
+            if set(value) == {"ref", "sha256"} and value["ref"] in files and value["ref"] not in seen:
+                raw, linked = files[value["ref"]]
+                if digest_bytes(raw) == value["sha256"] and bound(linked, seen | {value["ref"]}):
+                    return True
+            return any(bound(v, seen) for v in value.values())
+        return isinstance(value, list) and any(bound(v, seen) for v in value)
+    records = []
+    for ref, (raw, value) in sorted(files.items()):
+        pin = {"ref": ref, "sha256": digest_bytes(raw)}
+        contract = value.get("contract", "") if isinstance(value, dict) else ""
+        if (ref, pin["sha256"]) in excluded and contract in (
+                "knowledge-core-admission-refusal/v1", "knowledge-core-admission-observation/v1", "orchestrator-transition-decision/v1"):
+            continue
+        uncertain = (contract.startswith("knowledge-core-native-") or contract in (
+            "knowledge-core-claim-rejection/v1", "knowledge-core-lifecycle-rejection/v1",
+            "knowledge-core-publication-rejection/v1", "knowledge-core-partial/v1",
+            "knowledge-core-interrupted/v1", "knowledge-core-admission-refusal/v1"))
+        if ((uncertain and bound(value, {ref})) or (value is None and (did in ref or did.encode() in raw))):
+            records.append(pin)
+    markers = {}
+    for ref in (prefix + "core-parent-live.json", prefix + "core-delegated-writer-live.json",
+                f".agents/orchestration/runtime/{workflow}-bootstrap.lock"):
+        raw = read_optional_bytes(root, ref)
+        markers[ref] = None if raw is None else digest_bytes(raw)
+    lock_ref = f".agents/orchestration/runtime/{workflow}-core-update.lock"
+    raw_lock = read_optional_bytes(root, lock_ref)
+    if raw_lock is not None and own_lock is not None and raw_lock == own_lock:
+        lock = strict_json(raw_lock, lock_ref, "core_admission_uncertain")
+        if lock.get("operation") == "transition-publish" and lock.get("guard_token") == guard:
+            raw_lock = None
+    closed_ids = [pointer(root, workflow, pointer(root, workflow, p)["boundary"])["dispatch_id"]
+                  for p in k.get("boundary_history", [])]
+    identity = k.get("worktree_identity")
+    identity_digest = None if identity is None else digest_bytes(evidence_bytes(root, identity["ref"]))
+    return {"outstanding_boundary": k.get("outstanding_boundary"), "expected_review": k.get("expected_review"),
+            "claim": k.get("dispatch_claim"), "closed_dispatch_ids": closed_ids,
+            "result_index": [row for row in state.get("metadata", {}).get("raw_context", {}).get("agent_outputs", [])
+                             if isinstance(row, dict) and row.get("dispatch_id") == did],
+            "records": records, "markers": markers,
+            "publication_lock": None if raw_lock is None else digest_bytes(raw_lock),
+            "orphan_arm": [ref for ref in files if "orphan-arm" in ref],
+            "identity_sha256": identity_digest, "occupant": occupant_pointer(root),
+            "workspace_digest": canonical_digest(capture_v2_baseline(root))}
+
+
+def admission_certain(observation, did):
+    return not (observation["outstanding_boundary"] or observation["expected_review"] or observation["claim"]
+                or did in observation["closed_dispatch_ids"] or observation["result_index"]
+                or observation["records"] or any(observation["markers"].values())
+                or observation["publication_lock"] or observation["orphan_arm"])
+
+
+def admission_refusal(root, state, request, *, excluded=(), own_lock=None, guard=None):
+    from workflow_definition import harness_profile
+    from check_knowledge_targets import canonical_digest
+    k = state["execution"]["project_knowledge"]
+    workflow = state["workflow_id"]
+    if not harness_profile(k) or state["current_state"] not in ADMISSION_STAGES:
+        reject("Admission refusal requires a harness mutating stage")
+    dispatch = pointer(root, workflow, request["dispatch"])
+    did = dispatch["dispatch_id"]
+    observation = admission_observation(root, state, did, excluded=excluded, own_lock=own_lock, guard=guard)
+    if not admission_certain(observation, did):
+        raise CheckError("core_admission_uncertain", "Execution uncertain; retain bytes and use no-start/interrupted/partial recovery")
+    try:
+        from knowledge_core import prepare
+        prepare(root, state, request)
+    except CheckError as exc:
+        if exc.code not in ADMISSION_CODES:
+            raise
+        code, message = exc.code, str(exc)
+    else:
+        reject("Admission refusal is not reproducible: prepare succeeds")
+    return {"contract": "knowledge-core-admission-refusal/v1", "workflow_id": workflow,
+            "dispatch_id": did, "request": {"dispatch": request["dispatch"], "allowed_paths": request["allowed_paths"]},
+            "dispatch": request["dispatch"], "state_sha256": digest_bytes(evidence_bytes(root, f".agents/orchestration/runtime/{workflow}.json")),
+            "history_digest": canonical_digest(state["history"]), "intent": k.get("intent"),
+            "boundary_history_tail": k.get("boundary_history", [])[-1:],
+            "observation": observation, "observation_digest": canonical_digest(observation),
+            "code": code, "message": message, "transition_authorized": False}
+
+
+def verify_admission_refusal(root, state, ref, decision, *, own_lock=None, guard=None, decision_pointer=None):
+    workflow = state["workflow_id"]
+    saved = pointer(root, workflow, ref)
+    exclusions = [ref] + ([decision_pointer] if decision_pointer is not None else [])
+    observation_ref = saved.get("observation_pointer")
+    if observation_ref:
+        if pointer(root, workflow, observation_ref).get("observation") != saved["observation"]:
+            reject("Admission refusal observation pointer differs")
+        exclusions.append(observation_ref)
+    actual = admission_refusal(root, state, saved["request"], excluded=exclusions, own_lock=own_lock, guard=guard)
+    comparable = {key: value for key, value in saved.items() if key != "observation_pointer"}
+    if comparable != actual:
+        raise CheckError("core_admission_uncertain", "Admission observation mismatch; retain bytes and use no-start/interrupted/partial recovery")
+    return saved

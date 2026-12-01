@@ -41,7 +41,7 @@ def retry_policy_ref(workflow):
     return f"{RUNTIME}/{workflow}-evidence/core-retry-policy.json"
 
 
-def fragment(pointer, *, profile=None, retry_policy=None, retry_ref=None):
+def fragment(pointer, *, profile=None, retry_policy=None, retry_ref=None, worktree_identity=None):
     value={"mode": DEFAULT_MODE, "adoption_ref": DEFAULT_ADOPTION, "policy": pointer,
            "plan_check": None, "intent": None, "results": [], "outstanding_boundary": None,
            "expected_review": None, "review": None, "completion": None}
@@ -52,6 +52,8 @@ def fragment(pointer, *, profile=None, retry_policy=None, retry_ref=None):
             value["retry_policy_ref"]=retry_ref
         from workflow_definition import core_contract_profile
         core_contract_profile(value)
+    if worktree_identity is not None:
+        value["worktree_identity"] = worktree_identity
     return value
 
 
@@ -137,6 +139,7 @@ def verify_default_policy(root, state):
 
 def propose(root, ref, state):
     workflow = verify_initial(root, ref, state)
+    identity = None
     ref_policy = policy_ref(workflow)
     from workflow_definition import core_contract_profile, fresh_core_profile
     k = state["execution"].get("project_knowledge")
@@ -145,7 +148,8 @@ def propose(root, ref, state):
         profile=core_contract_profile(k)
         retry_policy=k.get("retry_policy")
         retry_ref=k.get("retry_policy_ref")
-        if k != fragment(k["policy"],profile=profile,retry_policy=retry_policy,retry_ref=retry_ref):
+        identity = k.get("worktree_identity")
+        if k != fragment(k["policy"],profile=profile,retry_policy=retry_policy,retry_ref=retry_ref,worktree_identity=identity):
             reject("Bootstrap cannot replace initialized execution evidence")
         raw = canonical_bytes(snapshot)
         pointer = k["policy"]
@@ -175,11 +179,18 @@ def propose(root, ref, state):
                 reject("Existing retry policy differs; review partial bootstrap")
         elif read_optional_bytes(root,retry_policy_ref(workflow)) is not None:
             reject("Retained B3 retry policy prevents fallback enrollment")
+    from workflow_definition import HARNESS_CONTRACT_PROFILE
+    if profile == HARNESS_CONTRACT_PROFILE:
+        import knowledge_worktree
+        current_identity = knowledge_worktree.identity_pointer(root, workflow)
+        if identity is not None and identity != current_identity:
+            raise CheckError("worktree_identity_mismatch", "Bootstrap worktree identity changed")
+        identity = current_identity
     # Native journal is never created or accepted by the core bootstrap.
     if read_optional_bytes(root, f"{RUNTIME}/{workflow}-evidence/knowledge-native.json") is not None:
         reject("Unexpected native journal")
     return {"outcome": outcome, "policy_snapshot": snapshot, "policy_bytes": raw.decode("utf-8"),
-            "project_knowledge": fragment(pointer,profile=profile,retry_policy=retry_policy,retry_ref=retry_ref), "transition_authorized": False}
+            "project_knowledge": fragment(pointer,profile=profile,retry_policy=retry_policy,retry_ref=retry_ref,worktree_identity=identity), "transition_authorized": False}
 
 
 def _sync_dir(path):
@@ -224,6 +235,9 @@ def publish(root, ref, expected_state_sha256):
         proposal = propose(root, ref, state)
         if proposal["outcome"] == "already_initialized":
             return proposal
+        if proposal["project_knowledge"].get("worktree_identity") is not None:
+            import knowledge_worktree
+            knowledge_worktree.enroll(root, workflow, proposal["project_knowledge"]["worktree_identity"])
         pointer = proposal["project_knowledge"]["policy"]
         raw = proposal["policy_bytes"].encode("utf-8")
         target = root / pointer["ref"]

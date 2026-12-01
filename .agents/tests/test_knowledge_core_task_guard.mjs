@@ -55,6 +55,77 @@ function fixture(t) {
   return { root, state, stateRef, put, ctx, event, boundary, workflow, bindingRef, bind, sessionFile };
 }
 
+function occupiedLinkedFixture(t) {
+  const f = fixture(t);
+  gitIgnoreRuntime(f);
+  fs.writeFileSync(path.join(f.root, 'anchor.txt'), 'fixture\n');
+  execFileSync('git', ['add', 'anchor.txt'], {cwd:f.root});
+  execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+    'commit', '-qm', 'fixture'], {cwd:f.root});
+  const linked = path.join(f.root, 'linked');
+  execFileSync('git', ['worktree', 'add', '--detach', linked], {cwd:f.root, stdio:'ignore'});
+  const runtime = '.agents/orchestration/runtime';
+  fs.cpSync(path.join(f.root, runtime), path.join(linked, runtime), {recursive:true});
+  const put = (ref, value) => {
+    const target = path.join(linked, ref);
+    fs.mkdirSync(path.dirname(target), {recursive:true});
+    const raw = Buffer.from(JSON.stringify(value));
+    fs.writeFileSync(target, raw);
+    return {ref, sha256:hash(raw)};
+  };
+  const gitDir = fs.realpathSync(execFileSync('git', ['rev-parse', '--absolute-git-dir'], {cwd:linked, encoding:'utf8'}).trim());
+  const commonDir = fs.realpathSync(path.resolve(linked, execFileSync('git', ['rev-parse', '--git-common-dir'], {cwd:linked, encoding:'utf8'}).trim()));
+  const identity = put(runtime+'/'+f.workflow+'-evidence/core-worktree-identity.json', {
+    contract:'knowledge-core-worktree-identity/v1', workspace:fs.realpathSync(linked), git_dir:gitDir, common_dir:commonDir
+  });
+  f.state.execution.project_knowledge.contract_profile = 'knowledge-core/harness-v1';
+  f.state.execution.project_knowledge.worktree_identity = identity;
+  put(f.stateRef, f.state);
+  put(runtime+'/.knowledge-core-worktree-occupant.json', {
+    contract:'knowledge-core-worktree-occupant/v1', workflow_id:f.workflow, identity
+  });
+  const ownerSession = path.join(linked, 'main.jsonl');
+  fs.writeFileSync(ownerSession, '{}\n');
+  put(f.bindingRef, {contract:'knowledge-core-session-binding/v1', workflow_id:f.workflow,
+    state_ref:f.stateRef, workspace:fs.realpathSync(linked), session_sha256:hash(Buffer.from(fs.realpathSync(ownerSession)))});
+  const foreignSession = path.join(linked, 'foreign.jsonl');
+  fs.writeFileSync(foreignSession, '{}\n');
+  const foreign = {cwd:linked, agent:{kind:'main'}, sessionManager:{getSessionFile:()=>foreignSession}};
+  const owner = {cwd:linked, agent:{kind:'main'}, sessionManager:{getSessionFile:()=>ownerSession}};
+  return {linked, foreign, owner, f};
+}
+
+test('VP-012 occupied linked worktree isolates foreign sessions and keeps read-only work', async t => {
+  const {foreign, owner, linked} = occupiedLinkedFixture(t);
+  const guard = createCoreTaskGuard();
+  const task = (agent, ctx) => guard.before({toolName:'task', toolCallId:'call-'+agent, input:{tasks:[{agent, task:'work'}]}}, ctx);
+  await t.test('owner thinker is admitted', () => assert.equal(task('thinker', owner), undefined));
+  for (const agent of ['thinker', 'uiux_designer']) {
+    await t.test(`foreign ${agent} remains allowed`, () => assert.equal(task(agent, foreign), undefined));
+  }
+  await t.test('foreign read remains allowed', () => {
+    assert.equal(guard.guardWrite({toolName:'read', input:{path:path.join(linked, 'anchor.txt')}}, foreign), undefined);
+  });
+  for (const agent of ['explorer', 'implementer']) {
+    await t.test(`foreign ${agent} is refused`, () => assert.match(task(agent, foreign)?.reason ?? '', /use a separate linked worktree/));
+  }
+  await t.test('foreign edit is refused', () => {
+    const verdict = guard.guardWrite({toolName:'edit', input:{path:path.join(linked, 'src/a.py')}}, foreign);
+    assert.match(verdict?.reason ?? '', /use a separate linked worktree/);
+  });
+});
+
+test('VP-039 occupied linked worktree preserves foreign-edited bytes', t => {
+  const {linked, foreign} = occupiedLinkedFixture(t);
+  const source = path.join(linked, 'src/a.py');
+  fs.mkdirSync(path.dirname(source), {recursive:true});
+  fs.writeFileSync(source, 'original\n');
+  const before = fs.readFileSync(source);
+  const result = createCoreTaskGuard().guardWrite({toolName:'edit', input:{path:source}}, foreign);
+  assert.deepEqual(fs.readFileSync(source), before);
+  assert.match(result?.reason ?? '', /use a separate linked worktree/);
+});
+
 test('core task consumes one claim independent of advisor ledger', t => {
   const f = fixture(t);
   execFileSync('git',['init','-q'],{cwd:f.root});
@@ -97,6 +168,82 @@ test('core task consumes one claim independent of advisor ledger', t => {
   assert.equal(guard.guardWrite({toolName:'write',input:{path:prefix+'-terminal.json'}},f.ctx).block,true);
 });
 
+test('VP-022 native lifecycle replay preserves terminal evidence', t => {
+  const f = fixture(t);
+  gitIgnoreRuntime(f);
+  const guard = createCoreTaskGuard((root, workflow, expected, request) => {
+    f.state.execution.project_knowledge.dispatch_claim = JSON.parse(fs.readFileSync(path.join(root, request.ref), 'utf8')).claim;
+    f.put(f.stateRef, f.state);
+  });
+  guard.bind(f.workflow, f.ctx);
+  assert.equal(guard.before(f.event, f.ctx), undefined);
+  const child = path.join(f.root, 'actual-child.jsonl');
+  fs.writeFileSync(child, '{}\n');
+  const evt = {parentToolCallId:'call-1', index:0, agent:'implementer', id:'actual-child', sessionFile:child};
+  guard.lifecycle({...evt, status:'started'});
+  guard.lifecycle({...evt, status:'completed'});
+  const dir = path.join(f.root, '.agents/orchestration/runtime', f.workflow + '-evidence');
+  const terminal = path.join(dir, 'core-lifecycle-' + f.boundary.sha256 + '-terminal.json');
+  const original = fs.readFileSync(terminal);
+  const script = `
+    import fs from 'node:fs';
+    import {createCoreTaskGuard} from ${JSON.stringify(new URL('../scripts/knowledge-core-task-guard.mjs', import.meta.url).href)};
+    const {root, workflow, session, evt, dir, probe} = JSON.parse(process.argv[1]);
+    const ctx = {cwd:root, agent:{kind:'main'}, sessionManager:{getSessionFile:()=>session}};
+    const guard = createCoreTaskGuard();
+    guard.bind(workflow, ctx);
+    if (probe) guard.lifecycle({...evt, id:'foreign-child', status:'completed'});
+    const before = fs.readdirSync(dir).sort();
+    if (probe) guard.lifecycle({...evt, status:'started'});
+    guard.lifecycle({...evt, status:'completed'});
+    process.stdout.write(JSON.stringify({before, after:fs.readdirSync(dir).sort()}));
+  `;
+  const replay = probe => JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script,
+    JSON.stringify({root:f.root, workflow:f.workflow, session:f.sessionFile, evt, dir, probe})],
+    {encoding:'utf8'}));
+  const claimed = replay(true);
+  delete f.state.execution.project_knowledge.dispatch_claim;
+  f.put(f.stateRef, f.state);
+  const cleared = replay(false);
+  assert.equal(claimed.before.filter(name => name.endsWith('-lifecycle-rejected.json')).length, 1,
+    'fresh process must restore the persisted admission before replay');
+  assert.deepEqual(claimed.after, claimed.before, 'exact replay must not add a file');
+  assert.deepEqual(cleared.after, cleared.before, 'terminal replay after claim clearance must not add a file');
+  assert.deepEqual(fs.readFileSync(terminal), original);
+  assert.equal(fs.existsSync(path.join(dir, 'core-parent-live.json')), false);
+});
+
+test('VP-030 conflicting lifecycle events preserve native records', t => {
+  const f = fixture(t);
+  gitIgnoreRuntime(f);
+  const guard = createCoreTaskGuard((root, workflow, expected, request) => {
+    f.state.execution.project_knowledge.dispatch_claim = JSON.parse(fs.readFileSync(path.join(root, request.ref), 'utf8')).claim;
+    f.put(f.stateRef, f.state);
+  });
+  guard.bind(f.workflow, f.ctx);
+  assert.equal(guard.before(f.event, f.ctx), undefined);
+  const child = path.join(f.root, 'actual-child.jsonl');
+  fs.writeFileSync(child, '{}\n');
+  const evt = {parentToolCallId:'call-1', index:0, agent:'implementer', id:'actual-child', sessionFile:child};
+  const dir = path.join(f.root, '.agents/orchestration/runtime', f.workflow + '-evidence');
+  const terminal = path.join(dir, 'core-lifecycle-' + f.boundary.sha256 + '-terminal.json');
+  const rejected = () => fs.readdirSync(dir).filter(name => name.endsWith('-lifecycle-rejected.json'));
+  guard.lifecycle({...evt, status:'completed'});
+  assert.equal(fs.existsSync(terminal), false);
+  assert.equal(rejected().length, 1);
+  guard.lifecycle({...evt, status:'started'});
+  guard.lifecycle({...evt, status:'completed'});
+  const original = fs.readFileSync(terminal);
+  guard.lifecycle({...evt, status:'aborted'});
+  assert.equal(rejected().length, 2);
+  const other = path.join(f.root, 'other-child.jsonl');
+  fs.writeFileSync(other, '{}\n');
+  guard.lifecycle({...evt, id:'foreign-child', status:'started'});
+  guard.lifecycle({...evt, sessionFile:other, status:'started'});
+  assert.equal(rejected().length, 4);
+  assert.deepEqual(fs.readFileSync(terminal), original);
+});
+
 test('explicit B1 profile accepted but unknown profile rejected before claim', t => {
   const f=fixture(t), guard=createCoreTaskGuard(()=>assert.fail('dry run must not claim'));
   const k=f.state.execution.project_knowledge;
@@ -106,6 +253,13 @@ test('explicit B1 profile accepted but unknown profile rejected before claim', t
   k.contract_profile='unknown';
   f.put(f.stateRef,f.state);
   assert.equal(guard.before(f.event,f.ctx,{commit:false}).block,true);
+});
+
+test('VP-024 guard accepts the harness raw profile', t => {
+  const f = fixture(t), guard = createCoreTaskGuard(() => assert.fail('dry run must not claim'));
+  f.state.execution.project_knowledge.contract_profile = 'knowledge-core/harness-v1';
+  f.put(f.stateRef, f.state);
+  assert.equal(guard.before(f.event, f.ctx, {commit:false}), undefined);
 });
 
 test('wrong role in TESTING is diagnosed before tester-open precondition', t => {
@@ -238,6 +392,41 @@ test('binding release requires the selected workflow, verified terminal history 
   assert.equal(guard.before({...f.event,input:{agent:'implementer',task:'DIRECT'}},f.ctx),undefined);
 });
 
+test('VP-023 binding selection preserves legacy and sentinel records', async t => {
+  for (const mode of ['own', 'same-workflow legacy', 'foreign legacy', 'malformed own']) {
+    await t.test(mode, t => {
+      const f = fixture(t);
+      gitIgnoreRuntime(f);
+      const own = path.join(f.root, f.bindingRef);
+      const legacy = path.join(f.root, LEGACY_BINDING);
+      const value = JSON.parse(fs.readFileSync(own, 'utf8'));
+      if (mode !== 'own' && mode !== 'malformed own') fs.unlinkSync(own);
+      f.put(LEGACY_BINDING, ['same-workflow legacy', 'malformed own'].includes(mode) ? value : {...value, workflow_id:'wf-other'});
+      const oldLegacy = fs.readFileSync(legacy);
+      const sentinel = path.join(f.root, '.agents/orchestration/runtime', f.workflow + '-core-update.guard');
+      fs.writeFileSync(sentinel, 'sentinel');
+      const guard = createCoreTaskGuard(undefined, undefined, undefined, () => {}, (root, workflow, expected, diagnostic) => {
+        assert.equal(diagnostic.binding.ref, mode === 'same-workflow legacy' ? LEGACY_BINDING : f.bindingRef);
+        fs.unlinkSync(path.join(root, diagnostic.binding.ref));
+      });
+      if (mode === 'malformed own') {
+        fs.writeFileSync(own, '{');
+        assert.throws(() => guard.bind(f.workflow, f.ctx));
+        assert.deepEqual(fs.readFileSync(legacy), oldLegacy);
+      } else {
+        assert.equal(guard.bind(f.workflow, f.ctx).status, 'bound');
+        f.state.current_state = 'DEFERRED';
+        f.state.status = 'deferred';
+        delete f.state.execution.project_knowledge.outstanding_boundary;
+        f.put(f.stateRef, f.state);
+        assert.equal(guard.release(f.workflow, f.ctx).status, 'released');
+        if (mode !== 'same-workflow legacy') assert.deepEqual(fs.readFileSync(legacy), oldLegacy);
+      }
+      assert.equal(fs.readFileSync(sentinel, 'utf8'), 'sentinel');
+    });
+  }
+});
+
 test('bound ordinary direct writes are refused without blocking unrelated artifact writes',t=>{
   const f=fixture(t);
   const guard=createCoreTaskGuard();
@@ -245,6 +434,57 @@ test('bound ordinary direct writes are refused without blocking unrelated artifa
   for(const ref of [f.stateRef,f.bindingRef,LEGACY_BINDING,LEGACY_LEASE])
     assert.equal(guard.guardWrite({toolName:'write',input:{path:ref}},f.ctx).block,true);
   assert.equal(guard.guardWrite({toolName:'edit',input:{path:'src/a.py'}},f.ctx),undefined);
+});
+
+test('VP-008 bind is refused while the session file is unavailable', t => {
+  const f = fixture(t), guard = createCoreTaskGuard();
+  fs.unlinkSync(f.sessionFile);
+  assert.throws(() => guard.bind(f.workflow, f.ctx), /session file unavailable/);
+});
+
+test('VP-009 appended bytes, a retargeted path and a restart follow the canonical-path identity', async t => {
+  const f = fixture(t), guard = createCoreTaskGuard();
+  guard.bind(f.workflow, f.ctx);
+  const protectedWrite = g => g.guardWrite({toolName:'write', input:{path:f.stateRef}}, f.ctx);
+  await t.test('appended bytes keep owner protection', () => {
+    fs.appendFileSync(f.sessionFile, '{}\n');
+    assert.equal(protectedWrite(guard)?.block, true);
+  });
+  await t.test('restart without rebind is unselected and release stays fail-closed', () => {
+    const restarted = createCoreTaskGuard();
+    assert.equal(restarted.before(f.event, f.ctx)?.block, true);
+    assert.throws(() => restarted.release(f.workflow, f.ctx));
+  });
+  await t.test('a retargeted session path is a different session and release is refused', t2 => {
+    const other = path.join(f.root, 'other.jsonl');
+    fs.writeFileSync(other, '{}\n');
+    fs.unlinkSync(f.sessionFile);
+    try { fs.symlinkSync(other, f.sessionFile); } catch { return t2.skip('symlink creation unavailable on this host'); }
+    assert.throws(() => guard.release(f.workflow, f.ctx), /select the workflow before release/);
+  });
+});
+
+test('VP-009 selected session remains fail-closed while its file is missing', async t => {
+  const f = fixture(t), guard = createCoreTaskGuard();
+  guard.bind(f.workflow, f.ctx);
+  fs.unlinkSync(f.sessionFile);
+  await t.test('unprotected source edit remains allowed', () => {
+    assert.equal(guard.guardWrite({toolName:'edit', input:{path:'src/a.py'}}, f.ctx), undefined);
+  });
+  await t.test('protected write is refused', () => {
+    const verdict = guard.guardWrite({toolName:'write', input:{path:f.stateRef}}, f.ctx);
+    assert.equal(verdict?.block, true);
+  });
+  await t.test('implementer task is refused with identity diagnostic', () => {
+    const verdict = guard.before(f.event, f.ctx);
+    assert.equal(verdict?.block, true);
+    assert.match(verdict.reason, /selected session identity unavailable/);
+  });
+  await t.test('release is refused', () => assert.throws(() => guard.release(f.workflow, f.ctx)));
+  fs.writeFileSync(f.sessionFile, '{}\n');
+  await t.test('restored identity retains owner protection', () => {
+    assert.equal(guard.guardWrite({toolName:'write', input:{path:f.stateRef}}, f.ctx)?.block, true);
+  });
 });
 
 test('native started parent permits scoped nested delegation and records a delegated-writer receipt',t=>{

@@ -758,6 +758,8 @@ def close_stage(args: argparse.Namespace) -> int:
     try:
         require_safe_id(args.workflow_id)
         state_path, state, expected_sha = load_state(root, args.workflow_id)
+        if state.get("execution", {}).get("project_knowledge", {}).get("correction_boundary"):
+            raise Refusal("Outstanding correction must settle before tester close; retain the same cycle token")
         now = resolve_now(args.now)
         phase = tester_phase(state)
         core_stage=verify_candidate_stage(root, state, opening=False, explicit=args.candidate_v6)

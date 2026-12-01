@@ -101,6 +101,14 @@ def plan_check(root, state, request):
         output.pop("knowledge_intent", None)
     else:
         prospective_preview(root, argparse.Namespace(**common), output)
+    from workflow_definition import harness_profile
+    if harness_profile(k) and output.get("enabled") and not checked["staging_ref"]:
+        from check_knowledge_targets import parse_v2_declaration
+        _, targets, _, _ = parse_v2_declaration(evidence_bytes(root, checked["plan_ref"]).decode("utf-8-sig"), checked["plan_ref"])
+        if targets:
+            output["findings"].append({"code": "staging_schedule_required", "path": checked["plan_ref"],
+                                       "detail": "Harness capture targets require a staging schedule before PRE"})
+            output["outcome"] = "failed"
     if preparation_issue:
         output["findings"].append(preparation_issue)
         output["outcome"]="failed"
@@ -198,6 +206,7 @@ def authorize_direct_revision(root, state, request, old, checked):
 def bind_checked(root, state, request):
     """Produce intent only from checked plan and recorded ordinary approval."""
     k, workflow = candidate(root, state)
+    worktree.verify_identity(root, state)
     if state["current_state"] not in PLAN_STATES:
         reject("Binding requires planning/approval state")
     if k.get("outstanding_boundary") or k.get("expected_review") or k.get("dispatch_claim") or k.get("plan_control_window"):
@@ -326,6 +335,15 @@ def publish_update(root, state_ref, expected_sha, operation, request):
         if operation in ("recover-owner","recover-owner-cleanup"):
             from knowledge_owner_recovery import publish
             return publish(root,state_ref,expected_sha,operation,request)
+        if operation == "recover-occupant":
+            state = strict_json(evidence_bytes(root,state_ref,expected_sha),state_ref,"activation_integration_invalid")
+            with state_lock(root/state_ref,expected_sha,operation=operation):
+                proposal = worktree.recover_occupant(root,state,request)
+                if "diagnostic" not in request:
+                    reject("Persist occupant recovery diagnostic before publication")
+                removed = worktree.remove_occupant(root,proposal["diagnostic"]["occupant"])
+                return {"outcome":"occupant_recovered" if removed else "occupant_already_recovered",
+                        "diagnostic":request["diagnostic"],"transition_authorized":False}
         if operation in ("recover-lock","recover-binding"):
             from knowledge_recovery_control import recover_lock,recover_binding
             return {"recover-lock":recover_lock,"recover-binding":recover_binding}[operation](root,state_ref,expected_sha,request)
@@ -357,7 +375,12 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
         from knowledge_return_rejection import commit as reject_return
         from knowledge_retry_extension import publish_extension
         from knowledge_plan_controls import publish_declaration,publish_registration,publish_supplied,publish_recovery
+        from knowledge_return_correction import arm as correction_arm, claim as correction_claim, commit as correction_commit, commit_uncorrectable
         operations = {
+            "correction-arm": correction_arm,
+            "correction-claim": correction_claim,
+            "correction-commit": correction_commit,
+            "uncorrectable": commit_uncorrectable,
             "register-supplied-plan": publish_supplied,
             "recover-plan-controls": publish_recovery,
             "declare-plan-controls": publish_declaration,
@@ -389,7 +412,7 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
             return recover_parent(root,state,request)
         if operation not in operations:
             reject("Unsupported state publication operation")
-        if operation not in ("claim","recover-plan-controls"):
+        if operation not in ("claim","correction-claim","recover-plan-controls"):
             worktree.require_parent_idle(root, workflow)
         k = state["execution"]["project_knowledge"]
         if k.get("plan_control_window") and operation not in ("register-plan-controls","recover-plan-controls"):
@@ -404,7 +427,7 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
             evidence_bytes(root,state_ref,expected_sha)
             proposal.update(state_sha256=expected_sha,transition_authorized=False)
             return proposal
-        if proposal.get("outcome") in ("result_already_indexed","delivery_already_current") and operation in ("index-result","redeliver"):
+        if proposal.get("outcome") in ("correction_already_armed","correction_already_committed","result_already_indexed","delivery_already_current"):
             # Exact replay is a true state-byte no-op, not another publication.
             evidence_bytes(root,state_ref,expected_sha)
             proposal.update(state_sha256=expected_sha,transition_authorized=False)

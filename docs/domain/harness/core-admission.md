@@ -1,0 +1,47 @@
+# Core admission
+
+## Purpose
+
+Keep bounded core work progressing or return an honest BLOCKED outcome without fabricating a result, resetting an attempt or weakening native lifecycle evidence.
+
+## Business rules and invariants
+
+- `knowledge-core/harness-v1` is a raw profile identity, not a B1–B4 capability alias. Fresh/default enrollment remains off. Existing pinned harness instances remain operable with the enrollment switch off; B-family writer switches are unchanged.
+- Enrollment requires a separate linked Git worktree. Identity pins the real worktree, git-dir and common-dir paths. A no-clobber occupant reserves this worktree for one workflow. Other nonterminal runtime states prevent enrollment, regardless of workflow kind.
+- Bootstrap crash after identity or occupant publication is resumed only by the same pristine workflow with identical bytes. A pristine reservation has no cancellation or timeout takeover; resume bootstrap or start a successor in another worktree.
+- Prepare, bind and settlement recheck identity and occupant. Non-owner sessions retain read tools and thinker/UIUX tasks; writes and other task roles require a separate linked worktree. Session identity is the canonical session-file path digest, not its contents.
+- Harness POST attempt 2 may use an unreserved tester dispatch ID only in TESTING after the designated writer succeeded and the existing predecessor checks pass. It retains the slot, attempt budget and testing cycle; POST never settles pending knowledge.
+- Admission failure is not no-start proof. An observation-bound refusal requires an eligible stage/code and no uncertain claim, native lifecycle, marker, orphan-arm or foreign publication lock. Transition publication re-observes under its own CAS lock, excluding only its exact lock bytes and guard. The blocker must already exist.
+- Exact native started/terminal replay is a no-op before current-claim checks, even after settlement. Conflicting replay refuses without replacing the originals or recreating live markers.
+- A completed native return may receive at most two charged mechanical corrections per parent attempt. Arm appends the immutable lineage charge; restart, BLOCKED, failed/no-start correction and replay never reset it. One same-role task carries `KNOWLEDGE_CORE_CORRECTION <parent_dispatch_id> <index> <boundary_sha256>` and dispatch ID `<parent_dispatch_id>-c<index>`.
+- Corrections may read and write only the canonical return/report artifacts; no tests, builds, shell/code execution or source edits. The parent original snapshot, per-case outcomes, classifications, selected IDs, measurements and evidence identities remain fixed. Malformed refs can only become the proposal-pinned exact path/digest; missing reasons must already occur verbatim in original evidence.
+- Completed bounded correction settles `corrected` or `correction_failed`; exact pre-start veto or claim-less empty-delta no-start settles `correction_not_started`. Missing/conflicting lifecycle, foreign delta or changed remaining workspace stays held for existing interrupted/partial/quarantine-successor recovery. Tester close and uncorrectable resolution refuse while held.
+- Corrected ordinary flow resumes the same parent claim, slot, attempt and cycle, carrying correction lineage. Exhaustion or certain ineligibility can resolve `uncorrectable_return` only through the original stage BLOCKED edge. No result indexing or B2 delivery revision is added.
+
+## Reasons and decisions
+
+Identity and occupant prevent cooperating sessions from sharing a mutable checkout; CAS and immutable observations prevent an admission error from being mistaken for proof that execution never began. Charged correction permits serialization repair without manufacturing new execution evidence. See DEC-001–007 and DEC-013 in the approved plan.
+
+## Known pitfalls
+
+Never delete a foreign occupant or restore/edit failed correction bytes as orchestrator. Terminal release removes only the exact diagnostic-pinned occupant, then binding; absent expected bytes support idempotent replay. A replaced occupant yields `occupant_replaced`. Terminal workflows without binding use `core-recover-occupant`. Same-OS unguarded edits are outside attribution guarantees; known contamination is preserved and refused.
+
+## Entry points
+
+- `workflow_definition.py`: raw profile validation, capability selection and enrollment switch.
+- `knowledge_worktree.py`, `knowledge_bootstrap.py`, `knowledge_recovery_control.py`: linked identity, occupancy, bootstrap and exact release/recovery.
+- `knowledge_core.py`, `knowledge_recovery.py`, `knowledge_transition.py`, `knowledge_transition_history.py`: retry, refusal, settlement and historical validation.
+- `knowledge-core-task-guard.mjs`: lazy identity, isolation, correction admission and native replay.
+- `knowledge_return_correction.py`, `tester_stage.py`: correction lifecycle and close barrier.
+
+All scripts above live under `.agents/scripts/`. The normative operational rules are in [RUNTIME_CONTRACT](../../../.agents/orchestration/contracts/RUNTIME_CONTRACT.md).
+
+## Not yet surveyed
+
+Installed acceptance, process restarts and release activation are separate TASK-013/TASK-017 work. R0 code is staged, not an effective default fix. Same-path session rewrites retain identity. Downgrading below the harness reader is unsupported: switch off, drain and release every instance first; otherwise quarantine it and use a successor worktree.
+
+## Change history
+
+- Added harness admission, linked-worktree isolation, observation-bound refusal and bounded correction: [approved implementation plan](../../../.agents/plans/2026-12-01-harness-runtime-blockers/implementation-plan.md).
+
+- Parent implementation decision: review boundaries are excluded from correction because they have no mutation baseline/allowed paths. The stable refusal is `correction_not_applicable_review_boundary`; existing review/rejected-return handling is unchanged.

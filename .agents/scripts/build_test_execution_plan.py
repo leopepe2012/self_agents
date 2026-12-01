@@ -258,7 +258,10 @@ def snapshot_files(
 
 
 def build(args: argparse.Namespace, root: Path) -> dict[str, Any]:
-    for path in args.changed_file:
+    for index, path in enumerate(args.changed_file):
+        for char in path:
+            if ord(char) < 32 or ord(char) == 127:
+                raise BuilderError(2, f"--changed-file[{index}]: control character U+{ord(char):04X}")
         if not is_workspace_path(path):
             raise BuilderError(2, f"--changed-file {path!r}: unsafe workspace path")
     source_path, cases, mapping, plan_sha256, approved_sha256 = load_projection(root, input_path(root, args.plan))

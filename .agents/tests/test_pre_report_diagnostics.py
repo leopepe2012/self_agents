@@ -5,6 +5,10 @@ line in the ORIGINAL document (after BOM removal, one CRLF = one break), identic
 For a nested mapping the offending line is the line that introduces the nested construct (the key line).
 """
 import re
+import json
+import subprocess
+import tempfile
+from pathlib import Path
 import sys
 import unittest
 
@@ -12,7 +16,7 @@ from test_check_knowledge_targets import REPO_ROOT
 
 sys.path.insert(0, str(REPO_ROOT / ".agents/scripts"))
 from check_knowledge_targets import CheckError
-from knowledge_stage_evidence import pre_projection
+from knowledge_stage_evidence import pre_projection, verify_pre_report
 
 PROSE = ["# PRE report", "", "Leading prose before any fence.", ""]
 PREFLIGHT = ["```yaml", "context_preflight:", "  status: complete", "  runtime: omp", "```", ""]
@@ -66,6 +70,36 @@ class PreReportDiagnosticsTests(unittest.TestCase):
                 with self.assertRaises((CheckError, ValueError)) as caught:
                     pre_projection(raw)
                 self.assertRegex(str(caught.exception), pattern)
+
+    def test_vp014_missing_not_executed_reason_names_the_field(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            (root / ".git/info/exclude").write_text(".agents/orchestration/runtime/\n", encoding="utf-8")
+            prefix = ".agents/orchestration/runtime/wf-x-evidence/"
+            folder = root / prefix
+            folder.mkdir(parents=True)
+            (folder / "pre-baseline.json").write_text("[]", encoding="utf-8")
+            ids = ["REQ-001", "VP-001"]
+            manifest = {"workflow_id":"wf-x", "verification_plan_ref":"plan.md",
+                        "source_snapshot_ref":prefix + "pre-baseline.json",
+                        "entries":[{"artifact_id":"PRE-O-001", "requirement_or_case_ids":ids}]}
+            (folder / "base-spec-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            state = {"workflow_id":"wf-x", "artifacts":{"verification_plan":"plan.md",
+                     "pre_test_execution_plan":prefix + "pre-test-execution.json",
+                     "base_spec_test_manifest":prefix + "base-spec-manifest.json"}, "execution":{}}
+            plan = {"verification_plan_ref":"plan.md", "source_snapshot_ref":prefix + "pre-baseline.json",
+                    "obligations":[{"requirement_or_case_ids":ids}]}
+            result = {"cycle_token":"pre-0123456789abcdef0123456789abcdef",
+                      "manifest_ref":prefix + "base-spec-manifest.json"}
+            for name, raw in variants(document(block(rows=(ROW[:2] + ["      observation: not_executed"],)))).items():
+                with self.subTest(encoding=name):
+                    with self.assertRaises((CheckError, ValueError)) as caught:
+                        verify_pre_report(root, state, plan, raw, result)
+                    self.assertRegex(str(caught.exception), r"^PRE report pre_test_report\.observations\[0\]\.reason: .+$")
+            row = ROW[:2] + ["      observation: not_executed", "      reason: ''"]
+            lines = document(block(rows=(row,)))
+            self.assert_diagnostic(lines, "pre_test_report.observations[0].reason", line_of(lines, "reason: ''"))
 
     def test_flow_map_observation_row(self):
         row = ["    - {artifact_id: PRE-O-001, requirement_or_case_ids: [REQ-001], observation: passed}"]

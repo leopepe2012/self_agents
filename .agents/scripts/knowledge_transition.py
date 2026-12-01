@@ -219,7 +219,7 @@ def build_decision(root,state,event,target,fields):
     require_profile_writer(state["execution"]["project_knowledge"])
     _,guard=transition_edge(root,state,event,target)
     allowed={"rationale","evidence","plan_check","approval_ref","advisor_check",
-             "advisor_concern_ids","recovery_resolution","entry_sequence"}
+             "advisor_concern_ids","recovery_resolution","admission_refusal","entry_sequence"}
     if not isinstance(fields,dict) or set(fields)-allowed:
         reject("Decision draft requires explicit ordinary fields, not identity or completion overrides")
     decision={**copy.deepcopy(fields),"contract":"orchestrator-transition-decision/v1",
@@ -263,6 +263,9 @@ def proposal(root, state, request, *, audit=None):
     from knowledge_request_validation import validate_request
     validate_request("transition-publish",request)
     event, target = request["event"], request["target"]
+    if target == "BLOCKED" and (not isinstance(state["execution"].get("blocker"), dict)
+            or state["execution"]["blocker"].get("resume_target") != source):
+        reject("Record execution.blocker with ordinary-publish before BLOCKED publication")
     states,guard=transition_edge(root,state,event,target)
     decision = pointer(root, workflow, request["decision"])
     # A decision is the actual orchestrator's recorded ordinary evaluation,
@@ -341,7 +344,19 @@ def proposal(root, state, request, *, audit=None):
                 or approval["remediation_plan_check"]!=k.get("plan_check")
                 or approval.get("remediation_approval_ref")!=approval.get("knowledge_approval_ref")):
             reject("Remediation approval must use the exact presented plan check")
-    if source in CORE:
+    if source in CORE and decision.get("admission_refusal") is not None:
+        from knowledge_return_rejection import verify_rejected_route
+        from knowledge_recovery import verify_admission_refusal
+        if decision.get("recovery_resolution") is not None or decision["admission_refusal"] not in decision["evidence"]:
+            reject("Admission refusal cannot mix with recovery resolution and must be decision evidence")
+        verify_rejected_route(source,event,target,state["execution"].get("blocker"))
+        lock = audit.pop("publication_lock", None)
+        held_guard = audit.pop("publication_guard", None)
+        audit["admission_refusal"] = decision["admission_refusal"]
+        refusal = verify_admission_refusal(root,state,decision["admission_refusal"],decision,
+                                 own_lock=lock,guard=held_guard,decision_pointer=request["decision"])
+        audit["source_state_sha256"] = refusal["state_sha256"]
+    elif source in CORE:
         advisor_route=source=="CODE_REVIEW" and event=="findings_found" and "advisor_check" in decision
         if advisor_route:
             audit["advisor"]=advisor_routing(root,state,decision)
@@ -355,9 +370,14 @@ def proposal(root, state, request, *, audit=None):
             b,resolution=records[-1]
             from knowledge_return_rejection import is_rejected,verify_rejected_route
             rejected=is_rejected(resolution)
+            from workflow_definition import harness_profile
+            if resolution["outcome"] == "uncorrectable_return":
+                if not harness_profile(k):
+                    reject("Uncorrectable resolution requires pinned harness profile")
+                verify_rejected_route(source,event,target,state["execution"].get("blocker"))
             if rejected:
                 verify_rejected_route(source,event,target,state["execution"].get("blocker"))
-            if ((not rejected and resolution["outcome"] not in ("not_started","interrupted")) or b["state"]!=source
+            if ((not rejected and resolution["outcome"] not in ("not_started","interrupted","uncorrectable_return")) or b["state"]!=source
                     or b["intent_digest"]!=k["intent"]["sha256"] or b["slot_id"]!=logical_slot(state,k["intent"]["sha256"])
                     or state["execution"].get("blocker",{}).get("resume_target")!=source):
                 reject("Recovery BLOCKED decision differs from original logical slot or blocker")
@@ -538,9 +558,10 @@ def _publish(root, ref, expected, request, *, update=False):
         reject("Expected canonical runtime state")
     ignored_runtime_ref(root,workflow,ref)
     target = root / ref
-    with state_lock(target,expected,operation="ordinary-publish" if update else "transition-publish"):
+    with state_lock(target,expected,operation="ordinary-publish" if update else "transition-publish") as guard:
         validate(root,state,target)
-        audit={}
+        from runtime_state_publication import lock_path
+        audit={"publication_lock":lock_path(target).read_bytes(),"publication_guard":guard}
         updated = ordinary_update(root,state,request) if update else proposal(root,state,request,audit=audit)
         if not update:
             from knowledge_transition_history import capture, verify_appended

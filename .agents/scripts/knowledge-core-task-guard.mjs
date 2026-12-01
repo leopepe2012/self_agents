@@ -12,14 +12,18 @@ import { verifyRetirement } from './knowledge_recovery_signature.mjs';
 const ROOT = '.agents/orchestration/runtime/';
 const LEASE = ROOT + '.knowledge-core-worktree-lease.json';
 const BINDING = ROOT + '.knowledge-core-session-binding.json';
+const OCCUPANT = ROOT + '.knowledge-core-worktree-occupant.json';
 const DELIVERY = new Set(['wf_feature_development','wf_bug_resolving','wf_quick_update']);
 const TERMINAL = new Set(['COMPLETED','DEFERRED','CANCELLED']);
+const CORRECTION_MARKER = 'KNOWLEDGE_CORE_CORRECTION ';
 const CORE = new Set(['PREPARE_CODEBASE','PRE_IMPLEMENT_TESTING','IMPLEMENTATION','TESTING','REMEDIATION','CODE_REVIEW']);
 const liveCandidate = state => state?.workflow_definition_version === 6 && DELIVERY.has(state.workflow_name) && !TERMINAL.has(state.current_state);
 function sessionPathDigest(file) {
   if (typeof file !== 'string' || !path.isAbsolute(file))
     throw new Error('actual session file required');
-  const canonical = fs.realpathSync(file);
+  let canonical;
+  try { canonical = fs.realpathSync(file); }
+  catch { throw new Error('session file unavailable'); }
   if (!fs.statSync(canonical).isFile()) throw new Error('session file unavailable');
   return hash(Buffer.from(canonical));
 }
@@ -42,7 +46,28 @@ function workflowOwner(root, workflow, session) {
 }
 function selectedOwner(root, ctx) {
   if(ctx?.agent?.kind!=='main'||!ctx.sessionManager?.getSessionFile?.()) return null;
-  return selectedWorkflows.get(fs.realpathSync(root)+'\0'+sessionIdentity(ctx)) ?? null;
+  try { return selectedWorkflows.get(fs.realpathSync(root)+'\0'+sessionIdentity(ctx)) ?? null; }
+  catch { return null; }
+}
+function rawSelection(root, ctx) {
+  const raw = ctx.sessionManager?.getSessionFile?.();
+  return [...selectedWorkflows.values()].find(value => value.root === fs.realpathSync(root) && value.raw_session_path === raw) ?? null;
+}
+function occupantOwner(root) {
+  return read(root, OCCUPANT, true)?.value ?? null;
+}
+function verifyWorktree(root, workflow, k) {
+  if(k.contract_profile !== 'knowledge-core/harness-v1') return;
+  const identity=evidence(root,workflow,k.worktree_identity);
+  const git = flag => {
+    const result=spawnSync('git',['rev-parse',flag],{cwd:root,encoding:'utf8',windowsHide:true});
+    if(result.status!==0) throw new Error('worktree_identity_mismatch');
+    return fs.realpathSync(path.resolve(root,result.stdout.trim()));
+  };
+  if(identity.worktree!==git('--show-toplevel') || identity.git_dir!==git('--absolute-git-dir') ||
+     identity.common_dir!==git('--git-common-dir') || identity.git_dir===identity.common_dir ||
+     !isDeepStrictEqual(occupantOwner(root),{workflow_id:workflow,identity:k.worktree_identity}))
+    throw new Error('worktree_identity_mismatch; retain bytes and use partial or quarantine-successor recovery');
 }
 function boundaryOwner(root, items, session) {
   const lines=items.flatMap(item=>typeof item?.task==='string'?item.task.split(/\r?\n/).filter(line=>line.startsWith(MARKER)):[]);
@@ -81,7 +106,7 @@ function pinnedPolicy(root, workflow, state) {
       Object.hasOwn(k,'native_guard') || Object.hasOwn(k,'native_adoption_ref') ||
       k.policy?.ref !== ROOT + workflow + '-evidence/knowledge-policy.json')
     throw new Error('checked core bootstrap required');
-  if (Object.hasOwn(k,'contract_profile') && !['knowledge-core/b1-v1','knowledge-core/b2-v1','knowledge-core/b3-v1','knowledge-core/b4-v1'].includes(k.contract_profile))
+  if (Object.hasOwn(k,'contract_profile') && !['knowledge-core/b1-v1','knowledge-core/b2-v1','knowledge-core/b3-v1','knowledge-core/b4-v1','knowledge-core/harness-v1'].includes(k.contract_profile))
     throw new Error('unsupported explicit core contract profile; compatible reader required');
   evidence(root, workflow, k.policy);
   if (k.contract_profile!=='knowledge-core/b4-v1' && ['plan_control_window','plan_control_registration','plan_control_history','plan_control_snapshots','plan_control_recoveries'].some(key=>Object.hasOwn(k,key)))
@@ -166,9 +191,9 @@ function store(root, workflow, suffix, value) {
   return { ref, sha256: hash(bytes) };
 }
 
-function publish(root, workflow, expected, request) {
+function publish(root, workflow, expected, request, operation='claim') {
   const args = ['.agents/scripts/knowledge_runtime.py', '--root', '.', '--state', ROOT + workflow + '.json',
-    '--phase', 'activation-publish', '--publish-operation', 'claim', '--expected-state-sha256', expected,
+    '--phase', 'activation-publish', '--publish-operation', operation, '--expected-state-sha256', expected,
     '--core-request', request.ref];
   let result = spawnSync('python', args, { cwd: root, encoding: 'utf8', timeout: 45000, windowsHide: true, maxBuffer: 8 * 1024 * 1024 });
   if (result.error?.code === 'ENOENT' && process.platform !== 'win32')
@@ -384,6 +409,17 @@ export function attachedCoreRoot(ctx) {
 }
 
 export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, locate = null, audit = verifyTerminal, releaseBinding = publishBindingRelease, verifyPlanner = verifyPlannerWindow) {
+  function correctionFor(root, agent) {
+    const occupant=occupantOwner(root);
+    if(!occupant) return null;
+    const state=read(root,ROOT+occupant.workflow_id+'.json').value;
+    const active=state.execution?.project_knowledge?.correction_boundary;
+    if(!active) return null;
+    const started=lifecyclePointer(root,occupant.workflow_id,active,'started');
+    if(!started) return null;
+    const child=evidence(root,occupant.workflow_id,started).child_id;
+    return (agent?.id===child || agent?.parentId===child || agent?.id?.startsWith(child+'.')) ? evidence(root,occupant.workflow_id,active) : null;
+  }
   const parentCalls=new Map();
   let attached=null;
   function attach(ctx) {
@@ -399,7 +435,19 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
     const {root,owner}=attached;
     if(!owner) return null;
     const workflow=owner.workflow_id,state=read(root,owner.state_ref).value;
-    const k=pinnedPolicy(root,workflow,state), boundary=k.outstanding_boundary||k.expected_review,claim=k.dispatch_claim;
+    const k=pinnedPolicy(root,workflow,state);
+    let boundary=k.correction_boundary||k.outstanding_boundary||k.expected_review,claim=k.correction_boundary?k.correction_claim:k.dispatch_claim;
+    if(!boundary || !claim) {
+      const folder=path.join(root,ROOT+workflow+'-evidence');
+      for(const item of fs.readdirSync(folder,{withFileTypes:true})) {
+        if(!item.isFile() || !/^core-lifecycle-[a-f0-9]{64}-admitted\.json$/.test(item.name)) continue;
+        const record=read(root,ROOT+workflow+'-evidence/'+item.name).value;
+        if(record.tool_call_id===event?.parentToolCallId) {
+          if(boundary && claim) throw new Error('ambiguous retained lifecycle admission');
+          boundary=record.boundary; claim=record.claim;
+        }
+      }
+    }
     if(!boundary||!claim) {
       const window=k.plan_control_window;
       if(!window) return null;
@@ -427,10 +475,10 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
       dispatch_id:b.dispatch_id,role:b.role,state:b.state,owner:owner.session_sha256,tool_call_id:event.parentToolCallId,index:0};
     try {
       if(Object.keys(a).length!==Object.keys(expected).length ||
-          Object.entries(expected).some(([key,value])=>key==='boundary'||key==='claim' ? !samePointer(a[key],value) : a[key]!==value) ||
-          state.current_state!==b.state || state.active_agent!==b.role)
+          Object.entries(expected).some(([key,value])=>key==='boundary'||key==='claim' ? !samePointer(a[key],value) : a[key]!==value))
         throw new Error('retained admission differs from current claim or owner');
-      return {root,workflow,owner:owner.session_sha256,state:b.state,role:b.role,entry:entryDigest(state),claim,boundary,admission};
+      return {root,workflow,owner:owner.session_sha256,state:b.state,role:b.role,entry:entryDigest(state),claim,boundary,admission,
+        correction:b.contract==='knowledge-core-correction-boundary/v1'};
     } catch(error) {
       store(root,workflow,'lifecycle-rejected',{contract:'knowledge-core-lifecycle-rejection/v1',
         workflow_id:workflow,boundary,claim,call_id:event.parentToolCallId,role:event.agent,
@@ -447,6 +495,7 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
       state:state.current_state,role:state.active_agent,entry:entryDigest(state),claim,boundary};
     if(claim) {
       const b=evidence(root,owner.workflow_id,boundary);
+      expected.correction=b.contract==='knowledge-core-correction-boundary/v1';
       expected.admission=writeLifecycle(root,owner.workflow_id,boundary,'admitted',{
         contract:'knowledge-core-native-admission/v1',workflow_id:owner.workflow_id,
         boundary,claim,dispatch_id:b.dispatch_id,role:b.role,state:b.state,
@@ -477,6 +526,22 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
     try {
       if(event.index!==0 || event.agent!==expected.role || typeof event.id!=='string' || !event.id)
         throw new Error('native lifecycle event differs from expected child identity');
+      if(expected.claim && ['started','completed','failed','aborted'].includes(event.status)) {
+        const session=sessionPathDigest(event.sessionFile);
+        const start=lifecyclePointer(root,workflow,expected.boundary,'started');
+        const terminal=lifecyclePointer(root,workflow,expected.boundary,'terminal');
+        const candidate=event.status==='started' ? {
+          contract:'knowledge-core-native-start/v1',admission:expected.admission,
+          child_id:event.id,session_sha256:session
+        } : {contract:'knowledge-core-native-terminal/v1',admission:expected.admission,
+          started:start,child_id:event.id,session_sha256:session,status:event.status};
+        const existing=event.status==='started' ? start : terminal;
+        if(existing) {
+          if(!isDeepStrictEqual(evidence(root,workflow,existing),candidate))
+            throw new Error('conflicting native lifecycle replay');
+          return;
+        }
+      }
       const ref=parentRef(workflow);
       const previous=read(root,ref,true)?.value;
       const owner=workflowOwner(root,workflow,expected.owner);
@@ -484,8 +549,8 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
         const state=read(root,owner.state_ref).value;
         const k=pinnedPolicy(root,workflow,state);
         if(state.current_state!==expected.state||entryDigest(state)!==expected.entry||
-           (expected.claim && (!samePointer(k.dispatch_claim,expected.claim)||
-             !samePointer(k.outstanding_boundary||k.expected_review,expected.boundary)))) throw new Error('native started event differs from current stage/claim');
+           (expected.claim && (!samePointer(expected.correction?k.correction_claim:k.dispatch_claim,expected.claim)||
+             !samePointer(expected.correction?k.correction_boundary:(k.outstanding_boundary||k.expected_review),expected.boundary)))) throw new Error('native started event differs from current stage/claim');
         if(expected.planWindow) {
           if(!samePointer(k.plan_control_window,expected.planWindow))
             throw new Error('planner start differs from pinned window');
@@ -540,8 +605,8 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
         if(expected.claim) {
           const current=read(root,owner.state_ref).value;
           const k=pinnedPolicy(root,workflow,current);
-          if(!samePointer(k.dispatch_claim,expected.claim) ||
-             !samePointer(k.outstanding_boundary||k.expected_review,expected.boundary))
+          if(!samePointer(expected.correction?k.correction_claim:k.dispatch_claim,expected.claim) ||
+             !samePointer(expected.correction?k.correction_boundary:(k.outstanding_boundary||k.expected_review),expected.boundary))
             throw new Error('terminal event differs from active core claim');
           const start=lifecyclePointer(root,workflow,expected.boundary,'started');
           if(!start) throw new Error('terminal without verified started event remains uncertain');
@@ -581,11 +646,13 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
       throw new Error('binding requires live v6 delivery candidate');
     if (existing?.workflow_id===workflow) {
       pinnedPolicy(root,workflow,current.value);
+      verifyWorktree(root,workflow,current.value.execution.project_knowledge);
       attach(ctx);
       return {status:'already_bound',workflow_id:workflow};
     }
     if(!current.value.execution?.project_knowledge?.policy) bootstrap(root,workflow,current);
-    pinnedPolicy(root,workflow,read(root,ROOT+workflow+'.json').value);
+    const knowledge=pinnedPolicy(root,workflow,read(root,ROOT+workflow+'.json').value);
+    verifyWorktree(root,workflow,knowledge);
     let retained=retainedBinding(root,workflow);
     if(!retained) {
       const value={contract:'knowledge-core-session-binding/v1',workflow_id:workflow,
@@ -599,7 +666,9 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
     if(identity.contract!=='knowledge-core-session-binding/v1'||identity.workflow_id!==workflow||
        identity.state_ref!==ROOT+workflow+'.json'||identity.workspace!==root||!SHA.test(identity.session_sha256??''))
       throw new Error('invalid per-workflow session provenance');
-    const value=workflowOwner(root,workflow,identity.session_sha256);
+    if(knowledge.contract_profile==='knowledge-core/harness-v1' && identity.session_sha256!==session)
+      throw new Error('occupied worktree; use a separate linked worktree');
+    const value={...workflowOwner(root,workflow,identity.session_sha256),root,raw_session_path:ctx.sessionManager.getSessionFile()};
     selectedWorkflows.set(key,value);
     attach(ctx);
     return {status:'bound',workflow_id:workflow};
@@ -624,7 +693,11 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
       const ref=read(root,bindingRef(workflow),true)?bindingRef(workflow):BINDING;
       releaseBinding(root,workflow,hash(current.raw),{contract:'knowledge-core-binding-recovery/v1',
         workflow_id:workflow,state_sha256:hash(current.raw),
-        binding:{ref,sha256:hash(legacy.raw)},owner:legacy.value.session_sha256});
+        binding:{ref,sha256:hash(legacy.raw)},owner:legacy.value.session_sha256,
+        ...(k.contract_profile==='knowledge-core/harness-v1' ? {occupant: (() => {
+          const raw=read(root,OCCUPANT,true)?.raw;
+          return raw ? {ref:OCCUPANT,sha256:hash(raw)} : null;
+        })()} : {})});
     }
     selectedWorkflows.delete(root+'\0'+sessionIdentity(ctx));
     return {status:'released',workflow_id:workflow};
@@ -632,26 +705,59 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
   function guardWrite(event,ctx) {
     if (!ctx?.cwd) return undefined;
     try {
-      const root=fs.realpathSync(ctx.cwd),owner=selectedOwner(root,ctx)||parentOwner(root,ctx.agent);
-      if(!owner) return undefined;
+      if(['read','grep','glob','find','ls'].includes(event?.toolName)) return undefined;
+      const root=fs.realpathSync(ctx.cwd);
+      const owner=selectedOwner(root,ctx)||parentOwner(root,ctx.agent);
+      const correction=correctionFor(root,ctx.agent);
+      if(correction) {
+        if(['write','edit'].includes(event?.toolName)) {
+          const ref=path.relative(root,path.resolve(root,event.input?.path??'')).split(path.sep).join('/');
+          if(!correction.allowed_paths.includes(ref)) return fail('correction writes only canonical allowed artifacts');
+          safeFile(root,ref,true);
+          return undefined;
+        }
+        return fail('correction_execution_forbidden: correction permits reads and allowed artifact writes only');
+      }
       // Refuse executor invocations, not task prose or read/compile tools.
       // Same-OS callers can bypass this cooperating hook; it is not a sandbox.
       if(!['task','read','grep','glob','find','ls'].includes(event?.toolName)) {
         const input=event.input||{};
-        const commands=[input.command,input.code,input.script,Array.isArray(input.args)?input.args.join(' '):null].filter(x=>typeof x==='string');
-        if(commands.some(command=>/(?:^|[\s"'/\\])knowledge_operator_recovery(?:\.py)?["']?\s+["']?(?:recover|commit)(?=[\s"']|$)/.test(command)))
-          return fail('local owner recovery requires the operator console command outside agent tools');
+        const commands=[input.command,input.code,input.script,Array.isArray(input.args)?input.args.join(' '):input.args].filter(x=>typeof x==='string');
+        if([...commands,commands.join(' ')].some(command=>/(?:^|[\s"'/\\])knowledge_operator_recovery(?:\.py)?["']?\s+["']?(?:recover|commit)(?=[\s"']|$)/.test(command))) {
+          let unavailable=false;
+          try { sessionIdentity(ctx); } catch { unavailable=true; }
+          if(owner || unavailable) return fail('local owner recovery requires the operator console command outside agent tools');
+        }
       }
       if(!['write','edit'].includes(event?.toolName) || typeof event.input?.path!=='string')
         return undefined;
       const ref=path.relative(root,path.resolve(root,event.input.path)).split(path.sep).join('/');
-      if([owner.state_ref,bindingRef(owner.workflow_id),BINDING,LEASE,ROOT+owner.workflow_id+'-core-update.lock',ROOT+owner.workflow_id+'-core-update.guard',parentRef(owner.workflow_id),writerRef(owner.workflow_id)].includes(ref) ||
+      const occupant=occupantOwner(root);
+      if(occupant && owner?.workflow_id!==occupant.workflow_id)
+        return fail('occupied worktree; use a separate linked worktree');
+      if(!owner) {
+        if(ref===OCCUPANT || ref===BINDING || ref===LEASE || (ref.startsWith(ROOT) && rawSelection(root,ctx)))
+          return fail('selected session identity unavailable; protected runtime write refused');
+        let unavailable=false;
+        try { sessionIdentity(ctx); } catch { unavailable=true; }
+        if(unavailable && ref.startsWith(ROOT)) {
+          const tail=ref.slice(ROOT.length),workflow=tail.split('/')[0].replace(/-evidence$/,'').replace(/\.json$/,'');
+          if(ID.test(workflow) && liveCandidate(read(root,ROOT+workflow+'.json',true)?.value) &&
+             (tail===workflow+'.json' || tail.startsWith(workflow+'-evidence/core-')))
+            return fail('session file unavailable; protected runtime write refused');
+        }
+        return undefined;
+      }
+      if([OCCUPANT,owner.state_ref,bindingRef(owner.workflow_id),BINDING,LEASE,ROOT+owner.workflow_id+'-core-update.lock',ROOT+owner.workflow_id+'-core-update.guard',parentRef(owner.workflow_id),writerRef(owner.workflow_id)].includes(ref) ||
          ref.startsWith(ROOT+owner.workflow_id+'-evidence/core-plan-') ||
          ref.startsWith(ROOT+owner.workflow_id+'-evidence/core-lifecycle-') ||
          ref.startsWith(ROOT+owner.workflow_id+'-evidence/core-writer-terminal-') ||
          ref.startsWith(ROOT+owner.workflow_id+'-evidence/core-intent-provenance-') ||
          ref.startsWith(ROOT+owner.workflow_id+'-evidence/core-publication-rejected-') ||
          ref.startsWith(ROOT+owner.workflow_id+'-evidence/core-artifact-') ||
+         ref.startsWith(ROOT+owner.workflow_id+'-evidence/core-correction-') ||
+         ref.startsWith(ROOT+owner.workflow_id+'-evidence/core-worktree-') ||
+         ref.startsWith(ROOT+owner.workflow_id+'-evidence/core-admission-refusal-') ||
          ref.startsWith(ROOT+owner.workflow_id+'-evidence/core-transition-') ||
          ref.startsWith(ROOT+owner.workflow_id+'-evidence/core-recovery-authority-') ||
          ref.startsWith(ROOT+owner.workflow_id+'-evidence/core-operator-') ||
@@ -663,20 +769,53 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
   function before(event, ctx, {commit=true}={}) {
     if (event?.toolName !== 'task') return undefined;
     const items = Array.isArray(event.input?.tasks) ? event.input.tasks : [event.input];
-    const marked = items.some(item => typeof item?.task === 'string' && item.task.includes(MARKER));
+    const correctionMarked=items.some(item=>typeof item?.task==='string' && item.task.includes(CORRECTION_MARKER));
+    const marked = correctionMarked || items.some(item => typeof item?.task === 'string' && item.task.includes(MARKER));
     if (!ctx?.cwd) return marked ? fail('explicit core task requires workspace identity') : undefined;
     try {
+      const readonly=items.length>0 && items.every(item=>['thinker','uiux_designer'].includes(item?.agent));
+      const root=fs.realpathSync(ctx.cwd),occupant=occupantOwner(root);
+      if(ctx.agent?.kind==='sub' && correctionFor(root,ctx.agent))
+        return fail('correction_execution_forbidden: nested tasks are not allowed');
+      if(!marked && readonly) return undefined;
+      const selectedSession=selectedOwner(root,ctx);
+      if(occupant && selectedSession?.workflow_id!==occupant.workflow_id && ctx.agent?.kind!=='sub')
+        return fail('occupied worktree; use a separate linked worktree');
+      if(!selectedSession && rawSelection(root,ctx))
+        return fail('selected session identity unavailable');
       if(ctx.agent?.kind==='sub') {
+        if(correctionFor(root,ctx.agent)) return fail('correction_execution_forbidden: nested tasks are not allowed');
         const reason=coreNestedReason(ctx.cwd,ctx.agent,ctx.sessionManager?.getSessionFile?.());
         return reason ? fail(reason) : undefined;
       }
-      const selection=marked ? boundaryOwner(ctx.cwd,items,sessionIdentity(ctx)) : selectedOwner(ctx.cwd,ctx);
+      const selection=marked && !correctionMarked ? boundaryOwner(ctx.cwd,items,sessionIdentity(ctx)) : selectedOwner(ctx.cwd,ctx);
       if(!selection) return undefined;
       const owner={...selection};
       const boundState = read(ctx.cwd,owner.state_ref).value;
       if (!liveCandidate(boundState) || boundState.workflow_id !== owner.workflow_id || boundState.status !== 'running')
         return fail('bound workflow is not running; explicit terminal/recovery review required');
       const boundKnowledge = pinnedPolicy(ctx.cwd,owner.workflow_id,boundState);
+      if(boundKnowledge.correction_boundary) {
+        const active=boundKnowledge.correction_boundary;
+        const boundary=evidence(ctx.cwd,owner.workflow_id,active);
+        const exact=CORRECTION_MARKER+boundary.parent_dispatch_id+' '+boundary.index+' '+active.sha256;
+        if(!correctionMarked || items.length!==1 || items[0]?.agent!==boundary.role ||
+           typeof items[0].task!=='string' || items[0].task.split(/\r?\n/).filter(line=>line.startsWith(CORRECTION_MARKER)).join('\n')!==exact ||
+           boundKnowledge.correction_claim || boundary.contract!=='knowledge-core-correction-boundary/v1')
+          return fail('exact single correction task required; outstanding correction stays held');
+        sessionIdentity(ctx);
+        if(!commit) return undefined;
+        const current=read(ctx.cwd,owner.state_ref);
+        const claim=store(ctx.cwd,owner.workflow_id,'correction-claim',{contract:'knowledge-core-dispatch-claim/v1',
+          workflow_id:owner.workflow_id,boundary:active,dispatch_id:boundary.dispatch_id,intent_digest:boundary.intent_digest});
+        const request=store(ctx.cwd,owner.workflow_id,'correction-request',{boundary:active,claim});
+        run(ctx.cwd,owner.workflow_id,hash(current.raw),request,'correction-claim');
+        const persisted=read(ctx.cwd,owner.state_ref).value.execution?.project_knowledge?.correction_claim;
+        if(!samePointer(persisted,claim)) throw new Error('durable correction claim publication unavailable');
+        expectParent(event,ctx,owner,boundState,claim,active);
+        return undefined;
+      }
+      if(correctionMarked) return fail('no armed correction boundary');
       const selected=boundKnowledge.outstanding_boundary||boundKnowledge.expected_review||boundKnowledge.plan_control_window;
       if(selected) owner.session_sha256=evidence(ctx.cwd,owner.workflow_id,selected).native_owner??owner.session_sha256;
       if (['PRE_IMPLEMENT_TESTING','TESTING'].includes(boundState.current_state)) {

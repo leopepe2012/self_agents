@@ -45,6 +45,17 @@ B3_CONTRACT_PROFILE = "knowledge-core/b3-v1"
 B3_PROFILE_WRITER_ENABLED = False  # staged, explicit release/quiescence gate required
 B4_CONTRACT_PROFILE = "knowledge-core/b4-v1"
 B4_PROFILE_WRITER_ENABLED = False  # H6/H11 staged; no release or migration
+HARNESS_CONTRACT_PROFILE = "knowledge-core/harness-v1"
+HARNESS_ENROLLMENT_ENABLED = False
+
+
+def harness_profile(knowledge):
+    return core_contract_profile(knowledge) == HARNESS_CONTRACT_PROFILE
+
+
+def b_family_profile(knowledge):
+    profile = core_contract_profile(knowledge)
+    return None if profile == HARNESS_CONTRACT_PROFILE else profile
 
 
 def b2_profile(knowledge):
@@ -68,7 +79,7 @@ def core_contract_profile(knowledge):
             raise ValueError("Retry accounting requires explicit B3 profile")
         return None
     value=knowledge["contract_profile"]
-    if value not in (B1_CONTRACT_PROFILE,B2_CONTRACT_PROFILE,B3_CONTRACT_PROFILE,B4_CONTRACT_PROFILE):
+    if value not in (B1_CONTRACT_PROFILE,B2_CONTRACT_PROFILE,B3_CONTRACT_PROFILE,B4_CONTRACT_PROFILE,HARNESS_CONTRACT_PROFILE):
         raise ValueError("Unsupported explicit core contract profile; compatible reader required")
     if value not in (B3_CONTRACT_PROFILE,B4_CONTRACT_PROFILE) and ("retry_policy" in knowledge or "retry_policy_ref" in knowledge or "retry_extensions" in knowledge):
         raise ValueError("Retry accounting cannot mix with legacy profiles")
@@ -78,7 +89,7 @@ def core_contract_profile(knowledge):
 
 
 def plan_check_contract(knowledge):
-    profile=core_contract_profile(knowledge)
+    profile=b_family_profile(knowledge)
     if profile==B4_CONTRACT_PROFILE:
         return "knowledge-plan-check/v4"
     return "knowledge-plan-check/v3" if profile else "knowledge-plan-check/v2"
@@ -87,7 +98,7 @@ def plan_check_contract(knowledge):
 def profile_history_required(knowledge):
     # Preserve the unprofiled staged fixture lane; explicit B1 history is
     # independent of the future-enrollment switch and deployment version.
-    return bool(core_contract_profile(knowledge)) or default_history_required()
+    return bool(b_family_profile(knowledge)) or default_history_required()
 
 
 def require_profile_writer(knowledge):
@@ -96,11 +107,17 @@ def require_profile_writer(knowledge):
             raise ValueError("B4 planning writer remains staged; historical read only")
     elif b3_profile(knowledge) and not B3_PROFILE_WRITER_ENABLED:
         raise ValueError("B3 retry writer remains staged; historical read only")
-    if core_contract_profile(knowledge) and not default_live_enabled():
+    if b_family_profile(knowledge) and not default_live_enabled():
         raise ValueError("Pinned B1 profile requires a compatible active v6 writer; historical read only")
 
 
 def fresh_core_profile():
+    if HARNESS_ENROLLMENT_ENABLED:
+        if any((B1_PROFILE_WRITER_ENABLED, B2_PROFILE_WRITER_ENABLED,
+                B3_PROFILE_WRITER_ENABLED, B4_PROFILE_WRITER_ENABLED)):
+            raise ValueError("Harness enrollment configuration cannot mix with B-family writer switches")
+        if default_live_enabled():
+            return HARNESS_CONTRACT_PROFILE
     if B4_PROFILE_WRITER_ENABLED and default_live_enabled():
         return B4_CONTRACT_PROFILE
     if B3_PROFILE_WRITER_ENABLED and default_live_enabled():

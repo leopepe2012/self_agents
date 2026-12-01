@@ -90,6 +90,75 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(again["project_knowledge"]["contract_profile"],B1_CONTRACT_PROFILE)
         self.assertEqual(self.path.read_bytes(),original)
 
+    def linked_worktree(self, name):
+        if not (self.root / ".git").exists():
+            subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+            (self.root / ".git/info/exclude").write_text(".agents/orchestration/runtime/\n", encoding="utf-8")
+            (self.root / "anchor.txt").write_text("fixture\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(self.root), "add", "anchor.txt"], check=True)
+            subprocess.run(["git", "-C", str(self.root), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                            "commit", "-qm", "fixture"], check=True)
+        linked = self.root / name
+        subprocess.run(["git", "-C", str(self.root), "worktree", "add", "--detach", str(linked)],
+                       check=True, capture_output=True)
+        shutil.copytree(ROOT / ".agents/orchestration", linked / ".agents/orchestration",
+                        ignore=shutil.ignore_patterns("runtime"))
+        return linked
+
+    def bootstrap_in(self, where, workflow_id, *, enrolled=True):
+        from unittest.mock import patch
+        import workflow_definition
+        self.assertTrue(hasattr(workflow_definition, "HARNESS_ENROLLMENT_ENABLED"),
+                        "approved enrollment switch workflow_definition.HARNESS_ENROLLMENT_ENABLED is missing")
+        state = self.template("wf_feature_development")
+        state["workflow_id"] = workflow_id
+        ref = f".agents/orchestration/runtime/{workflow_id}.json"
+        target = where / ref
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(canonical_bytes(state))
+        digest = hashlib.sha256(target.read_bytes()).hexdigest()
+        with patch("workflow_definition.HARNESS_ENROLLMENT_ENABLED", enrolled):
+            return publish(where, ref, digest)
+
+    def test_vp010_vp024_linked_bootstrap_pins_harness_profile(self):
+        linked = self.linked_worktree("linked-a")
+        result = self.bootstrap_in(linked, "w1")
+        self.assertEqual(result["project_knowledge"].get("contract_profile"), "knowledge-core/harness-v1")
+        identity = result["project_knowledge"]["worktree_identity"]
+        self.assertTrue((linked / identity["ref"]).is_file())
+        self.assertTrue((linked / ".agents/orchestration/runtime/.knowledge-core-worktree-occupant.json").is_file())
+
+    def test_vp010_occupied_worktree_refuses_a_second_workflow_naming_the_occupant(self):
+        linked = self.linked_worktree("linked-a")
+        self.bootstrap_in(linked, "w1")
+        with self.assertRaises(CheckError) as refused:
+            self.bootstrap_in(linked, "w2")
+        self.assertIn("w1", str(refused.exception))
+
+    def test_vp010_second_workflow_in_another_linked_worktree_is_admitted(self):
+        self.bootstrap_in(self.linked_worktree("linked-a"), "w1")
+        self.assertEqual(self.bootstrap_in(self.linked_worktree("linked-b"), "w2")["outcome"], "ready")
+
+    def test_vp010_main_checkout_refuses_enrollment(self):
+        self.linked_worktree("linked-a")
+        with self.assertRaisesRegex(CheckError, "linked_worktree_required"):
+            self.bootstrap_in(self.root, "w3")
+
+    def test_vp010_vp040_enrollment_off_bootstrap_is_unprofiled_without_identity_or_occupant(self):
+        linked = self.linked_worktree("linked-a")
+        result = self.bootstrap_in(linked, "w1", enrolled=False)
+        knowledge = result["project_knowledge"]
+        self.assertNotEqual(knowledge.get("contract_profile"), "knowledge-core/harness-v1")
+        self.assertNotIn("worktree_identity", knowledge)
+        self.assertFalse((linked / ".agents/orchestration/runtime/.knowledge-core-worktree-occupant.json").exists())
+
+    def test_vp024_harness_enrollment_with_a_b_switch_is_a_configuration_error(self):
+        from unittest.mock import patch
+        linked = self.linked_worktree("linked-a")
+        with patch("workflow_definition.B1_PROFILE_WRITER_ENABLED", True):
+            with self.assertRaisesRegex((CheckError, ValueError), "(?i)configuration"):
+                self.bootstrap_in(linked, "w1")
+
     def test_b3_policy_pin_fresh_bootstrap_and_config_drift(self):
         from unittest.mock import patch
         from workflow_definition import B3_CONTRACT_PROFILE, default_live_enabled, require_profile_writer

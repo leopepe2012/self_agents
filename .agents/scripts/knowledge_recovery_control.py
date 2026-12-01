@@ -163,8 +163,19 @@ def retained_binding(root,state,request,*,under_lock=False):
                 "state_sha256":digest_bytes(evidence_bytes(root,ref)),
                 "binding":{"ref":binding_ref(root,workflow),"sha256":digest_bytes(evidence_bytes(root,binding_ref(root,workflow)))},
                 "owner":binding["session_sha256"]}
-    if "diagnostic" in request and pointer(root,workflow,request["diagnostic"])!=diagnostic:
-        reject("Binding recovery diagnostic differs from exact terminal binding")
+    from workflow_definition import harness_profile
+    if harness_profile(state["execution"]["project_knowledge"]):
+        diagnostic["occupant"] = worktree.occupant_pointer(root)
+    if "diagnostic" in request:
+        persisted = pointer(root,workflow,request["diagnostic"])
+        comparable = dict(diagnostic)
+        if comparable.get("occupant") is None and persisted.get("occupant") is not None:
+            comparable["occupant"] = persisted["occupant"]
+        if comparable != persisted:
+            if diagnostic.get("occupant") != persisted.get("occupant"):
+                raise CheckError("occupant_replaced", "Worktree occupant replaced; nothing deleted")
+            reject("Binding recovery diagnostic differs from exact terminal binding")
+        diagnostic = persisted
     return {"diagnostic":diagnostic,"transition_authorized":False}
 
 
@@ -174,8 +185,19 @@ def recover_binding(root,state_ref,expected,request):
     if ref!=state_ref or "diagnostic" not in request:
         reject("Persist exact terminal binding recovery diagnostic before cleanup")
     with state_lock(target,expected,operation="recover-binding"):
+        persisted = pointer(root,workflow,request["diagnostic"])
+        if current_binding(root,workflow) is None:
+            historical(root,state)
+            if (state["current_state"] not in TERMINAL or persisted.get("contract")!="knowledge-core-binding-recovery/v1"
+                    or persisted.get("workflow_id")!=workflow or persisted.get("state_sha256")!=expected):
+                reject("Binding recovery diagnostic differs from terminal state")
+            if persisted.get("occupant") is not None:
+                worktree.remove_occupant(root,persisted["occupant"])
+            return {"outcome":"binding_already_recovered","diagnostic":request["diagnostic"],"transition_authorized":False}
         result=retained_binding(root,state,request,under_lock=True)
         binding=result["diagnostic"]["binding"]
+        if result["diagnostic"].get("occupant") is not None:
+            worktree.remove_occupant(root,result["diagnostic"]["occupant"])
         evidence_bytes(root,binding["ref"],binding["sha256"])
         (root/binding["ref"]).unlink()
         _sync_dir(target.parent)

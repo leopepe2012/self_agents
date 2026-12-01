@@ -276,6 +276,41 @@ class RetryPolicyTests(unittest.TestCase):
 
 
 class ActivationTests(unittest.TestCase):
+    def test_harness_profile_reader_preserves_raw_identity(self):
+        from workflow_definition import core_contract_profile
+        try:
+            profile = core_contract_profile({"contract_profile": "knowledge-core/harness-v1"})
+        except ValueError as error:
+            self.fail(f"harness profile reader rejected enrolled state: {error}")
+        self.assertEqual(profile, "knowledge-core/harness-v1")
+
+    def test_unknown_profile_is_rejected_by_the_python_reader(self):
+        from workflow_definition import core_contract_profile
+        with self.assertRaises(ValueError):
+            core_contract_profile({"contract_profile": "knowledge-core/unknown-v1"})
+
+    def test_vp017_failure_file_refs_are_exact(self):
+        from knowledge_stage_evidence import verify_final_report
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "source.md").write_text("fixture source", encoding="utf-8")
+            (root / "evidence.log").write_text("fixture failure", encoding="utf-8")
+            state = {"artifacts":{"verification_plan":"verification.md", "test_execution_plan":"plan.json"},
+                     "testing":{"source_state":"IMPLEMENTATION"}}
+            plan = {"source_change_ref":"source.md", "selected_cases":{"required":["VP1"]}}
+            report = {"status":"failed", "verification_plan_ref":"verification.md", "test_execution_plan_ref":"plan.json",
+                      "source_change_ref":"source.md", "testing_source_state":"IMPLEMENTATION",
+                      "case_results":[{"case_id":"VP1", "result":"failed", "evidence_mode":"executed", "evidence_refs":["evidence.log"]}],
+                      "failures":[{"case_id":"VP1", "classification":"production_code", "probable_cause":"assertion failed"}],
+                      "conclusion":{"result":"failed", "blocking_failures":["VP1"]}}
+            for ref in ("evidence.log:12", "evidence.log\r", "missing.log"):
+                with self.subTest(ref=ref):
+                    report["failures"][0]["file_refs"] = [ref]
+                    with self.assertRaisesRegex(CheckError, r"test_report\.failures\[0\]\.file_refs\[0\]"):
+                        verify_final_report(root, state, plan, report, require_success=False)
+            report["failures"][0]["file_refs"] = ["evidence.log"]
+            self.assertEqual(verify_final_report(root, state, plan, report, require_success=False), {"production_code"})
+
     def test_b2_final_delivery_outcomes_and_partial_observations(self):
         from knowledge_stage_evidence import verify_final_report
         with tempfile.TemporaryDirectory() as tmp:

@@ -227,6 +227,8 @@ Reject flow mappings, nested mappings/lists inside items (including execution_su
 
 The first offending line in document order reports `PRE report <field_path> at line <N>: <reason>`. Paths are `pre_test_report.<key>` or `pre_test_report.<section>[<zero-based-index>].<key>` (the item path when no key parses); document-level errors name `pre_test_report` and the offending fence. Lines are 1-based in the original document after removing a BOM, count CRLF as one break and include preceding prose/fences.
 
+Semantic readiness exceptions have no grammar line number: every `not_executed` observation must state a nonblank raw/scalar reason or refuse `PRE report pre_test_report.observations[<i>].reason: not_executed requires a stated readiness exception reason`. Grammar failures retain the document-line diagnostic above. Final failure `file_refs`, `artifact_refs` and `stack_trace_ref` are exact paths: never trim; C0/DEL is `<field>[<index>]: control character U+XXXX`. A nonexistent full `path:line[:column]` with an existing regular path prefix is refused; put line locations in `probable_cause` or `log_excerpt` instead.
+
 
 ### Single canonical report artifact
 
@@ -292,6 +294,8 @@ On staged core PRE/final tester close, validate the exact canonical report bytes
 For the staged `knowledge-core/b2-v1` profile, each seal pins an immutable `tester-delivery/v2` record with exact report and dependency snapshots, dispatch/cycle/intent/claim and workspace digest. `activation-publish --publish-operation redeliver` accepts `report`, `supersedes` and `correction_reason` only before resolution, with native terminal and idle delegation, unchanged workspace/dependencies and mechanically equivalent whole JSON or PRE line endings. The prior candidate is superseded atomically with the active revision, and must be re-indexed before resolution. The same content is idempotent; the two-correction cap is derived across the same logical slot from immutable lineage, not a mutable counter. Semantic or execution changes require the existing fresh-dispatch/recovery path. Fresh B2 enrollment remains disabled; no automatic legacy migration.
 
 When a B2 seal cannot be resolved, verified artifact rejection retains the expected revision plus exact observed mismatch evidence, or the exact return projection that contradicts the seal. Recovery without an ordinary result retains the sealed report as historical evidence, not as an accepted return. A later dispatch opens a fresh cycle under existing bounded retry rules. Never reuse a sealed report as evidence of new execution, a native terminal callback, or no-start.
+
+Pinned harness uses a separate pre-delivery bounded mechanical correction protocol, not B2 redelivery. Outstanding/held `correction_boundary` blocks tester close. After a settled correction, close validates the canonical report under the original cycle token; no test result, measurement, case or evidence identity may change. A correction task must not execute tests/builds or shell/code. Context observations, immutable original/attempt snapshots and charged correction lineage are retained under the [runtime correction protocol](./RUNTIME_CONTRACT.md#harness-profile-admission-and-correction). Invalid preflight is not correctable and uncertain lifecycle/delta stays held.
 
 ### Staged explicit static-check reuse (D08/D09, writer disabled)
 

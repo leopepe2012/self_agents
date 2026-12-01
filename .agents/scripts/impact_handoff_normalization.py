@@ -16,7 +16,11 @@ class ImpactError(Exception):
     pass
 
 
-def path_identity(root, value):
+def path_identity(root, value, field="impact_handoff.changed_files", index=0):
+    if isinstance(value, str):
+        for char in value:
+            if ord(char) < 32 or ord(char) == 127:
+                raise ImpactError(f"{field}[{index}]: control character U+{ord(char):04X}")
     if (not isinstance(value,str) or not value or not relative_posix(value)
             or PurePosixPath(value).is_absolute()
             or any(c in value for c in ("*", "?", "[", "]"))
@@ -226,22 +230,22 @@ def normalize(root, handoff, cli_paths, *, baseline_ref=None, baseline_sha256=No
             gap("MALFORMED_HANDOFF_FIELD",key)
             return []
         return value
-    def exact_paths(seq):
+    def exact_paths(seq, field="impact_handoff.changed_files"):
         result=set()
-        for value in seq:
-            path_identity(root,value)
+        for index, value in enumerate(seq):
+            path_identity(root,value,field,index)
             if any(p.casefold()==value.casefold() and p!=value for p in result):
                 raise ImpactError("Case-alias impact paths")
             result.add(value)
         return result
     # Explicit empty arrays assert no change; omission is different.
     cli=list(cli_paths)
-    declared_sets=[exact_paths(cli)] if cli else []
+    declared_sets=[exact_paths(cli,"--changed-file")] if cli else []
     for key in ("changed_files","changed_paths"):
         if key in handoff:
             paths=values(key)
             if isinstance(handoff[key],list):
-                declared_sets.append(exact_paths(paths))
+                declared_sets.append(exact_paths(paths,"impact_handoff.changed_files" if key=="changed_files" else "changed_paths"))
     declared=set().union(*declared_sets)
     if source is not None:
         if baseline_ref is not None or baseline_sha256 is not None:

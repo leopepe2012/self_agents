@@ -1787,7 +1787,13 @@ def bind_intent(root: Path, args: argparse.Namespace, output: dict, *, direct_re
     before = registry_from_data(root, prior["baseline_registry"]) if prior else rows
     initial_digest = snapshot["initial_registry_digest"]
     if not prior and output["registry_digest"] != initial_digest:
-        raise CheckError("registry_conflict", "Registry changed since pinned initialization; reconcile before approval", INDEX, exit_code=1)
+        error = CheckError("registry_conflict", "Registry changed since pinned initialization; use a new workflow ID in an authorized linked worktree with fresh bootstrap, plan check and approval", INDEX, exit_code=1)
+        error.finding_details = {"expected_registry_digest": initial_digest,
+            "expected_registry_status": snapshot["initial_registry_status"],
+            "observed_registry_digest": output["registry_digest"], "observed_registry_status": output["registry_status"],
+            "policy_snapshot": {"ref": args.policy_snapshot, "sha256": digest_bytes(evidence_bytes(root, args.policy_snapshot))},
+            "recovery": "successor_reapproval"}
+        raise error
     declaration = None
     after = before
     accuracy_docs = {}
@@ -2189,6 +2195,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             code, path, error_exit = "input_unreadable", None, 2
         error_finding = finding(code, str(exc), path=path)
+        error_finding.update(getattr(exc, "finding_details", {}))
         if mode == "stale":
             output["findings"].append(error_finding)
             output["outcome"] = "unavailable"

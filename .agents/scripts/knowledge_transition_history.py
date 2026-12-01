@@ -6,7 +6,7 @@ from check_knowledge_targets import CheckError, canonical_digest
 from check_result_contract import extract_payload
 from knowledge_core import pointer, ROLES, logical_slot
 from knowledge_provenance import store
-from workflow_definition import profile_history_required, core_contract_profile
+from workflow_definition import profile_history_required, core_contract_profile, b_family_profile
 
 CORE=set(ROLES)|{"CODE_REVIEW"}
 
@@ -27,6 +27,9 @@ def provenance_value(state,result,request,audit):
            "completion":request.get("completion")}
     if "contract_profile" in k:
         value["contract_profile"]=k["contract_profile"]
+    if audit.get("admission_refusal") is not None:
+        value["admission_refusal"] = audit["admission_refusal"]
+        value["source_state_sha256"] = audit["source_state_sha256"]
     if audit.get("review_plan_check") is not None:
         value["review_plan_check"]=audit["review_plan_check"]
     return value
@@ -72,7 +75,7 @@ def verify_entry(root,state,i,ref,*,strict,historical,new_write=False,retained=N
         reject("Historical ordinary transition entry differs")
     d=pointer(root,workflow,h["ordinary_decision"],historical=historical)
     validate_decision(d,workflow,h,strict=strict,
-                      new_write=new_write or bool(core_contract_profile(k)))
+                      new_write=new_write or bool(b_family_profile(k)))
     from knowledge_result_lineage import retained_evidence_pointer
     for p in d["evidence"]:
         pointer(root,workflow,retained_evidence_pointer(p,retained or {}),json=False,historical=historical)
@@ -100,7 +103,7 @@ def verify_entry(root,state,i,ref,*,strict,historical,new_write=False,retained=N
             if (strict or entry.get("plan_check") is not None) and (
                     not entry.get("plan_check") or entry["plan_check"]!=v.get("plan_check")):
                 reject("Historical approval differs from the presented plan check")
-        if core_contract_profile(k):
+        if b_family_profile(k):
             plan=pointer(root,workflow,v["plan_check"],historical=historical)
             from knowledge_plan_contract import verify_plan_contract
             scope=pointer(root,workflow,plan["scope_check"],historical=historical)
@@ -166,6 +169,28 @@ def verify(root,state,intents,records):
                 reject("Historical blocked/resume identity differs")
         if source=="TESTING" and event=="production_failure" and target!={"IMPLEMENTATION":"IMPLEMENTATION","REMEDIATION":"REMEDIATION","TEST_REMEDIATION":"REMEDIATION"}.get(v.get("testing_source")):
             reject("Historical testing production route differs")
+        if v.get("admission_refusal") is not None:
+            from workflow_definition import harness_profile
+            from knowledge_recovery import ADMISSION_STAGES, admission_certain
+            from knowledge_return_rejection import verify_rejected_route
+            refusal = pointer(root,workflow,v["admission_refusal"],historical=True)
+            if (not harness_profile(k) or source not in ADMISSION_STAGES
+                    or d.get("admission_refusal") != v["admission_refusal"]
+                    or v["admission_refusal"] not in d["evidence"] or d.get("recovery_resolution") is not None
+                    or refusal.get("contract") != "knowledge-core-admission-refusal/v1"
+                    or refusal.get("state_sha256") != v.get("source_state_sha256")
+                    or refusal.get("history_digest") != canonical_digest(history[:i])
+                    or refusal.get("intent") != v.get("intent")
+                    or refusal.get("observation_digest") != canonical_digest(refusal.get("observation"))
+                    or not admission_certain(refusal["observation"],refusal["dispatch_id"])
+                    or any(b["dispatch_id"] == refusal["dispatch_id"] for b, _ in records)):
+                reject("Historical admission refusal lineage differs or dispatch identity was reused")
+            if refusal.get("observation_pointer"):
+                observation = pointer(root,workflow,refusal["observation_pointer"],historical=True)
+                if observation.get("observation") != refusal["observation"]:
+                    reject("Historical admission observation differs")
+            verify_rejected_route(source,event,target,v.get("blocker"))
+            continue
         if source in CORE:
             p=v.get("resolution")
             if p not in resolutions:
@@ -180,8 +205,8 @@ def verify(root,state,intents,records):
             if not eligible or resolutions[eligible[-1]]!=p:
                 reject("Historical transition does not use latest resolution")
             from knowledge_return_rejection import is_rejected,verify_rejected_route
-            if e["outcome"] in ("not_started","interrupted") or is_rejected(e):
-                if is_rejected(e):
+            if e["outcome"] in ("not_started","interrupted","uncorrectable_return") or is_rejected(e):
+                if is_rejected(e) or e["outcome"] == "uncorrectable_return":
                     verify_rejected_route(source,event,target,v.get("blocker"))
                 if (target!="BLOCKED" or d.get("recovery_resolution")!=p or p not in d["evidence"]
                         or v.get("blocker",{}).get("resume_target")!=source or e.get("return") is not None):

@@ -188,6 +188,26 @@ class BuilderTests(unittest.TestCase):
         (self.root/"handoff.json").write_text(json.dumps(handoff))
         self.parsed(self.vp009(),2)
 
+    def test_vp016_exact_impact_paths(self):
+        handoff = json.loads((self.root / "handoff.json").read_text())
+        path = "src/pay/callback.py"
+        for value in (path + "\r", path + ":12", "../escape.py"):
+            with self.subTest(path=value):
+                handoff["changed_files"] = [value]
+                (self.root / "handoff.json").write_text(json.dumps(handoff))
+                result = self.vp009()
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                if value.endswith("\r"):
+                    self.assertIn("impact_handoff.changed_files[0]", result.stderr + result.stdout)
+                    self.assertIn("U+000D", result.stderr + result.stdout)
+        result = self.run_builder("--changed-file", path + "\r")
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("--changed-file[0]", result.stderr + result.stdout)
+        self.assertIn("U+000D", result.stderr + result.stdout)
+        handoff["changed_files"] = [path]
+        (self.root / "handoff.json").write_text(json.dumps(handoff))
+        self.assertEqual(self.parsed(self.vp009())["builder"]["inputs"]["changed_paths"], [path])
+
     def test_b4_legacy_without_baseline_cannot_exclude(self):
         result=self.run_builder("--plan","projection.json","--source-change-ref","plans/report.md",
             "--testing-source-state","IMPLEMENTATION","--impact-handoff","handoff.json",base=False)

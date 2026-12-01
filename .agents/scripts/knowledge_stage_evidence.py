@@ -389,7 +389,7 @@ def verify_final_report(root,state,plan,report,*,require_success=True,reuse_path
         reject("Unsuccessful final report requires classified failure evidence")
     by_id={row["case_id"]:row for row in rows}
     classified_cases=set()
-    for row in failures:
+    for index, row in enumerate(failures):
         case=row.get("case_id")
         if row.get("classification") not in FAILURE_CLASSES:
             reject("Invalid final failure classification")
@@ -400,12 +400,30 @@ def verify_final_report(root,state,plan,report,*,require_success=True,reuse_path
         if not any(isinstance(row.get(key),str) and row[key].strip()
                    for key in ("probable_cause","log_excerpt","stack_trace_ref")):
             reject("Final failure lacks a concrete diagnostic")
+        def verify_ref(ref, key, position):
+            field = f"test_report.failures[{index}].{key}[{position}]"
+            for char in ref:
+                if ord(char) < 32 or ord(char) == 127:
+                    reject(f"{field}: control character U+{ord(char):04X}")
+            suffix = re.fullmatch(r"(.+?):\d+(?::\d+)?", ref)
+            if suffix:
+                from check_knowledge_targets import optional_regular_path
+                try:
+                    prefix = optional_regular_path(root, suffix[1])
+                except CheckError:
+                    prefix = None
+                if prefix is not None and not (root / ref).is_file():
+                    reject(f"{field}: line suffix is not a path; cite lines in probable_cause or log_excerpt")
+            try:
+                evidence_bytes(root, ref)
+            except CheckError as exc:
+                reject(f"{field}: {exc}")
         if row.get("stack_trace_ref"):
-            evidence_bytes(root,row["stack_trace_ref"])
+            verify_ref(row["stack_trace_ref"], "stack_trace_ref", 0)
         for key in ("file_refs","artifact_refs"):
             if key in row:
-                for ref in string_ids(row[key],key):
-                    evidence_bytes(root,ref)
+                for position, ref in enumerate(string_ids(row[key],key)):
+                    verify_ref(ref, key, position)
     # A report-level diagnostic may explain a compile/runner failure before
     # case execution, but cannot stand in for observed failed cases.
     missing={row["case_id"] for row in rows if row["result"]=="failed"}-classified_cases
@@ -648,7 +666,7 @@ def verify_pre_report(root,state,plan,raw,result,*,require_success=True):
     if len(by_id)!=len(entries):
         reject("Duplicate PRE artifact ID")
     observed=[]
-    for row in report["observations"]:
+    for index, row in enumerate(report["observations"]):
         aid=yaml_scalar(row.get("artifact_id",""))
         if aid not in by_id or sorted(yaml_ids(row.get("requirement_or_case_ids","")))!=sorted(by_id[aid]["requirement_or_case_ids"]):
             reject("PRE observation does not match manifest")
@@ -661,8 +679,10 @@ def verify_pre_report(root,state,plan,raw,result,*,require_success=True):
                          for obligation in obligations for value,_,binding in row_requirements(obligation))
             if explicit and observation=="not_executed":
                 reject("Explicit PRE input requires a fresh observation pending H13")
-        if observation=="not_executed" and not yaml_scalar(row.get("reason","")):
-            reject("PRE not_executed requires a stated readiness exception reason")
+        if observation=="not_executed":
+            reason = row.get("reason", "")
+            if not reason or not reason.strip() or not yaml_scalar(reason).strip():
+                reject(f"PRE report pre_test_report.observations[{index}].reason: not_executed requires a stated readiness exception reason")
         observed.append(aid)
         if row.get("evidence_refs"):
             for ref in yaml_ids(row["evidence_refs"]):
@@ -881,9 +901,9 @@ def preparation_targets(root,state):
     """Read approved preparation using the same prospective parser."""
     ref=state["artifacts"].get("implementation_plan")
     raw=evidence_bytes(root,ref)
-    from workflow_definition import core_contract_profile
+    from workflow_definition import b_family_profile
     k=state.get("execution",{}).get("project_knowledge",{})
-    if core_contract_profile(k):
+    if b_family_profile(k):
         parse_preparation_declaration(raw,state["approval"].get("approved_scope",[]),projection=True)
     return parse_preparation_declaration(raw,state["approval"].get("approved_scope",[]))
 
@@ -938,9 +958,9 @@ def verify_preparation(root,state,payload):
     for row in gaps:
         if not row.get("reason"):
             reject("Preparation gap lacks reason")
-    from workflow_definition import core_contract_profile
+    from workflow_definition import b_family_profile
     verify_preparation_accounting(root,targets,manifest,ids,
-        profiled=bool(core_contract_profile(state["execution"]["project_knowledge"])))
+        profiled=bool(b_family_profile(state["execution"]["project_knowledge"])))
     compile_ref=manifest.get("compile_validation_ref")
     if not isinstance(compile_ref,dict) or compile_ref.get("plan_snapshot_ref")!=plan_identity:
         reject("Compile evidence differs from approved preparation plan")

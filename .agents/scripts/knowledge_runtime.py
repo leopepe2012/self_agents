@@ -434,9 +434,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--state", required=True)
     parser.add_argument("--core-request")
     parser.add_argument("--expected-state-sha256", type=sha_arg)
-    parser.add_argument("--publish-operation", choices=("recover-plan-controls", "register-supplied-plan", "declare-plan-controls", "register-plan-controls", "extend-retry-budget", "index-result", "redeliver", "reject-return", "bind", "arm", "commit", "review-arm", "review-commit", "no-start", "interrupted", "record-partial", "recover-parent", "recover-writer", "recover-lease", "recover-lock", "recover-binding", "recover-orphan-arm", "enroll-recovery-authority", "recover-owner", "recover-owner-cleanup", "claim", "complete"))
+    parser.add_argument("--publish-operation", choices=("correction-arm", "correction-claim", "correction-commit", "uncorrectable", "recover-occupant", "recover-plan-controls", "register-supplied-plan", "declare-plan-controls", "register-plan-controls", "extend-retry-budget", "index-result", "redeliver", "reject-return", "bind", "arm", "commit", "review-arm", "review-commit", "no-start", "interrupted", "record-partial", "recover-parent", "recover-writer", "recover-lease", "recover-lock", "recover-binding", "recover-orphan-arm", "enroll-recovery-authority", "recover-owner", "recover-owner-cleanup", "claim", "complete"))
     parser.add_argument("--phase", choices=("bootstrap", "bootstrap-publish", "scope-plan", "plan", "preflight", "result", "review", "complete", "verify", "native-enrollment-check",
-                                         "core-prepare", "core-arm", "core-resolve", "core-commit",
+                                         "core-correction-prepare", "core-correction-resolve", "core-uncorrectable", "core-admission-refusal", "core-recover-occupant", "core-prepare", "core-arm", "core-resolve", "core-commit",
                                          "core-review-prepare", "core-review-arm", "core-review-resolve",
                                          "core-review-commit", "core-complete", "core-no-start", "core-recovery-status", "core-interrupted", "core-record-partial", "core-recover-parent", "core-recover-writer", "core-recover-lock", "core-recover-binding", "core-recover-orphan-arm", "core-observe-owner-recovery", "core-history", "core-reject-return", "core-request-build", "core-request-preflight", "activation-plan", "activation-intent", "activation-publish", "transition-publish", "ordinary-publish"), required=True)
     parser.add_argument("--preflight-operation",choices=("transition-publish","ordinary-publish","activation-plan","activation-intent","core-prepare","core-review-prepare"))
@@ -589,7 +589,20 @@ def main(argv: list[str] | None = None) -> int:
                 request = obj(strict_json(evidence_bytes(root, args.core_request), args.core_request,
                                           "runtime_knowledge_invalid"), "Core request")
                 validate_request(args.phase,request)
-                if args.phase=="core-reject-return":
+                if args.phase in ("core-correction-prepare", "core-correction-resolve", "core-uncorrectable"):
+                    from knowledge_return_correction import prepare as correction_prepare, resolve as correction_resolve, uncorrectable
+                    output.update({"core-correction-prepare":correction_prepare,"core-correction-resolve":correction_resolve,
+                                   "core-uncorrectable":uncorrectable}[args.phase](root,state,request))
+                    operation=None
+                elif args.phase=="core-admission-refusal":
+                    from knowledge_recovery import admission_refusal
+                    output.update(admission_refusal(root,state,request))
+                    operation=None
+                elif args.phase=="core-recover-occupant":
+                    from knowledge_worktree import recover_occupant
+                    output.update(recover_occupant(root,state,request))
+                    operation=None
+                elif args.phase=="core-reject-return":
                     from knowledge_return_rejection import proposal
                     output.update(proposal(root,state,request))
                     operation=None

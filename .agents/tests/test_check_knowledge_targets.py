@@ -1266,6 +1266,22 @@ class KnowledgeV2EnforcementTests(unittest.TestCase):
         self.write_feature()
         self.assertEqual(self.reconcile("review")["outcome"], "passed")
 
+    def test_vp021_initial_bind_reports_pinned_registry_conflict(self) -> None:
+        snapshot = (self.root / self.policy).read_bytes()
+        self.ws.write(INDEX, INDEX_HEAD)
+        observed = sha256((self.root / INDEX).read_bytes())
+        self.baseline = self.ws.capture_v2("registry-appeared")
+        output = self.bind(code=1)
+        finding = next(item for item in output["findings"] if item["code"] == "registry_conflict")
+        self.assertEqual((self.root / self.policy).read_bytes(), snapshot)
+        self.assertFalse((self.root / self.intent).exists())
+        self.assertIn("expected_registry_digest", finding)
+        self.assertIsNone(finding["expected_registry_digest"])
+        self.assertEqual(finding.get("observed_registry_digest"), observed)
+        self.assertEqual(finding.get("policy_snapshot"), {"ref":self.policy, "sha256":sha256(snapshot)})
+        self.assertEqual(finding.get("path"), INDEX)
+        self.assertEqual(finding.get("recovery"), "successor_reapproval")
+
     def test_preflight_and_accepted_result_rollback(self) -> None:
         stage = ".baselines/staging.json"
         self.save(stage, {"writer_dispatch_id": "writer", "before_writer_dispatch_ids": ["early"]})

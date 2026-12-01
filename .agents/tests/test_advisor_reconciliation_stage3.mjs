@@ -87,6 +87,33 @@ function nativeReview(f) {
   assert.equal(loadLedger(f.root,f.workflowId).pending_review.state,'pending');
 }
 
+test('VP-008 missing session preserves startup and blocks protected operations', async t => {
+  const f = fixture(t);
+  f.runtime.workflow_definition_version = 6;
+  f.saveRuntime();
+  fs.unlinkSync(f.mainFile);
+  const call = (toolName, input) => f.handles.get('tool_call')({toolName, input, toolCallId:'startup'}, f.ctx);
+  const before = fs.readdirSync(f.evidenceDir).sort();
+  for (const tool of ['read', 'grep', 'glob', 'find', 'ls']) {
+    await t.test(`${tool} remains usable`, () => assert.equal(call(tool, {path:'notes.txt'}), undefined));
+  }
+  await t.test('ordinary bash remains usable', () => assert.equal(call('bash', {command:'git status'}), undefined));
+  await t.test('unmarked thinker remains usable', () => assert.equal(call('task', {agent:'thinker', task:'analysis'}), undefined));
+  await t.test('marked task is refused', () => {
+    const verdict = call('task', {agent:'implementer', task:'KNOWLEDGE_CORE_BOUNDARY d1 ' + 'a'.repeat(64)});
+    assert.equal(verdict?.block, true);
+    assert.match(verdict.reason, /session file unavailable/);
+  });
+  for (const [tool, input] of [
+    ['bash', {command:'python .agents/scripts/knowledge_operator_recovery.py recover'}],
+    ['python', {code:'knowledge_operator_recovery recover'}],
+    ['bash', {script:'knowledge_operator_recovery', args:['recover']}],
+  ]) {
+    await t.test(`${tool} operator recovery is refused`, () => assert.equal(call(tool, input)?.block, true));
+  }
+  assert.deepEqual(fs.readdirSync(f.evidenceDir).sort(), before);
+});
+
 test('successful native runtime write binds one checkpoint workflow and main session',t=>{
   const f=fixture(t);
   f.writeEvent();

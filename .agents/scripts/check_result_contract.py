@@ -297,6 +297,10 @@ def dispatch_problems(dispatch: dict[str, Any]) -> list[str]:
                 text(key, config, "agent_config.")
         else:
             problems.append("agent_config must be an object")
+    if "receipt_policy" in dispatch and dispatch["receipt_policy"] != "model-gate/v1":
+        problems.append("unsupported receipt_policy")
+    if dispatch.get("receipt_policy") == "model-gate/v1" and not isinstance(config, dict):
+        problems.append("model-gate/v1 requires agent_config")
     assurance = dispatch.get("assurance")
     if assurance is not None:
         if isinstance(assurance, dict):
@@ -496,7 +500,7 @@ def identity_findings(payload: dict[str, Any], dispatch: dict[str, Any], found: 
         found.add("violated", "identity_mismatch")
 
 
-def receipt_findings(payload: dict[str, Any], dispatch: dict[str, Any], root: Path, found: Findings) -> str:
+def receipt_findings(payload: dict[str, Any], dispatch: dict[str, Any], root: Path, found: Findings, observation=None) -> str:
     receipt = payload["context_preflight"]
     before = len(found.reasons)
     if receipt["status"] != "complete":
@@ -505,13 +509,91 @@ def receipt_findings(payload: dict[str, Any], dispatch: dict[str, Any], root: Pa
     mismatch = receipt["role_instruction"] != f".agents/agent_instructions/{dispatch['agent']}.md"
     if config:
         mismatch = (mismatch or receipt["runtime"] != config["runtime"]
-                    or receipt["resolved_model"] != config["model"]
+                    or (observation is None and receipt["resolved_model"] != config["model"])
                     or not same_root(receipt["repository_root"], config["repository_root"]))
     if mismatch:
         found.add("not_verified", "receipt_mismatch")
     if not safe_gate_exists(root, receipt["authoritative_gate"]):
         found.add("not_verified", "gate_path_unresolvable")
     return "valid" if len(found.reasons) == before else "invalid"
+
+
+def context_findings(payload, dispatch, observation, root, found):
+    strict = dispatch.get("receipt_policy") == "model-gate/v1"
+    def unverified(code):
+        if strict:
+            found.add("not_verified", code)
+        return "not_verified"
+    if not isinstance(observation, dict) or observation.get("contract") != "knowledge-core-context-observation/v1":
+        return unverified("context_observation_missing")
+    from check_knowledge_targets import CheckError, evidence_bytes
+    try:
+        from capture_context_observation import selected_gate
+        if (observation.get("dispatch_id") != dispatch["dispatch_id"]
+                or observation.get("workflow_id") != dispatch.get("workflow_id")
+                or observation.get("configured_model") != dispatch.get("agent_config", {}).get("model")):
+            return unverified("context_observation_mismatch")
+        workflow = dispatch["workflow_id"]
+        def read_pointer(value):
+            if (not isinstance(value, dict) or set(value) != {"ref", "sha256"}
+                    or not isinstance(value["ref"], str)
+                    or not value["ref"].startswith(f".agents/orchestration/runtime/{workflow}-evidence/")
+                    or not isinstance(value["sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", value["sha256"])):
+                raise ValueError("Invalid context evidence pointer")
+            return json.loads(evidence_bytes(root, value["ref"], value["sha256"]))
+        dispatch_pointer = observation["dispatch"]
+        if read_pointer(dispatch_pointer) != dispatch:
+            return unverified("context_observation_mismatch")
+        boundary = read_pointer(observation["boundary"])
+        chain = observation["native_lifecycle"]
+        start = read_pointer(chain["started"])
+        terminal = read_pointer(chain["terminal"])
+        admission = read_pointer(chain["admission"])
+        if (boundary["dispatch"] != dispatch_pointer or boundary["dispatch_id"] != dispatch["dispatch_id"]
+                or admission.get("boundary") != observation["boundary"]
+                or admission.get("dispatch_id") != dispatch["dispatch_id"]
+                or start.get("admission") != chain["admission"]
+                or terminal.get("admission") != chain["admission"] or terminal.get("started") != chain["started"]
+                or start.get("child_id") != terminal.get("child_id") or start.get("child_id") != observation.get("child_id")
+                or start.get("session_sha256") != terminal.get("session_sha256")
+                or start.get("session_sha256") != observation.get("session_sha256")):
+            return unverified("context_observation_mismatch")
+        epochs = observation.get("epochs")
+        model = observation.get("final_actual_model")
+        if (not isinstance(model, str) or not model or not isinstance(epochs, list) or not epochs
+                or any(not isinstance(epoch, dict) for epoch in epochs)
+                or epochs[-1].get("model") != model
+                or len({epoch["start"] for epoch in epochs}) != len(epochs)
+                or [epoch["start"] for epoch in epochs] != sorted(epoch["start"] for epoch in epochs)):
+            return unverified("context_observation_invalid")
+        receipt = payload["context_preflight"]
+        expected = selected_gate(root, model)
+        if receipt["resolved_model"] != model or receipt["authoritative_gate"] != expected:
+            if strict:
+                found.add("not_verified", "gate_selection_mismatch")
+        invalid = None
+        for index, epoch in enumerate(epochs):
+            if epoch.get("selected_gate") != selected_gate(root, epoch.get("model")):
+                return unverified("context_observation_invalid")
+            action = epoch.get("first_task_action")
+            if action is None:
+                continue
+            call, completed = epoch.get("gate_read_call"), epoch.get("gate_read_result")
+            good = epoch.get("selected_gate") == "not_found" or (
+                isinstance(call,dict) and isinstance(completed,dict)
+                and call.get("toolCallId") == completed.get("toolCallId")
+                and call["record_ordinal"] < completed["record_ordinal"] < action["record_ordinal"])
+            if not good or epoch.get("verdict") == "gate_read_after_work":
+                invalid = index if invalid is None else invalid
+        if invalid is not None or observation.get("verdict") == "violated":
+            if strict:
+                found.add("violated", observation.get("reason") or "gate_read_after_work")
+            return "violated"
+        if observation.get("verdict") != "evidenced" or observation.get("first_invalid_epoch") is not None:
+            return unverified("context_observation_invalid")
+        return "evidenced"
+    except (CheckError, KeyError, TypeError, ValueError, OSError, AttributeError):
+        return unverified("context_observation_invalid")
 
 
 def evidence_findings(payload: dict[str, Any], dispatch: dict[str, Any], evidence: Any, found: Findings) -> None:
@@ -550,17 +632,13 @@ def evidence_findings(payload: dict[str, Any], dispatch: dict[str, Any], evidenc
             found.add("violated", "out_of_scope_paths")
 
 
-def boundary_outcome(payload: dict[str, Any], dispatch: dict[str, Any], evidence: Any, root: Path
-                     ) -> tuple[Findings, str, str]:
+def boundary_outcome(payload: dict[str, Any], dispatch: dict[str, Any], evidence: Any, root: Path,
+                     observation=None) -> tuple[Findings, str, str]:
     found = Findings()
     identity_findings(payload, dispatch, found)
-    receipt = receipt_findings(payload, dispatch, root, found)
+    receipt = receipt_findings(payload, dispatch, root, found, observation)
     evidence_findings(payload, dispatch, evidence, found)
-    usable = isinstance(evidence, dict) and evidence.get("dispatch_id") == dispatch["dispatch_id"]
-    read = evidence.get("gate_paths_read") if usable else None
-    gate = payload["context_preflight"]["authoritative_gate"]
-    performed = ("evidenced" if isinstance(read, list)
-                 and gate in [posix(p) for p in read if isinstance(p, str)] else "not_verified")
+    performed = context_findings(payload, dispatch, observation, root, found)
     return found, receipt, performed
 
 
@@ -587,6 +665,12 @@ def build_report(args: argparse.Namespace, root: Path) -> tuple[int, dict[str, A
         except ValueError:
             evidence = None  # unparseable evidence is unusable, not a refusal
 
+    observation = None
+    if getattr(args, "context_observation", None):
+        try:
+            observation = json.loads(read_text(resolve_inside(root, args.context_observation, "context observation"), "context observation"))
+        except ValueError:
+            pass
     report: dict[str, Any] = {
         "result_contract": CONTRACT_ID, "dispatch_id": dispatch["dispatch_id"], "variant": dispatch["variant"],
         "schema": {"outcome": "invalid" if errors else "valid", "errors": errors},
@@ -597,12 +681,16 @@ def build_report(args: argparse.Namespace, root: Path) -> tuple[int, dict[str, A
         report["context_preflight"] = {"receipt": "not_evaluated", "gate_performed": "not_verified"}
         code = EXIT_INVALID
     else:
-        found, receipt, performed = boundary_outcome(payload, dispatch, evidence, root)
+        found, receipt, performed = boundary_outcome(payload, dispatch, evidence, root, observation)
         event = payload.get("proposed_event")
         report["dispatch_boundary"] = {"outcome": found.outcome(), "reasons": found.codes()}
         report["transition"] = {"outcome": "not_evaluated", "proposed_event": event,
                                 "in_allowed_events": event in dispatch["allowed_events"] if event else None}
         report["context_preflight"] = {"receipt": receipt, "gate_performed": performed}
+        if isinstance(observation, dict):
+            report["context_preflight"].update(first_invalid_epoch=observation.get("first_invalid_epoch"),
+                final_actual_model=observation.get("final_actual_model"), fallback_chain=observation.get("fallback_chain", []),
+                notes=["model_fallback"] if observation.get("final_actual_model") not in (None, dispatch.get("agent_config", {}).get("model")) else [])
         code = EXIT_VALID if found.outcome() == "verified" else EXIT_NOT_VERIFIED
     report["transition_authorized"] = False
     emit = payload["result"]["impact_handoff"] if code == EXIT_VALID and row["impact_projection"] else None
@@ -647,6 +735,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dispatch")
     parser.add_argument("--result")
     parser.add_argument("--boundary-evidence")
+    parser.add_argument("--context-observation")
     parser.add_argument("--output")
     parser.add_argument("--emit-impact-handoff")
     parser.add_argument("--validate-registry", action="store_true")

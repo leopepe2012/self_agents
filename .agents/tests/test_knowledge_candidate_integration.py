@@ -64,6 +64,11 @@ class CandidateIntegrationTests(unittest.TestCase):
     def test_disabled_checked_intent_all_delivery_names(self):
         self.exercise_disabled_intent()
 
+    def test_vp015_unprofiled_index_refusal_preserves_state(self):
+        diagnostic, before, after = self.run_stages(lifecycle=True, active_v6=True, index_refusal=True)
+        self.assertEqual(after, before)
+        self.assertIn("Protected indexing requires pinned B2 profile", diagnostic)
+
     def test_interrupted_native_execution_recovery_and_retry(self):
         self.exercise_disabled_intent(recovery=True)
 
@@ -447,6 +452,16 @@ class CandidateIntegrationTests(unittest.TestCase):
     def test_scheduled_writer_retry_and_earlier_dispatch_after_writer_refusals(self):
         self.run_stages(lifecycle=True,active_v6=True,capture="greenfield",schedule_retry="writer")
 
+    def test_vp011_foreign_out_of_scope_file_is_refused_naming_the_path(self):
+        diagnostic, before, after = self.run_stages(lifecycle=True, active_v6=True, foreign_scope=True)
+        self.assertEqual(after, before)
+        self.assertIn("src/foreign.py", diagnostic)
+
+    def test_vp020_testing_blocked_requires_blocker_first(self):
+        diagnostic, before, after = self.run_stages(lifecycle=True, active_v6=True, blocker_preflight=True)
+        self.assertEqual(after, before)
+        self.assertRegex(diagnostic, r"ordinary-publish.*execution\.blocker")
+
     def test_local_operator_claimed_recovery_refusals_partial_cleanup_and_audit(self):
         self.run_stages(lifecycle=True,preparation=True,owner_recovery="started",active_v6=True,local_operator=True)
 
@@ -653,7 +668,7 @@ class CandidateIntegrationTests(unittest.TestCase):
         self.assertEqual(report_path.read_bytes(),raw_report)
 
     def run_stages(self, *, lifecycle, preparation=False, remediation=None, workflow_name="wf_feature_development", advisor_only=False,
-                   resume=False, revision=False, expand_scope=False,recovery_cancel=False,owner_recovery=False,active_v6=False,supplied_plan=False,capture=None,b1_profile=False,b2_profile=False,reject_review=False,reject_mutation=False,reject_artifact=False,sealed_recovery=False,b3_infrastructure=False,b3_delivery=False,b4_planning=False,static_reuse=False,reuse_origin=None,shared_workspace=None,incident_close=False,local_operator=False,schedule_retry=False):
+                   resume=False, revision=False, expand_scope=False,recovery_cancel=False,owner_recovery=False,active_v6=False,supplied_plan=False,capture=None,b1_profile=False,b2_profile=False,reject_review=False,reject_mutation=False,reject_artifact=False,sealed_recovery=False,b3_infrastructure=False,b3_delivery=False,b4_planning=False,static_reuse=False,reuse_origin=None,shared_workspace=None,incident_close=False,local_operator=False,schedule_retry=False,blocker_preflight=False,index_refusal=False,foreign_scope=False):
         b2_profile=b2_profile or b3_delivery or b4_planning
         # Real Git and checker; fixture child returns (not installed agents).
         # This is not an authorized workflow transition or installed agent test.
@@ -1193,6 +1208,14 @@ class CandidateIntegrationTests(unittest.TestCase):
                     previous = stage
                 else:
                     self.assertEqual(persisted["current_state"],stage)
+                if blocker_preflight and stage == "TESTING":
+                    self.assertIsNone(persisted["execution"].get("blocker"))
+                    original = (root / state_ref).read_bytes()
+                    try:
+                        advance("testing_blocked", "BLOCKED")
+                    except CheckError as error:
+                        return str(error), original, (root / state_ref).read_bytes()
+                    self.fail("testing_blocked published without a blocker")
                 attempts=(1,2,3) if b3_infrastructure and stage=="PREPARE_CODEBASE" else ((2,) if lifecycle and resume and stage=="IMPLEMENTATION" and visits[stage]==2 else ((1,) if lifecycle else (1,2)))
                 for attempt in attempts:
                     success = lifecycle or attempt == 2
@@ -1422,6 +1445,13 @@ class CandidateIntegrationTests(unittest.TestCase):
                     active = save(prefix+"boundary.json", boundary)
                     request["boundary"] = active
                     armed = publish_update(root, state_ref, before["sha256"], "review-arm" if review else "arm", request)
+                    if index_refusal:
+                        original = (root / state_ref).read_bytes()
+                        try:
+                            publish_update(root, state_ref, sha256(original), "index-result", {})
+                        except CheckError as error:
+                            return str(error), original, (root / state_ref).read_bytes()
+                        self.fail("protected indexing accepted an unprofiled boundary")
                     if schedule_retry and stage==("PRE_IMPLEMENT_TESTING" if schedule_retry is True else "IMPLEMENTATION"):
                         # PRE-O-015 (REQ-012, VP-013): ordered reserved early retry; unprofiled (B3 off) staged workflow.
                         persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
@@ -2261,6 +2291,17 @@ class CandidateIntegrationTests(unittest.TestCase):
                                     resolve(root,persisted,{**resolution_request,"review_report":bad_same_slot},review=True)
                             finally:
                                 original_path.write_bytes(original_raw)
+                    if foreign_scope and stage=="IMPLEMENTATION":
+                        foreign=root/"src/foreign.py"
+                        foreign.parent.mkdir(parents=True,exist_ok=True)
+                        foreign.write_bytes(b"foreign\n")
+                        original=(root/state_ref).read_bytes()
+                        try:
+                            resolve(root,persisted,resolution_request,review=review)
+                        except CheckError as error:
+                            self.assertEqual(foreign.read_bytes(),b"foreign\n")
+                            return str(error),original,(root/state_ref).read_bytes()
+                        self.fail("settlement accepted a foreign out-of-scope change")
                     resolved = resolve(root, persisted, resolution_request, review=review)
                     if b2_profile and agent=="tester" and persisted["execution"]["dispatch_return"].get("delivery_revision"):
                         from knowledge_delivery_revision import chain

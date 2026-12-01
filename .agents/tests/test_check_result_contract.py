@@ -453,7 +453,7 @@ class CheckResultContractTests(unittest.TestCase):
         out = self.assert_valid(self.d1(), self.r1(), build_evidence())
         self.assertEqual(out["context_preflight"], {"receipt": "valid", "gate_performed": "not_verified"})
         out = self.assert_valid(self.d1(), self.r1(), build_evidence(gate_paths_read=[GATE]))
-        self.assertEqual(out["context_preflight"]["gate_performed"], "evidenced")
+        self.assertEqual(out["context_preflight"]["gate_performed"], "not_verified")
 
         self.assertFalse((self.w1 / ".codex/AGENTS.md").exists())
         for name, receipt, reason in (("absent gate", {"authoritative_gate": ".codex/AGENTS.md"},
