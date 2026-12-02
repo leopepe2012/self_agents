@@ -284,7 +284,9 @@ publish(Path(sys.argv[2]), ".agents/orchestration/runtime/w1.json", sys.argv[3])
         code, out = run("core-recover-occupant", preview)
         self.assertNotEqual(code, 0, out)
         self.assertEqual(occupant.read_bytes(), owned)
-        # This fixture tests terminal cleanup routing, not terminal history certification.
+        # A terminal label without actual transition provenance is not
+        # release authority. Positive cleanup is tested on the real completed
+        # candidate lifecycle in test_knowledge_candidate_integration.
         state = json.loads(target.read_bytes())
         state.update(current_state="CANCELLED", status="cancelled", active_agent=None)
         target.write_bytes(canonical_bytes(state))
@@ -299,23 +301,18 @@ publish(Path(sys.argv[2]), ".agents/orchestration/runtime/w1.json", sys.argv[3])
                 self.assertEqual(occupant.read_bytes(), owned)
         target.write_bytes(before)
         code, out = run("core-recover-occupant", preview)
-        self.assertEqual(code, 0, out)
+        self.assertNotEqual(code, 0, out)
         self.assertEqual(occupant.read_bytes(), owned)
-        diagnostic = write_request("occupant-diagnostic.json", out["diagnostic"])
+        diagnostic = write_request("occupant-diagnostic.json", {
+            "contract": "knowledge-core-occupant-recovery/v1", "workflow_id": "w1",
+            "occupant": worktree.expected_occupant(linked, state),
+            "identity": state["execution"]["project_knowledge"]["worktree_identity"],
+            "state_sha256": hashlib.sha256(before).hexdigest()})
         request = write_request("occupant-request.json", {"diagnostic": diagnostic})
-        occupant.write_bytes(worktree.occupant_bytes("foreign", state["execution"]["project_knowledge"]["worktree_identity"]))
-        foreign = occupant.read_bytes()
         code, out = run("activation-publish", request, "recover-occupant")
         self.assertNotEqual(code, 0, out)
-        self.assertEqual(occupant.read_bytes(), foreign)
-        occupant.write_bytes(owned)
-        for expected in ("occupant_recovered", "occupant_already_recovered"):
-            code, out = run("activation-publish", request, "recover-occupant")
-            self.assertEqual(code, 0, out)
-            self.assertEqual(out["outcome"], expected)
-            self.assertFalse(out["transition_authorized"])
-            self.assertFalse(occupant.exists())
-            self.assertEqual(target.read_bytes(), before)
+        self.assertEqual(occupant.read_bytes(), owned)
+        self.assertEqual(target.read_bytes(), before)
         code, out = run("activation-publish", request, "claim")
         self.assertNotEqual(code, 0, out)
         self.assertEqual(target.read_bytes(), before)

@@ -133,6 +133,32 @@ class ContextObservationProducerTests(NativeEvidenceFixture):
                 if reason is not None:
                     self.assertEqual(result["reason"], reason)
 
+    def test_sr003_correction_path_and_read_only_tool_parity(self):
+        import os
+        allowed = PREFIX + "pre-test-report.md"
+        paths = [allowed, str(self.root / allowed), "./" + allowed,
+                 PREFIX + "../" + WORKFLOW + "-evidence/pre-test-report.md"]
+        if os.name == "nt":
+            paths += [allowed.replace("/", "\\"), str(self.root / allowed).replace("/", "\\")]
+        for value in paths:
+            for tool in ("write", "edit"):
+                with self.subTest(path=value, tool=tool):
+                    result = analyze(self.root, self.transcript(action=tool, action_path=value),
+                                     correction_paths=[allowed])
+                    self.assertEqual(result["verdict"], "evidenced", result)
+        for tool, value in (("write", "../foreign.md"), ("write", str(self.root.parent / "foreign.md")),
+                            ("edit", PREFIX + "other.md"), ("bash", allowed), ("task", allowed)):
+            with self.subTest(tool=tool, path=value):
+                result = analyze(self.root, self.transcript(action=tool, action_path=value),
+                                 correction_paths=[allowed])
+                self.assertEqual(result["reason"], "correction_execution_forbidden", result)
+        result = analyze(self.root, self.transcript(action="ls", action_path="."),
+                         correction_paths=[allowed])
+        self.assertEqual(result["verdict"], "evidenced", result)
+        late = analyze(self.root, self.transcript(action="ls", action_path=".", late=True),
+                       correction_paths=[allowed])
+        self.assertEqual(late["reason"], "gate_read_after_work", late)
+
     def test_vp036_fallback_and_abandoned_branch(self):
         def encode(rows):
             return ("\n".join(json.dumps(row) for row in rows) + "\n").encode()

@@ -3152,9 +3152,53 @@ class CandidateIntegrationTests(unittest.TestCase):
                 else:
                     self.assertEqual([len(e.get("correction_lineage",[])) for b,e in records],[1,1,0,0])
                 expected=sha256((root/state_ref).read_bytes())
-                diagnostic=save(folder+"terminal-binding-recovery.json",retained_binding(root,persisted,{})["diagnostic"])
-                result=recover_binding(root,state_ref,expected,{"diagnostic":diagnostic})
-                self.assertEqual(result["outcome"],"binding_recovered")
+                if harness_post_retry:
+                    diagnostic=save(folder+"terminal-binding-recovery.json",retained_binding(root,persisted,{})["diagnostic"])
+                    result=recover_binding(root,state_ref,expected,{"diagnostic":diagnostic})
+                    self.assertEqual(result["outcome"],"binding_recovered")
+                else:
+                    # Rehearse a terminal instance with binding already absent
+                    # but exact occupant retained. The state was completed by
+                    # actual transition CAS, not by changing a status label.
+                    from knowledge_lifecycle import binding_ref
+                    (root/binding_ref(root,workflow)).unlink()
+                    owned=(root/harness_worktree.OCCUPANT).read_bytes()
+                    def occupant_cli(phase, request, *, publish=False):
+                        args=[sys.executable,str(REPO_ROOT/".agents/scripts/knowledge_runtime.py"),
+                              "--root",str(root),"--state",state_ref,"--phase",phase,
+                              "--core-request",request["ref"]]
+                        if publish:
+                            args+=["--publish-operation","recover-occupant",
+                                   "--expected-state-sha256",expected]
+                        proc=subprocess.run(args,capture_output=True,text=True,encoding="utf-8",timeout=60)
+                        return proc.returncode,json.loads(proc.stdout)
+                    preview=save(folder+"terminal-occupant-preview.json",{})
+                    code,value=occupant_cli("core-recover-occupant",preview)
+                    self.assertEqual(code,0,value)
+                    diagnostic=save(folder+"terminal-occupant-diagnostic.json",value["diagnostic"])
+                    request=save(folder+"terminal-occupant-request.json",{"diagnostic":diagnostic})
+                    # Audit again at publication, not just at preview.
+                    proof=root/persisted["execution"]["project_knowledge"]["transition_provenance"][-1]["ref"]
+                    proof_bytes=proof.read_bytes()
+                    try:
+                        proof.write_bytes(b"tampered terminal provenance")
+                        self.assertNotEqual(occupant_cli("activation-publish",request,publish=True)[0],0)
+                        self.assertEqual((root/harness_worktree.OCCUPANT).read_bytes(),owned)
+                    finally:
+                        proof.write_bytes(proof_bytes)
+                    try:
+                        foreign=harness_worktree.occupant_bytes("foreign",persisted["execution"]["project_knowledge"]["worktree_identity"])
+                        (root/harness_worktree.OCCUPANT).write_bytes(foreign)
+                        self.assertNotEqual(occupant_cli("activation-publish",request,publish=True)[0],0)
+                        self.assertEqual((root/harness_worktree.OCCUPANT).read_bytes(),foreign)
+                    finally:
+                        (root/harness_worktree.OCCUPANT).write_bytes(owned)
+                    for outcome in ("occupant_recovered","occupant_already_recovered"):
+                        code,value=occupant_cli("activation-publish",request,publish=True)
+                        self.assertEqual(code,0,value)
+                        self.assertEqual(value["outcome"],outcome)
+                        self.assertFalse(value["transition_authorized"])
+                        self.assertEqual(sha256((root/state_ref).read_bytes()),expected)
                 self.assertIsNone(current_binding(root,workflow))
                 self.assertIsNone(harness_worktree.occupant_pointer(root))
                 self.assertEqual(sha256((root/state_ref).read_bytes()),expected)

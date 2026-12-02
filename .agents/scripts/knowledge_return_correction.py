@@ -154,7 +154,7 @@ def canonical_artifacts(state, boundary, request):
         return "final", [prefix + "test-report.json"]
     ref = request.get("raw_return") or request.get("return")
     if not isinstance(ref, dict):
-        reject("correction_ineligible", "Original ordinary return pointer required")
+        reject("correction_uncertain", "Original ordinary return pointer required")
     return "return", [ref["ref"]]
 
 
@@ -171,10 +171,10 @@ def check_context(root, state, boundary, observation_ref, payload=None):
     active = k.get("correction_boundary" if correcting else "outstanding_boundary")
     claim = k.get("correction_claim" if correcting else "dispatch_claim")
     if not active or observation.get("boundary") != active or pointer(root, workflow, active) != boundary:
-        reject("correction_preflight_invalid", "Context observation differs from exact current boundary")
+        reject("correction_uncertain", "Context observation differs from exact current boundary")
     chain = inspect_lifecycle(root, workflow, active, boundary, claim, owner=boundary.get("native_owner"))
     if observation.get("native_lifecycle") != chain:
-        reject("correction_preflight_invalid", "Context observation differs from exact native lifecycle")
+        reject("correction_uncertain", "Context observation differs from exact native lifecycle")
     dispatch = pointer(root, workflow, boundary["dispatch"])
     if payload is None:
         epochs = observation.get("epochs", [])
@@ -184,8 +184,10 @@ def check_context(root, state, boundary, observation_ref, payload=None):
     verdict = context_findings(payload, dispatch, observation, root, found)
     if correcting and verdict == "violated" and "correction_execution_forbidden" in found.codes():
         reject("correction_execution_forbidden", "Correction child executed a forbidden tool")
-    if verdict != "evidenced" or found.outcome() != "verified":
+    if verdict == "violated" and found.outcome() == "violated":
         reject("correction_preflight_invalid", "Receipt/context observation is not correctable; completed parent requires core-uncorrectable")
+    if verdict != "evidenced" or found.outcome() != "verified":
+        reject("correction_uncertain", "Receipt/context evidence is not verified; retain parent for integrity review")
     return observation
 
 
@@ -209,13 +211,13 @@ def prepare(root, state, request, *, eligibility_only=False):
         reject("correction_ineligible", "Indexed, sealed or delivered returns require core-uncorrectable")
     kind, allowed = canonical_artifacts(state, boundary, request)
     if any(not isinstance(path, str) or not path.startswith(f".agents/orchestration/runtime/{workflow}-evidence/") for path in allowed):
-        reject("correction_ineligible", "Correction artifacts must be canonical workflow artifacts")
+        reject("correction_uncertain", "Correction artifacts must be canonical workflow artifacts")
     if kind == "return":
         requested = request.get("raw_return") or request.get("return")
         if lineage:
             first = pointer(root, workflow, lineage[0]["boundary"])
             if requested != first["originals"][0]["original"] or allowed != first["allowed_paths"]:
-                reject("correction_identity_mismatch", "Retry must name the exact first original return")
+                reject("correction_uncertain", "Retry must name the exact first original return")
         else:
             pointer(root, workflow, requested, json=False)
     originals = []
@@ -263,7 +265,7 @@ def prepare(root, state, request, *, eligibility_only=False):
         if not ordinary:
             reject("correction_uncertain", "Ordinary boundary evidence is unavailable; retain the parent boundary")
         if lineage and ordinary != first["request"].get("ordinary_evidence"):
-            reject("correction_identity_mismatch", "Retry must retain the original ordinary boundary evidence")
+            reject("correction_uncertain", "Retry must retain the original ordinary boundary evidence")
         ordinary_value = pointer(root, workflow, ordinary)
         verify_rejection_boundary_evidence(boundary, ordinary_value, verified_delta=True)
         if set(ordinary_value["actual_changed_paths"]) != delta:
@@ -278,7 +280,7 @@ def prepare(root, state, request, *, eligibility_only=False):
             reject("correction_ineligible", "Only recoverable serialization/projection failures are correctable")
         failure = {"code": code, "detail": checker}
     if failure is None and not lineage:
-        reject("correction_ineligible", "Original artifact has no canonical grammar or serialization refusal")
+        reject("correction_not_needed", "Original artifact has no canonical grammar or serialization refusal")
     if eligibility_only:
         return {"eligible": True}
     baseline = capture_v2_baseline(root)
@@ -664,20 +666,46 @@ def uncorrectable(root, state, request):
     reason = request.get("reason")
     if not isinstance(reason, str) or not reason.strip():
         reject("correction_ineligible", "Certain ineligibility or exhaustion reason required")
+    first = pointer(root, workflow, lineage[0]["boundary"]) if lineage else None
+    raw_return = request.get("raw_return") or request.get("return")
+    # Validate supplied identities even if prepare exits early for an indexed
+    # or sealed return. Never replace a stale caller pin with fresh bytes.
+    if boundary["role"] != "tester":
+        if first:
+            if raw_return is not None and raw_return != first["originals"][0]["original"]:
+                reject("correction_uncertain", "Original return differs from first correction pin")
+        else:
+            pointer(root, workflow, raw_return, json=False)
+    for field in ("ordinary_evidence", "context_observation"):
+        supplied = request.get(field)
+        if supplied is not None:
+            if first and supplied != first["request"].get(field):
+                reject("correction_uncertain", "Original evidence differs from first correction pin: " + field)
+            pointer(root, workflow, supplied)
     if len(lineage) < HARNESS_CORRECTION_LIMIT:
         try:
             prepare(root, state, request, eligibility_only=True)
-        except (CheckError, ValueError) as exc:
-            if getattr(exc, "code", None) in ("correction_uncertain", "correction_held", "correction_baseline_mismatch"):
+        except CheckError as exc:
+            # Only explicitly classified, certain ineligibility may consume
+            # the parent. Unknown errors, missing bytes and digest mismatches
+            # must keep the original claim held.
+            if exc.code not in ("correction_ineligible", "correction_identity_mismatch",
+                                "correction_preflight_invalid"):
                 raise
         else:
             reject("correction_ineligible", "Eligible correction remains; cannot discard a correctable return")
-    originals = pointer(root, workflow, lineage[0]["boundary"])["originals"] if lineage else []
+    originals = first["originals"] if first else []
     if not originals:
         _, refs = canonical_artifacts(state, boundary, request)
-        originals = [{"original": {"ref": ref, "sha256": digest_bytes(evidence_bytes(root, ref))},
-                      "snapshot": retain_bytes(root, workflow, evidence_bytes(root, ref))}
-                     for ref in refs if isinstance(ref, str) and optional_regular_path(root, ref) is not None]
+        for ref in refs:
+            if not isinstance(ref, str):
+                reject("correction_uncertain", "Missing canonical original artifact reference")
+            raw = evidence_bytes(root, ref)
+            original = {"ref": ref, "sha256": digest_bytes(raw)}
+            if boundary["role"] != "tester" and original != raw_return:
+                reject("correction_uncertain", "Original return bytes changed during settlement")
+            pointer(root, workflow, original, json=False)
+            originals.append({"original": original, "snapshot": retain_bytes(root, workflow, raw)})
         if not originals:
             reject("correction_uncertain", "No original return/report bytes remain; retain the boundary")
     diagnostic = {"contract": "knowledge-core-uncorrectable/v1", "workflow_id": workflow,

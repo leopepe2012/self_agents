@@ -158,6 +158,12 @@ def recover_occupant(root, state, request):
             "correction_boundary", "correction_claim", "partial_recovery")):
         raise CheckError("occupant_recovery_invalid", "Consistent terminal state without outstanding work required")
     require_parent_idle(root, workflow)
+    # The direct CLI is a release authority too. A terminal label alone
+    # cannot substitute for the audit performed by native/binding release.
+    from knowledge_recovery import historical
+    historical(root, state)
+    if optional_regular_path(root, f".agents/orchestration/runtime/{workflow}-bootstrap.lock") is not None:
+        raise CheckError("occupant_recovery_invalid", "Retained bootstrap lock; recover it before occupant release")
     identity = k.get("worktree_identity")
     expected = expected_occupant(root, state)
     owned_occupant(root, state)

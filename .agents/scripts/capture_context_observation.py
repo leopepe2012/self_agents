@@ -11,7 +11,8 @@ import json
 import os
 from pathlib import Path
 
-from check_knowledge_targets import CheckError, canonical_digest, digest_bytes, evidence_bytes, strict_json
+from check_knowledge_targets import (CheckError, canonical_digest, digest_bytes, evidence_bytes,
+                                     optional_regular_path, strict_json)
 
 CONTRACT = "knowledge-core-context-observation/v1"
 
@@ -55,6 +56,24 @@ def gate_input(root, tool, arguments):
                      ".cursor/AGENTS.md", ".cursor/CLAUDE.md", ".agents/AGENTS.md", ".agents/CLAUDE.md",
                      ".agent/AGENTS.md", ".agent/CLAUDE.md")
             or path.startswith((".agents/agent_instructions/", ".agents/skills/")))
+
+
+def correction_write_ref(root, value):
+    """Mirror native path.resolve/path.relative without following symlinks.
+
+    Only canonical in-worktree paths to safe regular files (or absent files)
+    can authorize a correction write. Use the local platform's separators.
+    """
+    if not isinstance(value, str) or not value or "\x00" in value:
+        return None
+    try:
+        base = Path(root).resolve()
+        target = Path(os.path.abspath(os.path.join(base, value)))
+        ref = target.relative_to(base).as_posix()
+        optional_regular_path(base, ref)
+        return ref
+    except (CheckError, OSError, ValueError):
+        return None
 
 
 def analyze(root, raw, *, correction_paths=None):
@@ -168,7 +187,9 @@ def analyze(root, raw, *, correction_paths=None):
                 position = {"record_ordinal": ordinal, "content_part_index": index, "toolCallId": call_id}
                 known_calls[call_id] = {"name": name, "arguments": arguments, "position": position}
                 if correction_paths is not None and not gate_input(root, name, arguments):
-                    if name not in ("read", "grep", "glob", "find") and not (name in ("write", "edit") and arguments.get("path") in correction_paths):
+                    if name not in ("read", "grep", "glob", "find", "ls") and not (
+                            name in ("write", "edit")
+                            and correction_write_ref(root, arguments.get("path")) in correction_paths):
                         forbidden = True
                 if not gate_input(root, name, arguments) and epoch["first_task_action"] is None:
                     epoch["first_task_action"] = position

@@ -344,6 +344,40 @@ class OrdinaryReturnCorrectionTests(NativeEvidenceFixture):
                 self.assertEqual((self.root / STATE_REF).read_bytes(), before)
                 self.assertEqual((self.root / self.raw["ref"]).read_bytes(), self.original_bytes)
 
+    def test_sr002_uncertain_return_evidence_cannot_settle_parent(self):
+        request = {**self.request(1), "reason": "fixture uncertain evidence"}
+        foreign_observation = pointer(self.root, WORKFLOW, self.parent_observation)
+        foreign_observation["boundary"] = self.ordinary
+        cases = (
+            {**request, "raw_return": {**self.raw, "sha256": "0"*64}},
+            {**request, "ordinary_evidence": {**self.ordinary, "sha256": "0"*64}},
+            {**request, "context_observation": {**self.parent_observation, "sha256": "0"*64}},
+            {**request, "context_observation": self.store("foreign-observation", foreign_observation)},
+            {**request, "ordinary_evidence": self.store("wrong-delta", {
+                "dispatch_id": "impl-1", "method": "baseline_comparison",
+                "baseline_ref": self.boundary["baseline"]["ref"],
+                "actual_changed_paths": [], "out_of_scope_paths": []})},
+        )
+        before = (self.root / STATE_REF).read_bytes()
+        for invalid in cases:
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(CheckError):
+                    correction.uncorrectable(self.root, self.state(), invalid)
+                self.assertEqual((self.root / STATE_REF).read_bytes(), before)
+                self.assertEqual((self.root / self.raw["ref"]).read_bytes(), self.original_bytes)
+        # Indexed status is not permission to ignore a stale original pin.
+        indexed = self.state()
+        dispatch = pointer(self.root, WORKFLOW, self.boundary["dispatch"])
+        indexed["metadata"]["raw_context"]["agent_outputs"].append({
+            **{field: dispatch[field] for field in ("result_contract", "agent", "variant", "dispatch_id")},
+            "result_ref": self.raw["ref"], "acceptance_ref": self.ordinary["ref"]})
+        self.persist(indexed)
+        before = (self.root / STATE_REF).read_bytes()
+        with self.assertRaises(CheckError):
+            correction.uncorrectable(self.root, self.state(), cases[0])
+        self.assertEqual((self.root / STATE_REF).read_bytes(), before)
+        self.assertEqual((self.root / self.raw["ref"]).read_bytes(), self.original_bytes)
+
 
 if __name__ == "__main__":
     unittest.main()
