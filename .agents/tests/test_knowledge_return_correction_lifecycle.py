@@ -117,6 +117,9 @@ class CorrectionLifecycleTests(NativeEvidenceFixture):
     def test_vp031_format_only_pre_correction_retains_original_and_parent(self):
         with self.assertRaises(CheckError):
             validate_tester_delivery(self.root, self.state(), self.original)
+        request = {"context_observation": self.parent_observation, "dispatch": self.dispatch("tester-1-c1")}
+        proposal = correction.prepare(self.root, self.state(), request)
+        self.assertEqual(proposal["correction_policy"], "mechanical")
         active, boundary, claim = self.prepare_arm_claim(1)
         self.save(self.report, self.corrected)
         observation = self.capture(active, self.chain(active, boundary, claim))
@@ -129,6 +132,28 @@ class CorrectionLifecycleTests(NativeEvidenceFixture):
         lineage = self.knowledge()["correction_lineage"]["tester-1"]
         self.assertEqual(correction.verify_lineage(self.root, WORKFLOW, lineage, self.active), lineage)
         self.assertEqual(lineage[0]["resolution"], ref)
+
+    def test_tester_correction_rechecks_cycle_and_input_pins(self):
+        active, boundary, claim = self.prepare_arm_claim(1)
+        self.save(self.report, self.corrected)
+        observation = self.capture(active, self.chain(active, boundary, claim))
+        original = self.state()
+        changed = copy.deepcopy(original)
+        changed["execution"]["dispatch_return"]["cycle_token"] = "foreign-cycle"
+        with self.assertRaisesRegex(CheckError, "phase or cycle changed"):
+            correction.resolve(self.root, changed, {"context_observation": observation})
+        self.assertEqual(self.state(), original)
+        plan_ref = original["artifacts"]["pre_test_execution_plan"]
+        plan_bytes = (self.root / plan_ref).read_bytes()
+        try:
+            (self.root / plan_ref).write_bytes(plan_bytes + b" ")
+            with self.assertRaisesRegex(CheckError, "evidence or freshness drift"):
+                correction.resolve(self.root, original, {"context_observation": observation})
+        finally:
+            (self.root / plan_ref).write_bytes(plan_bytes)
+        self.assertEqual(self.state(), original)
+        value, _ = self.settle(observation)
+        self.assertEqual(value["outcome"], "corrected")
 
     def test_vp034_failed_aborted_replay_exhaustion_and_uncorrectable(self):
         active, boundary, claim = self.prepare_arm_claim(1)

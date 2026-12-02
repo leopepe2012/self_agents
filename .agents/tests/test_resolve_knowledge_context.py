@@ -85,6 +85,7 @@ class KnowledgeContextTests(unittest.TestCase):
         self.assertEqual(data["unresolved_paths"], [SRC_A])
         self.assertEqual(data["unresolved_capabilities"], [A])
         self.assertFalse((self.root / INDEX).exists())
+        self.assertEqual(data["optional_action"], "mandatory_only_source_verification")
 
     def test_exact_paths_overlap_and_explicit_priority(self):
         self.fixture()
@@ -165,6 +166,44 @@ class KnowledgeContextTests(unittest.TestCase):
         self.assertEqual(data["outcome"], "selected")
         self.assertTrue(all(x["freshness"] == "unavailable" for x in data["selected"]))
         self.assertIn("freshness_unavailable", {x["code"] for x in data["gaps"]})
+
+    def test_requested_freshness_failure_preserves_report_but_defers_reuse(self):
+        self.fixture()
+        data = self.select("--source-path", SRC_A, "--check-stale")
+        self.assertEqual(data["optional_action"], "verify_optional_refs_against_source")
+        self.assertIn("freshness_requires_source_verification", {x["code"] for x in data["gaps"]})
+        sh, rh = self.selection_receipt(data, [DOC_A])
+        receipt = self.record(sh, rh)
+        self.assertEqual([x["path"] for x in receipt["reported_reads"]], [DOC_A])
+        self.assertEqual(receipt["reusable_reads"], [])
+        self.assertEqual(receipt["optional_action"], "defer_read_reuse")
+        ph = self.save("evidence/receipt.json", receipt)
+        later = self.select("--source-path", SRC_A, "--check-stale", "--prior-receipt",
+                            "evidence/receipt.json", "--prior-receipt-sha256", ph, dispatch="dispatch-2")
+        self.assertTrue(all(x["delivery"] == "reference" for x in later["selected"]))
+
+    def test_current_registry_unavailable_keeps_read_report_without_reuse(self):
+        self.fixture()
+        data = self.select("--source-path", SRC_A)
+        sh, rh = self.selection_receipt(data, [DOC_A])
+        (self.root / INDEX).unlink()
+        (self.root / INDEX).mkdir()
+        receipt = self.record(sh, rh)
+        self.assertEqual(receipt["outcome"], "recorded")
+        self.assertIsNone(receipt["registry_unchanged"])
+        self.assertEqual(receipt["read_provenance"], "agent_report_only")
+        self.assertEqual([x["path"] for x in receipt["reported_reads"]], [DOC_A])
+        self.assertEqual(receipt["reusable_reads"], [])
+        self.assertIn("registry_unavailable", {x["code"] for x in receipt["gaps"]})
+        self.assertEqual(receipt["optional_action"], "defer_read_reuse")
+        failed = self.select("--source-path", SRC_A, code=2)
+        self.assertEqual(failed["optional_action"], "mandatory_only_source_verification")
+        self.assertEqual(failed["references"], [])
+        self.assertEqual(failed["selected"], [])
+        refused = self.record(sh, "0"*64, code=2)
+        self.assertEqual(refused["reported_reads"], [])
+        self.assertEqual(refused["reusable_reads"], [])
+        self.assertEqual(refused["optional_action"], "defer_read_reuse")
 
     def test_reported_read_reuse_only_same_session_scope_and_hash(self):
         self.fixture()

@@ -75,8 +75,11 @@ class CandidateIntegrationTests(unittest.TestCase):
     def test_claimed_native_veto_recovery_and_retry(self):
         self.exercise_disabled_intent(recovery=True,veto=True)
 
-    def exercise_disabled_intent(self, *, recovery=False,veto=False):
-        for name in (("wf_feature_development",) if recovery else
+    def test_v20_initial_registry_conflict_survives_activation_adapter(self):
+        self.exercise_disabled_intent(registry_conflict=True)
+
+    def exercise_disabled_intent(self, *, recovery=False,veto=False,registry_conflict=False):
+        for name in (("wf_feature_development",) if recovery or registry_conflict else
                      ("wf_feature_development", "wf_bug_resolving", "wf_quick_update")):
             with self.subTest(workflow=name):
                 ws = Workspace(self, index=False)
@@ -97,7 +100,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                 shutil.copy2(REPO_ROOT / GATE, root / GATE)
                 subprocess.run(["git", "add", "-f", "--", plan], cwd=root, check=True, capture_output=True)
                 ws.commit("plan fixture")
-                ws.write(".agents/project-knowledge.json", '{"mode":"disabled"}')
+                ws.write(".agents/project-knowledge.json", '{"mode":"opt_in"}' if registry_conflict else '{"mode":"disabled"}')
                 status = {}
                 status_preview(root, argparse.Namespace(policy_snapshot=None), status)
                 policy = save(folder+"knowledge-policy.json", status["policy_snapshot"])
@@ -119,11 +122,62 @@ class CandidateIntegrationTests(unittest.TestCase):
                 req["intent"] = save(folder+"intent.json", intent["knowledge_intent"])
                 state_ref = f".agents/orchestration/runtime/{workflow}.json"
                 original = save(state_ref, state)
+                if registry_conflict:
+                    from test_check_knowledge_targets import INDEX, INDEX_HEAD
+                    policy_raw = (root / policy["ref"]).read_bytes()
+                    intent_raw = (root / req["intent"]["ref"]).read_bytes()
+                    before = (root / state_ref).read_bytes()
+                    ws.write(INDEX, INDEX_HEAD)
+                    observed = sha256((root / INDEX).read_bytes())
+                    for phase, request, extra in (
+                        ("activation-plan", {"scope_check": scope}, []),
+                        ("activation-intent", req, []),
+                        ("activation-publish", req, ["--publish-operation", "bind",
+                                                     "--expected-state-sha256", original["sha256"]])):
+                        with self.subTest(phase=phase):
+                            request_ref = save(folder+"conflict-request.json", request)
+                            proc = subprocess.run([sys.executable, str(REPO_ROOT / ".agents/scripts/knowledge_runtime.py"),
+                                "--root", str(root), "--state", state_ref, "--phase", phase,
+                                "--core-request", request_ref["ref"], *extra], capture_output=True, text=True, encoding="utf-8")
+                            self.assertEqual(proc.returncode, 1, proc.stdout+proc.stderr)
+                            refusal = json.loads(proc.stdout)
+                            finding = refusal["findings"][0]
+                            self.assertEqual(finding["code"], "registry_conflict")
+                            self.assertEqual(finding["observed_registry_digest"], observed)
+                            self.assertEqual(finding["policy_snapshot"], policy)
+                            self.assertEqual(refusal["operation_outcome"]["action"], "successor_reapproval")
+                            self.assertFalse(refusal["operation_outcome"]["retry_safe"])
+                            self.assertTrue(refusal["operation_outcome"]["successor_requires_explicit_approval"])
+                            self.assertFalse(refusal["transition_authorized"])
+                            self.assertEqual((root / state_ref).read_bytes(), before)
+                            self.assertEqual((root / policy["ref"]).read_bytes(), policy_raw)
+                            self.assertEqual((root / req["intent"]["ref"]).read_bytes(), intent_raw)
+                    continue
                 result = publish_update(root, state_ref, original["sha256"], "bind", req)
                 self.assertFalse(result["transition_authorized"])
                 persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
                 self.assertEqual(persisted["current_state"], "PLAN_REVIEW")
-                self.assertEqual(context(root, persisted)[1], intent["knowledge_intent"])
+                # Count actual verified intent reads in this single context
+                # invocation; ordinary scope/plan and pointer guards remain.
+                import check_knowledge_targets as targets
+                import knowledge_core as core
+                actual_read = targets.evidence_json
+                with patch.object(targets, "evidence_json", wraps=actual_read) as intent_reads, \
+                        patch.object(core, "evidence_json", wraps=actual_read) as pointer_reads:
+                    self.assertEqual(context(root, persisted)[1], intent["knowledge_intent"])
+                    calls = [c for reader in (intent_reads, pointer_reads) for c in reader.call_args_list
+                             if len(c.args)>=2 and c.args[1]==req["intent"]["ref"]]
+                    self.assertEqual(len(calls), 1)
+                # No reuse across invocations: changing even formatting of
+                # immutable bytes must fail, with state and pin untouched.
+                intent_path = root / req["intent"]["ref"]
+                original_intent_bytes = intent_path.read_bytes()
+                try:
+                    intent_path.write_bytes(original_intent_bytes+b" ")
+                    with self.assertRaises(CheckError):
+                        context(root, persisted)
+                finally:
+                    intent_path.write_bytes(original_intent_bytes)
                 # Real Git + actual ordinary result checker for all delivery names; the child return
                 # is a fixture, never a claim of installed agent execution.
                 persisted.update(current_state="IMPLEMENTATION", active_agent="implementer", status="running",
@@ -136,10 +190,26 @@ class CandidateIntegrationTests(unittest.TestCase):
                 dispatch_ref = save(folder+"dispatch.json", dispatch)
                 request = {"dispatch": dispatch_ref, "allowed_paths": [source]}
                 original = save(state_ref, persisted)
-                prepared = prepare(root, persisted, request)
+                # Bound disabled core operations must not consult optional live
+                # policy, registry or context resolver. Fail the actual readers
+                # if invoked; all mandatory context and scope checks still run.
+                with patch("check_knowledge_targets.resolve_knowledge_policy",
+                           side_effect=AssertionError("unexpected live policy read")) as live_policy, \
+                        patch("check_knowledge_targets.current_registry",
+                              side_effect=AssertionError("unexpected disabled registry read")) as registry, \
+                        patch("resolve_knowledge_context.select",
+                              side_effect=AssertionError("unexpected optional resolver")) as selector:
+                    prepared = prepare(root, persisted, request)
+                    self.assertIsNone(prepared["preflight"]["policy_drift"])
+                    live_policy.assert_not_called()
+                    registry.assert_not_called()
+                    selector.assert_not_called()
                 self.assertEqual(prepared["boundary"]["attempt"], 1)
                 request["baseline"] = save(folder+"dispatch-baseline.json", prepared["baseline"])
-                request["preflight"] = save(folder+"preflight.json", prepared["preflight"])
+                # Exercise old bool telemetry with unchanged immutable pin:
+                # new arm and claim compare all enforcement fields.
+                legacy_preflight = {**prepared["preflight"], "policy_drift": True}
+                request["preflight"] = save(folder+"preflight.json", legacy_preflight)
                 boundary = {**prepared["boundary"], "baseline": request["baseline"], "preflight": request["preflight"]}
                 request["boundary"] = save(folder+"boundary.json", boundary)
                 if recovery and not veto:
@@ -164,7 +234,24 @@ class CandidateIntegrationTests(unittest.TestCase):
                     self.assertTrue(list((root/folder).glob("core-publication-rejected-*.json")))
                     recovered_lock=publish_update(root,state_ref,original["sha256"],"recover-lock",{"diagnostic":lock_diag})
                     self.assertEqual(recovered_lock["outcome"],"publication_lock_recovered")
+                    # The historical preflight has bool drift telemetry; only
+                    # that field can differ from today's unobserved telemetry.
+                    state_bytes=(root/state_ref).read_bytes()
+                    saved_boundary=(root/request["boundary"]["ref"]).read_bytes()
                     self.assertEqual(orphan_arm(root,persisted,{"diagnostic":lock_diag})["boundary"],request["boundary"])
+                    for name,key,value in (
+                        ("preflight","policy_drift","unknown"),
+                        ("preflight","outcome","blocked"),
+                        ("baseline","policy_drift",None),
+                    ):
+                        changed=copy.deepcopy(prepared)
+                        changed[name][key]=value
+                        with self.subTest(orphan_evidence=name,field=key), \
+                                patch("knowledge_recovery_control.prepare",return_value=changed):
+                            with self.assertRaisesRegex(CheckError,"Unpublished arm baseline/readiness changed"):
+                                orphan_arm(root,persisted,{"diagnostic":lock_diag})
+                            self.assertEqual((root/state_ref).read_bytes(),state_bytes)
+                            self.assertEqual((root/request["boundary"]["ref"]).read_bytes(),saved_boundary)
                     recovered_arm=publish_update(root,state_ref,original["sha256"],"recover-orphan-arm",{"diagnostic":lock_diag})
                     self.assertEqual(recovered_arm["outcome"],"unpublished_arm_lease_recovered")
                 armed = publish_update(root, state_ref, original["sha256"], "arm", request)
@@ -529,6 +616,11 @@ class CandidateIntegrationTests(unittest.TestCase):
         code, result = check(None)
         self.assertNotEqual(code, 0, result)
         self.assertIn("staging_schedule_required", [f["code"] for f in result["findings"]])
+        self.assertEqual(result["operation_outcome"]["consequence"],"required")
+        self.assertEqual(result["operation_outcome"]["failure_boundary"],"validation")
+        self.assertEqual(result["operation_outcome"]["publication_outcome"],"not_required")
+        self.assertFalse(result["operation_outcome"]["retry_safe"])
+        self.assertFalse(result["transition_authorized"])
         staging = save(folder+"staging.json", {"writer_dispatch_id": "implementation-1-1",
             "before_writer_dispatch_ids": ["pre_implement_testing-1-1"]})["ref"]
         code, result = check(staging)
@@ -692,6 +784,14 @@ class CandidateIntegrationTests(unittest.TestCase):
     def local_historical_audit(self,*,root,workflow,persisted,declaration,commit_path,active,historical):
         """VP-010: the retained local lineage audits clean at a real terminal state, and each tamper is refused."""
         self.assertEqual(historical(root,persisted)["resolution_count"],1)
+        # Run the exact historical owner pass against real retained signed/
+        # cooperative lineage, not synthetic receipt hashes.
+        import knowledge_owner_recovery as owners
+        from knowledge_core import closed
+        records=closed(root,workflow,persisted["execution"]["project_knowledge"],historical=True)
+        with patch.object(owners,"transfers",wraps=owners.transfers) as replay:
+            owners.verify_historical_owner_epochs(root,persisted,records)
+            self.assertEqual(replay.call_count,1)
         boundary_path=root/active["ref"]
         for label,target in (("declaration",declaration),("commit record",commit_path),("boundary owner_epoch",boundary_path)):
             original_bytes=target.read_bytes()
@@ -1164,6 +1264,27 @@ class CandidateIntegrationTests(unittest.TestCase):
                 self.assertFalse(preview["transition_authorized"])
                 self.assertFalse(preview["state_mutated"])
                 self.assertEqual(sha256((root/state_ref).read_bytes()),before["sha256"])
+                stale=subprocess.run([sys.executable,str(REPO_ROOT/".agents/scripts/knowledge_runtime.py"),
+                    "--root",str(root),"--state",state_ref,"--phase","transition-publish",
+                    "--core-request",req_ref["ref"],"--expected-state-sha256","0"*64],
+                    cwd=root,capture_output=True,text=True,encoding="utf-8")
+                self.assertNotEqual(stale.returncode,0,stale.stdout+stale.stderr)
+                refused=json.loads(stale.stdout)
+                self.assertEqual(refused["findings"][0]["code"],"state_precondition_mismatch")
+                self.assertTrue(refused["findings"][0]["retryable"])
+                self.assertEqual(refused["findings"][0]["expected_state_sha256"],"0"*64)
+                self.assertEqual(refused["findings"][0]["observed_state_sha256"],before["sha256"])
+                self.assertEqual(refused["operation_outcome"]["conflict_kind"],"state_cas")
+                self.assertFalse(refused["transition_authorized"])
+                self.assertFalse(refused["state_mutated"])
+                self.assertEqual(refused["operation_outcome"]["failure_boundary"],"precondition")
+                self.assertEqual(refused["operation_outcome"]["publication_outcome"],"not_committed")
+                self.assertEqual(refused["operation_outcome"]["execution_outcome"],"unknown")
+                self.assertFalse(refused["operation_outcome"]["retry_safe"])
+                self.assertEqual(refused["operation_outcome"]["action"],"hold_and_reconcile")
+                self.assertEqual(refused["publication_retry_stop"],"original_preimage_unavailable")
+                self.assertFalse(refused["operation_outcome"]["retry_budget_verified"])
+                self.assertEqual(sha256((root/state_ref).read_bytes()),before["sha256"])
             if active_v6 and event=="approved" and source_state in ("PLAN_REVIEW","REMEDIATION_APPROVAL"):
                 from knowledge_transition import build_decision
                 fields={key:decision_value[key] for key in ("rationale","evidence","approval_ref")}
@@ -1186,7 +1307,36 @@ class CandidateIntegrationTests(unittest.TestCase):
                 self.assertEqual(caught.exception.code,"request_field_required")
                 self.assertEqual(caught.exception.path,"$.completion")
                 self.assertEqual(sha256((root/state_ref).read_bytes()),before["sha256"])
-            result=publish_transition(root,state_ref,before["sha256"],request)
+            if b1_profile and event=="approved" and source_state=="PLAN_REVIEW":
+                import knowledge_transition as publisher
+                actual_replace=publisher.replace_locked
+                calls=[]
+                def race_once(staged,target,expected):
+                    calls.append(expected)
+                    if len(calls)==1:
+                        # Simulate a semantically identical concurrent serialization.
+                        target.write_bytes(target.read_bytes()+b"\n")
+                    return actual_replace(staged,target,expected)
+                from runtime_state_publication import StateConflictError
+                with patch.object(publisher,"replace_locked",side_effect=race_once):
+                    with self.assertRaises(StateConflictError) as stopped:
+                        publish_transition(root,state_ref,before["sha256"],request)
+                self.assertEqual(len(calls),1)
+                self.assertEqual(stopped.exception.publication_retry_count,0)
+                self.assertEqual(stopped.exception.publication_retry_stop,"durable_retry_budget_unverified")
+                self.assertEqual(json.loads((root/state_ref).read_text(encoding="utf-8")),persisted)
+                # Explicit fixture reconciliation: prove exact original state,
+                # then exercise the independent normal publisher. No auto-retry.
+                reconciled=(root/state_ref).read_bytes()
+                self.assertEqual(json.loads(reconciled),persisted)
+                result=publish_transition(root,state_ref,sha256(reconciled),request)
+                published=json.loads((root/state_ref).read_text(encoding="utf-8"))
+                self.assertEqual(len(published["history"]),len(persisted["history"])+1)
+                self.assertEqual(published["history"][-1]["ordinary_decision"],request["decision"])
+            else:
+                result=publish_transition(root,state_ref,before["sha256"],request)
+            self.assertEqual(result["publication_status"],"committed")
+            self.assertEqual(result["state_sha256"],sha256((root/state_ref).read_bytes()))
             self.assertFalse(result["transition_authorized"])
             persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
             self.assertEqual(persisted["current_state"],target)
@@ -1357,7 +1507,27 @@ class CandidateIntegrationTests(unittest.TestCase):
             request={"dispatch":dispatch,"context_observation":parent_observation}
             if ordinary is not None:
                 request.update(raw_return=original,ordinary_evidence=ordinary)
+            if parent["state"]=="PRE_IMPLEMENT_TESTING":
+                before=(root/state_ref).read_bytes()
+                refusal=stage_tool("close",expected=1)
+                self.assertFalse(refusal["runtime_updated"])
+                recovery=refusal["preseal_recovery"]
+                self.assertEqual(recovery["action"],"inspect_harness_correction",recovery)
+                self.assertEqual(recovery["claim"],parent_claim)
+                self.assertEqual(recovery["dispatch_id"],parent_did)
+                self.assertEqual(recovery["cycle_token"],persisted["execution"]["dispatch_return"]["cycle_token"])
+                self.assertFalse(recovery["transition_authorized"])
+                self.assertFalse(recovery["retry_safe"])
+                self.assertEqual((root/state_ref).read_bytes(),before)
+                self.assertEqual((root/recovery["originals"][0]["snapshot"]["ref"]).read_bytes(),original_bytes)
+                request["preseal_originals"]=recovery["originals"]
+                forged=copy.deepcopy(request)
+                forged["preseal_originals"][0]["original"]["sha256"]="0"*64
+                with self.assertRaisesRegex(CheckError,"retained failed-close originals"):
+                    correction.prepare(root,persisted,forged)
             proposal=correction.prepare(root,persisted,request)["boundary"]
+            if "preseal_originals" in request:
+                self.assertEqual(proposal["originals"],request["preseal_originals"])
             ptr=save(folder+parent_did+"-correction-boundary.json",proposal)
             def publish(operation, request):
                 nonlocal persisted

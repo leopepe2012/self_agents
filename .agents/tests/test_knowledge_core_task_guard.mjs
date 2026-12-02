@@ -115,6 +115,21 @@ test('VP-012 occupied linked worktree isolates foreign sessions and keeps read-o
   });
 });
 
+test('D05 read-only mutation-guard bypass does not repair corrupt occupant or authorize writes', t => {
+  const {linked,owner,f,put}=occupiedLinkedFixture(t);
+  const guard=createCoreTaskGuard(()=>assert.fail('must not claim'));
+  guard.bind(f.workflow,owner);
+  const occupant=path.join(linked,'.agents/orchestration/runtime/.knowledge-core-worktree-occupant.json');
+  fs.writeFileSync(occupant,'{');
+  for(const toolName of ['read','grep','glob','find','ls'])
+    assert.equal(guard.guardWrite({toolName,input:{path:'anchor.txt'}},owner),undefined);
+  const thinker={toolName:'task',input:{agent:'thinker',task:'Inspect only'}};
+  assert.equal(guard.guardWrite(thinker,owner),undefined);
+  assert.equal(guard.before(thinker,owner),undefined);
+  assert.equal(guard.guardWrite({toolName:'edit',input:{path:'anchor.txt'}},owner).block,true);
+  assert.equal(fs.readFileSync(occupant,'utf8'),'{');
+});
+
 test('VP-035 correction marker, child limits and lifecycle replay retain original claim', t => {
   const {linked, owner, foreign, f, put}=occupiedLinkedFixture(t);
   const k=f.state.execution.project_knowledge;
@@ -355,11 +370,11 @@ test('explicit B1 profile accepted but unknown profile rejected before claim', t
   assert.equal(guard.before(f.event,f.ctx,{commit:false}).block,true);
 });
 
-test('VP-024 guard accepts the harness raw profile', t => {
-  const f = fixture(t), guard = createCoreTaskGuard(() => assert.fail('dry run must not claim'));
-  f.state.execution.project_knowledge.contract_profile = 'knowledge-core/harness-v1';
-  f.put(f.stateRef, f.state);
-  assert.equal(guard.before(f.event, f.ctx, {commit:false}), undefined);
+test('VP-024 guard accepts the harness raw profile with verified worktree identity', t => {
+  const {f,owner}=occupiedLinkedFixture(t);
+  const guard=createCoreTaskGuard(()=>assert.fail('dry run must not claim'));
+  guard.bind(f.workflow,owner);
+  assert.equal(guard.before(f.event,owner,{commit:false}),undefined);
 });
 
 test('wrong role in TESTING is diagnosed before tester-open precondition', t => {
@@ -432,13 +447,14 @@ test('explicit boundary marker resolves only its own workflow despite another no
 
 test('retained owner_epoch provenance still refuses a boundary that disagrees with the transfer lineage', t => {
   const f = fixture(t);
-  f.state.execution.project_knowledge.recovery_authority = f.put('.agents/orchestration/runtime/wf-test-evidence/authority.json', {fixture:true});
-  f.put(f.stateRef, f.state);
   const guard = createCoreTaskGuard(() => assert.fail('must not claim'));
   guard.bind(f.workflow, f.ctx);
+  f.state.execution.project_knowledge.recovery_authority = f.put('.agents/orchestration/runtime/wf-test-evidence/authority.json', {fixture:true});
+  f.put(f.stateRef, f.state);
   const verdict = guard.before(f.event, f.ctx);
   assert.equal(verdict.block, true);
-  assert.match(verdict.reason, /outstanding boundary differs/);
+  assert.match(verdict.reason, /verified owner lineage unavailable|outstanding boundary differs/);
+  assert.throws(()=>guard.bind(f.workflow,f.ctx), /verified owner lineage unavailable/);
 });
 
 test('fresh explicit bind calls bootstrap and admits only current support role', t=>{

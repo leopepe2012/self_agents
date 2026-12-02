@@ -16,7 +16,9 @@ if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 from advisor_reconciliation_runtime import advisor_reconciliation_errors
 from knowledge_runtime import knowledge_runtime_errors
-from workflow_definition import CURRENT_DEFINITION_VERSION, DEFAULT_DEFINITION_VERSION, definition_error, requires_default, default_live_enabled, DELIVERY
+from workflow_definition import (CURRENT_DEFINITION_VERSION, DEFAULT_DEFINITION_VERSION,
+    definition_error, requires_default, default_live_enabled, DELIVERY,
+    state_model_name, state_model_states, state_model_template_text)
 
 DEFAULT_ROOT = Path(__file__).resolve().parents[2]
 ROOT = DEFAULT_ROOT
@@ -190,31 +192,19 @@ def parse_state_model(path: Path) -> tuple[str | None, dict[str, tuple[str, bool
         return None, {}, None
 
     text = path.read_text(encoding="utf-8")
-    name_match = re.search(r"`name:\s*([^`\s]+)`", text)
-    name = name_match.group(1) if name_match else None
+    name = state_model_name(text)
+    states = state_model_states(text)
+    if states is None:
+        fail(path, "missing states table")
+        states = {}
 
-    states: dict[str, tuple[str, bool, bool]] = {}
-    for match in re.finditer(
-        r"^\| `([^`]+)` \| `([^`]+)` \| (yes|—) \| (yes|—) \|$",
-        text,
-        re.MULTILINE,
-    ):
-        states[match.group(1)] = (
-            match.group(2),
-            match.group(3) == "yes",
-            match.group(4) == "yes",
-        )
-
-    template_match = re.search(
-        r"## Runtime state template[\s\S]*?\`\`\`json\n([\s\S]*?)\n\`\`\`",
-        text,
-    )
+    template_text = state_model_template_text(text)
     template = None
-    if not template_match:
+    if template_text is None:
         fail(path, "missing JSON runtime state template")
     else:
         try:
-            parsed = json.loads(template_match.group(1))
+            parsed = json.loads(template_text)
             if isinstance(parsed, dict):
                 template = parsed
             else:

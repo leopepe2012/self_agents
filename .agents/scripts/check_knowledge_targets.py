@@ -755,7 +755,8 @@ def inspect_registry(root: Path, output: dict) -> dict[str, Row]:
     return rows
 
 
-def status_preview(root: Path, args: argparse.Namespace, output: dict) -> dict[str, Row]:
+def status_preview(root: Path, args: argparse.Namespace, output: dict, *,
+                   initial_policy_sha256: str | None = None) -> dict[str, Row]:
     """Explicit v2 inspection; never writes, authorizes mutation, or gates v1."""
     output.update(knowledge_contract="v2", policy_mode=None, policy_origin=None,
                   enabled=None, registry_status=None, registry_digest=None,
@@ -763,7 +764,8 @@ def status_preview(root: Path, args: argparse.Namespace, output: dict) -> dict[s
     current_mode, current_origin = resolve_knowledge_policy(root)
     snapshot = None
     if args.policy_snapshot is not None:
-        data = read_optional_bytes(root, args.policy_snapshot)
+        data = (evidence_bytes(root, args.policy_snapshot, initial_policy_sha256)
+                if initial_policy_sha256 is not None else read_optional_bytes(root, args.policy_snapshot))
         if data is None:
             raise CheckError("policy_snapshot_invalid", "Policy snapshot is missing",
                              args.policy_snapshot, exit_code=1)
@@ -785,6 +787,20 @@ def status_preview(root: Path, args: argparse.Namespace, output: dict) -> dict[s
         if output["enabled"] is None:
             output["enabled"] = False
     status = output["registry_status"]
+    if initial_policy_sha256 is not None:
+        if snapshot is None:
+            raise CheckError("evidence_unusable", "Initial registry check requires pinned policy")
+        if (status != snapshot["initial_registry_status"]
+                or output["registry_digest"] != snapshot["initial_registry_digest"]):
+            error = CheckError("registry_conflict",
+                "Registry changed since pinned initialization; use a new workflow ID in an authorized linked worktree with fresh bootstrap, plan check and approval",
+                INDEX, exit_code=1)
+            error.finding_details = {"expected_registry_digest": snapshot["initial_registry_digest"],
+                "expected_registry_status": snapshot["initial_registry_status"],
+                "observed_registry_digest": output["registry_digest"], "observed_registry_status": status,
+                "policy_snapshot": {"ref": args.policy_snapshot, "sha256": initial_policy_sha256},
+                "recovery": "successor_reapproval"}
+            raise error
     if snapshot and snapshot["initial_registry_status"] == "ready" and status == "missing":
         raise CheckError("registry_removed", "Previously present registry is missing", INDEX, exit_code=1)
     if snapshot is None:
@@ -1076,8 +1092,9 @@ def prospective_findings(root: Path, before: dict[str, Row], after: dict[str, Ro
     return findings
 
 
-def prospective_preview(root: Path, args: argparse.Namespace, output: dict) -> None:
-    rows = status_preview(root, args, output)
+def prospective_preview(root: Path, args: argparse.Namespace, output: dict, *,
+                        initial_policy_sha256: str | None = None) -> None:
+    rows = status_preview(root, args, output, initial_policy_sha256=initial_policy_sha256)
     output.update(prospective_registry=None, baseline_registry=None, opt_in_approval_required=False)
     proposal = args.propose_opt_in_bootstrap
     if proposal and not (output["policy_mode"] == "opt_in" and output["enabled"] is False
@@ -1710,7 +1727,8 @@ def bind_intent(root: Path, args: argparse.Namespace, output: dict, *, direct_re
     baseline = evidence_bytes(root, args.baseline, args.baseline_sha256)
     # Pin the existing snapshot bytes, not a new policy resolution on approval.
     evidence_bytes(root, args.policy_snapshot, args.policy_snapshot_sha256)
-    rows = status_preview(root, args, output)
+    rows = status_preview(root, args, output,
+                          initial_policy_sha256=None if args.previous_intent else args.policy_snapshot_sha256)
     snapshot = output["policy_snapshot"]
     scope_ref = getattr(args, "scope_check", None)
     scope_digest = getattr(args, "scope_check_sha256", None)
@@ -1786,14 +1804,6 @@ def bind_intent(root: Path, args: argparse.Namespace, output: dict, *, direct_re
         raise CheckError("revision_conflict", "Revision cannot change knowledge enablement", exit_code=1)
     before = registry_from_data(root, prior["baseline_registry"]) if prior else rows
     initial_digest = snapshot["initial_registry_digest"]
-    if not prior and output["registry_digest"] != initial_digest:
-        error = CheckError("registry_conflict", "Registry changed since pinned initialization; use a new workflow ID in an authorized linked worktree with fresh bootstrap, plan check and approval", INDEX, exit_code=1)
-        error.finding_details = {"expected_registry_digest": initial_digest,
-            "expected_registry_status": snapshot["initial_registry_status"],
-            "observed_registry_digest": output["registry_digest"], "observed_registry_status": output["registry_status"],
-            "policy_snapshot": {"ref": args.policy_snapshot, "sha256": digest_bytes(evidence_bytes(root, args.policy_snapshot))},
-            "recovery": "successor_reapproval"}
-        raise error
     declaration = None
     after = before
     accuracy_docs = {}
@@ -1913,7 +1923,7 @@ def compare_previous_result(root: Path, args: argparse.Namespace, output: dict) 
         output["findings"].append(finding("registry_conflict", "Registry bytes changed since prior accepted result without a semantic operation", path=INDEX))
 
 
-def reconcile_intent(root: Path, args: argparse.Namespace, output: dict) -> None:
+def reconcile_intent(root: Path, args: argparse.Namespace, output: dict, *, observe_policy_drift: bool = True) -> None:
     valid_workflow_id(args.workflow_id)
     receipt = getattr(args, "loaded_intent", None) or load_intent(root, args.intent, args.intent_sha256, args.workflow_id)
     output.update(reconcile_contract=RECONCILE_CONTRACT, phase=args.phase, workflow_id=args.workflow_id,
@@ -1942,8 +1952,14 @@ def reconcile_intent(root: Path, args: argparse.Namespace, output: dict) -> None
         if schedule != receipt["staging_schedule"] or getattr(args, "dispatch_id", None) not in schedule["before_writer_dispatch_ids"]:
             raise CheckError("staging_deadline_reached", "Dispatch is not approved to leave knowledge pending", exit_code=1)
     snapshot = receipt["policy_snapshot"]
-    mode, _ = resolve_knowledge_policy(root)
-    output["policy_drift"] = mode != snapshot["policy_mode"]
+    # Bound core enforcement consumes the immutable approved policy; the
+    # live project configuration is only used for optional drift telemetry.
+    # Standalone reconciliation and existing pilot callers retain their
+    # inspection behavior. Never substitute a fabricated no-drift result.
+    output["policy_drift"] = None
+    if observe_policy_drift:
+        mode, _ = resolve_knowledge_policy(root)
+        output["policy_drift"] = mode != snapshot["policy_mode"]
     paths = set(receipt["planned_paths"])
     checked = scope_matches_intent(root, receipt, current=True)
     if checked is not None:

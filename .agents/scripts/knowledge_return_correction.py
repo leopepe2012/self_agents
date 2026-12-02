@@ -77,9 +77,8 @@ def split_flow(text):
     return parts
 
 
-def pre_facts(raw):
-    """Recover only canonical flat fields or their mechanically equivalent flow row."""
-    from knowledge_stage_evidence import pre_projection, yaml_ids, yaml_scalar
+def normalize_pre_rows(raw):
+    """Build an in-memory format-only candidate; never write the report."""
     text = raw.decode("utf-8-sig")
     lines = []
     for line in text.splitlines():
@@ -90,7 +89,14 @@ def pre_facts(raw):
                 lines.append(match[1] + ("- " if index == 0 else "  ") + field)
         else:
             lines.append(line)
-    lines = [line for line in lines if not re.fullmatch(r"\s+reason:\s*(?:' *'|\" *\")?\s*", line)]
+    return ("\n".join(lines) + "\n").encode()
+
+
+def pre_facts(raw):
+    """Recover only canonical flat fields or their mechanically equivalent flow row."""
+    from knowledge_stage_evidence import pre_projection, yaml_ids, yaml_scalar
+    lines = [line for line in normalize_pre_rows(raw).decode("utf-8").splitlines()
+             if not re.fullmatch(r"\s+reason:\s*(?:' *'|\" *\")?\s*", line)]
     report = pre_projection(("\n".join(lines) + "\n").encode())
     for key in ("observations", "blockers", "artifact_changes"):
         if key in report:
@@ -192,6 +198,154 @@ def check_context(root, state, boundary, observation_ref, payload=None):
     return observation
 
 
+def retain_preseal_failure(root, state, report, raw, expected_state_sha256):
+    """Preserve exact unsealed PRE evidence; no correction/acceptance authority.
+
+    The ordinary close failure remains a refusal. A recoverable projection is
+    needed to identify the report, not to infer that its assertions are valid.
+    """
+    from knowledge_stage_evidence import tester_plan
+    from knowledge_lifecycle import for_resolution
+    from workflow_definition import b2_profile
+    from check_knowledge_targets import strict_v6_git_boundary
+    import knowledge_worktree as worktree
+    k, _, workflow = context(root, state)
+    state_ref = f".agents/orchestration/runtime/{workflow}.json"
+    evidence_bytes(root, state_ref, expected_state_sha256)
+    block = state["execution"]["dispatch_return"]
+    active = k.get("outstanding_boundary")
+    if state["current_state"] != "PRE_IMPLEMENT_TESTING" or not active or k.get("partial_recovery") or k.get("correction_boundary"):
+        reject("correction_uncertain", "Expected current unheld PRE mutation boundary")
+    boundary = pointer(root, workflow, active)
+    if (boundary.get("contract") != "knowledge-core-boundary/v1" or boundary.get("state") != state["current_state"]
+            or boundary.get("role") != "tester" or state.get("active_agent") != "tester"
+            or boundary.get("intent_digest") != k["intent"]["sha256"]):
+        reject("correction_uncertain", "PRE boundary identity differs")
+    claim = require_claim(root, workflow, k, active, boundary)
+    if block.get("delivery_revision") or block.get("delivered_report") or block.get("last_verdict") == "delivered":
+        # Never snapshot a changed sealed alias as an original preseal report.
+        if b2_profile(k):
+            from knowledge_delivery_revision import current_revision
+            revision = current_revision(root, state, active, boundary)
+            if revision is not None:
+                return {"action": "inspect_sealed_redelivery", "delivery_revision": revision,
+                        "retry_safe": False, "transition_authorized": False}
+        return {"action": "reconcile_sealed_delivery", "retry_safe": False, "transition_authorized": False}
+    worktree.verify_identity(root, state)
+    worktree.require_parent_idle(root, workflow)
+    lifecycle = for_resolution(root, workflow, active, boundary, claim)
+    if not lifecycle or lifecycle.get("status") != "completed":
+        reject("correction_uncertain", "Positive completed parent lifecycle required for preseal recovery")
+    strict_v6_git_boundary(root)
+    pointer(root, workflow, boundary["baseline"])
+    if changed_paths_v2(root, boundary["baseline"]["ref"]) - set(boundary["allowed_paths"]):
+        reject("correction_uncertain", "PRE delta outside parent scope")
+    plan_ref = tester_plan(root, state)
+    if plan_ref != boundary.get("tester_plan"):
+        reject("correction_uncertain", "PRE plan differs from parent boundary")
+    plan = pointer(root, workflow, plan_ref)
+    token = block.get("cycle_token")
+    if not token or boundary.get("tester_cycle_token", token) != token:
+        reject("correction_uncertain", "PRE cycle differs from parent boundary")
+    _, paths = canonical_artifacts(state, boundary, {})
+    facts = pre_facts(raw)
+    if (report != {"ref": paths[0], "sha256": digest_bytes(raw)}
+            or state["artifacts"].get("pre_test_report") != paths[0]
+            or facts.get("cycle_token") != token
+            or facts.get("pre_test_execution_plan_ref") != plan_ref["ref"]
+            or facts.get("manifest_ref") != paths[1]
+            or facts.get("source_snapshot_ref") != plan.get("source_snapshot_ref")):
+        reject("correction_uncertain", "Failed PRE report identity differs from current plan or cycle")
+    if not isinstance(paths[1], str):
+        reject("correction_uncertain", "Exact PRE manifest unavailable")
+    manifest_raw = evidence_bytes(root, paths[1])
+    manifest = strict_json(manifest_raw, paths[1], "correction_uncertain")
+    if (not isinstance(manifest, dict) or manifest.get("workflow_id") != workflow
+            or manifest.get("verification_plan_ref") != plan.get("verification_plan_ref")
+            or manifest.get("source_snapshot_ref") != plan.get("source_snapshot_ref")):
+        reject("correction_uncertain", "PRE manifest identity differs from current plan")
+    originals = []
+    for path, data in zip(paths, (raw, manifest_raw)):
+        original = {"ref": path, "sha256": digest_bytes(data)}
+        if pointer(root, workflow, original, json=False) != data:
+            reject("correction_uncertain", "PRE original changed before retention")
+        originals.append({"original": original, "snapshot": retain_bytes(root, workflow, data)})
+    evidence_bytes(root, state_ref, expected_state_sha256)
+    outputs = state.get("metadata", {}).get("raw_context", {}).get("agent_outputs", [])
+    if not isinstance(outputs, list):
+        reject("correction_uncertain", "PRE result index unavailable")
+    indexed = any(isinstance(row, dict) and row.get("dispatch_id") == boundary["dispatch_id"] for row in outputs)
+    action = ("reconcile_indexed_return" if indexed else
+              "inspect_harness_correction" if harness_profile(k) else "hold_unprofiled_preseal")
+    return {"action": action, "workflow_id": workflow, "boundary": active, "claim": claim,
+            "dispatch": boundary["dispatch"], "dispatch_id": boundary["dispatch_id"], "cycle_token": token,
+            "native_lifecycle": lifecycle, "originals": originals,
+            "retry_safe": False, "transition_authorized": False}
+
+
+def verify_tester_correction_inputs(root, state, parent_boundary, correction=None):
+    """Recheck live pins at every correction boundary; never infer freshness."""
+    from knowledge_stage_evidence import tester_plan
+    token = state["execution"].get("dispatch_return", {}).get("cycle_token")
+    if (parent_boundary.get("role") != "tester" or parent_boundary.get("state") != state["current_state"]
+            or not isinstance(token, str) or not token
+            or parent_boundary.get("tester_cycle_token", token) != token
+            or (correction is not None and correction.get("cycle_token") != token)):
+        reject("correction_uncertain", "Tester correction phase or cycle changed")
+    try:
+        unchanged = tester_plan(root, state) == parent_boundary.get("tester_plan")
+        if correction is not None:
+            for ref, digest in correction["evidence"].items():
+                evidence_bytes(root, ref, digest)
+    except (CheckError, ValueError, OSError, KeyError, TypeError) as exc:
+        reject("correction_uncertain", "Tester correction evidence or freshness drift; retain boundary: " + str(exc))
+    if not unchanged:
+        reject("correction_uncertain", "Tester plan or dependency drift; retain boundary")
+
+
+def tester_failure_policy(root, state, raw, kind, facts, repairs, evidence, error):
+    """Classify a refused delivery, not the underlying execution verdict."""
+    from knowledge_stage_evidence import validate_tester_delivery
+    # Missing original evidence cannot be repaired by formatting or repinning.
+    if any(ref not in evidence and ref not in repairs for ref in refs_in(facts)):
+        return "invalid_or_stale_evidence"
+    if kind == "pre":
+        normalized = normalize_pre_rows(raw)
+        try:
+            if normalized != raw and pre_facts(normalized) == facts:
+                validate_tester_delivery(root, state, normalized)
+                return "mechanical"
+        except (CheckError, ValueError):
+            pass
+        # The existing producer may supply a missing reason only when it is
+        # supported by the retained original/pinned evidence (same_facts).
+        # The final validator must still pass; this is not proof of freshness.
+        if ("not_executed requires a stated readiness exception reason" in str(error)
+                and any(row.get("observation") == "not_executed" and not row.get("reason")
+                        for row in facts.get("observations", []))):
+            return "targeted_producer_correction"
+    else:
+        # Probe only exact existing-file ref repairs, preserving all other
+        # JSON values. No write, result synthesis, or rerun is authorized.
+        def repair(value, key=""):
+            if isinstance(value, dict):
+                return {field: repair(item, field) for field, item in value.items()}
+            if isinstance(value, list):
+                return [repair(item, key) for item in value]
+            if isinstance(value, str) and (key.endswith("_ref") or key.endswith("_refs")) and value in repairs:
+                return repairs[value]["ref"]
+            return value
+        candidate = repair(facts)
+        if candidate != facts:
+            from knowledge_bootstrap import canonical_bytes
+            try:
+                validate_tester_delivery(root, state, canonical_bytes(candidate))
+                return "targeted_producer_correction"
+            except (CheckError, ValueError):
+                pass
+    return "invalid_or_stale_evidence"
+
+
 def prepare(root, state, request, *, eligibility_only=False):
     k, _, workflow, active, boundary, claim, lifecycle, delta = parent(root, state)
     lineage = k.get("correction_lineage", {}).get(boundary["dispatch_id"], [])
@@ -229,6 +383,9 @@ def prepare(root, state, request, *, eligibility_only=False):
     if lineage:
         first = pointer(root, workflow, lineage[0]["boundary"])
         originals = first["originals"]
+    if "preseal_originals" in request:
+        if kind != "pre" or request["preseal_originals"] != originals:
+            reject("correction_uncertain", "PRE correction differs from retained failed-close originals")
     raw = pointer(root, workflow, originals[0]["snapshot"], json=False)
     facts = projection(raw, kind)
     if kind == "return":
@@ -238,13 +395,7 @@ def prepare(root, state, request, *, eligibility_only=False):
             reject("correction_identity_mismatch", "A contradictory original dispatch identity is not correctable")
     observation = request.get("context_observation")
     if boundary["role"] == "tester":
-        from knowledge_stage_evidence import tester_plan
-        try:
-            unchanged = tester_plan(root, state) == boundary.get("tester_plan")
-        except (CheckError, ValueError, OSError, KeyError, TypeError) as exc:
-            reject("correction_uncertain", "Tester plan or dependency drift; retain boundary: " + str(exc))
-        if not unchanged:
-            reject("correction_uncertain", "Tester plan or dependency drift; retain boundary")
+        verify_tester_correction_inputs(root, state, boundary, first if lineage else None)
     if not observation:
         reject("correction_uncertain", "Trusted parent context observation unavailable; retain boundary for interruption recovery")
     check_context(root, state, boundary, observation, facts if kind == "return" else None)
@@ -252,12 +403,16 @@ def prepare(root, state, request, *, eligibility_only=False):
     if lineage and (repairs != first["ref_repairs"] or evidence != first["evidence"]):
         reject("correction_changes_fact", "Pinned original correction evidence changed between attempts")
     failure = None
+    correction_policy = None
     if kind in ("pre", "final"):
         try:
             from knowledge_stage_evidence import validate_tester_delivery
             validate_tester_delivery(root, state, raw)
         except (CheckError, ValueError) as exc:
             failure = {"code": getattr(exc, "code", "report_grammar_invalid"), "detail": str(exc)}
+            correction_policy = tester_failure_policy(root, state, raw, kind, facts, repairs, evidence, exc)
+            if correction_policy == "invalid_or_stale_evidence":
+                reject("correction_uncertain", "Tester evidence is invalid or freshness/repair equivalence is unproved; retain parent and require genuine evidence or authorized fresh execution")
     if kind == "return":
         from check_result_contract import build_report
         from knowledge_return_rejection import (checker_classification, verify_rejection_boundary_evidence,
@@ -317,7 +472,10 @@ def prepare(root, state, request, *, eligibility_only=False):
              "cycle_token": state["execution"].get("dispatch_return", {}).get("cycle_token"),
              "report_identity": identities,
              "context_observation": observation, "request": copy.deepcopy(request)}
-    return {"boundary": value, "transition_authorized": False}
+    result = {"boundary": value, "transition_authorized": False}
+    if correction_policy is not None:
+        result["correction_policy"] = correction_policy
+    return result
 
 
 def arm(root, state, request):
@@ -347,6 +505,8 @@ def claim(root, state, request):
     if not active or request["boundary"] != active or k.get("correction_claim"):
         reject("correction_held", "Exactly one correction task may claim the charged boundary")
     boundary = pointer(root, workflow, active)
+    if boundary["kind"] in ("pre", "final"):
+        verify_tester_correction_inputs(root, state, pointer(root, workflow, boundary["parent_boundary"]), boundary)
     if capture_v2_baseline(root) != pointer(root, workflow, boundary["baseline"]):
         reject("correction_baseline_mismatch", "Workspace changed before correction claim")
     if any(digest_bytes(evidence_bytes(root, ref)) != digest for ref, digest in boundary["artifact_baseline"].items()):
@@ -414,6 +574,8 @@ def resolve(root, state, request):
     if not active:
         reject("correction_held", "No outstanding correction")
     boundary = pointer(root, workflow, active)
+    if boundary["kind"] in ("pre", "final"):
+        verify_tester_correction_inputs(root, state, pointer(root, workflow, boundary["parent_boundary"]), boundary)
     claim_ref = k.get("correction_claim")
     chain = inspect_lifecycle(root, workflow, active, boundary, claim_ref, owner=boundary.get("native_owner"))
     current = capture_v2_baseline(root)
@@ -604,6 +766,8 @@ def tester_corrected_selection(root, state, report):
         manifest = state["artifacts"]["base_spec_test_manifest"]
         selected.append({"ref": manifest, "sha256": digest_bytes(evidence_bytes(root, manifest))})
     corrected_selection(root, workflow, lineage, active, selected)
+    correction = pointer(root, workflow, lineage[-1]["boundary"])
+    verify_tester_correction_inputs(root, state, boundary, correction)
 
 
 def indexed_uncorrectable(root, state, boundary):

@@ -14,6 +14,8 @@ from pathlib import Path
 # Single source of the workflow definition version; sibling import resolves because the script
 # directory is sys.path[0] for standalone execution (tests also run it from .agents/scripts).
 from validate_runtime_state import WORKFLOW_DEFINITION_VERSION  # noqa: E402
+from workflow_definition import (state_model_name, state_model_states,
+                                 state_model_edges, state_model_template_text)
 
 DEFAULT_ROOT = Path(__file__).resolve().parents[2]
 ROOT = DEFAULT_ROOT
@@ -188,27 +190,15 @@ def backtick_values(text: str) -> list[str]:
 def parse_state_model(path: Path) -> StateModel:
     text = read_text(path)
 
-    name_match = re.search(r"`name:\s*([^`\s]+)`", text)
+    name = state_model_name(text)
     schema_match = re.search(r"`schema_version:\s*(\d+)`", text)
     initial_match = re.search(r"- \*\*Initial state:\*\* `([^`]+)`", text)
     terminal_match = re.search(r"- \*\*Terminal states:\*\* ([^\n]+)", text)
 
-    state_table: dict[str, StateRow] = {}
-    table_match = re.search(r"## States\n\n([\s\S]*?)\n\n### `", text)
-    if table_match:
-        for line in table_match.group(1).splitlines():
-            match = re.match(
-                r"^\| `([^`]+)` \| `([^`]+)` \| (yes|—) \| (yes|—) \|$",
-                line,
-            )
-            if match:
-                state_table[match.group(1)] = StateRow(
-                    agent=match.group(2),
-                    approval=match.group(3) == "yes",
-                    terminal=match.group(4) == "yes",
-                )
-    else:
+    states = state_model_states(text)
+    if states is None:
         fail(path, "missing states table")
+    state_table = {state: StateRow(*row) for state, row in (states or {}).items()}
 
     state_sections: dict[str, StateSection] = {}
     section_pattern = re.compile(
@@ -232,48 +222,24 @@ def parse_state_model(path: Path) -> StateModel:
             else set(),
         )
 
-    transitions: list[Transition] = []
-    transition_match = re.search(
-        r"## Transitions[\s\S]*?"
-        r"\| From \| Event \| Guard \| To \|\n"
-        r"\|[-| ]+\|\n"
-        r"([\s\S]*?)(?=\n## Runtime state template)",
-        text,
-    )
-    if transition_match:
-        for line in transition_match.group(1).splitlines():
-            match = re.match(
-                r"^\| `([^`]+)` \| `([^`]+)` \| `([^`]+)` \| `([^`]+)` \|$",
-                line,
-            )
-            if match:
-                transitions.append(
-                    Transition(
-                        source=match.group(1),
-                        event=match.group(2),
-                        guard=match.group(3),
-                        target=match.group(4),
-                    )
-                )
-    else:
+    edges = state_model_edges(text)
+    if edges is None:
         fail(path, "missing transitions table")
+    transitions = [Transition(*row) for row in (edges or [])]
 
     runtime_template = None
-    template_match = re.search(
-        r"## Runtime state template[\s\S]*?\`\`\`json\n([\s\S]*?)\n\`\`\`",
-        text,
-    )
-    if not template_match:
+    template_text = state_model_template_text(text)
+    if template_text is None:
         fail(path, "missing JSON runtime state template")
     else:
         try:
-            runtime_template = json.loads(template_match.group(1))
+            runtime_template = json.loads(template_text)
         except json.JSONDecodeError as exc:
             fail(path, f"invalid runtime state template JSON: {exc}")
 
     return StateModel(
         path=path,
-        name=name_match.group(1) if name_match else None,
+        name=name,
         schema_version=int(schema_match.group(1)) if schema_match else None,
         initial_state=initial_match.group(1) if initial_match else None,
         terminal_states=set(backtick_values(terminal_match.group(1)))

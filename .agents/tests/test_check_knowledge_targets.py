@@ -1233,6 +1233,45 @@ class KnowledgeV2EnforcementTests(unittest.TestCase):
     def codes(self, data: dict) -> set[str]:
         return {item["code"] for item in data["findings"]}
 
+    def test_bound_reconciliation_skips_only_live_policy_not_required_registry(self) -> None:
+        import argparse
+        from unittest.mock import patch
+        sys.path.insert(0, str(SCRIPT.parent))
+        try:
+            import check_knowledge_targets as targets
+        finally:
+            sys.path.pop(0)
+        self.pin()
+        self.write_feature()
+        args = argparse.Namespace(workflow_id=WORKFLOW_ID, intent=self.intent,
+            intent_sha256=self.intent_digest, phase="review", control_path=[PLAN],
+            dispatch_baseline=None, dispatch_baseline_sha256=None, allow_pending=False,
+            dispatch_id=None, previous_result=None, previous_result_sha256=None,
+            review_receipt=None, review_receipt_sha256=None)
+        with patch.object(targets, "resolve_knowledge_policy",
+                          side_effect=AssertionError("optional policy lookup")) as live_policy:
+            output = {"outcome": "passed", "findings": []}
+            targets.reconcile_intent(self.root, args, output, observe_policy_drift=False)
+            self.assertEqual(output["outcome"], "passed")
+            self.assertIsNone(output["policy_drift"])
+            live_policy.assert_not_called()
+            with patch.object(targets, "current_registry",
+                              side_effect=targets.CheckError("index_malformed", "required registry unavailable")) as registry:
+                with self.assertRaisesRegex(targets.CheckError, "required registry unavailable"):
+                    targets.reconcile_intent(self.root, args, {"outcome": "passed", "findings": []},
+                                             observe_policy_drift=False)
+                registry.assert_called_once()
+            self.ws.touch(SRC_MISC)
+            output = {"outcome": "passed", "findings": []}
+            targets.reconcile_intent(self.root, args, output, observe_policy_drift=False)
+            self.assertIn("actual_path_unapproved", self.codes(output))
+            live_policy.assert_not_called()
+        # Standalone inspection retains its real drift diagnostic.
+        with patch.object(targets, "resolve_knowledge_policy",
+                          side_effect=targets.CheckError("policy_malformed", "live policy invalid")):
+            with self.assertRaisesRegex(targets.CheckError, "live policy invalid"):
+                targets.reconcile_intent(self.root, args, {"outcome": "passed", "findings": []})
+
     def test_approved_bootstrap_result_review_completion(self) -> None:
         self.pin()
         self.write_feature()
@@ -1281,6 +1320,32 @@ class KnowledgeV2EnforcementTests(unittest.TestCase):
         self.assertEqual(finding.get("policy_snapshot"), {"ref":self.policy, "sha256":sha256(snapshot)})
         self.assertEqual(finding.get("path"), INDEX)
         self.assertEqual(finding.get("recovery"), "successor_reapproval")
+
+    def test_initial_registry_removal_and_byte_drift_require_successor(self) -> None:
+        self.ws.write(INDEX, INDEX_HEAD + ROW_A)
+        self.save(self.policy, self.cli("status", "--contract", "v2")["policy_snapshot"])
+        original = (self.root / INDEX).read_bytes()
+        snapshot = (self.root / self.policy).read_bytes()
+        self.baseline = self.ws.capture_v2("pinned-registry")
+        for observed in (None, original + b"\n"):
+            with self.subTest(observed=observed):
+                if observed is None:
+                    self.ws.delete(INDEX)
+                else:
+                    self.ws.write(INDEX, observed.decode("utf-8"))
+                # Keep original baseline: conflict must not be hidden by
+                # baseline_not_current after an externally changed registry.
+                output = self.bind(code=1)
+                finding = output["findings"][0]
+                self.assertEqual(finding["code"], "registry_conflict")
+                self.assertEqual(finding["expected_registry_digest"], sha256(original))
+                self.assertEqual(finding["observed_registry_digest"],
+                                 None if observed is None else sha256(observed))
+                self.assertEqual(finding["expected_registry_status"], "ready")
+                self.assertEqual(finding["observed_registry_status"], "missing" if observed is None else "ready")
+                self.assertEqual(finding["recovery"], "successor_reapproval")
+                self.assertEqual((self.root / self.policy).read_bytes(), snapshot)
+                self.assertNotIn("knowledge_intent", output)
 
     def test_preflight_and_accepted_result_rollback(self) -> None:
         stage = ".baselines/staging.json"

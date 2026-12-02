@@ -63,7 +63,7 @@ class DefaultActivationTests(unittest.TestCase):
                               wd.B3_PROFILE_WRITER_ENABLED,wd.B4_PROFILE_WRITER_ENABLED)))
         self.assertIsNone(wd.fresh_core_profile())
         for profile in (None,wd.B1_CONTRACT_PROFILE,wd.B2_CONTRACT_PROFILE,
-                        wd.B3_CONTRACT_PROFILE,wd.B4_CONTRACT_PROFILE):
+                        wd.B3_CONTRACT_PROFILE,wd.B4_CONTRACT_PROFILE,wd.HARNESS_CONTRACT_PROFILE):
             with self.subTest(profile=profile):
                 k=fragment(None)
                 if profile is not None:
@@ -72,9 +72,17 @@ class DefaultActivationTests(unittest.TestCase):
                     k["retry_policy"]={}
                 before=copy.deepcopy(k)
                 self.assertEqual(wd.core_contract_profile(k),profile)
+                b_family=profile in (wd.B1_CONTRACT_PROFILE,wd.B2_CONTRACT_PROFILE,
+                                     wd.B3_CONTRACT_PROFILE,wd.B4_CONTRACT_PROFILE)
+                self.assertEqual(wd.b_family_profile(k),profile if b_family else None)
+                self.assertEqual(wd.harness_profile(k),profile==wd.HARNESS_CONTRACT_PROFILE)
+                self.assertEqual(wd.b2_profile(k),profile in (wd.B2_CONTRACT_PROFILE,
+                                                            wd.B3_CONTRACT_PROFILE,wd.B4_CONTRACT_PROFILE))
+                self.assertEqual(wd.b3_profile(k),profile in (wd.B3_CONTRACT_PROFILE,wd.B4_CONTRACT_PROFILE))
+                self.assertEqual(wd.b4_profile(k),profile==wd.B4_CONTRACT_PROFILE)
                 self.assertEqual(wd.plan_check_contract(k),"knowledge-plan-check/v4" if
                                  profile==wd.B4_CONTRACT_PROFILE else
-                                 "knowledge-plan-check/v3" if profile else "knowledge-plan-check/v2")
+                                 "knowledge-plan-check/v3" if b_family else "knowledge-plan-check/v2")
                 self.assertTrue(wd.profile_history_required(k))
                 state={"workflow_definition_version":6,"workflow_name":"wf_feature_development",
                        "current_state":"COMPLETED","execution":{"project_knowledge":k}}
@@ -84,6 +92,10 @@ class DefaultActivationTests(unittest.TestCase):
                 if profile in (wd.B3_CONTRACT_PROFILE,wd.B4_CONTRACT_PROFILE):
                     with self.assertRaisesRegex(ValueError,"writer remains staged"):
                         wd.phase_kind({**state,"current_state":"TESTING"},"core-commit")
+                elif profile==wd.HARNESS_CONTRACT_PROFILE:
+                    # Enrollment off must not freeze a previously pinned instance.
+                    self.assertFalse(wd.HARNESS_ENROLLMENT_ENABLED)
+                    self.assertEqual(wd.phase_kind({**state,"current_state":"TESTING"},"core-commit"),"core")
                 self.assertEqual(k,before)
         with self.assertRaisesRegex(ValueError,"Unsupported explicit core contract profile"):
             wd.core_contract_profile({"contract_profile":"knowledge-core/unknown"})
@@ -120,14 +132,22 @@ class DefaultActivationTests(unittest.TestCase):
                 request_ref=RUNTIME+workflow+"-evidence/missing-scope-request.json"
                 self.save(ws,request_ref,{})
                 before=sha256((root/ref).read_bytes())
-                refusal=self.cli(root,"knowledge_runtime.py","--state",ref,"--phase","core-request-preflight",
-                    "--preflight-operation","activation-plan","--core-request",request_ref,ok=False)
-                diagnostic=json.loads(refusal.stdout)
-                self.assertEqual(diagnostic["findings"][0]["code"],"request_field_required")
-                self.assertEqual(diagnostic["findings"][0]["path"],"$.scope_check")
-                self.assertFalse(diagnostic["state_mutated"])
-                self.assertFalse(diagnostic["transition_authorized"])
-                self.assertEqual(sha256((root/ref).read_bytes()),before)
+                for operation,field in (("activation-plan","scope_check"),("activation-intent","plan_check")):
+                    outputs=[]
+                    for phase,extra in ((operation,()),("core-request-preflight",("--preflight-operation",operation))):
+                        refusal=self.cli(root,"knowledge_runtime.py","--state",ref,"--phase",phase,
+                            *extra,"--core-request",request_ref,ok=False)
+                        diagnostic=json.loads(refusal.stdout)
+                        self.assertEqual(diagnostic["findings"][0]["code"],"request_field_required")
+                        self.assertEqual(diagnostic["findings"][0]["path"],"$."+field)
+                        self.assertFalse(diagnostic["state_mutated"])
+                        self.assertFalse(diagnostic["transition_authorized"])
+                        self.assertEqual(diagnostic["operation_outcome"]["recovery_disposition"],"targeted_correction")
+                        self.assertEqual(diagnostic["operation_outcome"]["publication_outcome"],"not_required")
+                        self.assertFalse(diagnostic["operation_outcome"]["retry_safe"])
+                        self.assertEqual(sha256((root/ref).read_bytes()),before)
+                        outputs.append(diagnostic)
+                    self.assertEqual(outputs[0],outputs[1])
                 for phase in ("core-request-build","core-request-preflight"):
                     refusal=self.cli(root,"knowledge_runtime.py","--state",ref,"--phase",phase,
                         "--preflight-operation","activation-plan","--core-request",request_ref,

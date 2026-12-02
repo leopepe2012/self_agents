@@ -251,7 +251,9 @@ def redeliver(root,state,request):
     if not for_resolution(root,workflow,active,b,claim):
         reject("Redelivery requires actual terminal native execution")
     block=copy.deepcopy(state["execution"]["dispatch_return"])
-    prior=block.get("delivery_revision")
+    prior=current_revision(root,state,active,b)
+    if prior is None:
+        reject("Redelivery requires an existing sealed current delivery; unsealed PRE uses preseal recovery")
     history=chain(root,workflow,b,prior)
     _,old,old_raw=history[-1]
     reason=request.get("correction_reason")

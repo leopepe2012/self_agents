@@ -18,10 +18,10 @@ from check_knowledge_targets import (CheckError, canonical_digest, digest_bytes,
     evidence_bytes, ignored_runtime_ref, optional_regular_path, strict_json,
     strict_v6_git_boundary, capture_v2_baseline)
 from knowledge_bootstrap import canonical_bytes, _temporary, _sync_dir, verify_default_policy
-from knowledge_core import pointer, closed, context, require_claim, reconcile, MUTATION, REVIEW, RESOLUTION
+from knowledge_core import pointer, closed, context, require_claim, reconcile, MUTATION, REVIEW, RESOLUTION, same_reconciliation
 from knowledge_lifecycle import binding_ref, inspect_lifecycle
 from knowledge_provenance import store
-from runtime_state_publication import state_lock, replace_locked
+from runtime_state_publication import state_lock, replace_locked, read_expected_state, observe_state_commit
 from workflow_definition import requires_default, TERMINAL
 import knowledge_worktree as worktree
 
@@ -296,16 +296,97 @@ def effective_owner(root,workflow,k,record):
     return chain[-1][1]["new_owner"] if chain else a["initial_owner"]
 
 
-def owner_for_boundary(root,workflow,k,epoch,ordinal,*,historical=False):
+def owner_status(root, state):
+    """Read-only verified authority view, not a cessation or takeover decision."""
+    workflow = state["workflow_id"]
+    k = state["execution"]["project_knowledge"]
+    record = raw_binding(root, workflow)
     if not k.get("recovery_authority"):
-        return None
-    chain=transfers(root,workflow,k,historical=historical)
+        if k.get("owner_transfers"):
+            reject("Owner transfers lack original recovery authority")
+        return {"mode": "not_enrolled", "owner_epoch": None,
+                "binding_owner": record["session_sha256"] if record else None,
+                "external_recovery_available": False,
+                "local_recovery_available": False, "retry_safe": False}
+    if record is None:
+        reject("Original binding missing; preserve enrolled owner lineage")
+    a = lineage_authority(root, workflow, k)
+    owner = effective_owner(root, workflow, k, record)
+    chain = transfers(root, workflow, k)
+    local = a["contract"] == LOCAL_AUTHORITY
+    return {"mode": LOCAL if local else "signed",
+            "owner_epoch": len(chain), "binding_owner": owner,
+            "retired_owners": [v["old_owner"] for _, v, _ in chain],
+            "latest_retirement": chain[-1][0] if chain else None,
+            "external_recovery_available": not local,
+            "local_recovery_available": local, "retry_safe": False,
+            "independently_attested": False}
+
+
+def reconcile_retirement(root, state, ref):
+    """Classify the exact state-published pointer, not an orphan record."""
+    workflow = state["workflow_id"]
+    k = state["execution"]["project_knowledge"]
+    status = owner_status(root, state)
+    if status["mode"] == "not_enrolled":
+        reject("Recovery authority missing during retirement reconciliation")
+    chain = transfers(root, workflow, k)
+    closed(root, workflow, k)
+    matching = [(r, v, end) for r, v, end in chain if r == ref]
+    if not matching:
+        return {"publication_status": "not_published", "retry_safe": False}
+    _, v, end = matching[0]
+    # A historical committed transfer is not permission to clean up the
+    # current owner's controls; cleanup must still pass its locked guard.
+    latest = chain[-1][0] == ref
+    cleanup_eligible = (latest and len(k.get("boundary_history", [])) == end
+        and not any(k.get(key) for key in ("outstanding_boundary", "expected_review", "dispatch_claim"))
+        and len(state.get("history", [])) == v["history_count"])
+    return {"publication_status": "committed", "owner_epoch": status["owner_epoch"],
+            "binding_owner": status["binding_owner"], "cleanup_eligible": cleanup_eligible,
+            "retry_safe": False}
+
+
+def _owner_at_verified_epoch(chain, initial_owner, epoch, ordinal):
+    """Pure epoch lookup over a locally verified transfer chain."""
     if type(epoch) is not int or not 0<=epoch<=len(chain):
         reject("Invalid recovery ownership epoch")
     applicable=sum(end<=ordinal for _,_,end in chain)
     if epoch!=applicable:
         reject("Boundary owner epoch differs from retained transfer order")
-    return chain[epoch-1][1]["new_owner"] if epoch else lineage_authority(root,workflow,k,historical=historical)["initial_owner"]
+    return chain[epoch-1][1]["new_owner"] if epoch else initial_owner
+
+
+def owner_for_boundary(root,workflow,k,epoch,ordinal,*,historical=False):
+    if not k.get("recovery_authority"):
+        return None
+    chain=transfers(root,workflow,k,historical=historical)
+    initial=lineage_authority(root,workflow,k,historical=historical)["initial_owner"] if epoch==0 else None
+    return _owner_at_verified_epoch(chain,initial,epoch,ordinal)
+
+
+def verify_historical_owner_epochs(root,state,records):
+    """One read-only audit pass, with no reusable or caller-supplied proof.
+
+    Verify actual authority/transfer/retirement/snapshot bytes, then use the
+    same local chain for prefix and ordinal checks. The caller already
+    verified the closed resolution records for this exact state. Nothing is
+    cached across calls or used as a live mutation/cleanup authorization.
+    """
+    workflow=state["workflow_id"]
+    k=state["execution"]["project_knowledge"]
+    if not (k.get("recovery_authority") or k.get("owner_transfers")):
+        return
+    authority_value=lineage_authority(root,workflow,k,historical=True)
+    chain=transfers(root,workflow,k,historical=True)
+    history=state.get("history",[])
+    for _,v,_ in chain:
+        if v["history_count"]>len(history) or canonical_digest(history[:v["history_count"]])!=v["history_digest"]:
+            reject("Historical owner transfer differs from ordinary history prefix")
+    for ordinal,(b,_) in enumerate(records):
+        expected=_owner_at_verified_epoch(chain,authority_value["initial_owner"],b.get("owner_epoch"),ordinal)
+        if b.get("native_owner")!=expected:
+            reject("Historical boundary owner differs from recovery epoch")
 
 
 def enroll(root,state,request):
@@ -423,6 +504,11 @@ def observe(root,state,request,*,_locked=False):
         reject("Resolve exact planner window before owner transfer")
     if k.get("partial_recovery"):
         reject("Resolve previously recorded partial recovery before owner transfer")
+    if k.get("correction_boundary") or k.get("correction_claim"):
+        reject("Resolve exact outstanding correction before owner transfer")
+    if k.get("outstanding_boundary") and k.get("expected_review"):
+        reject("Ambiguous outstanding owner boundaries")
+    worktree.verify_identity(root,state)
     active=k.get("outstanding_boundary") or k.get("expected_review")
     claim=k.get("dispatch_claim")
     chain=None
@@ -434,8 +520,9 @@ def observe(root,state,request,*,_locked=False):
         from knowledge_delivery_revision import current_revision
         current_revision(root,state,active,b)
         require_claim(root,workflow,k,active,b)
-        if b["native_owner"]!=old or b["state"]!=state["current_state"] or b["role"]!=state["active_agent"]:
-            reject("Outstanding boundary differs from original owner/stage")
+        if (b["native_owner"]!=old or b["state"]!=state["current_state"] or b["role"]!=state["active_agent"]
+                or b.get("owner_epoch")!=len(k.get("owner_transfers",[]))):
+            reject("Outstanding boundary differs from current owner epoch/stage")
         chain=inspect_lifecycle(root,workflow,active,b,claim,owner=old)
         if chain["status"] not in UNKNOWN:
             reject("Use ordinary native veto recovery for known no-start")
@@ -452,7 +539,7 @@ def observe(root,state,request,*,_locked=False):
             if snapshot["head"]!=pointer(root,workflow,b["baseline"])["head"]:
                 reject("Original Git HEAD changed")
         elif b["contract"]==REVIEW:
-            if b["cycle"]!=state["execution"]["review_cycle"] or reconcile(root,workflow,k,intent,"review")!=pointer(root,workflow,b["readiness"]):
+            if b["cycle"]!=state["execution"]["review_cycle"] or not same_reconciliation(reconcile(root,workflow,k,intent,"review"),pointer(root,workflow,b["readiness"])):
                 reject("Original review readiness changed")
         else:
             reject("Unknown boundary type")
@@ -527,8 +614,9 @@ def cleanup(root,state,k,v):
         _sync_dir((root/worktree.REF).parent)
 
 
+@observe_state_commit
 def publish(root,state_ref,expected,operation,request,*,_operator=None):
-    raw=evidence_bytes(root,state_ref,expected)
+    raw=read_expected_state(root,state_ref,expected)
     state=strict_json(raw,state_ref,"core_owner_recovery_invalid")
     workflow=state["workflow_id"]
     if state_ref!=ROOT+workflow+".json":
@@ -600,7 +688,8 @@ def publish(root,state_ref,expected,operation,request,*,_operator=None):
         transfers(root,workflow,updated)
         closed(root,workflow,updated)
         state["execution"]["project_knowledge"]=updated
-        temp=_temporary(target.parent,canonical_bytes(state))
+        committed_bytes=canonical_bytes(state)
+        temp=_temporary(target.parent,committed_bytes)
         try:
             replace_locked(temp,target,expected)
             _sync_dir(target.parent)
@@ -611,6 +700,6 @@ def publish(root,state_ref,expected,operation,request,*,_operator=None):
             pending=False
         except (CheckError,OSError):
             pending=True
-        return {"outcome":"owner_recovered","new_owner":v["new_owner"],"state_sha256":digest_bytes(evidence_bytes(root,state_ref)),
+        return {"outcome":"owner_recovered","new_owner":v["new_owner"],"state_sha256":digest_bytes(committed_bytes),
                 "publication_status":"committed","cleanup_pending":pending,
                 "transition_authorized":False,"ordinary_success":False}

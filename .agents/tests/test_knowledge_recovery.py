@@ -15,6 +15,48 @@ import knowledge_lifecycle as lifecycle
 import knowledge_result_lineage as lineage
 
 
+class IndexedReturnRoutingTests(unittest.TestCase):
+    def test_legacy_index_routes_only_to_original_evidence_reconciliation(self):
+        dispatch = {"dispatch_id": "d1", "result_contract": "result-contract/v1",
+                    "agent": "tester", "variant": "tester.pre"}
+        row = {**dispatch, "result_ref": "original.md", "acceptance_ref": "acceptance.json"}
+        state = {"workflow_id": "w", "execution": {"project_knowledge": {}},
+                 "metadata": {"raw_context": {"agent_outputs": [row]}}}
+        boundary = {"dispatch_id": "d1", "dispatch": {"ref": "dispatch.json"}}
+        with patch.object(recovery, "pointer", return_value=dispatch):
+            status = recovery.indexed_return_status(Path("."), state, {}, boundary)
+            self.assertEqual(status["action"], "reconcile_indexed_return")
+            self.assertTrue(status["requires_original_evidence"])
+            self.assertFalse(status["retry_safe"])
+            self.assertNotIn("request", status)
+            state["metadata"]["raw_context"]["agent_outputs"].append(dict(row))
+            self.assertEqual(recovery.indexed_return_status(Path("."), state, {}, boundary)["action"],
+                             "hold_or_quarantine_successor")
+
+    def test_protected_candidate_routes_exact_pins_or_holds(self):
+        dispatch = {"dispatch_id": "d1", "result_contract": "result-contract/v1",
+                    "agent": "tester", "variant": "tester.pre"}
+        active = {"ref": "boundary.json", "sha256": "a"*64}
+        ref = {"ref": "candidate.json", "sha256": "b"*64}
+        state = {"workflow_id": "w", "execution": {"project_knowledge": {
+                    "contract_profile": "knowledge-core/b2-v1"}},
+                 "metadata": {"raw_context": {"agent_outputs": [{**dispatch, "candidate": ref}]}}}
+        boundary = {"dispatch_id": "d1", "dispatch": {"ref": "dispatch.json"}}
+        request = {key: {"ref": key + ".json", "sha256": "c"*64}
+                   for key in ("return", "ordinary_evidence", "acceptance")}
+        with patch.object(recovery, "pointer", return_value=dispatch), \
+                patch.object(lineage, "verified_record", return_value={"boundary": active, **request}), \
+                patch.object(lineage, "selected_candidate", return_value=ref):
+            status = recovery.indexed_return_status(Path("."), state, active, boundary)
+            self.assertEqual(status["request"], request)
+            self.assertFalse(status["transition_authorized"])
+        with patch.object(recovery, "pointer", return_value=dispatch), \
+                patch.object(lineage, "verified_record", side_effect=CheckError("evidence_unusable", "changed")):
+            status = recovery.indexed_return_status(Path("."), state, active, boundary)
+            self.assertEqual(status["action"], "hold_or_quarantine_successor")
+            self.assertNotIn("request", status)
+
+
 class RetainedArtifactSnapshotTests(unittest.TestCase):
     def setup(self, tmp):
         root = Path(tmp)

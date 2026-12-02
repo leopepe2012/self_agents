@@ -51,9 +51,10 @@ def current_binding(root, workflow, *, raw=False):
     record = strict_json(evidence_bytes(root,ref),ref,"core_lifecycle_invalid")
     if record.get("workflow_id") != workflow:
         return None
+    from knowledge_worktree import same_directory
     if (record.get("contract") != "knowledge-core-session-binding/v1"
             or record.get("state_ref") != f"{PREFIX}{workflow}.json"
-            or record.get("workspace") != str(root.resolve())
+            or not same_directory(record.get("workspace"), str(root.resolve()))
             or not SHA.fullmatch(record.get("session_sha256",""))):
         reject("Foreign or invalid durable core session binding")
     if not raw:

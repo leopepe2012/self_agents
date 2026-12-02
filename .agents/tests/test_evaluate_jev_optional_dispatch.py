@@ -651,6 +651,9 @@ class TestOptionalDispatchContract(unittest.TestCase):
                 self.assertEqual(result["status"], scenario["expected_status"])
                 self.assertEqual(result["fallback_reason"], scenario["expected_fallback_reason"])
                 self.assertEqual(result["effective_action"], scenario["baseline_action"])
+                self.assertFalse(result["dispatch_authorized"])
+                self.assertFalse(result["activation_allowed"])
+                self.assertFalse(result["savings_verified"])
                 if scenario["expected_status"] == "valid":
                     self.assertEqual(result["hypothetical_action"], hypothetical[scenario["choice"]])
                     self.assertTrue(result["eligible_attempt"])

@@ -12,11 +12,11 @@ from check_knowledge_targets import (
     strict_json, strict_v6_git_boundary,
 )
 from knowledge_bootstrap import canonical_bytes, verify_default_policy, _temporary, _sync_dir
-from knowledge_core import arm, commit_resolution, context, latest, pointer, closed, approved_scope, claim_dispatch, complete
+from knowledge_core import arm, commit_resolution, context, latest, pointer, closed, approved_scope, claim_dispatch, complete, same_reconciliation
 from check_result_contract import extract_payload
 from workflow_definition import requires_default, TERMINAL, default_live_enabled
 import knowledge_worktree as worktree
-from runtime_state_publication import state_lock, replace_locked
+from runtime_state_publication import state_lock, replace_locked, read_expected_state, observe_state_commit
 from knowledge_recovery import commit_no_start, committed_owner, commit_interrupted, recover_parent, recover_writer, commit_partial
 
 PLAN_STATES = {"PLANNING", "QUICK_PLANNING", "QUICK_FIX_PLANNING", "FIX_PLANNING",
@@ -44,13 +44,13 @@ def candidate(root, state):
 
 def plan_check(root, state, request):
     """Combine exact scope evidence with actual semantic preview before approval."""
+    from knowledge_request_validation import validate_request
+    validate_request("activation-plan",request)
     k, workflow = candidate(root, state)
     if state["current_state"] not in REVIEW_ENTRY_STATES:
         reject("Plan check requires planning, supplied-plan review or approval state")
     if k.get("outstanding_boundary") or k.get("expected_review") or k.get("dispatch_claim") or k.get("plan_control_window"):
         reject("Resolve outstanding boundary before planning")
-    from knowledge_request_validation import validate_request
-    validate_request("activation-plan",request)
     scope_pointer = request["scope_check"]
     pointer(root, workflow, scope_pointer)
     checked = read_scope_check(root, workflow, scope_pointer["ref"], scope_pointer["sha256"])
@@ -100,7 +100,8 @@ def plan_check(root, state, request):
                     supersede_rationale=superseded), output)
         output.pop("knowledge_intent", None)
     else:
-        prospective_preview(root, argparse.Namespace(**common), output)
+        prospective_preview(root, argparse.Namespace(**common), output,
+                            initial_policy_sha256=k["policy"]["sha256"])
     from workflow_definition import harness_profile
     if harness_profile(k) and output.get("enabled") and not checked["staging_ref"]:
         from check_knowledge_targets import parse_v2_declaration
@@ -205,14 +206,14 @@ def authorize_direct_revision(root, state, request, old, checked):
 
 def bind_checked(root, state, request):
     """Produce intent only from checked plan and recorded ordinary approval."""
+    from knowledge_request_validation import validate_request
+    validate_request("activation-intent",request)
     k, workflow = candidate(root, state)
     worktree.verify_identity(root, state)
     if state["current_state"] not in PLAN_STATES:
         reject("Binding requires planning/approval state")
     if k.get("outstanding_boundary") or k.get("expected_review") or k.get("dispatch_claim") or k.get("plan_control_window"):
         reject("Unresolved boundary blocks intent binding")
-    from knowledge_request_validation import validate_request
-    validate_request("activation-intent",request)
     plan_ptr = request["plan_check"]
     if default_live_enabled() and state["current_state"]=="PLAN_REVIEW":
         last=state.get("history",[])[-1:]
@@ -321,7 +322,7 @@ def bind_fragment(root, state, request):
 def completion_fragment(root, state, request):
     result = complete(root, state)
     k, _, workflow = context(root, state)
-    if pointer(root, workflow, request["completion"]) != result:
+    if not same_reconciliation(result, pointer(root, workflow, request["completion"])):
         reject("Completion evidence differs from current review reconciliation")
     updated = copy.deepcopy(k)
     updated["completion"] = request["completion"]
@@ -336,7 +337,7 @@ def publish_update(root, state_ref, expected_sha, operation, request):
             from knowledge_owner_recovery import publish
             return publish(root,state_ref,expected_sha,operation,request)
         if operation == "recover-occupant":
-            state = strict_json(evidence_bytes(root,state_ref,expected_sha),state_ref,"activation_integration_invalid")
+            state = strict_json(read_expected_state(root,state_ref,expected_sha),state_ref,"activation_integration_invalid")
             if state_ref != f".agents/orchestration/runtime/{state.get('workflow_id')}.json":
                 reject("Expected canonical state reference")
             ignored_runtime_ref(root,state["workflow_id"],state_ref)
@@ -357,13 +358,14 @@ def publish_update(root, state_ref, expected_sha, operation, request):
         raise
 
 
+@observe_state_commit
 def _publish_update(root, state_ref, expected_sha, operation, request):
     """CAS state publication for cooperating staged core callers.
 
     The per-runtime state lock and expected digest prevent stale overwrite.
     Other workflows and source-file writers are not excluded.
     """
-    raw = evidence_bytes(root, state_ref, expected_sha)
+    raw = read_expected_state(root, state_ref, expected_sha)
     state = strict_json(raw, state_ref, "activation_integration_invalid")
     _, workflow = candidate(root, state)
     if state_ref != f".agents/orchestration/runtime/{workflow}.json":
@@ -371,7 +373,7 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
     ignored_runtime_ref(root, workflow, state_ref)
     target = root / state_ref
     with state_lock(target, expected_sha,operation=operation,boundary=request.get("boundary")) as guard:
-        evidence_bytes(root, state_ref, expected_sha)
+        read_expected_state(root, state_ref, expected_sha)
         from knowledge_owner_recovery import enroll
         from knowledge_result_lineage import ingest
         from knowledge_delivery_revision import redeliver
@@ -427,12 +429,12 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
             pointer(root, workflow, request.get("boundary"))
         proposal = operations[operation](root, state, request)
         if operation=="recover-lease":
-            evidence_bytes(root,state_ref,expected_sha)
+            read_expected_state(root,state_ref,expected_sha)
             proposal.update(state_sha256=expected_sha,transition_authorized=False)
             return proposal
         if proposal.get("outcome") in ("correction_already_armed","correction_already_committed","result_already_indexed","delivery_already_current"):
             # Exact replay is a true state-byte no-op, not another publication.
-            evidence_bytes(root,state_ref,expected_sha)
+            read_expected_state(root,state_ref,expected_sha)
             proposal.update(state_sha256=expected_sha,transition_authorized=False)
             return proposal
         state["execution"]["project_knowledge"] = proposal["project_knowledge"]
@@ -445,12 +447,14 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
             if cycle != state["execution"]["review_cycle"] + 1:
                 reject("Review completion must advance the dispatch cycle exactly once")
             state["execution"]["review_cycle"] = cycle
-        temp = _temporary(target.parent, canonical_bytes(state))
+        committed_bytes=canonical_bytes(state)
+        temp = _temporary(target.parent, committed_bytes)
         try:
-            evidence_bytes(root, state_ref, expected_sha)
+            read_expected_state(root, state_ref, expected_sha)
             replace_locked(temp, target, expected_sha)
             _sync_dir(target.parent)
         finally:
             temp.unlink(missing_ok=True)
-        proposal.update(state_sha256=digest_bytes(evidence_bytes(root, state_ref)), transition_authorized=False)
+        proposal.update(state_sha256=digest_bytes(committed_bytes), publication_status="committed",
+                        transition_authorized=False)
         return proposal

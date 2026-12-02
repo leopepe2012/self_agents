@@ -32,7 +32,8 @@ def reject(message):
     raise CheckError("core_boundary_invalid", message)
 
 
-def pointer(root, workflow, value, *, json=True, historical=False):
+def check_pointer_identity(root, workflow, value, *, historical=False):
+    """Check pointer shape and ownership/path admission, not content integrity."""
     if (not isinstance(value, dict) or set(value) != {"ref", "sha256"}
             or not isinstance(value["ref"], str) or not isinstance(value["sha256"], str)
             or not re.fullmatch(r"[0-9a-f]{64}", value["sha256"])
@@ -40,6 +41,10 @@ def pointer(root, workflow, value, *, json=True, historical=False):
         reject("Invalid immutable workflow evidence pointer")
     if not historical:
         ignored_runtime_ref(root, workflow, value["ref"])
+
+
+def pointer(root, workflow, value, *, json=True, historical=False):
+    check_pointer_identity(root, workflow, value, historical=historical)
     return (evidence_json if json else evidence_bytes)(root, value["ref"], value["sha256"])
 
 
@@ -71,8 +76,11 @@ def context(root, state):
     workflow = state["workflow_id"]
     if not isinstance(k.get("results"), list):
         reject("Missing ordered result lineage")
+    # load_intent itself reads exact bytes through evidence_json (SHA-256,
+    # strict JSON) and validates the receipt. The separate pointer reader
+    # used to repeat that same read; keep its path/ownership admission first.
+    check_pointer_identity(root, workflow, k["intent"])
     intent = load_intent(root, k["intent"]["ref"], k["intent"]["sha256"], workflow)
-    pointer(root, workflow, k["intent"])
     checked = scope_matches_intent(root, intent, current=True)
     if checked is None or checked["policy_digest"] != k["policy"]["sha256"] or intent["policy_snapshot"] != policy:
         reject("Strict checked scope and pinned policy are mandatory")
@@ -412,6 +420,26 @@ def latest(root, workflow, k):
     return None, None
 
 
+def same_reconciliation(current, retained):
+    """Compare all enforcement evidence, excluding only unobserved drift telemetry.
+
+    Current core receipts intentionally do not inspect live policy. A retained
+    bool (old reader) or null (new reader) is compatible only when every other
+    field matches. The caller must already have verified the retained digest.
+    Never use this for plans, baselines, intent, arbitrary evidence or history.
+    """
+    if not isinstance(current, dict) or not isinstance(retained, dict):
+        return False
+    if current == retained:
+        return True
+    if ("policy_drift" not in current or current["policy_drift"] is not None
+            or "policy_drift" not in retained
+            or (retained["policy_drift"] is not None and type(retained["policy_drift"]) is not bool)):
+        return False
+    return ({key: value for key, value in current.items() if key != "policy_drift"}
+            == {key: value for key, value in retained.items() if key != "policy_drift"})
+
+
 def reconcile(root, workflow, k, intent, phase, *, boundary=None, pending=False, review=None):
     last, _ = latest(root, workflow, k)
     base = boundary["baseline"] if boundary else {}
@@ -423,7 +451,8 @@ def reconcile(root, workflow, k, intent, phase, *, boundary=None, pending=False,
         dispatch_baseline_sha256=base.get("sha256"), allow_pending=pending,
         dispatch_id=boundary["dispatch_id"] if boundary else None,
         previous_result=(last or {}).get("ref"), previous_result_sha256=(last or {}).get("sha256"),
-        review_receipt=(review or {}).get("ref"), review_receipt_sha256=(review or {}).get("sha256")), output)
+        review_receipt=(review or {}).get("ref"), review_receipt_sha256=(review or {}).get("sha256")), output,
+        observe_policy_drift=False)
     if output["findings"] or output["outcome"] not in PASS | {"ready", "pending"}:
         reject("Knowledge reconciliation failed: " + str(output["findings"]))
     output.update(runtime_gate="knowledge-runtime-gate/v1",
@@ -490,7 +519,16 @@ def post_retry_eligible(k, attempt, role, stage, intent_digest, writer, records,
     if not (harness_profile(k) and attempt == 2 and role == "tester"
             and stage == "TESTING" and prior):
         return False
-    predecessor = prior[-1][1]
+    previous_boundary, predecessor = prior[-1]
+    # A writer accepted after the failed tester does not justify that retry.
+    # Both callers supply the verified ordered prefix, excluding this attempt.
+    if (previous_boundary.get("role") != role or previous_boundary.get("state") != stage
+            or previous_boundary.get("intent_digest") != intent_digest):
+        return False
+    predecessor_index = next((i for i, (b, e) in enumerate(records)
+                              if b == previous_boundary and e == predecessor), None)
+    if predecessor_index is None:
+        return False
     if predecessor.get("outcome") != "failed" or any(
             not predecessor.get(field) for field in ("return", "acceptance", "receipt", "claim")):
         return False
@@ -499,7 +537,44 @@ def post_retry_eligible(k, attempt, role, stage, intent_digest, writer, records,
     return any(b["dispatch_id"] == writer and e["outcome"] == "accepted"
                and b["intent_digest"] == intent_digest
                and b["role"] == "implementer" and b["state"] == "IMPLEMENTATION"
-               for b, e in records)
+               for b, e in records[:predecessor_index])
+
+
+def check_retry_predecessor(k, boundary, prior, *, historical=False):
+    """Same derived attempt and predecessor rules for live and retained lineage."""
+    attempt = boundary["attempt"]
+    if type(attempt) is not int or attempt != len(prior) + 1:
+        raise CheckError("retry_predecessor_invalid", "Historical slot attempt or retry lineage differs" if historical
+                         else "Caller cannot substitute the derived slot or attempt")
+    if not b3_profile(k) and attempt not in (1, 2):
+        raise CheckError("slot_attempts_exhausted", "Historical slot attempt or retry lineage differs" if historical
+                         else "Logical stage slot exhausted its bounded attempts")
+    if prior and (prior[-1][1]["outcome"] == "accepted" or any(
+            prior[-1][0][field] != boundary[field] for field in ("state", "role", "intent_digest"))):
+        raise CheckError("retry_predecessor_invalid", "Historical slot attempt or retry lineage differs" if historical
+                         else "Retry requires resolved unsuccessful predecessor under same intent and role")
+
+
+def check_dispatch_schedule(k, schedule, boundary, records, prior, *, historical=False):
+    """Shared approved-schedule guard. Does not allocate or authorize a spawn."""
+    if not schedule:
+        return
+    writer, earlier = schedule["writer_dispatch_id"], schedule["before_writer_dispatch_ids"]
+    did, role = boundary["dispatch_id"], boundary["role"]
+    if did == writer and role != "implementer":
+        raise CheckError("writer_role_invalid", "Historical designated writer is not implementer" if historical
+                         else "Designated writer must be implementer")
+    if did in earlier and any(b["dispatch_id"] == writer for b, _ in records):
+        raise CheckError("earlier_after_writer_deadline", "Historical dispatch order violates approved schedule" if historical
+                         else "Earlier dispatch after writer deadline")
+    if did in earlier and any(b["dispatch_id"] in earlier and earlier.index(b["dispatch_id"]) >= earlier.index(did)
+                              for b, _ in records):
+        raise CheckError("schedule_order_violation", "Historical dispatch order violates approved schedule" if historical
+                         else "Earlier dispatch order differs from approved schedule")
+    if boundary["attempt"] > 1 and did not in earlier and not post_retry_eligible(
+            k, boundary["attempt"], role, boundary["state"], boundary["intent_digest"], writer, records, prior):
+        raise CheckError("retry_not_eligible", "Historical retry lacks reserved schedule ID" if historical
+                         else "Scheduled retry requires reserved earlier ID or explicit reapproval")
 
 
 def prepare(root, state, request, *, review=False):
@@ -530,26 +605,11 @@ def prepare(root, state, request, *, review=False):
             reject("Logical stage slot correction budget exhausted")
     if request.get("slot_id", slot) != slot or type(request.get("attempt", attempt)) is not int or request.get("attempt", attempt) != attempt:
         reject("Caller cannot substitute the derived slot or attempt")
-    if (len(prior) != attempt - 1 or (prior and (prior[-1][1]["outcome"] == "accepted"
-            or prior[-1][0]["state"] != state["current_state"] or prior[-1][0]["role"] != role
-            or prior[-1][0]["intent_digest"] != k["intent"]["sha256"]))):
-        raise CheckError("retry_predecessor_invalid", "Retry requires resolved unsuccessful predecessor under same intent and role")
     schedule = intent.get("staging_schedule")
-    if schedule:
-        writer = schedule["writer_dispatch_id"]
-        earlier = schedule["before_writer_dispatch_ids"]
-        if did == writer and role != "implementer":
-            raise CheckError("writer_role_invalid", "Designated writer must be implementer")
-        if did in earlier and any(b["dispatch_id"] == writer for b, _ in records):
-            raise CheckError("earlier_after_writer_deadline", "Earlier dispatch after writer deadline")
-        if did in earlier and any(b["dispatch_id"] in earlier and earlier.index(b["dispatch_id"]) >= earlier.index(did)
-                                  for b, _ in records):
-            raise CheckError("schedule_order_violation", "Earlier dispatch order differs from approved schedule")
-        if attempt > 1 and did not in earlier:
-            post_retry = post_retry_eligible(k, attempt, role, state["current_state"],
-                                            k["intent"]["sha256"], writer, records, prior)
-            if not post_retry:
-                raise CheckError("retry_not_eligible", "Scheduled retry requires reserved earlier ID or explicit reapproval")
+    allocation = {"dispatch_id": did, "attempt": attempt, "state": state["current_state"],
+                  "role": role, "intent_digest": k["intent"]["sha256"]}
+    check_retry_predecessor(k, allocation, prior)
+    check_dispatch_schedule(k, schedule, allocation, records, prior)
     from knowledge_provenance import check_live
     provenance,owner=check_live(root,state,intent)
     common = {"workflow_id": workflow, "dispatch_id": did, "slot_id": slot, "attempt": attempt,
@@ -629,7 +689,10 @@ def arm(root, state, request, *, review=False):
     k, _, workflow = context(root, state)
     candidate = dict(proposal["boundary"])
     for name in (("readiness",) if review else ("preflight", "baseline")):
-        if pointer(root, workflow, request[name]) != proposal[name]:
+        retained = pointer(root, workflow, request[name])
+        matches = (retained == proposal[name] if name == "baseline"
+                   else same_reconciliation(proposal[name], retained))
+        if not matches:
             reject("Pre-dispatch evidence differs from current capture: " + name)
         candidate[name] = request[name]
     if pointer(root, workflow, request["boundary"]) != candidate:
@@ -650,7 +713,7 @@ def claim_dispatch(root, state, request):
     after claim is uncertain execution and cannot justify automatic redispatch.
     """
     k, intent, workflow = context(root, state)
-    closed(root, workflow, k)
+    records = closed(root, workflow, k)
     active = [(key, k[key]) for key in ("outstanding_boundary", "expected_review") if k.get(key)]
     if len(active) != 1 or k.get("dispatch_claim") is not None:
         reject("Exactly one unclaimed armed boundary required")
@@ -670,6 +733,26 @@ def claim_dispatch(root, state, request):
                                        review=key == "expected_review")
     if dispatch["dispatch_id"] != boundary["dispatch_id"]:
         reject("Claim dispatch identity differs from armed boundary")
+    # The armed reservation is not permission to spawn after authority or
+    # allocation drift. Ordinary updates cannot rewrite these owned blocks.
+    if (boundary["slot_id"] != logical_slot(state, k["intent"]["sha256"])
+            or boundary.get("entry_sequence") != len(state["history"])
+            or boundary.get("approval_snapshot") != state["approval"]
+            or any(b["dispatch_id"] == boundary["dispatch_id"] for b, _ in records)):
+        reject("Claim differs from current logical slot, approval or unused dispatch identity")
+    if k.get("recovery_authority") and boundary.get("owner_epoch") != len(k.get("owner_transfers", [])):
+        reject("Claim differs from current owner epoch")
+    prior = [(b, e) for b, e in records if b["slot_id"] == boundary["slot_id"]]
+    check_retry_predecessor(k, boundary, prior)
+    schedule = intent.get("staging_schedule")
+    check_dispatch_schedule(k, schedule, boundary, records, prior)
+    if key == "outstanding_boundary":
+        scheduled = bool(schedule and boundary["dispatch_id"] in
+                         [schedule["writer_dispatch_id"], *schedule["before_writer_dispatch_ids"]])
+        if boundary.get("staging_slot") != (boundary["dispatch_id"] if scheduled else None):
+            reject("Claim differs from approved staging reservation")
+    if boundary["role"] == "tester" and b3_profile(k) and boundary.get("tester_cycle_token") != state["execution"].get("dispatch_return", {}).get("cycle_token"):
+        reject("Claim differs from reserved tester cycle")
     strict_v6_git_boundary(root)
     if key == "outstanding_boundary":
         if "tester_plan" in boundary:
@@ -677,10 +760,12 @@ def claim_dispatch(root, state, request):
             if tester_plan(root, state) != boundary["tester_plan"]:
                 reject("Tester plan changed after arm")
         if (capture_v2_baseline(root) != pointer(root, workflow, boundary["baseline"])
-                or reconcile(root, workflow, k, intent, "preflight") != pointer(root, workflow, boundary["preflight"])):
+                or not same_reconciliation(reconcile(root, workflow, k, intent, "preflight"),
+                                           pointer(root, workflow, boundary["preflight"]))):
             reject("Armed mutation evidence is no longer current")
     elif (state["execution"]["review_cycle"] != boundary["cycle"]
-          or reconcile(root, workflow, k, intent, "review") != pointer(root, workflow, boundary["readiness"])):
+          or not same_reconciliation(reconcile(root, workflow, k, intent, "review"),
+                                      pointer(root, workflow, boundary["readiness"]))):
         reject("Armed reviewer readiness is no longer current")
     value = {"contract": CLAIM, "workflow_id": workflow, "boundary": ref,
              "dispatch_id": boundary["dispatch_id"], "intent_digest": boundary["intent_digest"]}
@@ -909,7 +994,7 @@ def _resolve(root, state, request, *, review=False):
             reject("Review cycle changed")
         readiness = pointer(root, workflow, boundary["readiness"])
         current = reconcile(root, workflow, k, intent, "review")
-        if current != readiness or current["snapshot_digest"] != boundary["snapshot_digest"]:
+        if not same_reconciliation(current, readiness) or current["snapshot_digest"] != boundary["snapshot_digest"]:
             reject("Review snapshot or latest result changed")
         if payload.get("proposed_event") == "blocked" and not (
                 lifecycle["status"]=="completed" if lifecycle else completed_blocked_review(root,state,boundary)):
@@ -992,7 +1077,7 @@ def commit_resolution(root, state, request, *, review=False):
     if review:
         updated["review"] = proposal["review"]
     else:
-        if pointer(root, workflow, request["receipt"]) != proposal["receipt"]:
+        if not same_reconciliation(proposal["receipt"], pointer(root, workflow, request["receipt"])):
             reject("Result receipt differs from actual reconciliation")
         resolution["receipt"] = request["receipt"]
         updated["results"].append({"dispatch_id": resolution["dispatch_id"], "evidence": request["receipt"]})

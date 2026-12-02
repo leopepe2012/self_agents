@@ -503,15 +503,29 @@ preparation_targets:
         self.assertEqual(caught.exception.code,"request_field_required")
         self.assertEqual(caught.exception.path,"$.scope_check")
 
+    def test_activation_entrypoints_own_request_shape(self):
+        for operation, fn, field in (
+                ("activation-plan", activation.plan_check, "scope_check"),
+                ("activation-intent", activation.bind_checked, "plan_check")):
+            with self.subTest(operation=operation), patch.object(activation, "candidate") as candidate:
+                with self.assertRaises(CheckError) as caught:
+                    fn(Path("."), {}, {})
+                self.assertEqual(caught.exception.code, "request_field_required")
+                self.assertEqual(caught.exception.path, "$."+field)
+                self.assertEqual(caught.exception.request_operation, operation)
+                candidate.assert_not_called()
+
     def test_plan_refuses_unresolved_boundary(self):
+        request={"scope_check":{"ref":"x","sha256":"a"*64}}
         with patch.object(activation, "candidate", return_value=({"outstanding_boundary": {"ref": "x"}}, "w")):
-            with self.assertRaises(CheckError):
-                activation.plan_check(Path("."), {"current_state": "PLANNING"}, {})
+            with self.assertRaisesRegex(CheckError, "Resolve outstanding boundary"):
+                activation.plan_check(Path("."), {"current_state": "PLANNING"}, request)
 
     def test_plan_refuses_ordinary_mutation_state(self):
+        request={"scope_check":{"ref":"x","sha256":"a"*64}}
         with patch.object(activation, "candidate", return_value=({}, "w")):
-            with self.assertRaises(CheckError):
-                activation.plan_check(Path("."), {"current_state": "IMPLEMENTATION"}, {})
+            with self.assertRaisesRegex(CheckError, "Plan check requires"):
+                activation.plan_check(Path("."), {"current_state": "IMPLEMENTATION"}, request)
 
     def test_publish_cas_and_no_transition(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -519,7 +533,7 @@ preparation_targets:
             ref = ".agents/orchestration/runtime/w.json"
             target = root / ref
             target.parent.mkdir(parents=True)
-            state = {"execution": {"project_knowledge": {}}, "current_state": "PLANNING"}
+            state = {"workflow_id":"w","execution": {"project_knowledge": {}}, "current_state": "PLANNING"}
             raw = canonical_bytes(state)
             target.write_bytes(raw)
             with patch.object(activation, "candidate", return_value=({}, "w")), \
@@ -529,8 +543,37 @@ preparation_targets:
                 self.assertFalse(out["transition_authorized"])
                 self.assertIn(b'"current_state":"PLANNING"', target.read_bytes())
                 self.assertIn(b'"intent":"fixture"', target.read_bytes())
-                with self.assertRaises(CheckError):
+                self.assertEqual(out["publication_status"],"committed")
+                self.assertEqual(out["state_sha256"],digest_bytes(target.read_bytes()))
+                from runtime_state_publication import StateConflictError
+                before=target.read_bytes()
+                with self.assertRaises(StateConflictError):
                     activation.publish_update(root, ref, digest_bytes(raw), "bind", {})
+                self.assertEqual(target.read_bytes(),before)
+
+    def test_committed_activation_cleanup_failure_is_not_replayable(self):
+        from runtime_state_publication import lock_path
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            ref=".agents/orchestration/runtime/w.json"
+            target=root/ref
+            target.parent.mkdir(parents=True)
+            raw=canonical_bytes({"workflow_id":"w","execution":{"project_knowledge":{}},"current_state":"PLANNING"})
+            target.write_bytes(raw)
+            actual=activation.replace_locked
+            def commit_then_fail_cleanup(staged,target,expected):
+                actual(staged,target,expected)
+                lock_path(target).write_bytes(b"foreign")
+            with patch.object(activation,"candidate",return_value=({},"w")), \
+                    patch.object(activation,"ignored_runtime_ref"), \
+                    patch.object(activation,"bind_fragment",return_value={"outcome":"bound","project_knowledge":{"intent":"fixture"}}), \
+                    patch.object(activation,"replace_locked",side_effect=commit_then_fail_cleanup):
+                with self.assertRaises(OSError) as caught:
+                    activation.publish_update(root,ref,digest_bytes(raw),"bind",{})
+            self.assertEqual(caught.exception.committed_state_sha256,digest_bytes(target.read_bytes()))
+            self.assertTrue(caught.exception.publication_cleanup_failed)
+            self.assertIn(b'"intent":"fixture"',target.read_bytes())
+            self.assertEqual(lock_path(target).read_bytes(),b"foreign")
 
     def test_existing_lock_not_removed(self):
         with tempfile.TemporaryDirectory() as tmp:

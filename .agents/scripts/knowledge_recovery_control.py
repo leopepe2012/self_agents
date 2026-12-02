@@ -10,12 +10,12 @@ import re
 from check_knowledge_targets import (CheckError,digest_bytes,evidence_bytes,strict_json,
     optional_regular_path,ignored_runtime_ref,tracked_exact,git,valid_workflow_id)
 from knowledge_bootstrap import _sync_dir
-from knowledge_core import pointer,context,prepare,REVIEW
+from knowledge_core import pointer,context,prepare,REVIEW,same_reconciliation
 from knowledge_lifecycle import binding_ref,current_binding,inspect_lifecycle
 from knowledge_recovery import historical
 from workflow_definition import requires_default,TERMINAL
 from runtime_state_publication import (LOCK_CONTRACT,lock_path,guard_path,
-    publication_guard,state_lock,check_expected)
+    publication_guard,state_lock,check_expected,read_expected_state)
 import knowledge_worktree as worktree
 
 PREFIX=".agents/orchestration/runtime/"
@@ -87,7 +87,7 @@ def retained_lock(root,state,request):
 
 
 def recover_lock(root,state_ref,expected,request):
-    state=strict_json(evidence_bytes(root,state_ref,expected),state_ref,"core_control_recovery_invalid")
+    state=strict_json(read_expected_state(root,state_ref,expected),state_ref,"core_control_recovery_invalid")
     workflow,ref,target=identity(root,state)
     if state_ref!=ref or "diagnostic" not in request:
         reject("Persist exact lock recovery diagnostic before cleanup")
@@ -138,7 +138,10 @@ def orphan_arm(root,state,request,*,guard=None):
     proposed=prepare(root,state,{"dispatch":boundary["dispatch"],"allowed_paths":boundary.get("allowed_paths",[])},review=review)
     candidate=dict(proposed["boundary"])
     for name in (("readiness",) if review else ("preflight","baseline")):
-        if pointer(root,workflow,boundary[name])!=proposed[name]:
+        retained=pointer(root,workflow,boundary[name])
+        matches=(retained==proposed[name] if name=="baseline"
+                 else same_reconciliation(proposed[name],retained))
+        if not matches:
             reject("Unpublished arm baseline/readiness changed")
         candidate[name]=boundary[name]
     if boundary!=candidate:
@@ -189,7 +192,7 @@ def retained_binding(root,state,request,*,under_lock=False):
 
 
 def recover_binding(root,state_ref,expected,request):
-    state=strict_json(evidence_bytes(root,state_ref,expected),state_ref,"core_control_recovery_invalid")
+    state=strict_json(read_expected_state(root,state_ref,expected),state_ref,"core_control_recovery_invalid")
     workflow,ref,target=identity(root,state)
     if ref!=state_ref or "diagnostic" not in request:
         reject("Persist exact terminal binding recovery diagnostic before cleanup")

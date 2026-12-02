@@ -6,7 +6,7 @@ import copy
 from check_knowledge_targets import CheckError, changed_paths_v2, strict_v6_git_boundary, optional_regular_path, evidence_bytes, digest_bytes, strict_json, ignored_runtime_ref
 from knowledge_bootstrap import _sync_dir
 from knowledge_lifecycle import current_binding, inspect_lifecycle, lifecycle_ref
-from knowledge_core import (pointer, closed, context, reconcile, MUTATION, REVIEW,
+from knowledge_core import (pointer, closed, context, reconcile, same_reconciliation, MUTATION, REVIEW,
                             RESOLUTION, PASS, ROLES)
 from check_result_contract import extract_payload
 from check_knowledge_targets import canonical_digest, RECONCILE_CONTRACT
@@ -80,7 +80,7 @@ def no_start(root, state, request):
         if changed_paths_v2(root, boundary["baseline"]["ref"]):
             reject("Workspace differs from original no-start baseline")
     else:
-        if boundary["cycle"] != state["execution"]["review_cycle"] or reconcile(root, workflow, k, intent, "review") != pointer(root, workflow, boundary["readiness"]):
+        if boundary["cycle"] != state["execution"]["review_cycle"] or not same_reconciliation(reconcile(root, workflow, k, intent, "review"), pointer(root, workflow, boundary["readiness"])):
             reject("Reviewer readiness changed")
     resolution = {"contract": RESOLUTION, "workflow_id": workflow,
                   "dispatch_id": boundary["dispatch_id"], "boundary": active,
@@ -108,6 +108,45 @@ def commit_no_start(root, state, request):
     return {"outcome": "resolved", "project_knowledge": updated, "ordinary_success": False}
 
 
+def indexed_return_status(root, state, active, boundary):
+    """Read-only route selection; never index, retain, delete or accept a return."""
+    from workflow_definition import b2_profile
+    rows=state.get("metadata",{}).get("raw_context",{}).get("agent_outputs",[])
+    def held(detail):
+        return {"action":"hold_or_quarantine_successor","reason":detail,
+                "retry_safe":False,"transition_authorized":False}
+    if not isinstance(rows,list):
+        return held("Ordinary result index is unreadable")
+    matches=[row for row in rows if isinstance(row,dict) and row.get("dispatch_id")==boundary["dispatch_id"]]
+    if not matches:
+        return None
+    if len(matches)!=1:
+        return held("Ambiguous indexed ordinary return")
+    row=matches[0]
+    k=state["execution"]["project_knowledge"]
+    workflow=state["workflow_id"]
+    try:
+        dispatch=pointer(root,workflow,boundary["dispatch"])
+        if any(row.get(field)!=dispatch.get(field) for field in ("result_contract","agent","variant","dispatch_id")):
+            return held("Indexed return identity differs from active dispatch")
+        if b2_profile(k):
+            from knowledge_result_lineage import verified_record, selected_candidate
+            ref=row.get("candidate")
+            record=verified_record(root,workflow,boundary,ref)
+            request={key:record[key] for key in ("return","acceptance","ordinary_evidence")}
+            if record["boundary"]!=active or selected_candidate(root,state,boundary,request)!=ref:
+                return held("Indexed candidate differs from active boundary")
+            return {"action":"reconcile_indexed_return","candidate":ref,"request":request,
+                    "retry_safe":False,"transition_authorized":False}
+        # Legacy index stores aliases, not authoritative original digests.
+        # Do not repin them or fabricate the missing ordinary checker input.
+        return {"action":"reconcile_indexed_return","result_ref":row["result_ref"],
+                "acceptance_ref":row["acceptance_ref"],"requires_original_evidence":True,
+                "retry_safe":False,"transition_authorized":False}
+    except (CheckError,OSError,ValueError,TypeError,KeyError,AttributeError) as exc:
+        return held(str(exc))
+
+
 def recovery_status(root,state):
     """Read-only classification. Never change ownership or authorize a transition."""
     k=state.get("execution",{}).get("project_knowledge",{})
@@ -133,6 +172,15 @@ def recovery_status(root,state):
     k,_,workflow=context(root,state)
     active=k.get("outstanding_boundary") or k.get("expected_review")
     result={"outcome":"recovery_status","workflow_id":workflow,"transition_authorized":False}
+    from knowledge_owner_recovery import owner_status, LOCAL
+    ownership=owner_status(root,state)
+    result["owner_recovery"]=ownership
+    guidance=("Resume exact original/effective session; use the enrolled operator console only after explicit cooperative cessation confirmation."
+              if ownership["mode"]==LOCAL else
+              "Resume exact original/effective session or use existing independently signed retirement."
+              if ownership["mode"]=="signed" else
+              "Resume exact original session; unenrolled loss requires quarantine-and-successor if original session cannot resume. Never retrofit enrollment.")
+    result["external_recovery_available"]=ownership["external_recovery_available"] or ownership["local_recovery_available"]
     from workflow_definition import b3_profile
     if b3_profile(k):
         from knowledge_retry_policy import verified_state_view
@@ -147,20 +195,24 @@ def recovery_status(root,state):
         binding=current_binding(root,workflow)
         if binding:
             result["binding_owner"]=binding["session_sha256"]
-            result["recovery_guidance"]="Resume original session or use signed owner retirement with a pre-provisioned independent authority; otherwise use verified terminal closure. Do not directly rebind a live workflow."
-            result["external_recovery_available"]=bool(k.get("recovery_authority"))
+        result["recovery_guidance"]=guidance+" Do not directly rebind a live workflow."
         return result
     b=pointer(root,workflow,active)
     chain=inspect_lifecycle(root,workflow,active,b,k.get("dispatch_claim"),owner=b.get("native_owner"))
     result.update(status=chain["status"],boundary=active,claim=k.get("dispatch_claim"),native_lifecycle=chain)
+    indexed=indexed_return_status(root,state,active,b)
+    if indexed is not None:
+        result["indexed_return_recovery"]=indexed
     from knowledge_delivery_revision import current_revision
     revision=current_revision(root,state,active,b)
     if revision:
         result["delivery_revision"]=revision
         result["delivery_recovery_guidance"]="Prefer exact ordinary return resolution or rejection; if no return exists, retain seal in interrupted recovery after verified cessation and baseline restoration."
     if chain["status"] in ("unknown","admitted","started"):
-        result["recovery_guidance"]="Resume exact original session, or use independently signed retirement when the original recovery authority was provisioned. Without positive cessation evidence, quarantine and retain ownership."
-        result["external_recovery_available"]=bool(k.get("recovery_authority"))
+        result["recovery_guidance"]=guidance+" Without positive cessation evidence, quarantine and retain ownership."
+    if ownership["owner_epoch"] is not None and (b.get("owner_epoch")!=ownership["owner_epoch"]
+            or b.get("native_owner")!=ownership["binding_owner"]):
+        reject("Outstanding boundary differs from verified owner epoch")
     folder=f".agents/orchestration/runtime/{workflow}-evidence/"
     result["retained_markers"]=[]
     for name in ("core-parent-live.json","core-delegated-writer-live.json"):
@@ -386,7 +438,7 @@ def interrupted(root,state,request):
         if changed_paths_v2(root,b["baseline"]["ref"]):
             reject("Interrupted mutation has unresolved workspace delta")
     elif b["contract"]==REVIEW:
-        if b["cycle"]!=state["execution"]["review_cycle"] or reconcile(root,workflow,k,intent,"review")!=pointer(root,workflow,b["readiness"]):
+        if b["cycle"]!=state["execution"]["review_cycle"] or not same_reconciliation(reconcile(root,workflow,k,intent,"review"),pointer(root,workflow,b["readiness"])):
             reject("Interrupted reviewer readiness changed")
         # Existing advisor native failure requires its own recovery, do not
         # bypass or consume an unresolved checkpoint.
@@ -651,14 +703,8 @@ def historical(root, state):
     journal(root,state)
     records = closed(root, workflow, k, historical=True)
     if k.get("recovery_authority") or k.get("owner_transfers"):
-        from knowledge_owner_recovery import lineage_authority,transfers,owner_for_boundary
-        lineage_authority(root,workflow,k,historical=True)
-        for _,v,_ in transfers(root,workflow,k,historical=True):
-            if v["history_count"]>len(state.get("history",[])) or canonical_digest(state["history"][:v["history_count"]])!=v["history_digest"]:
-                reject("Historical owner transfer differs from ordinary history prefix")
-        for ordinal,(b,e) in enumerate(records):
-            if b.get("native_owner")!=owner_for_boundary(root,workflow,k,b.get("owner_epoch"),ordinal,historical=True):
-                reject("Historical boundary owner differs from recovery epoch")
+        from knowledge_owner_recovery import verify_historical_owner_epochs
+        verify_historical_owner_epochs(root,state,records)
     current = k.get("intent")
     intents = {}
     intent_refs={}
@@ -713,12 +759,8 @@ def historical(root, state):
             reject("Historical dispatch references unknown or superseded intent")
         last_rank=rank[digest]
         prior=by_slot.setdefault(boundary["slot_id"],[])
-        if (boundary["attempt"]!=len(prior)+1 or (not b3_profile(k) and len(prior)>=2)
-                or (prior and (prior[-1][1]["outcome"]=="accepted"
-                    or prior[-1][0]["intent_digest"]!=digest
-                    or prior[-1][0]["role"]!=boundary["role"]
-                    or prior[-1][0]["state"]!=boundary["state"]))):
-            reject("Historical slot attempt or retry lineage differs")
+        from knowledge_core import check_retry_predecessor, check_dispatch_schedule
+        check_retry_predecessor(k, boundary, prior, historical=True)
         entry=boundary.get("entry_sequence")
         if type(entry) is not int or entry<last_entry:
             reject("Historical stage entry order differs")
@@ -735,17 +777,7 @@ def historical(root, state):
             writer=schedule["writer_dispatch_id"]
             earlier=schedule["before_writer_dispatch_ids"]
             did=boundary["dispatch_id"]
-            if did==writer and boundary["role"]!="implementer":
-                reject("Historical designated writer is not implementer")
-            if did in earlier and (any(b["dispatch_id"]==writer for b,e in seen)
-                    or any(b["dispatch_id"] in earlier and earlier.index(b["dispatch_id"])>=earlier.index(did) for b,e in seen)):
-                reject("Historical dispatch order violates approved schedule")
-            if boundary["attempt"]>1 and did not in earlier:
-                from knowledge_core import post_retry_eligible
-                post_retry = post_retry_eligible(k, boundary["attempt"], boundary["role"],
-                                                 boundary["state"], digest, writer, seen, prior)
-                if not post_retry:
-                    reject("Historical retry lacks reserved schedule ID")
+            check_dispatch_schedule(k, schedule, boundary, seen, prior, historical=True)
             if boundary["contract"]==MUTATION and boundary.get("staging_slot")!=(did if did in [writer,*earlier] else None):
                 reject("Historical staging slot differs from schedule")
             if boundary["contract"]==REVIEW and not any(b["dispatch_id"]==writer and e["outcome"]=="accepted" for b,e in seen):

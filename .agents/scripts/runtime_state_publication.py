@@ -6,14 +6,18 @@ holding the same guard may clear that record; no timeout/PID-based stealing.
 Legacy callers retain the original exclusive-file protocol.
 """
 from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
+from functools import wraps
 import hashlib
 import json
 import os
 import re
 import uuid
 from pathlib import Path
+from check_knowledge_targets import CheckError
 
 LOCK_CONTRACT="knowledge-core-publication-lock/v1"
+MAX_PUBLICATION_RETRIES=2
 
 
 def digest(raw):
@@ -21,14 +25,142 @@ def digest(raw):
 
 
 class StateConflictError(OSError):
-    """Verified CAS digest conflict; existing OSError handlers remain compatible."""
+    """Verified state CAS conflict, not an immutable evidence failure."""
+    def __init__(self, message, *, expected=None, observed=None, path=None):
+        super().__init__(message)
+        self.expected_state_sha256=expected
+        self.observed_state_sha256=observed
+        self.path=path
+
+
+class StateReadConflictError(StateConflictError, CheckError):
+    """Read-side CAS refusal remains compatible with legacy CheckError callers."""
+    def __init__(self, message, *, expected, observed, path):
+        StateConflictError.__init__(self,message,expected=expected,observed=observed,path=path)
+        self.code="state_precondition_mismatch"
+        self.exit_code=2
+
+
+# Process-local observation only. A lost process cannot supply this proof;
+# durable state and the original operation evidence remain authoritative.
+_commit_attempt=ContextVar("runtime_commit_attempt",default=None)
+
+
+def observe_state_commit(fn):
+    """Attach exact confirmed replacement to a later failure, never replay."""
+    @wraps(fn)
+    def observed(root, *args, **kwargs):
+        # Preserve both ref= and state_ref= keyword entrypoints.
+        ref=args[0] if args else kwargs.get("ref",kwargs.get("state_ref"))
+        target=root/ref
+        parent=_commit_attempt.get()
+        if parent is not None and parent["target"]==target:
+            return fn(root,*args,**kwargs)
+        attempt={"target":target,"sha256":None}
+        token=_commit_attempt.set(attempt)
+        try:
+            return fn(root,*args,**kwargs)
+        except (CheckError,OSError,ValueError,TypeError,KeyError,AttributeError) as exc:
+            if attempt["sha256"] is not None:
+                exc.committed_state_sha256=attempt["sha256"]
+                exc.publication_precommit=False
+            raise
+        finally:
+            _commit_attempt.reset(token)
+    return observed
+
+
+def read_expected_state(root, ref, expected):
+    """Read state CAS bytes using the existing safe workspace file reader.
+
+    Only a canonical, identifiable runtime state can produce a CAS conflict.
+    Missing, unsafe or malformed evidence keeps its fail-closed refusal.
+    Do not use this reader for immutable pointers.
+    """
+    from check_knowledge_targets import evidence_bytes, strict_json, CheckError, valid_workflow_id
+    raw=evidence_bytes(root,ref)
+    observed=digest(raw)
+    if observed!=expected:
+        state=strict_json(raw,ref,"evidence_unusable")
+        workflow=state.get("workflow_id") if isinstance(state,dict) else None
+        if not isinstance(workflow,str):
+            raise CheckError("evidence_unusable","Expected identifiable runtime state",ref)
+        valid_workflow_id(workflow)
+        if ref!=f".agents/orchestration/runtime/{workflow}.json":
+            raise CheckError("evidence_unusable","Expected canonical runtime state",ref)
+        raise StateReadConflictError("Stale runtime state; reload before publication",
+                                     expected=expected,observed=observed,path=ref)
+    return raw
+
+
+def failure_operation_outcome(code, *, publication_requested=False,
+                              publication_attempted=False, stale_precheck=False,
+                              request_action=None, audit_ref=None,
+                              read_only_validation=False, committed_sha=None,
+                              cleanup_failed=False, retry_stop=None):
+    """Conservative CLI failure metadata, not recovery or dispatch authority.
+
+    Facts describe this invocation only. A pre-publication refusal does not
+    establish that an earlier invocation never committed or executed.
+    """
+    result = {
+        "code": code,
+        "consequence": "required",
+        "recovery_disposition": "manual_resolution",
+        "failure_boundary": "operation",
+        "action": "inspect_operation_evidence",
+        "execution_outcome": "unknown",
+        "publication_outcome": "unknown",
+        "cleanup_outcome": "unknown",
+        "retry_safe": False,
+        "workflow_restart_required": None,
+    }
+    if committed_sha is not None:
+        result.update(failure_boundary="post_commit",
+                      action="reconcile_committed_publication",
+                      publication_outcome="committed",
+                      cleanup_outcome="failed" if cleanup_failed else "unknown",
+                      committed_state_sha256=committed_sha)
+    elif publication_attempted:
+        # Digest observation alone cannot attribute a write or distinguish
+        # refusal, a committed mutation, and post-CAS cleanup failure.
+        result.update(failure_boundary="publication_or_cleanup",
+                      action="reconcile_publication")
+    elif stale_precheck or request_action:
+        result.update(publication_outcome=("not_committed" if publication_requested
+                                           else "not_required"),
+                      cleanup_outcome="not_required")
+        if stale_precheck:
+            result.update(failure_boundary="precondition", action="reload_and_reconcile")
+        else:
+            result.update(failure_boundary="request_validation",
+                          recovery_disposition="targeted_correction",
+                          action=request_action)
+    elif read_only_validation and not publication_requested:
+        result.update(failure_boundary="validation", publication_outcome="not_required",
+                      cleanup_outcome="not_required")
+    if code=="state_precondition_mismatch":
+        result["conflict_kind"]="state_cas"
+    elif code=="evidence_unusable":
+        result["conflict_kind"]="evidence_unusable"
+        if not publication_attempted:
+            result["action"]="inspect_immutable_evidence"
+    if retry_stop is not None and committed_sha is None:
+        # The limit is a ceiling, not a grant of fresh retry credit.
+        result.update(action="hold_and_reconcile",publication_retry_stop=retry_stop,
+                      retry_budget_verified=False,automatic_retry_limit=MAX_PUBLICATION_RETRIES)
+    if audit_ref is not None:
+        result["audit_ref"] = audit_ref
+    return result
 
 
 def check_expected(target: Path, expected: str):
     if target.is_symlink():
         raise OSError("Stale or unsafe runtime state; reload before publication")
-    if digest(target.read_bytes()) != expected:
-        raise StateConflictError("Stale or unsafe runtime state; reload before publication")
+    observed=digest(target.read_bytes())
+    if observed != expected:
+        raise StateConflictError("Stale runtime state; reload before publication",
+                                 expected=expected,observed=observed)
 
 
 def lock_path(target):
@@ -111,13 +243,28 @@ def state_lock(target: Path, expected: str, *, operation=None, boundary=None):
             check_expected(target,expected)
             yield guard
         finally:
-            if lock.is_symlink() or lock.read_bytes()!=raw:
-                raise OSError("Publication lock identity changed; retained for recovery")
-            lock.unlink()
-            if raw:
-                sync_dir(lock.parent)
+            try:
+                if lock.is_symlink() or lock.read_bytes()!=raw:
+                    raise OSError("Publication lock identity changed; retained for recovery")
+                lock.unlink()
+                if raw:
+                    sync_dir(lock.parent)
+            except OSError as exc:
+                exc.publication_cleanup_failed=True
+                raise
 
 
 def replace_locked(staged: Path, target: Path, expected: str):
+    """Authoritative state commit boundary for cooperating publishers.
+
+    A successful replacement commits state bytes, not external execution,
+    evidence storage, subsequent directory sync, or lock/lease cleanup.
+    An exception after this boundary must be reconciled before replay.
+    """
     check_expected(target,expected)
+    attempt=_commit_attempt.get()
+    tracked=attempt is not None and attempt["target"]==target
+    candidate_sha=digest(staged.read_bytes()) if tracked else None
     os.replace(staged,target)
+    if tracked:
+        attempt["sha256"]=candidate_sha

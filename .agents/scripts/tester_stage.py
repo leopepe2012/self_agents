@@ -75,7 +75,7 @@ from typing import Any
 
 sys.dont_write_bytecode = True
 from runtime_state_publication import state_lock, replace_locked
-from workflow_definition import requires_default, lifecycle_kind, default_live_enabled, definition_error, TERMINAL
+from workflow_definition import requires_default, lifecycle_kind, default_live_enabled, definition_error, TERMINAL, b3_profile
 
 # Sibling imports resolve because the script directory is sys.path[0] for standalone execution.
 from check_stage_clock import DEFAULT_SLO_MINUTES  # noqa: E402
@@ -362,19 +362,21 @@ def attempt_record(
     owned = envelope if isinstance(envelope, dict) and envelope.get("cycle_token") == token else None
     usage = parse_usage(None)
     retry_fields={}
-    if (state.get("execution",{}).get("project_knowledge") or {}).get("contract_profile") in ("knowledge-core/b3-v1","knowledge-core/b4-v1"):
-        from knowledge_retry_policy import tester_telemetry
-        from check_knowledge_targets import CheckError
-        try:
+    from knowledge_retry_policy import tester_telemetry
+    from check_knowledge_targets import CheckError
+    try:
+        knowledge=state.get("execution",{}).get("project_knowledge")
+        if b3_profile({} if knowledge is None else knowledge):
             projection=tester_telemetry(root,state)
             matched=[item for item in projection["attempts"] if item["cycle_token"]==token and item["phase"]==phase]
             if len(matched)>1:
                 raise ValueError("Ambiguous B3 tester telemetry")
             retry_fields["retry_accounting"]=matched[0] if matched else None
             attempt=matched[0]["dispatch_ordinal"] if matched else None
-        except (CheckError,OSError,ValueError,TypeError,KeyError,AttributeError) as exc:
-            retry_fields.update(retry_accounting=None,retry_accounting_error=str(exc))
-            attempt=None
+    except (CheckError,OSError,ValueError,TypeError,KeyError,AttributeError) as exc:
+        # Telemetry is advisory: an invalid profile is not a verified legacy attempt.
+        retry_fields.update(retry_accounting=None,retry_accounting_error=str(exc))
+        attempt=None
     return {
         **retry_fields,
         "schema": 1,
@@ -807,7 +809,17 @@ def close_stage(args: argparse.Namespace) -> int:
             report_pointer={"ref":ref,"sha256":hashlib.sha256(raw).hexdigest()}
             from knowledge_return_correction import tester_corrected_selection
             tester_corrected_selection(root,state,report_pointer)
-            dependencies=validate_tester_delivery(root,state,raw)
+            try:
+                dependencies=validate_tester_delivery(root,state,raw)
+            except (CheckError, ValueError) as validation_error:
+                if phase == PRE_STATE:
+                    from knowledge_return_correction import retain_preseal_failure
+                    try:
+                        output["preseal_recovery"]=retain_preseal_failure(root,state,report_pointer,raw,expected_sha)
+                    except (CheckError, OSError, ValueError, TypeError, KeyError, AttributeError) as recovery_error:
+                        output["preseal_recovery"]={"action":"hold_and_reconcile","retry_safe":False,
+                            "transition_authorized":False,"diagnostic_error":str(recovery_error)}
+                raise validation_error
             from workflow_definition import b2_profile
             profiled=b2_profile(state["execution"]["project_knowledge"])
             if profiled:
@@ -982,7 +994,10 @@ def summarize(args: argparse.Namespace) -> int:
     for workflow_id in workflow_ids:
         try:
             state=load_json_object(runtime / (workflow_id+".json"))
-            if not isinstance(state,dict) or (state.get("execution",{}).get("project_knowledge") or {}).get("contract_profile") not in ("knowledge-core/b3-v1","knowledge-core/b4-v1"):
+            if not isinstance(state,dict):
+                continue
+            knowledge=state.get("execution",{}).get("project_knowledge")
+            if not b3_profile({} if knowledge is None else knowledge):
                 continue
             retry_accounting[workflow_id]=tester_telemetry(root,state)
         except (CheckError,OSError,ValueError,TypeError,KeyError,AttributeError) as exc:

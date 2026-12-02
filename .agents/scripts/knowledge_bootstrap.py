@@ -17,7 +17,7 @@ from check_knowledge_targets import (
     status_preview, validate_policy_snapshot, valid_workflow_id, optional_regular_path,
 )
 from workflow_definition import DEFAULT_ADOPTION, DEFAULT_MODE, requires_default, lifecycle_kind
-from runtime_state_publication import state_lock, replace_locked
+from runtime_state_publication import state_lock, replace_locked, read_expected_state, observe_state_commit
 
 RUNTIME = ".agents/orchestration/runtime"
 INITIAL = {"wf_feature_development": "REQUIREMENT_ANALYSIS",
@@ -216,6 +216,7 @@ def _temporary(parent, data):
     return Path(name)
 
 
+@observe_state_commit
 def publish(root, ref, expected_state_sha256):
     """Explicit orchestrator helper, not called by read-only bootstrap CLI.
 
@@ -223,7 +224,7 @@ def publish(root, ref, expected_state_sha256):
     Caller must verify ignore status under the project Git contract before use.
     A retained lock after process death is a manual setup blocker.
     """
-    raw_state = evidence_bytes(root, ref, expected_state_sha256)
+    raw_state = read_expected_state(root, ref, expected_state_sha256)
     state = strict_json(raw_state, ref, "knowledge_bootstrap_invalid")
     workflow = verify_initial(root, ref, state)
     runtime_path = optional_regular_path(root, ref)
@@ -231,7 +232,7 @@ def publish(root, ref, expected_state_sha256):
     if (parent / f"{workflow}-bootstrap.lock").exists():
         reject("Retained bootstrap lock; review before retry")
     with state_lock(runtime_path, expected_state_sha256,operation="bootstrap-publish"):
-        evidence_bytes(root, ref, expected_state_sha256)
+        read_expected_state(root, ref, expected_state_sha256)
         proposal = propose(root, ref, state)
         if proposal["outcome"] == "already_initialized":
             if proposal["project_knowledge"].get("worktree_identity") is not None:
@@ -276,7 +277,7 @@ def publish(root, ref, expected_state_sha256):
         state["execution"]["project_knowledge"] = proposal["project_knowledge"]
         temp = _temporary(parent, canonical_bytes(state))
         try:
-            evidence_bytes(root, ref, expected_state_sha256)
+            read_expected_state(root, ref, expected_state_sha256)
             replace_locked(temp, runtime_path, expected_state_sha256)
             _sync_dir(parent)
         finally:
@@ -294,17 +295,21 @@ def publish_checked(root, ref, expected_state_sha256):
         raise
 
 
+@observe_state_commit
 def _publish_checked(root, ref, expected_state_sha256):
     """Orchestrator entry: validate canonical ignored storage before publication."""
     from check_knowledge_targets import ignored_runtime_ref
-    raw = evidence_bytes(root, ref, expected_state_sha256)
+    raw = read_expected_state(root, ref, expected_state_sha256)
     state = strict_json(raw, ref, "knowledge_bootstrap_invalid")
     workflow = verify_initial(root, ref, state)
     ignored_runtime_ref(root, workflow, ref)
     ignored_runtime_ref(root, workflow, policy_ref(workflow))
-    from workflow_definition import B3_CONTRACT_PROFILE, B4_CONTRACT_PROFILE, fresh_core_profile
-    k=state["execution"].get("project_knowledge",{})
-    if k.get("contract_profile") in (B3_CONTRACT_PROFILE,B4_CONTRACT_PROFILE) or fresh_core_profile() in (B3_CONTRACT_PROFILE,B4_CONTRACT_PROFILE):
+    from workflow_definition import B3_CONTRACT_PROFILE, B4_CONTRACT_PROFILE, core_contract_profile, fresh_core_profile
+    k=state["execution"].get("project_knowledge")
+    # Replay uses the already pinned raw identity, never today's fresh-enrollment
+    # switches. Only pristine initialization may select a fresh profile.
+    profile=core_contract_profile(k) if k is not None and k != fragment(None) else fresh_core_profile()
+    if profile in (B3_CONTRACT_PROFILE,B4_CONTRACT_PROFILE):
         ignored_runtime_ref(root,workflow,retry_policy_ref(workflow))
     proposal = publish(root, ref, expected_state_sha256)
     persisted = strict_json(evidence_bytes(root, ref), ref, "knowledge_bootstrap_invalid")

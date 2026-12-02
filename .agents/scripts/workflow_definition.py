@@ -1,4 +1,46 @@
-"""Shared workflow version and knowledge lifecycle routing policy."""
+"""Shared workflow version, canonical state-model reading and lifecycle routing."""
+import re
+
+
+def state_model_name(text):
+    match = re.search(r"`name:\s*([^`\s]+)`", text)
+    return match.group(1) if match else None
+
+
+def state_model_states(text):
+    """Read the authoritative States table, not examples elsewhere in the model.
+
+    None means missing table section; an empty dict means no recognized rows.
+    Keep existing (agent, approval, terminal) tuple shape.
+    """
+    table = re.search(r"## States\n\n([\s\S]*?)\n\n### `", text)
+    if table is None:
+        return None
+    return {state: (agent, approval == "yes", terminal == "yes")
+            for state, agent, approval, terminal in re.findall(
+                r"^\| `([^`\n]+)` \| `([^`\n]+)` \| (yes|—) \| (yes|—) \|$",
+                table.group(1), re.MULTILINE)}
+
+
+def state_model_edges(text):
+    """Read exact ordered transition rows; preserve duplicates for refusal."""
+    table = re.search(
+        r"## Transitions[\s\S]*?"
+        r"\| From \| Event \| Guard \| To \|\n"
+        r"\|[-| ]+\|\n"
+        r"([\s\S]*?)(?=\n## Runtime state template)", text)
+    if table is None:
+        return None
+    return re.findall(
+        r"^\| `([^`\n]+)` \| `([^`\n]+)` \| `([^`\n]+)` \| `([^`\n]+)` \|$",
+        table.group(1), re.MULTILINE)
+
+
+def state_model_template_text(text):
+    match = re.search(r"## Runtime state template[\s\S]*?```json\n([\s\S]*?)\n```", text)
+    return match.group(1) if match else None
+
+
 CURRENT_DEFINITION_VERSION = 6
 DEFAULT_DEFINITION_VERSION = 6
 DELIVERY = frozenset({"wf_feature_development", "wf_bug_resolving", "wf_quick_update"})

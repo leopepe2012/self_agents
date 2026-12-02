@@ -89,9 +89,13 @@ def check_live(root,state,intent):
         reject("Legacy provenance cannot carry B4 snapshot")
     owner=value.get("native_owner")
     if k.get("recovery_authority"):
-        current_binding(root,workflow)  # Validate retained recovery lineage, not writer ownership.
+        binding=current_binding(root,workflow)  # Validate retained recovery lineage, not writer ownership.
+        if binding is None:
+            reject("Enrolled owner requires original durable binding")
         from knowledge_owner_recovery import owner_for_boundary
         owner=owner_for_boundary(root,workflow,k,len(k.get("owner_transfers",[])),len(k.get("boundary_history",[])))
+        if binding["session_sha256"]!=owner:
+            reject("Effective binding owner differs from current lineage epoch")
     return ref,owner
 
 

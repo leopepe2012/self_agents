@@ -234,7 +234,7 @@ def verify_artifact_drift(root,workflow,boundary,revision,differences,*,historic
 
 
 def proposal(root,state,request):
-    from knowledge_core import context, pointer, closed, require_claim, reconcile, MUTATION, REVIEW
+    from knowledge_core import context, pointer, closed, require_claim, reconcile, same_reconciliation, MUTATION, REVIEW
     from knowledge_lifecycle import for_resolution
     from knowledge_result_lineage import matches,verified_record
     from knowledge_delivery_revision import chain,current_revision
@@ -284,7 +284,7 @@ def proposal(root,state,request):
     elif b["contract"]==REVIEW:
         if state["execution"].get("advisor_reconciliation",{}).get("mode") in ("checkpoint","enforce"):
             reject("Rejected enrolled reviewer requires independent advisor reconciliation")
-        if b["cycle"]!=state["execution"]["review_cycle"] or reconcile(root,workflow,k,intent,"review")!=pointer(root,workflow,b["readiness"]):
+        if b["cycle"]!=state["execution"]["review_cycle"] or not same_reconciliation(reconcile(root,workflow,k,intent,"review"),pointer(root,workflow,b["readiness"])):
             reject("Rejected reviewer readiness changed")
         reconciliation={"kind":"exact_review_readiness","readiness":b["readiness"]}
     else:

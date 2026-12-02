@@ -7,6 +7,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { verifyRetirement } from './knowledge_recovery_signature.mjs';
 
 const ROOT = '.agents/orchestration/runtime/';
@@ -56,9 +57,23 @@ function rawSelection(root, ctx) {
 function occupantOwner(root) {
   return read(root, OCCUPANT, true)?.value ?? null;
 }
+function sameDirectory(a,b) {
+  if(typeof a!=='string'||typeof b!=='string'||!path.isAbsolute(a)||!path.isAbsolute(b)) return false;
+  if(a===b) return true;
+  if(process.platform!=='win32') return false;
+  try {
+    const left=fs.statSync(a,{bigint:true}),right=fs.statSync(b,{bigint:true});
+    return left.isDirectory()&&right.isDirectory()&&left.ino!==0n&&
+      left.ino===right.ino&&left.dev===right.dev;
+  } catch { return false; }
+}
 function verifyWorktree(root, workflow, k) {
   if(k.contract_profile !== 'knowledge-core/harness-v1') return;
+  if(k.worktree_identity?.ref!==ROOT+workflow+'-evidence/core-worktree-identity.json')
+    throw new Error('worktree_identity_mismatch: missing canonical pinned identity');
   const identity=evidence(root,workflow,k.worktree_identity);
+  if(!identity||Object.keys(identity).sort().join(',')!=='common_dir,git_dir,worktree')
+    throw new Error('worktree_identity_mismatch: invalid pinned identity shape');
   const git = flag => {
     const result=spawnSync('git',['rev-parse',flag],{cwd:root,encoding:'utf8',windowsHide:true});
     if(result.status!==0) throw new Error('worktree_identity_mismatch');
@@ -68,16 +83,6 @@ function verifyWorktree(root, workflow, k) {
   // (drive/case/short names) on Windows. Require the same existing directory,
   // not a case-folded string or a guessed path; the evidence digest and
   // occupant pointer are still exact.
-  const sameDirectory=(a,b)=>{
-    if(typeof a!=='string'||typeof b!=='string'||!path.isAbsolute(a)||!path.isAbsolute(b)) return false;
-    if(a===b) return true;
-    if(process.platform!=='win32') return false;
-    try {
-      const left=fs.statSync(a,{bigint:true}),right=fs.statSync(b,{bigint:true});
-      return left.isDirectory()&&right.isDirectory()&&left.ino!==0n&&
-        left.ino===right.ino&&left.dev===right.dev;
-    } catch { return false; }
-  };
   const mismatch=[
     !sameDirectory(identity.worktree,git('--show-toplevel'))?'worktree':null,
     !sameDirectory(identity.git_dir,git('--absolute-git-dir'))?'git_dir':null,
@@ -87,6 +92,40 @@ function verifyWorktree(root, workflow, k) {
   ].filter(Boolean);
   if(mismatch.length)
     throw new Error('worktree_identity_mismatch ('+mismatch.join(', ')+'); retain bytes and use partial or quarantine-successor recovery');
+}
+// Reuse the authoritative Python owner-lineage reader only for enrolled
+// workflows. Never derive a new owner from a cached selection or a raw transfer.
+function verifiedBindingOwner(root, workflow, state) {
+  const k=state.execution?.project_knowledge;
+  const retained=retainedBinding(root,workflow);
+  if(!retained) throw new Error('original durable binding required');
+  const identity=retained.value;
+  if(identity.contract!=='knowledge-core-session-binding/v1'||identity.workflow_id!==workflow||
+     identity.state_ref!==ROOT+workflow+'.json'||!sameDirectory(identity.workspace,root)||!SHA.test(identity.session_sha256??''))
+    throw new Error('invalid per-workflow session provenance');
+  if(!k?.recovery_authority && !k?.owner_transfers?.length) return identity.session_sha256;
+  const current=read(root,ROOT+workflow+'.json');
+  if(!isDeepStrictEqual(current.value,state)) throw new Error('owner state changed during admission');
+  const scripts=path.dirname(fileURLToPath(import.meta.url));
+  const code='import sys,json; from pathlib import Path; sys.path.insert(0,sys.argv[1]); from knowledge_lifecycle import current_binding; r=current_binding(Path(sys.argv[2]),sys.argv[3]); print(json.dumps(r["session_sha256"]))';
+  const args=['-B','-c',code,scripts,root,workflow];
+  let result=spawnSync('python',args,{cwd:root,encoding:'utf8',windowsHide:true,timeout:45000});
+  if(result.error?.code==='ENOENT' && process.platform!=='win32')
+    result=spawnSync('python3',args,{cwd:root,encoding:'utf8',timeout:45000});
+  if(result.error||result.status!==0) throw new Error('verified owner lineage unavailable');
+  const owner=JSON.parse(result.stdout);
+  if(!SHA.test(owner??'')||hash(read(root,ROOT+workflow+'.json').raw)!==hash(current.raw))
+    throw new Error('owner state changed during admission');
+  return owner;
+}
+function requireCurrentOwner(root, workflow, state, session) {
+  const k=state.execution?.project_knowledge;
+  if(k && Object.hasOwn(k,'owner_transfers') && !Array.isArray(k.owner_transfers))
+    throw new Error('invalid owner transfer lineage');
+  if(k?.contract_profile!=='knowledge-core/harness-v1' && !k?.recovery_authority && !k?.owner_transfers?.length)
+    return;
+  if(verifiedBindingOwner(root,workflow,state)!==session)
+    throw new Error('foreign or retired owner; use a separate linked worktree or authorized recovery');
 }
 function boundaryOwner(root, items, session) {
   const lines=items.flatMap(item=>typeof item?.task==='string'?item.task.split(/\r?\n/).filter(line=>line.startsWith(MARKER)):[]);
@@ -670,8 +709,11 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
     if (!liveCandidate(current.value) || current.value.workflow_id !== workflow)
       throw new Error('binding requires live v6 delivery candidate');
     if (existing?.workflow_id===workflow) {
-      pinnedPolicy(root,workflow,current.value);
-      verifyWorktree(root,workflow,current.value.execution.project_knowledge);
+      const k=pinnedPolicy(root,workflow,current.value);
+      verifyWorktree(root,workflow,k);
+      requireCurrentOwner(root,workflow,current.value,session);
+      // Refresh only the derived in-memory selection for the same session.
+      if(k.recovery_authority) existing.session_sha256=session;
       attach(ctx);
       return {status:'already_bound',workflow_id:workflow};
     }
@@ -680,6 +722,8 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
     verifyWorktree(root,workflow,knowledge);
     let retained=retainedBinding(root,workflow);
     if(!retained) {
+      if(knowledge.recovery_authority || knowledge.owner_transfers?.length)
+        throw new Error('original durable binding required for enrolled workflow');
       const value={contract:'knowledge-core-session-binding/v1',workflow_id:workflow,
         state_ref:ROOT+workflow+'.json',workspace:root,session_sha256:session};
       const key=process.env.KNOWLEDGE_CORE_RECOVERY_PUBLIC_KEY;
@@ -689,11 +733,12 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
     }
     const identity=retained.value;
     if(identity.contract!=='knowledge-core-session-binding/v1'||identity.workflow_id!==workflow||
-       identity.state_ref!==ROOT+workflow+'.json'||identity.workspace!==root||!SHA.test(identity.session_sha256??''))
+       identity.state_ref!==ROOT+workflow+'.json'||!sameDirectory(identity.workspace,root)||!SHA.test(identity.session_sha256??''))
       throw new Error('invalid per-workflow session provenance');
-    if(knowledge.contract_profile==='knowledge-core/harness-v1' && identity.session_sha256!==session)
-      throw new Error('occupied worktree; use a separate linked worktree');
-    const value={...workflowOwner(root,workflow,identity.session_sha256),root,raw_session_path:ctx.sessionManager.getSessionFile()};
+    const effective=verifiedBindingOwner(root,workflow,read(root,ROOT+workflow+'.json').value);
+    if((knowledge.contract_profile==='knowledge-core/harness-v1'||knowledge.recovery_authority||knowledge.owner_transfers?.length) && effective!==session)
+      throw new Error('foreign or retired owner; use a separate linked worktree');
+    const value={...workflowOwner(root,workflow,effective),root,raw_session_path:ctx.sessionManager.getSessionFile()};
     selectedWorkflows.set(key,value);
     attach(ctx);
     return {status:'bound',workflow_id:workflow};
@@ -704,6 +749,10 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
     if(!owner || owner.workflow_id!==workflow) throw new Error('select the workflow before release');
     const current=read(root,owner.state_ref);
     const state=current.value, k=pinnedPolicy(root,workflow,state);
+    // Terminal cleanup can follow a completed binding unlink. The existing
+    // audit, terminal state, occupant and locked release checks still apply.
+    if(retainedBinding(root,workflow) || !TERMINAL.has(state.current_state))
+      requireCurrentOwner(root,workflow,state,sessionIdentity(ctx));
     const statuses={COMPLETED:'completed',DEFERRED:'deferred',CANCELLED:'cancelled'};
     if(state.workflow_id!==workflow || state.workflow_definition_version!==6 || !DELIVERY.has(state.workflow_name) ||
        !TERMINAL.has(state.current_state) || state.status!==statuses[state.current_state] ||
@@ -744,12 +793,23 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
   function guardWrite(event,ctx) {
     if (!ctx?.cwd) return undefined;
     try {
+      // Only this mutation guard is bypassed. Independent read/access and
+      // agent-role guards still apply; do not inspect occupant for pure reads.
       if(['read','grep','glob','find','ls'].includes(event?.toolName)) return undefined;
+      if(event?.toolName==='task' && ctx.agent?.kind==='main') {
+        const items=Array.isArray(event.input?.tasks)?event.input.tasks:[event.input];
+        if(items.length && items.every(item=>['thinker','uiux_designer'].includes(item?.agent) &&
+            !(typeof item?.task==='string' && (item.task.includes(MARKER)||item.task.includes(CORRECTION_MARKER)))))
+          return undefined; // same read-only support-task gate as before()
+      }
       const root=fs.realpathSync(ctx.cwd);
       const owner=selectedOwner(root,ctx)||parentOwner(root,ctx.agent);
       const correction=correctionFor(root,ctx.agent);
       if(correction) {
         if(['write','edit'].includes(event?.toolName)) {
+          const state=read(root,ROOT+correction.workflow_id+'.json').value;
+          verifyWorktree(root,correction.workflow_id,pinnedPolicy(root,correction.workflow_id,state));
+          requireCurrentOwner(root,correction.workflow_id,state,correction.native_owner);
           const ref=path.relative(root,path.resolve(root,event.input?.path??'')).split(path.sep).join('/');
           if(!correction.allowed_paths.includes(ref)) return fail('correction writes only canonical allowed artifacts');
           safeFile(root,ref,true);
@@ -766,6 +826,14 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
           let unavailable=false;
           try { sessionIdentity(ctx); } catch { unavailable=true; }
           if(owner || unavailable) return fail('local owner recovery requires the operator console command outside agent tools');
+        }
+      }
+      if(owner) {
+        const state=read(root,owner.state_ref).value;
+        const k=state.execution?.project_knowledge;
+        if(k?.contract_profile==='knowledge-core/harness-v1'||k?.recovery_authority||k?.owner_transfers?.length) {
+          verifyWorktree(root,owner.workflow_id,pinnedPolicy(root,owner.workflow_id,state));
+          requireCurrentOwner(root,owner.workflow_id,state,ctx.agent?.kind==='main'?sessionIdentity(ctx):owner.session_sha256);
         }
       }
       if(!['write','edit'].includes(event?.toolName) || typeof event.input?.path!=='string')
@@ -813,6 +881,9 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
     if (!ctx?.cwd) return marked ? fail('explicit core task requires workspace identity') : undefined;
     try {
       const readonly=items.length>0 && items.every(item=>['thinker','uiux_designer'].includes(item?.agent));
+      // Main read-only support tasks do not depend on mutation controls.
+      // Subagent/correction delegation restrictions still apply below.
+      if(!marked && readonly && ctx.agent?.kind==='main') return undefined;
       const root=fs.realpathSync(ctx.cwd),occupant=occupantOwner(root);
       if(ctx.agent?.kind==='sub' && correctionFor(root,ctx.agent))
         return fail('correction_execution_forbidden: nested tasks are not allowed');
@@ -834,8 +905,12 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
       if (!liveCandidate(boundState) || boundState.workflow_id !== owner.workflow_id || boundState.status !== 'running')
         return fail('bound workflow is not running; explicit terminal/recovery review required');
       const boundKnowledge = pinnedPolicy(ctx.cwd,owner.workflow_id,boundState);
+      const session=sessionIdentity(ctx);
+      requireCurrentOwner(root,owner.workflow_id,boundState,session);
+      if(boundKnowledge.recovery_authority || boundKnowledge.contract_profile==='knowledge-core/harness-v1')
+        owner.session_sha256=session; // derived selection, never a binding rewrite
+      verifyWorktree(root,owner.workflow_id,boundKnowledge);
       if(boundKnowledge.correction_boundary) {
-        verifyWorktree(root,owner.workflow_id,boundKnowledge);
         const active=boundKnowledge.correction_boundary;
         const boundary=evidence(ctx.cwd,owner.workflow_id,active);
         const exact=CORRECTION_MARKER+boundary.parent_dispatch_id+' '+boundary.index+' '+active.sha256;
@@ -857,7 +932,13 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
       }
       if(correctionMarked) return fail('no armed correction boundary');
       const selected=boundKnowledge.outstanding_boundary||boundKnowledge.expected_review||boundKnowledge.plan_control_window;
-      if(selected) owner.session_sha256=evidence(ctx.cwd,owner.workflow_id,selected).native_owner??owner.session_sha256;
+      if(selected) {
+        const pinnedOwner=evidence(ctx.cwd,owner.workflow_id,selected).native_owner;
+        if((boundKnowledge.recovery_authority||boundKnowledge.contract_profile==='knowledge-core/harness-v1') &&
+           pinnedOwner!=null && pinnedOwner!==sessionIdentity(ctx))
+          return fail('armed boundary differs from current authorized owner');
+        owner.session_sha256=pinnedOwner??owner.session_sha256;
+      }
       if (['PRE_IMPLEMENT_TESTING','TESTING'].includes(boundState.current_state)) {
         if (items.length!==1 || items[0]?.agent!==boundState.active_agent)
           return fail('task role or state mismatch: expected '+boundState.active_agent+' for '+boundState.current_state);

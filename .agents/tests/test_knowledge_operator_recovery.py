@@ -413,6 +413,67 @@ class IdleTransferTests(unittest.TestCase):
         self.assertNotIn("owner_transfers", w.load()["execution"]["project_knowledge"])
         self.assertEqual(current_binding(w.root, w.workflow)["session_sha256"], w.old_owner)
 
+    def test_verified_owner_status_and_retirement_reconciliation(self):
+        import knowledge_owner_recovery as recovery
+        w = BoundWorkflow(self)
+        before = w.state_bytes()
+        status = recovery.owner_status(w.root, w.load())
+        self.assertEqual(status["mode"], "not_enrolled")
+        self.assertFalse(status["local_recovery_available"])
+        self.assertEqual(w.state_bytes(), before)
+        w.must_enroll_local()
+        initial = recovery.owner_status(w.root, w.load())
+        self.assertEqual(initial["mode"], LOCAL)
+        self.assertEqual(initial["owner_epoch"], 0)
+        self.assertTrue(initial["local_recovery_available"])
+        self.assertFalse(initial["external_recovery_available"])
+        rc, output = w.recover(ScriptedConsole(w.workflow))
+        self.assertEqual(rc, 0, output)
+        state = w.load()
+        status = recovery.owner_status(w.root, state)
+        ref = state["execution"]["project_knowledge"]["owner_transfers"][0]
+        self.assertEqual(status["binding_owner"], w.new_owner)
+        self.assertEqual(status["owner_epoch"], 1)
+        self.assertEqual(status["retired_owners"], [w.old_owner])
+        result = recovery.reconcile_retirement(w.root, state, ref)
+        self.assertEqual(result["publication_status"], "committed")
+        self.assertTrue(result["cleanup_eligible"])
+        self.assertFalse(result["retry_safe"])
+        orphan = w.save(w.folder + "orphan.json", {"not": "authority"})
+        self.assertEqual(recovery.reconcile_retirement(w.root, state, orphan)["publication_status"], "not_published")
+        advanced = json.loads(w.state_bytes())
+        advanced["history"].append({"sequence": 1})
+        self.assertFalse(recovery.reconcile_retirement(w.root, advanced, ref)["cleanup_eligible"])
+        # Presence of the exact pointer alone is not proof of valid transfer.
+        (w.root / ref["ref"]).write_bytes(b"{}")
+        with self.assertRaises(CheckError):
+            recovery.reconcile_retirement(w.root, state, ref)
+
+    def test_native_selection_rebuilds_only_for_effective_owner(self):
+        w = BoundWorkflow(self)
+        w.must_enroll_local()
+        rc, output = w.recover(ScriptedConsole(w.workflow))
+        self.assertEqual(rc, 0, output)
+        before = (w.state_bytes(), w.raw(BINDING))
+        probe = w.root / "owner-probe.mjs"
+        probe.write_text(
+            "import {createCoreTaskGuard} from " + json.dumps((SCRIPTS / "knowledge-core-task-guard.mjs").as_uri()) + ";\n"
+            "const [root,workflow,oldFile,newFile]=process.argv.slice(2);\n"
+            "const ctx=file=>({cwd:root,agent:{kind:'main'},sessionManager:{getSessionFile:()=>file}});\n"
+            "const guard=createCoreTaskGuard(); let retired=false;\n"
+            "try { guard.bind(workflow,ctx(oldFile)); } catch(e) { retired=true; }\n"
+            "const bound=guard.bind(workflow,ctx(newFile));\n"
+            "const repeated=guard.bind(workflow,ctx(newFile));\n"
+            "console.log(JSON.stringify({retired,bound,repeated}));\n", encoding="utf-8")
+        proc = subprocess.run(["node", str(probe), str(w.root), w.workflow,
+                               str(w.old_session), str(w.new_session)], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        result = json.loads(proc.stdout)
+        self.assertTrue(result["retired"])
+        self.assertEqual(result["bound"]["status"], "bound")
+        self.assertEqual(result["repeated"]["status"], "already_bound")
+        self.assertEqual((w.state_bytes(), w.raw(BINDING)), before)
+
     def test_orphan_record_files_alone_grant_nothing(self):
         operator_module(self)
         w = BoundWorkflow(self)

@@ -95,15 +95,41 @@ def _enroll_locked(root, workflow, pointer):
     retain_exact(root, OCCUPANT, expected_occupant)
 
 
+def same_directory(left, right):
+    if not isinstance(left, str) or not Path(left).is_absolute():
+        return False
+    if left == right:
+        return True
+    if os.name != "nt":
+        return False
+    try:
+        return Path(left).is_dir() and Path(right).is_dir() and os.path.samefile(left, right)
+    except OSError:
+        return False
+
+
+def verified_identity(root, state):
+    """Use the immutable pin; tolerate only equivalent derived directory spelling."""
+    workflow = state["workflow_id"]
+    pointer = state["execution"]["project_knowledge"].get("worktree_identity")
+    expected_ref = f".agents/orchestration/runtime/{workflow}-evidence/core-worktree-identity.json"
+    if not isinstance(pointer, dict) or set(pointer) != {"ref", "sha256"} or pointer["ref"] != expected_ref:
+        raise CheckError("worktree_identity_mismatch", "Missing canonical pinned linked worktree identity")
+    raw = evidence_bytes(root, pointer["ref"], pointer["sha256"])
+    pinned = strict_json(raw, pointer["ref"], "worktree_identity_mismatch")
+    actual = current_identity(root)
+    if (not isinstance(pinned, dict) or set(pinned) != set(actual)
+            or any(not same_directory(pinned[key], actual[key]) for key in actual)):
+        raise CheckError("worktree_identity_mismatch", "Pinned linked worktree identity changed; retain bytes and use partial or quarantine-successor recovery")
+    return pointer
+
+
 def verify_identity(root, state):
     from workflow_definition import harness_profile
     k = state["execution"]["project_knowledge"]
     if not harness_profile(k):
         return
-    pointer = k.get("worktree_identity")
-    if pointer != identity_pointer(root, state["workflow_id"]):
-        raise CheckError("worktree_identity_mismatch", "Pinned linked worktree identity changed; retain bytes and use partial or quarantine-successor recovery")
-    evidence_bytes(root, pointer["ref"], pointer["sha256"])
+    pointer = verified_identity(root, state)
     if read_optional_bytes(root, OCCUPANT) != occupant_bytes(state["workflow_id"], pointer):
         raise CheckError("worktree_identity_mismatch", "Worktree occupant changed; retain bytes and use partial or quarantine-successor recovery")
 
@@ -116,10 +142,7 @@ def occupant_pointer(root):
 def expected_occupant(root, state):
     """Derive authority from the pinned workflow, never from the current occupant."""
     workflow = state["workflow_id"]
-    identity = state["execution"]["project_knowledge"].get("worktree_identity")
-    if identity != identity_pointer(root, workflow):
-        raise CheckError("worktree_identity_mismatch", "Occupant identity changed")
-    evidence_bytes(root, identity["ref"], identity["sha256"])
+    identity = verified_identity(root, state)
     return {"ref": OCCUPANT, "sha256": digest_bytes(occupant_bytes(workflow, identity))}
 
 

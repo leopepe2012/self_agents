@@ -455,9 +455,13 @@ def main(argv: list[str] | None = None) -> int:
     args=root=state=None
     initial_sha=None
     publication_attempted=False
+    publication_requested=False
+    stale_precheck=False
     from knowledge_request_validation import validate_request, publication_observation
     try:
         args = parser.parse_args(argv)
+        publication_phases=("activation-publish","bootstrap-publish","transition-publish","ordinary-publish")
+        publication_requested=args.phase in publication_phases
         if (args.phase in ("core-request-build","core-request-preflight")) != bool(args.preflight_operation):
             refuse("Specify --preflight-operation only with core-request-build or core-request-preflight")
         root = args.root.resolve(strict=True)
@@ -490,7 +494,6 @@ def main(argv: list[str] | None = None) -> int:
                 args.dispatch_id, args.dispatch_baseline, args.dispatch_baseline_sha256,
                 args.allow_pending, args.capture_boundary))):
             refuse("Unexpected legacy checkpoint arguments for staged operation")
-        publication_phases=("activation-publish","bootstrap-publish","transition-publish","ordinary-publish")
         preview_phases=("core-request-build","core-request-preflight")
         if args.publish_operation and args.phase not in publication_phases:
             refuse("Publication operation requires an explicit publication phase")
@@ -498,6 +501,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.phase not in publication_phases+preview_phases:
                 refuse("Expected state digest requires publication or request preview")
             if args.expected_state_sha256!=initial_sha:
+                stale_precheck=True
                 raise CheckError("state_precondition_mismatch","Stale runtime state digest; reload before retry","$.expected_state_sha256")
         if args.phase=="core-request-build":
             from knowledge_request_validation import build_request
@@ -520,7 +524,10 @@ def main(argv: list[str] | None = None) -> int:
             request=obj(strict_json(evidence_bytes(root,args.core_request),args.core_request,
                                     "runtime_knowledge_invalid"),"Preflight request")
             operation=args.preflight_operation
-            validate_request(operation,request)
+            # Activation entrypoints own their shape checks for both CLI paths.
+            # Transition and prepare retain their existing preview prechecks.
+            if operation not in ("activation-plan","activation-intent"):
+                validate_request(operation,request)
             if operation in ("transition-publish","ordinary-publish"):
                 from knowledge_transition import proposal, ordinary_update, validate
                 validate(root,state,root/args.state)
@@ -540,11 +547,13 @@ def main(argv: list[str] | None = None) -> int:
             if not args.expected_state_sha256 or not args.core_request or args.publish_operation:
                 refuse("Transition publication requires expected state digest and immutable request")
             ignored_runtime_ref(root, state["workflow_id"], args.core_request)
-            request = obj(strict_json(evidence_bytes(root,args.core_request),args.core_request,
+            request_raw=evidence_bytes(root,args.core_request)
+            request = obj(strict_json(request_raw,args.core_request,
                                       "candidate_transition_invalid"),"Transition request")
             validate_request(args.phase,request)
             publication_attempted=True
-            output.update(publish(root,args.state,args.expected_state_sha256,request,update=args.phase=="ordinary-publish"))
+            output.update(publish(root,args.state,args.expected_state_sha256,request,update=args.phase=="ordinary-publish",
+                                  _source_raw=raw,_request_snapshot=(args.core_request,digest_bytes(request_raw))))
         elif args.phase.startswith("activation-"):
             from knowledge_activation import plan_check, bind_checked, publish_update
             if args.state != f".agents/orchestration/runtime/{state.get('workflow_id')}.json":
@@ -563,7 +572,6 @@ def main(argv: list[str] | None = None) -> int:
                 output.update(publish_update(root, args.state, args.expected_state_sha256,
                                               args.publish_operation, request))
             else:
-                validate_request(args.phase,request)
                 output.update((plan_check if args.phase == "activation-plan" else bind_checked)(root, state, request))
         elif args.phase == "core-history":
             from knowledge_recovery import historical
@@ -695,9 +703,18 @@ def main(argv: list[str] | None = None) -> int:
         code = 1 if output["findings"] else 0
         if code:
             output["outcome"] = "failed"
+            # A returned refusal is as binding as a raised refusal. Retain
+            # every original finding; this summary is not a skip authorization.
+            from runtime_state_publication import failure_operation_outcome
+            output["operation_outcome"] = failure_operation_outcome(
+                output["findings"][0]["code"],
+                publication_requested=publication_requested,
+                publication_attempted=publication_attempted,
+                read_only_validation=args.phase in ("activation-plan","activation-intent",
+                                                    "core-request-build","core-request-preflight"))
     except (CheckError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         code = exc.exit_code if isinstance(exc, CheckError) else 2
-        from runtime_state_publication import StateConflictError
+        from runtime_state_publication import StateConflictError, failure_operation_outcome
         conflict=isinstance(exc,StateConflictError)
         finding={"code":exc.code if isinstance(exc,CheckError) else
                          "state_precondition_mismatch" if conflict else "input_unreadable",
@@ -706,13 +723,24 @@ def main(argv: list[str] | None = None) -> int:
             finding["current_state"]=state.get("current_state")
         if conflict or finding["code"]=="state_precondition_mismatch":
             finding.update(recovery_action="reload_runtime_state",retryable=True)
-        if isinstance(exc,CheckError) and exc.path is not None:
+        if conflict or stale_precheck:
+            finding["expected_state_sha256"]=(args.expected_state_sha256 if stale_precheck
+                                                else exc.expected_state_sha256)
+            finding["observed_state_sha256"]=(initial_sha if stale_precheck
+                                                else exc.observed_state_sha256)
+        if (isinstance(exc,CheckError) or conflict) and exc.path is not None:
             finding["path"]=exc.path
         if getattr(exc,"request_operation",None):
             finding.update(operation=exc.request_operation,expected=exc.request_expected,
                            recovery_action=exc.recovery_action,retryable=True)
+        initial_conflict = (finding["code"] == "registry_conflict"
+                            and getattr(exc, "finding_details", {}).get("recovery") == "successor_reapproval")
+        if initial_conflict:
+            finding.update(exc.finding_details)
+            finding.update(recovery_action="successor_reapproval", retryable=False)
+        committed_sha=getattr(exc,"committed_state_sha256",None)
         if publication_attempted:
-            output.update(publication_observation(root,args.state,initial_sha))
+            output.update(publication_observation(root,args.state,initial_sha,confirmed_sha=committed_sha))
         else:
             output["state_mutated"]=False
         output.update(outcome="failed" if code == 1 else "error",findings=[finding])
@@ -720,6 +748,32 @@ def main(argv: list[str] | None = None) -> int:
             output["publication_diagnostic"]=exc.publication_diagnostic
         if getattr(exc,"publication_diagnostic_error",None):
             output["publication_diagnostic_error"]=exc.publication_diagnostic_error
+        if committed_sha is not None:
+            output.update(publication_status="committed",committed_state_sha256=committed_sha)
+        if hasattr(exc,"publication_retry_count"):
+            output["publication_retry_count"]=exc.publication_retry_count
+        retry_stop=getattr(exc,"publication_retry_stop",None)
+        if publication_requested and committed_sha is None and (conflict or stale_precheck):
+            # Other publishers and the initial stale CLI check cannot prove
+            # a durable remaining publication budget either.
+            retry_stop=retry_stop or ("original_preimage_unavailable" if stale_precheck
+                                      else "durable_retry_budget_unverified")
+        if retry_stop is not None:
+            output["publication_retry_stop"]=retry_stop
+        output["operation_outcome"] = failure_operation_outcome(
+            finding["code"], publication_requested=publication_requested,
+            publication_attempted=publication_attempted, stale_precheck=stale_precheck,
+            request_action=(exc.recovery_action if getattr(exc,"request_operation",None) else None),
+            read_only_validation=(args is not None and args.phase in ("activation-plan","activation-intent",
+                                                                    "core-request-build","core-request-preflight")),
+            audit_ref=output.get("publication_diagnostic"),committed_sha=committed_sha,
+            cleanup_failed=getattr(exc,"publication_cleanup_failed",False),retry_stop=retry_stop)
+        if initial_conflict and committed_sha is None:
+            # Do not infer prior execution/publication or grant permission to
+            # create a successor. The required binding remains refused.
+            output["operation_outcome"].update(action="successor_reapproval",
+                conflict_kind="initial_registry", retry_safe=False,
+                successor_requires_explicit_approval=True)
     print(json.dumps(output, sort_keys=True))
     return code
 

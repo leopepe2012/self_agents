@@ -244,6 +244,10 @@ def select(root: Path, args: argparse.Namespace, output: dict) -> None:
             item["freshness_diagnostic"] = diagnostic
         if any(item["freshness"] == "unavailable" for item in output["selected"]):
             output["gaps"].append(gap("freshness_unavailable", detail="Verify against current source"))
+        for item in output["selected"]:
+            if item["freshness"] not in ("not_assessed", "no_scoped_change_detected"):
+                output["gaps"].append(gap("freshness_requires_source_verification",
+                    capability=item["capability"], path=item["path"], detail=item["freshness"]))
     for item in output["selected"]:
         prior = previous.get(item["path"])
         if (prior and prior["sha256"] == item["sha256"]
@@ -300,9 +304,16 @@ def record(root: Path, args: argparse.Namespace, output: dict) -> None:
             raise CheckError("knowledge_delivery_unverified", "Reported read was not in bound active references", path)
         reads[path] = digest
 
-    raw_index = optional_regular_path(root, INDEX)
-    current_digest = None if raw_index is None else digest_bytes(raw_index.read_bytes())
-    unchanged = current_digest == manifest.get("registry_digest")
+    # Read-report identity has already been verified. A current registry I/O
+    # failure invalidates reuse, not the historical fact of a reported read.
+    registry_issue = None
+    try:
+        raw_index = optional_regular_path(root, INDEX)
+        current_digest = None if raw_index is None else digest_bytes(raw_index.read_bytes())
+        unchanged = current_digest == manifest.get("registry_digest")
+    except (CheckError, OSError) as exc:
+        unchanged = None
+        registry_issue = str(exc)
     output.update(binding=expected, selection_sha256=args.selection_sha256,
                   scope_digest=manifest["scope_digest"], registry_digest=manifest.get("registry_digest"),
                   registry_unchanged=unchanged, reported_reads=[], reused_reads=[], reusable_reads=[],
@@ -318,12 +329,15 @@ def record(root: Path, args: argparse.Namespace, output: dict) -> None:
         digest, _, problem = read_doc(root, path, MAX_DOC_BYTES)
         epoch_ok = not args.runtime_state or (epoch is not None and epoch == manifest.get("mutation_epoch")
                                                and provenance in ("local_bound_prompt", "native_task_prompt_bound"))
-        if unchanged and not problem and digest == item["sha256"] and epoch_ok:
+        freshness_ok = item.get("freshness") in ("not_assessed", "no_scoped_change_detected")
+        if unchanged is True and not problem and digest == item["sha256"] and epoch_ok and freshness_ok:
             output["reusable_reads"].append(entry)
         else:
             output["gaps"].append(gap("read_context_changed", path=path,
                                       detail="Reported read is not reusable; resolve again"))
-    if not unchanged:
+    if registry_issue is not None:
+        output["gaps"].append(gap("registry_unavailable", path=INDEX, detail=registry_issue))
+    elif unchanged is False:
         output["gaps"].append(gap("registry_changed", path=INDEX))
     output["outcome"] = "recorded"
     output["read_provenance"] = "agent_report_only"
@@ -360,6 +374,17 @@ def arguments(argv: list[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def optional_action(output: dict) -> str:
+    """Advisory consumer routing; never a mandatory-context or dispatch decision."""
+    if output["mode"] == "record":
+        return "defer_read_reuse" if output["outcome"] != "recorded" or output["gaps"] else "record_only"
+    if output["outcome"] == "not_enabled":
+        return "omit_optional_context"
+    if output["outcome"] in ("fallback", "no_context"):
+        return "mandatory_only_source_verification"
+    return "verify_optional_refs_against_source" if output["gaps"] else "use_advisory_refs"
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     mode = argv[0] if argv and argv[0] in ("select", "record") else None
@@ -375,10 +400,14 @@ def main(argv: list[str] | None = None) -> int:
         code = 0
     except (CheckError, OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError) as exc:
         # Optional context failure must never suppress mandatory References.
-        output.update(outcome="fallback", references=[], selected=[], mandatory_matches=[], reusable_reads=[])
+        output.update(outcome="fallback", references=[], selected=[], mandatory_matches=[], reusable_reads=[],
+                      reported_reads=[], reused_reads=[], unread_refs=[])
+        if isinstance(output.get("budget"), dict):
+            output["budget"].update(selected_docs=0, selected_bytes=0)
         output["gaps"].append(gap(exc.code if isinstance(exc, CheckError) else "context_unavailable",
                                   path=exc.path if isinstance(exc, CheckError) else None, detail=str(exc)))
         code = 2
+    output["optional_action"] = optional_action(output)
     print(json.dumps(output, sort_keys=True))
     return code
 

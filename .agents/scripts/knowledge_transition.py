@@ -5,16 +5,17 @@ checked under one CAS lock. Natural-language business predicates remain the
 orchestrator's responsibility; a declared decision is not authenticated approval.
 """
 import copy
-import re
 from datetime import datetime, timezone
 
 from check_knowledge_targets import CheckError, digest_bytes, evidence_bytes, ignored_runtime_ref, strict_json
 from check_result_contract import extract_payload
 from knowledge_bootstrap import canonical_bytes, _temporary, _sync_dir
 from knowledge_candidate_validation import candidate_errors
-from knowledge_core import context, closed, pointer, logical_slot, ROLES, PASS, complete
-from workflow_definition import requires_default, TERMINAL, default_live_enabled
-from runtime_state_publication import state_lock, replace_locked
+from knowledge_core import context, closed, pointer, logical_slot, ROLES, PASS, complete, same_reconciliation
+from workflow_definition import (requires_default, TERMINAL, default_live_enabled,
+                                 state_model_name, state_model_states, state_model_edges)
+from runtime_state_publication import (state_lock, replace_locked, read_expected_state,
+                                       StateConflictError, observe_state_commit)
 import knowledge_worktree as worktree
 
 
@@ -27,11 +28,9 @@ def reject(message):
 
 def model(root, name):
     text = evidence_bytes(root, f".agents/orchestration/{name}/state-model.md").decode("utf-8-sig").replace("\r\n", "\n")
-    states = {s: (a, approval == "yes", terminal == "yes")
-              for s, a, approval, terminal in re.findall(r"^\| `([^`]+)` \| `([^`]+)` \| (yes|—) \| (yes|—) \|$", text, re.M)}
-    table = text.split("## Transitions", 1)[1].split("## Runtime state template", 1)[0]
-    edges = re.findall(r"^\| `([^`]+)` \| `([^`]+)` \| `([^`]+)` \| `([^`]+)` \|$", table, re.M)
-    if not states or not edges:
+    states = state_model_states(text)
+    edges = state_model_edges(text)
+    if state_model_name(text) != name or not states or not edges:
         reject("Authoritative workflow topology unavailable")
     return states, edges
 
@@ -420,7 +419,7 @@ def proposal(root, state, request, *, audit=None):
     if target == "COMPLETED":
         final_test(root,state)
         receipt = complete(root,state)
-        if pointer(root,workflow,request["completion"]) != receipt or receipt.get("outcome") not in PASS:
+        if not same_reconciliation(receipt, pointer(root,workflow,request["completion"])) or receipt.get("outcome") not in PASS:
             reject("Current completion evidence differs or is not successful")
         result["execution"]["project_knowledge"]["completion"] = request["completion"]
     elif "completion" in request:
@@ -542,40 +541,106 @@ def verify_remediation_plan(root,state,ref):
         reject("Presented remediation plan check differs from current plan")
 
 
-def publish(root, ref, expected, request, *, update=False):
+def _retry_preimage(root, ref, original, seen, conflict, *, update):
+    """Conservative same-invocation equivalence; never merge arbitrary state."""
+    latest=evidence_bytes(root,ref)
+    sha=digest_bytes(latest)
+    if sha in seen or sha!=conflict.observed_state_sha256:
+        conflict.publication_retry_stop="no_progress_or_unobserved_change"
+        raise conflict
+    before=strict_json(original,ref,"candidate_transition_invalid")
+    after=strict_json(latest,ref,"candidate_transition_invalid")
+    # Only transition regenerates its own timestamp. An ordinary candidate
+    # is immutable, so even a timestamp-only concurrent change must hold.
+    if not update and isinstance(before.get("metadata"),dict) and isinstance(after.get("metadata"),dict):
+        if "updated_at" in before["metadata"] and "updated_at" in after["metadata"]:
+            before["metadata"]["updated_at"]=after["metadata"]["updated_at"]
+    if canonical_bytes(before)!=canonical_bytes(after):
+        conflict.publication_retry_stop="operation_preimage_changed"
+        raise conflict
+    return sha
+
+
+def publish(root, ref, expected, request, *, update=False, _source_raw=None, _request_snapshot=None):
+    """One publication attempt; classify CAS refusal without minting retry credit.
+
+    C02's preimage check remains useful, but the existing immutable publication
+    rejection records do not bind an exact logical operation and all attempts
+    across calls/crashes. Even an equivalent fresh preimage cannot establish
+    remaining budget or previous commit status. Hold until durable proof is
+    available; no new persisted identity, automatic rebase, or dispatch.
+    """
     try:
-        return _publish(root,ref,expected,request,update=update)
+        try:
+            original=read_expected_state(root,ref,expected) if _source_raw is None else _source_raw
+        except StateConflictError as conflict:
+            conflict.publication_retry_stop="original_preimage_unavailable"
+            raise
+        if digest_bytes(original)!=expected:
+            reject("Publication preimage does not match expected state digest")
+        request=copy.deepcopy(request)
+        try:
+            return _publish(root,ref,expected,request,update=update)
+        except StateConflictError as conflict:
+            if getattr(conflict,"committed_state_sha256",None) or not getattr(conflict,"publication_precommit",False):
+                conflict.publication_retry_stop="unproved_precommit"
+                raise
+            if _request_snapshot is not None:
+                evidence_bytes(root,*_request_snapshot)
+            # No-progress and semantic-drift checks are read-only, and retain
+            # the original refusal. Never advance expected from this result.
+            _retry_preimage(root,ref,original,{expected},conflict,update=update)
+            conflict.publication_retry_stop="durable_retry_budget_unverified"
+            raise
     except (CheckError,OSError,ValueError,TypeError,KeyError,AttributeError) as error:
+        # Invocation-local telemetry, not a reset of the logical operation's
+        # durable retry accounting or an assertion of unused retry credit.
+        error.publication_retry_count=0
         from knowledge_recovery import attach_publication_failure
         attach_publication_failure(root,ref,expected,"ordinary-publish" if update else "transition-publish",error)
         raise
 
 
+@observe_state_commit
 def _publish(root, ref, expected, request, *, update=False):
-    state = strict_json(evidence_bytes(root,ref,expected),ref,"candidate_transition_invalid")
-    workflow = state["workflow_id"]
-    if ref != f".agents/orchestration/runtime/{workflow}.json":
-        reject("Expected canonical runtime state")
-    ignored_runtime_ref(root,workflow,ref)
-    target = root / ref
-    with state_lock(target,expected,operation="ordinary-publish" if update else "transition-publish") as guard:
-        validate(root,state,target)
-        from runtime_state_publication import lock_path
-        audit={"publication_lock":lock_path(target).read_bytes(),"publication_guard":guard}
-        updated = ordinary_update(root,state,request) if update else proposal(root,state,request,audit=audit)
-        if not update:
-            from knowledge_transition_history import capture, verify_appended
-            proof=capture(root,state,updated,request,audit)
-            updated["execution"]["project_knowledge"].setdefault("transition_provenance",[]).append(proof)
-            if default_live_enabled():
-                verify_appended(root,state,updated,request,audit,proof,strict=True)
-        validate(root,updated,target)
-        staged = _temporary(target.parent,canonical_bytes(updated))
-        try:
-            replace_locked(staged,target,expected)
-            _sync_dir(target.parent)
-        finally:
-            staged.unlink(missing_ok=True)
-        return {"outcome":"ordinary_updated" if update else "transition_published","current_state":updated["current_state"],
-                "state_sha256":digest_bytes(evidence_bytes(root,ref)),
-                "transition_authorized":False}
+    boundary="read"
+    try:
+        state = strict_json(read_expected_state(root,ref,expected),ref,"candidate_transition_invalid")
+        workflow = state["workflow_id"]
+        if ref != f".agents/orchestration/runtime/{workflow}.json":
+            reject("Expected canonical runtime state")
+        ignored_runtime_ref(root,workflow,ref)
+        target = root / ref
+        boundary="lock"
+        with state_lock(target,expected,operation="ordinary-publish" if update else "transition-publish") as guard:
+            boundary="validation"
+            validate(root,state,target)
+            from runtime_state_publication import lock_path
+            audit={"publication_lock":lock_path(target).read_bytes(),"publication_guard":guard}
+            updated = ordinary_update(root,state,request) if update else proposal(root,state,request,audit=audit)
+            if not update:
+                from knowledge_transition_history import capture, verify_appended
+                proof=capture(root,state,updated,request,audit)
+                updated["execution"]["project_knowledge"].setdefault("transition_provenance",[]).append(proof)
+                if default_live_enabled():
+                    verify_appended(root,state,updated,request,audit,proof,strict=True)
+            validate(root,updated,target)
+            committed_bytes=canonical_bytes(updated)
+            staged = _temporary(target.parent,committed_bytes)
+            try:
+                boundary="replace"
+                replace_locked(staged,target,expected)
+                boundary="cleanup"
+                _sync_dir(target.parent)
+            finally:
+                staged.unlink(missing_ok=True)
+            return {"outcome":"ordinary_updated" if update else "transition_published","current_state":updated["current_state"],
+                    "state_sha256":digest_bytes(committed_bytes),"publication_status":"committed",
+                    "transition_authorized":False}
+    except StateConflictError as conflict:
+        # Only the shared CAS checks at read, lock entry or pre-replacement
+        # may establish a pre-commit refusal. A validator or cleanup error
+        # never enables replay. Cleanup failure masks the conflict and holds.
+        conflict.publication_precommit=(boundary in ("read","lock","replace")
+                                       and conflict.expected_state_sha256==expected)
+        raise

@@ -9,6 +9,65 @@ import knowledge_core as core
 from check_knowledge_targets import CheckError
 
 
+class CanonicalStateModelTests(unittest.TestCase):
+    def test_four_models_match_runtime_and_contract_readers(self):
+        from knowledge_transition import model, transition_edge
+        import validate_runtime_state as runtime
+        import validate_workflow_contracts as contracts
+        root = Path(__file__).resolve().parents[2]
+        paths = sorted((root / ".agents/orchestration").glob("wf_*/state-model.md"))
+        self.assertEqual(len(paths), 4)
+        for path in paths:
+            with self.subTest(workflow=path.parent.name):
+                name, states, template = runtime.parse_state_model(path)
+                checked = contracts.parse_state_model(path)
+                self.assertEqual(name, path.parent.name)
+                self.assertEqual(template, checked.runtime_template)
+                expected_states = {s: (row.agent, row.approval, row.terminal)
+                                   for s, row in checked.state_table.items()}
+                expected_edges = [(e.source, e.event, e.guard, e.target)
+                                  for e in checked.transitions]
+                self.assertEqual(states, expected_states)
+                self.assertEqual(model(root, name), (expected_states, expected_edges))
+                for source, event, guard, target in expected_edges:
+                    state = {"workflow_name": name, "current_state": source}
+                    matches = [edge for edge in expected_edges
+                               if (edge[0], edge[1], edge[3]) == (source, event, target)]
+                    if len(matches) == 1:
+                        self.assertEqual(transition_edge(root, state, event, target), (states, guard))
+                    else:
+                        with self.assertRaisesRegex(CheckError, "not uniquely defined"):
+                            transition_edge(root, state, event, target)
+                with self.assertRaisesRegex(CheckError, "not uniquely defined"):
+                    transition_edge(root, {"workflow_name": name,
+                        "current_state": next(iter(states))}, "invalid-event", "COMPLETED")
+
+    def test_example_rows_do_not_become_live_roles_or_edges(self):
+        import tempfile
+        from knowledge_transition import model, transition_edge
+        root = Path(__file__).resolve().parents[2]
+        name = "wf_quick_update"
+        relative = Path(".agents/orchestration") / name / "state-model.md"
+        text = (root / relative).read_text(encoding="utf-8")
+        states, edges = model(root, name)
+        row = "| " + " | ".join("`" + v + "`" for v in edges[0]) + " |"
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            path = folder / relative
+            path.parent.mkdir(parents=True)
+            # An example after the runtime template is not authoritative.
+            path.write_bytes((text + "\n| `QUICK_ANALYSIS` | `foreign` | yes | yes |\n"
+                              + row + "\n").replace("\n", "\r\n").encode("utf-8"))
+            self.assertEqual(model(folder, name), (states, edges))
+            path.write_text(text.replace(row, row + "\n" + row, 1), encoding="utf-8")
+            with self.assertRaisesRegex(CheckError, "not uniquely defined"):
+                transition_edge(folder, {"workflow_name": name, "current_state": edges[0][0]},
+                                edges[0][1], edges[0][3])
+            path.write_text(text.replace("## Transitions", "## Removed transitions", 1), encoding="utf-8")
+            with self.assertRaisesRegex(CheckError, "topology unavailable"):
+                model(folder, name)
+
+
 class CoreBoundaryTests(unittest.TestCase):
     def test_outstanding_blocks_new_dispatch(self):
         for key in ("outstanding_boundary", "expected_review"):
@@ -44,9 +103,31 @@ class CoreBoundaryTests(unittest.TestCase):
             with self.assertRaisesRegex(CheckError, "No outstanding boundary"):
                 core.resolve(Path("."), state, {})
 
+    def test_reconciliation_comparison_excludes_only_unobserved_drift(self):
+        current = {"policy_drift": None, "outcome": "ready", "findings": [],
+                   "intent_digest": "a"*64, "pending": [], "snapshot_digest": "b"*64}
+        for drift in (True, False, None):
+            self.assertTrue(core.same_reconciliation(current, {**current, "policy_drift": drift}))
+        for key, value in (("intent_digest", "c"*64), ("outcome", "passed"),
+                           ("findings", [{"code": "scope"}]), ("pending", [{"code": "doc"}]),
+                           ("snapshot_digest", None), ("policy_drift", 0)):
+            self.assertFalse(core.same_reconciliation(current, {**current, key: value}))
+        self.assertFalse(core.same_reconciliation(current, {k:v for k,v in current.items() if k!="policy_drift"}))
+        self.assertFalse(core.same_reconciliation({**current, "policy_drift": True}, current))
+
     def test_invalid_pointer_rejected(self):
         with self.assertRaises(CheckError):
             core.pointer(Path("."), "w", {"ref": "elsewhere.json", "sha256": "a"*64})
+
+    def test_historical_owner_epoch_projection_keeps_all_ordinals(self):
+        from knowledge_owner_recovery import _owner_at_verified_epoch
+        chain=[({"ref":"r1"},{"new_owner":"b"},2),
+               ({"ref":"r2"},{"new_owner":"c"},4)]
+        for ordinal,epoch,owner in ((0,0,"a"),(1,0,"a"),(2,1,"b"),(3,1,"b"),(4,2,"c"),(5,2,"c")):
+            self.assertEqual(_owner_at_verified_epoch(chain,"a",epoch,ordinal),owner)
+        for ordinal,epoch in ((1,1),(2,0),(4,1),(4,3),(0,False)):
+            with self.assertRaises(CheckError):
+                _owner_at_verified_epoch(chain,"a",epoch,ordinal)
 
 
 class LogicalArtifactBindingTests(unittest.TestCase):

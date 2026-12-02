@@ -825,6 +825,60 @@ class SummaryTests(unittest.TestCase):
     def usage(known, unknown, **totals):
         return {"known": known, "unknown": unknown, **{key: totals.get(key) for key in USAGE_KEYS}}
 
+    def test_profile_capability_parity_in_attempt_and_summary(self):
+        from unittest.mock import patch
+        from tester_stage import attempt_record
+        import workflow_definition as wd
+        runtime = self.root / ".agents/orchestration/runtime"
+        profiles = {
+            "unprofiled": {},
+            "b1": {"contract_profile": wd.B1_CONTRACT_PROFILE},
+            "b2": {"contract_profile": wd.B2_CONTRACT_PROFILE},
+            "harness": {"contract_profile": wd.HARNESS_CONTRACT_PROFILE},
+            "b3": {"contract_profile": wd.B3_CONTRACT_PROFILE, "retry_policy": {}},
+            "b4": {"contract_profile": wd.B4_CONTRACT_PROFILE, "retry_policy": {}},
+            "unknown": {"contract_profile": "knowledge-core/unknown"},
+            "mixed": {"contract_profile": wd.HARNESS_CONTRACT_PROFILE, "retry_policy": {}},
+            "missing-pin": {"contract_profile": wd.B3_CONTRACT_PROFILE},
+        }
+        typed = {"b3", "b4"}
+        invalid = {"unknown", "mixed", "missing-pin"}
+        saved = {}
+        for name, knowledge in profiles.items():
+            with self.subTest(profile=name):
+                state = {"workflow_id": name, "workflow_name": "wf_feature_development",
+                         "current_state": "TESTING",
+                         "execution": {"project_knowledge": knowledge,
+                                       "dispatch_return": {"cycle_token": "test-token"}}}
+                path = runtime / (name + ".json")
+                raw = json.dumps(state).encode()
+                path.write_bytes(raw)
+                saved[path] = raw
+                row = {"phase": "TESTING", "cycle_token": "test-token", "dispatch_ordinal": 3}
+                with patch("knowledge_retry_policy.tester_telemetry",
+                           return_value={"attempts": [row]}) as projection:
+                    record = attempt_record(self.root, name, state, "TESTING", [], None, NOW, "delivered")
+                if name in typed:
+                    projection.assert_called_once_with(self.root, state)
+                    self.assertEqual(record["attempt"], 3)
+                    self.assertEqual(record["retry_accounting"], row)
+                elif name in invalid:
+                    projection.assert_not_called()
+                    self.assertIsNone(record["attempt"])
+                    self.assertTrue(record["retry_accounting_error"])
+                else:
+                    projection.assert_not_called()
+                    self.assertEqual(record["attempt"], 1)
+                    self.assertNotIn("retry_accounting", record)
+        output = self.summary()
+        # The actual summary reader rejects incomplete B3/B4 evidence; the
+        # mock above only isolates capability routing, not evidence validity.
+        self.assertEqual(set(output["retry_accounting"]), typed | invalid)
+        for name in typed | invalid:
+            self.assertTrue(output["retry_accounting"][name]["error"])
+        for path, raw in saved.items():
+            self.assertEqual(path.read_bytes(), raw)
+
     def test_vp006_summary_fixture_s1(self):
         output = self.summary()
         self.assertEqual(output, {

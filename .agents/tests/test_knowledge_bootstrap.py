@@ -372,6 +372,53 @@ publish(Path(sys.argv[2]), ".agents/orchestration/runtime/w1.json", sys.argv[3])
             with self.assertRaisesRegex((CheckError, ValueError), "(?i)configuration"):
                 self.bootstrap_in(linked, "w1")
 
+    @unittest.skipUnless(default_live_enabled(), "Active v6 bootstrap profile parity")
+    def test_checked_bootstrap_replay_uses_pinned_not_fresh_profile(self):
+        from unittest.mock import patch
+        from knowledge_bootstrap import publish_checked
+        from workflow_definition import HARNESS_CONTRACT_PROFILE
+        for enrolled in (False, True):
+            with self.subTest(enrolled=enrolled):
+                linked = self.linked_worktree("profile-replay-" + str(enrolled))
+                result = self.bootstrap_in(linked, "w1", enrolled=enrolled)
+                ref = ".agents/orchestration/runtime/w1.json"
+                target = linked / ref
+                original = target.read_bytes()
+                policy = linked / result["project_knowledge"]["policy"]["ref"]
+                policy_bytes = policy.read_bytes()
+                occupant = linked / ".agents/orchestration/runtime/.knowledge-core-worktree-occupant.json"
+                occupant_bytes = occupant.read_bytes() if occupant.exists() else None
+                self.assertEqual(result["project_knowledge"].get("contract_profile"),
+                                 HARNESS_CONTRACT_PROFILE if enrolled else None)
+                # Replay cannot consult fresh switches even if future enrollment
+                # has become incompatible. Fresh initialization still refuses.
+                with patch("workflow_definition.HARNESS_ENROLLMENT_ENABLED", True), \
+                     patch("workflow_definition.B3_PROFILE_WRITER_ENABLED", True):
+                    replay = publish_checked(linked, ref, hashlib.sha256(original).hexdigest())
+                    self.assertEqual(replay["outcome"], "already_initialized")
+                    self.assertEqual(replay["project_knowledge"], result["project_knowledge"])
+                    fresh = self.template("wf_feature_development")
+                    fresh["workflow_id"] = "fresh"
+                    fresh_ref = ".agents/orchestration/runtime/fresh.json"
+                    fresh_path = linked / fresh_ref
+                    fresh_raw = canonical_bytes(fresh)
+                    fresh_path.write_bytes(fresh_raw)
+                    with self.assertRaisesRegex((CheckError, ValueError), "(?i)configuration"):
+                        publish_checked(linked, fresh_ref, hashlib.sha256(fresh_raw).hexdigest())
+                    self.assertEqual(fresh_path.read_bytes(), fresh_raw)
+                    # Rejection diagnostics may be retained; no enrollment
+                    # artifacts or policy snapshots may be published.
+                    fresh_evidence = linked / ".agents/orchestration/runtime/fresh-evidence"
+                    for name in ("knowledge-policy.json", "core-retry-policy.json",
+                                 "core-worktree-identity.json"):
+                        self.assertFalse((fresh_evidence / name).exists())
+                    self.assertTrue(all(p.name.startswith("core-publication-rejected-")
+                                        for p in fresh_evidence.glob("*")))
+                self.assertEqual(target.read_bytes(), original)
+                self.assertEqual(policy.read_bytes(), policy_bytes)
+                self.assertEqual(occupant.read_bytes() if occupant.exists() else None, occupant_bytes)
+                self.assertFalse((linked / ".agents/orchestration/runtime/w1-evidence/core-retry-policy.json").exists())
+
     def test_b3_policy_pin_fresh_bootstrap_and_config_drift(self):
         from unittest.mock import patch
         from workflow_definition import B3_CONTRACT_PROFILE, default_live_enabled, require_profile_writer

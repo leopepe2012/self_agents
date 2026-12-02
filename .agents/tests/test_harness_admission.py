@@ -136,6 +136,52 @@ class HarnessAdmissionTests(NativeEvidenceFixture):
         self.assertEqual(self.state()["testing"]["cycle"], 1)
         self.assertEqual(self.state()["execution"]["dispatch_return"]["cycle_token"], "test-fixture")
 
+    def test_v22_retry_schedule_guard_live_historical_parity(self):
+        self.record("W", "accepted", phase="IMPLEMENTATION", role="implementer", current_slot=False)
+        self.record("T1", "failed")
+        boundary = self.prepare("T2")["boundary"]
+        k = self.knowledge()
+        schedule = self.intent["staging_schedule"]
+        for historical in (False, True):
+            core.check_dispatch_schedule(k, schedule, boundary, self.records, self.records[-1:], historical=historical)
+            with self.assertRaises(CheckError) as caught:
+                core.check_dispatch_schedule(k, schedule, boundary, list(reversed(self.records)),
+                                             self.records[-1:], historical=historical)
+            self.assertEqual(caught.exception.code, "retry_not_eligible")
+            with self.assertRaises(CheckError) as caught:
+                core.check_retry_predecessor(k, {**boundary, "attempt": True}, self.records[-1:], historical=historical)
+            self.assertEqual(caught.exception.code, "retry_predecessor_invalid")
+
+    def test_v23_claim_rechecks_armed_retry_allocation(self):
+        self.record("W", "accepted", phase="IMPLEMENTATION", role="implementer", current_slot=False)
+        self.record("T1", "failed")
+        request = self.request("T2")
+        proposal = core.prepare(self.root, self.state(), request)
+        boundary = proposal["boundary"]
+        for field in ("baseline", "preflight"):
+            request[field] = self.store("fixture-" + field, proposal[field])
+            boundary[field] = request[field]
+        request["boundary"] = self.store("fixture-armed-retry", boundary)
+        publish_update(self.root, STATE_REF, digest_bytes((self.root / STATE_REF).read_bytes()), "arm", request)
+        state = self.state()
+        claim = {"contract": core.CLAIM, "workflow_id": WORKFLOW, "boundary": request["boundary"],
+                 "dispatch_id": boundary["dispatch_id"], "intent_digest": boundary["intent_digest"]}
+        claim_request = {"boundary": request["boundary"], "claim": self.store("fixture-retry-claim", claim)}
+        before = (self.root / STATE_REF).read_bytes()
+        self.assertEqual(core.claim_dispatch(self.root, state, claim_request)["outcome"], "claimed")
+        changed = copy.deepcopy(state)
+        changed["history"] += [{"sequence": 2, "from_state": "TESTING", "to_state": "BLOCKED"},
+                               {"sequence": 3, "from_state": "BLOCKED", "to_state": "TESTING"}]
+        with self.assertRaisesRegex(CheckError, "current logical slot"):
+            core.claim_dispatch(self.root, changed, claim_request)
+        self.records.reverse()
+        try:
+            self.assert_code("retry_not_eligible", core.claim_dispatch, self.root, state, claim_request)
+        finally:
+            self.records.reverse()
+        self.assertEqual((self.root / STATE_REF).read_bytes(), before)
+        self.assertIsNone(self.knowledge().get("dispatch_claim"))
+
     def test_vp002_bound_and_unprofiled_retry_refusal(self):
         self.record("W", "accepted", phase="IMPLEMENTATION", role="implementer", current_slot=False)
         self.record("T1", "failed")

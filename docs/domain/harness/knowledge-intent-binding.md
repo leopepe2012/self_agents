@@ -6,11 +6,11 @@ Bind approved capability obligations to the registry snapshot actually pinned at
 
 ## Business rules and invariants
 
-- Initial bind compares current registry bytes with `initial_registry_digest`, including null when the pinned registry was missing.
+- Initial activation-plan and bind compare the current registry status and bytes with the verified initialization snapshot, including null when the pinned registry was missing. The conflict is detected during the existing registry inspection, before prospective interpretation, stale plan comparison or aggregate baseline rejection can obscure it. Disabled policy still does not inspect the registry; malformed or unsafe registry input keeps its original refusal.
 - A mismatch returns exit 1 and `registry_conflict`, with `expected_registry_digest`, `expected_registry_status`, `observed_registry_digest`, `observed_registry_status`, the exact `policy_snapshot` ref/digest, `path: docs/domain/index.md` and `recovery: successor_reapproval`.
-- The failure writes no intent and never rewrites, re-pins or deletes the policy snapshot.
+- The failure writes no intent and never rewrites, re-pins or deletes the policy snapshot. The runtime adapter preserves the exact conflict fields and exposes `operation_outcome.action: successor_reapproval`, `retry_safe: false` and `successor_requires_explicit_approval: true`; diagnostics do not authorize a new workflow or establish prior publication status.
 - For pinned harness plans, enabled v2 capability targets require an approved staging schedule. `activation-plan` reports `staging_schedule_required` when the targets are nonempty and scope-plan supplied no staging ref.
-- Before harness arm, a pending preflight outside IMPLEMENTATION/REMEDIATION must name the designated writer or a reserved earlier dispatch; otherwise it refuses `pending_schedule_missing`. Unprofiled behavior is unchanged.
+- Before harness arm, a pending preflight outside IMPLEMENTATION/REMEDIATION must name the designated writer or a reserved earlier dispatch; otherwise it refuses `pending_schedule_missing`. Existing scope checks read the exact staging schedule, D03 prepare/claim/history guards enforce ordering and retry eligibility, and review/complete refuse unresolved obligations. No schedule or profile gate is relaxed. Unprofiled behavior is unchanged.
 
 ## Reasons and decisions
 

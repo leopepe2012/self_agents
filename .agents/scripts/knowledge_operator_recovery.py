@@ -212,17 +212,25 @@ def main(argv=None,*,console=None):
         print(json.dumps({**result,"retirement":commit_ref,"declaration":declaration_ref,"assurance":recovery.LOCAL,"independently_attested":False}))
         return 0
     except (CheckError,OSError,ValueError,KeyError,TypeError) as exc:
+        reconciliation=None
         if commit_ref is not None:
             try:
                 _,_,durable=load(root,args.workflow)
-                publication="committed" if commit_ref in durable["execution"]["project_knowledge"].get("owner_transfers",[]) else "not_published"
-            except (CheckError,OSError,ValueError,KeyError,TypeError):
+                reconciliation=recovery.reconcile_retirement(root,durable,commit_ref)
+                publication=reconciliation["publication_status"]
+            except (CheckError,OSError,ValueError,KeyError,TypeError,AttributeError):
                 publication="unknown"
-        output={"error":str(exc),"publication_status":publication,"assurance":recovery.LOCAL,"independently_attested":False}
+        output={"error":str(exc),"publication_status":publication,"assurance":recovery.LOCAL,"independently_attested":False,
+                "retry_safe":False}
+        if reconciliation is not None:
+            output["retirement_reconciliation"]=reconciliation
         if publication=="not_published":
             output["orphans"]=records
         elif publication=="committed":
-            output.update(retirement=commit_ref,cleanup_pending=True,hint="Re-read durable state and run exact recover-owner-cleanup; never roll back.")
+            output.update(retirement=commit_ref,cleanup_pending=None,
+                          hint=("Re-read durable state and run exact recover-owner-cleanup; never roll back."
+                                if reconciliation["cleanup_eligible"] else
+                                "Transfer committed but workflow advanced; do not clean current controls or roll back."))
         else:
             output.update(records=records,hint="Reconcile owner_transfers and state SHA before retry or cleanup.")
         print(json.dumps(output))

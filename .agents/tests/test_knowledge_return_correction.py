@@ -72,6 +72,32 @@ class CorrectionInvariantTests(unittest.TestCase):
                     correction.same_facts(root, boundary, {"evidence_refs": ["evidence.log"]})
                 self.assertEqual(refused.exception.code, "correction_changes_fact")
 
+    def test_tester_policy_refuses_missing_evidence_before_any_normalization(self):
+        facts = {"case_results": [{"case_id": "VP-001", "result": "passed",
+                                   "evidence_refs": ["missing.log"]}]}
+        with patch("knowledge_stage_evidence.validate_tester_delivery") as validate:
+            policy = correction.tester_failure_policy(Path("."), {}, b"{}", "final",
+                facts, {}, {}, ValueError("delivery refused"))
+        self.assertEqual(policy, "invalid_or_stale_evidence")
+        validate.assert_not_called()
+
+    def test_post_policy_only_probes_exact_pinned_ref_repairs(self):
+        facts = {"status": "failed", "case_results": [{"case_id": "VP-001",
+                  "result": "failed", "evidence_refs": ["evidence.log:12"]}]}
+        pins = {"evidence.log": "a"*64}
+        repairs = {"evidence.log:12": {"ref": "evidence.log", "sha256": "a"*64}}
+        with patch("knowledge_stage_evidence.validate_tester_delivery") as validate:
+            policy = correction.tester_failure_policy(Path("."), {}, json.dumps(facts).encode(),
+                "final", facts, repairs, pins, ValueError("invalid ref"))
+        self.assertEqual(policy, "targeted_producer_correction")
+        candidate = json.loads(validate.call_args.args[2])
+        expected = copy.deepcopy(facts)
+        expected["case_results"][0]["evidence_refs"] = ["evidence.log"]
+        self.assertEqual(candidate, expected)
+        with patch("knowledge_stage_evidence.validate_tester_delivery", side_effect=ValueError("stale origin")):
+            self.assertEqual(correction.tester_failure_policy(Path("."), {}, b"{}", "final",
+                facts, repairs, pins, ValueError("invalid ref")), "invalid_or_stale_evidence")
+
     def test_unsettled_and_exhausted_corrections_refuse_before_new_attempt(self):
         state = {"execution": {"project_knowledge": {}}}
         for lineage, code in (([{"resolution": None}], "correction_held"),
