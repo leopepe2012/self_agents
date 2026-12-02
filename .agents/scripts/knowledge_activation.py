@@ -337,6 +337,9 @@ def publish_update(root, state_ref, expected_sha, operation, request):
             return publish(root,state_ref,expected_sha,operation,request)
         if operation == "recover-occupant":
             state = strict_json(evidence_bytes(root,state_ref,expected_sha),state_ref,"activation_integration_invalid")
+            if state_ref != f".agents/orchestration/runtime/{state.get('workflow_id')}.json":
+                reject("Expected canonical state reference")
+            ignored_runtime_ref(root,state["workflow_id"],state_ref)
             with state_lock(root/state_ref,expected_sha,operation=operation):
                 proposal = worktree.recover_occupant(root,state,request)
                 if "diagnostic" not in request:

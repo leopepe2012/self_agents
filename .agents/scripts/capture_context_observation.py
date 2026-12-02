@@ -39,6 +39,18 @@ def gate_input(root, tool, arguments):
             path = Path(path).relative_to(root).as_posix()
         except ValueError:
             return False
+    # Native glob can discover multiple candidate instruction paths in one
+    # semicolon-separated call. Only known instruction-discovery patterns
+    # qualify; mixing in a task-source glob must count as task work.
+    if tool == "glob":
+        patterns = [part.strip() for part in path.split(";")]
+        discovery = {"AGENTS.md", "CLAUDE.md", ".agents/**/AGENTS.md", "*GEMINI*",
+                     ".omp/**", ".codex/**", ".claude/**", ".agents/skills/*",
+                     ".agents/skills/**/SKILL.md", ".agents/orchestration/contracts/*"}
+        if all(part in discovery or part.startswith(".agents/agent_instructions/") for part in patterns):
+            return True
+        if len(patterns) > 1:
+            return False
     return (path in ("AGENTS.md", "CLAUDE.md", ".omp/AGENTS.md", ".codex/AGENTS.md", ".claude/CLAUDE.md",
                      ".cursor/AGENTS.md", ".cursor/CLAUDE.md", ".agents/AGENTS.md", ".agents/CLAUDE.md",
                      ".agent/AGENTS.md", ".agent/CLAUDE.md")
@@ -85,6 +97,7 @@ def analyze(root, raw, *, correction_paths=None):
                 if ancestor is not None and indexed[ancestor][0] >= first_call:
                     raise ValueError("ambiguous_lineage")
         model = None
+        previous_model = None
         epoch = None
         known_calls = {}
         completed_gates = {}
@@ -95,8 +108,12 @@ def analyze(root, raw, *, correction_paths=None):
                 new_model = row.get("model")
                 if not isinstance(new_model, str) or not new_model:
                     raise ValueError("missing_model")
-                model = new_model
                 fallback = row.get("fallback") if row.get("resolvedModelIsFallback") else None
+                # OMP emits both an initial model and a role initialization
+                # marker for the same model before any task action.
+                if new_model == model and epoch is not None and epoch["first_task_action"] is None and not fallback:
+                    continue
+                previous_model, model = model, new_model
                 epoch = {"model": model, "start": ordinal, "fallback": fallback,
                          "selected_gate": selected_gate(root, model), "gate_read_call": None,
                          "gate_read_result": None, "first_task_action": None, "verdict": "not_verified"}
@@ -129,16 +146,24 @@ def analyze(root, raw, *, correction_paths=None):
             if not actual or not provider or epoch is None:
                 raise ValueError("missing_model")
             actual = actual if actual.startswith(provider + "/") else provider + "/" + actual
-            if actual != model:
-                raise ValueError("model_mismatch")
             content = message.get("content", [])
+            if actual != model:
+                # A failed provider can emit its empty response after OMP's
+                # fallback marker. It proves no action by either model.
+                if (actual == previous_model and epoch.get("fallback")
+                        and epoch["first_task_action"] is None and content == []):
+                    continue
+                raise ValueError("model_mismatch")
             if not isinstance(content, list):
                 raise ValueError("malformed_content")
             for index, part in enumerate(content):
                 if not isinstance(part, dict) or part.get("type") != "toolCall":
                     continue
-                call_id, name, arguments = part.get("id"), part.get("name"), part.get("arguments")
-                if not isinstance(call_id, str) or not call_id or call_id in known_calls or not isinstance(arguments, dict):
+                # Metadata-only records may omit the arguments of non-gate
+                # actions. Absence proves no path/read, and still counts as work.
+                call_id, name, arguments = part.get("id"), part.get("name"), part.get("arguments", {})
+                if (not isinstance(call_id, str) or not call_id or call_id in known_calls
+                        or not isinstance(name, str) or not name or not isinstance(arguments, dict)):
                     raise ValueError("duplicate_or_malformed_call")
                 position = {"record_ordinal": ordinal, "content_part_index": index, "toolCallId": call_id}
                 known_calls[call_id] = {"name": name, "arguments": arguments, "position": position}
@@ -189,7 +214,7 @@ def capture(root, workflow, boundary_pointer, session_file):
             if resolution.get("boundary") == boundary_pointer:
                 claim = resolution.get("claim")
                 break
-    chain = inspect_lifecycle(root, workflow, boundary_pointer, boundary, claim)
+    chain = inspect_lifecycle(root, workflow, boundary_pointer, boundary, claim, owner=boundary.get("native_owner"))
     if chain["status"] not in ("completed", "failed", "aborted"):
         raise CheckError("context_observation_invalid", "Native start and terminal required")
     started = pointer(root, workflow, chain["started"])

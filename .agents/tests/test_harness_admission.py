@@ -1,0 +1,489 @@
+"""Focused harness schedule/admission publication regressions.
+The upstream approved intent, reconciled history and provenance checks are
+stubbed; real prepare/arm, slot calculation, Git evidence, refusal observation,
+topology, decision verification and CAS publication are exercised.
+"""
+import copy
+import shutil
+import unittest
+from unittest.mock import patch
+
+from harness_evidence_fixture import NativeEvidenceFixture, PREFIX, STATE_REF, WORKFLOW, OWNER, SCRIPTS
+from workflow_definition import default_live_enabled
+from check_knowledge_targets import CheckError, digest_bytes
+from knowledge_core import logical_slot, pointer
+from knowledge_activation import publish_update
+from knowledge_recovery import admission_refusal, verify_admission_refusal
+from knowledge_transition import build_decision, publish
+from runtime_state_publication import state_lock, lock_path
+import knowledge_core as core
+import knowledge_worktree as worktree
+
+
+@unittest.skipUnless(default_live_enabled(), "Harness admission requires active v6")
+class HarnessAdmissionTests(NativeEvidenceFixture):
+    def setUp(self):
+        super().setUp()
+        model = ".agents/orchestration/wf_feature_development/state-model.md"
+        (self.root / model).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(SCRIPTS.parents[1] / model, self.root / model)
+        identity = worktree.identity_pointer(self.root, WORKFLOW)
+        worktree.enroll(self.root, WORKFLOW, identity)
+        self.intent = {"approval_ref": "fixture-approval", "planned_paths": [],
+                       "staging_schedule": {"writer_dispatch_id": "W", "before_writer_dispatch_ids": ["P"]}}
+        self.intent_ref = self.store("fixture-intent", self.intent)
+        self.records = []
+        self.preflight = {"outcome": "passed"}
+        k = {"contract_profile": "knowledge-core/harness-v1", "worktree_identity": identity,
+             "intent": self.intent_ref, "boundary_history": [], "results": []}
+        self.persist({"workflow_id": WORKFLOW, "workflow_name": "wf_feature_development",
+            "workflow_definition_version": 6, "current_state": "TESTING", "active_agent": "tester",
+            "status": "running", "history": [{"sequence": 1, "from_state": "IMPLEMENTATION", "to_state": "TESTING"}],
+            "approval": {"required": False, "status": "approved", "approved_scope": ["src.py"],
+                         "approved_verification_scope": []},
+            "testing": {"cycle": 1, "max_cycles": 3, "source_state": "IMPLEMENTATION",
+                        "pre_implementation": {"status": "not_started"}},
+            "execution": {"project_knowledge": k, "dispatch_return": {"cycle_token": "test-fixture"}, "blocker": None},
+            "metadata": {"raw_context": {"agent_outputs": []}}})
+        def context(root, value):
+            return value["execution"]["project_knowledge"], self.intent, WORKFLOW
+        def dispatch_identity(root, workflow, state, request, **kwargs):
+            value = pointer(root, workflow, request["dispatch"])
+            return value, value["agent"], "approved_verification"
+        for target, side in (("knowledge_core.context", context), ("knowledge_transition.context", context),
+                ("knowledge_core.dispatch_identity", dispatch_identity),
+                ("knowledge_core.closed", lambda *a, **kw: self.records),
+                ("knowledge_core.reconcile", lambda *a, **kw: self.preflight),
+                ("knowledge_provenance.check_live", lambda *a, **kw: (None, OWNER)),
+                ("knowledge_activation.candidate", lambda root, value: (value["execution"]["project_knowledge"], WORKFLOW)),
+                ("knowledge_transition.validate", lambda *a, **kw: None)):
+            mocked = patch(target, side_effect=side)
+            mocked.start()
+            self.addCleanup(mocked.stop)
+
+    def knowledge(self, state=None):
+        return (state if state is not None else self.state())["execution"]["project_knowledge"]
+
+    def record(self, did, outcome, *, phase=None, role=None, digest=None, current_slot=True):
+        state = self.state()
+        boundary = {"dispatch_id": did, "state": phase or state["current_state"],
+            "role": role or state["active_agent"], "intent_digest": digest or self.intent_ref["sha256"],
+            "slot_id": logical_slot(state, self.intent_ref["sha256"]) if current_slot else "writer-slot"}
+        resolution = {"outcome": outcome}
+        if outcome in ("accepted", "failed"):
+            # This fixture stubs closed(), so represent an already validated
+            # ordinary settlement with all required pointer fields.
+            for field in ("return", "acceptance", "receipt", "claim"):
+                resolution[field] = self.store("fixture-" + field, {"dispatch_id": did, "field": field})
+        boundary_ref = self.store("fixture-closed-boundary", boundary)
+        self.records.append((boundary, resolution))
+        self.knowledge(state)["boundary_history"].append(self.store("fixture-closed-resolution",
+            {**resolution, "boundary": boundary_ref}))
+        self.persist(state)
+
+    def request(self, did):
+        state = self.state()
+        return {"dispatch": self.dispatch(did, role=state["active_agent"], phase=state["current_state"]),
+                "allowed_paths": []}
+
+    def prepare(self, did):
+        return core.prepare(self.root, self.state(), self.request(did))
+
+    def assert_code(self, code, fn, *args, **kwargs):
+        with self.assertRaises(CheckError) as caught:
+            fn(*args, **kwargs)
+        self.assertEqual(caught.exception.code, code, str(caught.exception))
+
+    def change_phase(self, phase, role):
+        state = self.state()
+        state.update(current_state=phase, active_agent=role)
+        state["history"] = [{"sequence": 1, "from_state": "PLAN_REVIEW", "to_state": phase}]
+        self.persist(state)
+
+    def stage_publish(self, request, *, update=False):
+        return publish(self.root, STATE_REF, digest_bytes((self.root / STATE_REF).read_bytes()), request, update=update)
+
+    def record_blocker(self):
+        candidate = self.state()
+        candidate["execution"]["blocker"] = {"resume_target": candidate["current_state"], "reason": "fixture refusal"}
+        self.stage_publish({"candidate": self.store("fixture-blocker-candidate", candidate)}, update=True)
+
+    def decision(self, event, target, evidence, **extra):
+        decision = build_decision(self.root, self.state(), event, target,
+            {"rationale": "fixture guard evaluation", "evidence": evidence, **extra})
+        return {"event": event, "target": target, "decision": self.store("fixture-decision", decision)}
+
+    def test_vp001_post_retry_keeps_slot_and_cycle_and_arms(self):
+        self.record("W", "accepted", phase="IMPLEMENTATION", role="implementer", current_slot=False)
+        self.record("T1", "failed")
+        state = self.state()
+        state["history"] += [{"sequence": 2, "from_state": "TESTING", "to_state": "BLOCKED"},
+                             {"sequence": 3, "from_state": "BLOCKED", "to_state": "TESTING"}]
+        self.persist(state)
+        request = self.request("T2")
+        proposal = core.prepare(self.root, self.state(), request)
+        boundary = proposal["boundary"]
+        self.assertEqual(boundary["attempt"], 2)
+        self.assertEqual(boundary["slot_id"], self.records[-1][0]["slot_id"])
+        self.assertIsNone(boundary["staging_slot"])
+        for key in ("baseline", "preflight"):
+            request[key] = self.store("fixture-" + key, proposal[key])
+        request["boundary"] = self.store("fixture-boundary", {**boundary, "baseline": request["baseline"],
+                                                              "preflight": request["preflight"]})
+        result = publish_update(self.root, STATE_REF, digest_bytes((self.root / STATE_REF).read_bytes()), "arm", request)
+        self.assertEqual(result["outcome"], "armed")
+        self.assertEqual(self.knowledge()["outstanding_boundary"], request["boundary"])
+        self.assertEqual(self.state()["testing"]["cycle"], 1)
+        self.assertEqual(self.state()["execution"]["dispatch_return"]["cycle_token"], "test-fixture")
+
+    def test_vp002_bound_and_unprofiled_retry_refusal(self):
+        self.record("W", "accepted", phase="IMPLEMENTATION", role="implementer", current_slot=False)
+        self.record("T1", "failed")
+        state = self.state()
+        unprofiled = copy.deepcopy(state)
+        self.knowledge(unprofiled).pop("contract_profile")
+        self.knowledge(unprofiled).pop("worktree_identity")
+        self.assert_code("retry_not_eligible", core.prepare, self.root, unprofiled, self.request("T2"))
+        self.record("T2", "failed")
+        before = (self.root / STATE_REF).read_bytes()
+        self.assert_code("slot_attempts_exhausted", self.prepare, "T3")
+        self.assertEqual((self.root / STATE_REF).read_bytes(), before)
+        self.assertIsNone(self.knowledge().get("outstanding_boundary"))
+
+    def test_vp003_pre_order_and_writer_retry(self):
+        self.change_phase("PRE_IMPLEMENT_TESTING", "tester")
+        self.record("P", "failed")
+        self.assert_code("retry_not_eligible", self.prepare, "P2")
+        self.record("W", "accepted", phase="IMPLEMENTATION", role="implementer", current_slot=False)
+        # Earlier reserved ID P has already been used; use a distinct reserved P2.
+        self.intent["staging_schedule"]["before_writer_dispatch_ids"].append("P2")
+        self.assert_code("earlier_after_writer_deadline", self.prepare, "P2")
+        self.change_phase("IMPLEMENTATION", "implementer")
+        self.record("W1", "failed")
+        self.assert_code("retry_not_eligible", self.prepare, "W2")
+
+    def test_vp029_predecessor_writer_and_intent_constraints(self):
+        self.record("T1", "failed")
+        self.assert_code("retry_not_eligible", self.prepare, "T2")
+        self.records.insert(0, ({"dispatch_id": "W", "slot_id": "writer-slot",
+                                "intent_digest": self.intent_ref["sha256"], "role": "implementer",
+                                "state": "IMPLEMENTATION"}, {"outcome": "failed"}))
+        self.assert_code("retry_not_eligible", self.prepare, "T2")
+        self.records[0][1]["outcome"] = "accepted"
+        writer = self.records[0][0]
+        for key, bad in (("intent_digest", "c"*64), ("role", "tester"), ("state", "REMEDIATION")):
+            with self.subTest(writer_field=key):
+                original = writer[key]
+                writer[key] = bad
+                self.assert_code("retry_not_eligible", self.prepare, "T2")
+                writer[key] = original
+        predecessor, resolution = self.records[-1]
+        for key, bad in (("role", "implementer"), ("intent_digest", "c"*64), ("outcome", "accepted")):
+            with self.subTest(key=key):
+                value = resolution if key == "outcome" else predecessor
+                original = value[key]
+                value[key] = bad
+                self.assert_code("retry_predecessor_invalid", self.prepare, "T2")
+                value[key] = original
+        self.assertEqual(self.prepare("T2")["boundary"]["attempt"], 2)
+
+    def test_vp001_recovery_resolution_cannot_authorize_unreserved_post_retry(self):
+        self.record("W", "accepted", phase="IMPLEMENTATION", role="implementer", current_slot=False)
+        self.record("T1", "failed")
+        predecessor = self.records[-1][1]
+        original = copy.deepcopy(predecessor)
+        before = (self.root / STATE_REF).read_bytes()
+        for outcome in ("not_started", "interrupted", "uncorrectable_return"):
+            with self.subTest(outcome=outcome):
+                predecessor.update(outcome=outcome)
+                self.assert_code("retry_not_eligible", self.prepare, "T2")
+        predecessor.update(original)
+        for field in ("return", "acceptance", "receipt", "claim"):
+            with self.subTest(missing=field):
+                predecessor.pop(field)
+                self.assert_code("retry_not_eligible", self.prepare, "T2")
+                predecessor.update(original)
+        predecessor["return_disposition"] = "rejected"
+        self.assert_code("retry_not_eligible", self.prepare, "T2")
+        predecessor.pop("return_disposition")
+        self.assertEqual(self.prepare("T2")["boundary"]["attempt"], 2)
+        self.assertEqual((self.root / STATE_REF).read_bytes(), before)
+
+    def test_vp007_missing_pending_schedule_blocks_pre_before_arm(self):
+        self.change_phase("PRE_IMPLEMENT_TESTING", "tester")
+        self.preflight = {"outcome": "ready", "pending": [{"code": "target_doc_pending"}]}
+        self.intent["staging_schedule"] = None
+        self.assert_code("pending_schedule_missing", self.prepare, "P")
+        self.intent["staging_schedule"] = {"writer_dispatch_id": "W", "before_writer_dispatch_ids": ["P"]}
+        self.assertEqual(self.prepare("P")["boundary"]["staging_slot"], "P")
+        self.assert_code("pending_schedule_missing", self.prepare, "unreserved-P")
+        self.preflight = {"outcome": "ready", "pending": []}
+        self.assertIsNone(self.prepare("unreserved-P")["boundary"]["staging_slot"])
+
+    def test_vp004_refusal_after_open_can_publish_blocked_and_resume_without_charging(self):
+        self.record("W", "accepted", phase="IMPLEMENTATION", role="implementer", current_slot=False)
+        self.record("T1", "failed")
+        self.record("T2", "failed")
+        self.record_blocker()
+        request = self.request("T3")
+        before = self.state()
+        proposal = admission_refusal(self.root, before, request)
+        self.assertEqual(proposal["code"], "slot_attempts_exhausted")
+        ref = self.store("admission-refusal", proposal)
+        transition = self.decision("testing_blocked", "BLOCKED", [ref], admission_refusal=ref)
+        self.assertEqual(self.stage_publish(transition)["current_state"], "BLOCKED")
+        self.assertEqual(self.knowledge()["boundary_history"], self.knowledge(before)["boundary_history"])
+        self.assertEqual(self.state()["testing"]["cycle"], before["testing"]["cycle"])
+        self.assertIsNone(self.knowledge().get("outstanding_boundary"))
+        resume = self.decision("resume_testing", "TESTING", [ref])
+        self.assertEqual(self.stage_publish(resume)["current_state"], "TESTING")
+        self.assert_code("slot_attempts_exhausted", self.prepare, "T3")
+
+    def test_vp005_pending_pre_refusal_publishes_blocked(self):
+        self.change_phase("PRE_IMPLEMENT_TESTING", "tester")
+        self.intent["staging_schedule"] = None
+        self.preflight = {"outcome": "ready", "pending": [{"code": "target_doc_pending"}]}
+        self.record_blocker()
+        request = self.request("P")
+        before = self.state()
+        proposal = admission_refusal(self.root, before, request)
+        self.assertEqual(proposal["code"], "pending_schedule_missing")
+        ref = self.store("admission-refusal", proposal)
+        transition = self.decision("pre_testing_blocked", "BLOCKED", [ref], admission_refusal=ref)
+        self.assertEqual(self.stage_publish(transition)["current_state"], "BLOCKED")
+        self.assertEqual(self.state()["testing"]["pre_implementation"]["status"], "blocked")
+        self.assertEqual(self.knowledge()["boundary_history"], [])
+
+    def test_vp006_uncertainty_precedes_deterministic_refusal_and_own_lock_is_excluded(self):
+        self.record("T1", "failed")
+        self.record("T2", "failed")
+        request = self.request("T3")
+        before = (self.root / STATE_REF).read_bytes()
+        state = self.state()
+        proposal = admission_refusal(self.root, state, request)
+        ref = self.store("admission-refusal", proposal)
+        # An exact own transition lock and proposal are excluded from observation.
+        with state_lock(self.root / STATE_REF, digest_bytes(before), operation="transition-publish") as guard:
+            own = lock_path(self.root / STATE_REF).read_bytes()
+            self.assertEqual(verify_admission_refusal(self.root, state, ref, {}, own_lock=own, guard=guard), proposal)
+            self.assert_code("core_admission_uncertain", verify_admission_refusal, self.root, state, ref, {},
+                             own_lock=own, guard="foreign")
+        for contract in ("knowledge-core-native-admission/v1", "knowledge-core-claim-rejection/v1",
+                         "knowledge-core-admission-refusal/v1"):
+            with self.subTest(contract=contract):
+                uncertain = self.store("fixture-uncertain", {"contract": contract, "dispatch_id": "T3"})
+                self.assert_code("core_admission_uncertain", verify_admission_refusal, self.root, state, ref, {})
+                (self.root / uncertain["ref"]).unlink()
+        (self.root / "src.py").write_text("new bytes\n", encoding="utf-8")
+        self.assert_code("core_admission_uncertain", verify_admission_refusal, self.root, state, ref, {})
+        self.assertEqual((self.root / STATE_REF).read_bytes(), before)
+
+    def test_vp006_state_and_evidence_uncertainty_matrix(self):
+        # Every subcase starts from the same refused state; use real evidence
+        # bytes and the real observation reader, not mocked certainty.
+        self.record("T1", "failed")
+        self.record("T2", "failed")
+        request = self.request("T3")
+        state = self.state()
+        before = (self.root / STATE_REF).read_bytes()
+        proposal = admission_refusal(self.root, state, request)
+        ref = self.store("admission-refusal", proposal)
+        for field in ("outstanding_boundary", "dispatch_claim", "expected_review"):
+            with self.subTest(field=field):
+                altered = copy.deepcopy(state)
+                self.knowledge(altered)[field] = request["dispatch"]
+                self.assert_code("core_admission_uncertain", verify_admission_refusal,
+                                 self.root, altered, ref, {})
+        for contract in ("knowledge-core-native-start/v1", "knowledge-core-native-terminal/v1",
+                         "knowledge-core-native-veto/v1", "knowledge-core-lifecycle-rejection/v1",
+                         "knowledge-core-publication-rejection/v1", None):
+            with self.subTest(contract=contract):
+                evidence = self.store("fixture-uncertain", {"contract": contract,
+                    "boundary": request["dispatch"], "dispatch_id": "T3"})
+                try:
+                    self.assert_code("core_admission_uncertain", verify_admission_refusal,
+                                     self.root, state, ref, {})
+                finally:
+                    (self.root / evidence["ref"]).unlink()
+        for relative, raw in ((PREFIX + "orphan-arm.json", b"{}"),
+                              (PREFIX + "core-parent-live.json", b"{}"),
+                              (PREFIX + "T3-unparseable.json", b"{bad")):
+            with self.subTest(relative=relative):
+                path = self.root / relative
+                path.write_bytes(raw)
+                try:
+                    self.assert_code("core_admission_uncertain", verify_admission_refusal,
+                                     self.root, state, ref, {})
+                finally:
+                    path.unlink()
+        occupant = self.root / worktree.OCCUPANT
+        owned = occupant.read_bytes()
+        try:
+            occupant.write_bytes(worktree.occupant_bytes("foreign", self.knowledge()["worktree_identity"]))
+            with self.assertRaises(CheckError):
+                verify_admission_refusal(self.root, state, ref, {})
+        finally:
+            occupant.write_bytes(owned)
+        for stage in ("CODE_REVIEW", "REMEDIATION"):
+            with self.subTest(stage=stage):
+                altered = {**state, "current_state": stage}
+                with self.assertRaisesRegex(CheckError, "harness mutating stage"):
+                    verify_admission_refusal(self.root, altered, ref, {})
+        altered = copy.deepcopy(state)
+        self.knowledge(altered).pop("contract_profile")
+        with self.assertRaisesRegex(CheckError, "harness mutating stage"):
+            verify_admission_refusal(self.root, altered, ref, {})
+        self.records.clear()
+        with self.assertRaisesRegex(CheckError, "not reproducible"):
+            verify_admission_refusal(self.root, state, ref, {})
+        self.assertEqual((self.root / STATE_REF).read_bytes(), before)
+
+    def test_vp006_stale_and_altered_publication_lock_not_excluded(self):
+        self.record("T1", "failed")
+        self.record("T2", "failed")
+        request = self.request("T3")
+        state = self.state()
+        before = (self.root / STATE_REF).read_bytes()
+        proposal = admission_refusal(self.root, state, request)
+        ref = self.store("admission-refusal", proposal)
+        target = lock_path(self.root / STATE_REF)
+        import json
+        with state_lock(self.root / STATE_REF, digest_bytes(before), operation="transition-publish") as guard:
+            original = target.read_bytes()
+            for key, value in (("expected_state_sha256", "0"*64),
+                               ("state_name", "foreign.json"), ("operation", "arm")):
+                with self.subTest(key=key):
+                    changed = json.loads(original)
+                    changed[key] = value
+                    altered = json.dumps(changed).encode()
+                    target.write_bytes(altered)
+                    try:
+                        self.assert_code("core_admission_uncertain", verify_admission_refusal,
+                                         self.root, state, ref, {}, own_lock=altered, guard=guard)
+                        self.assert_code("core_admission_uncertain", verify_admission_refusal,
+                                         self.root, state, ref, {}, own_lock=original, guard=guard)
+                    finally:
+                        target.write_bytes(original)
+        self.assertEqual((self.root / STATE_REF).read_bytes(), before)
+
+    def test_vp006_wrong_transition_and_mixed_recovery_cannot_publish(self):
+        self.record("T1", "failed")
+        self.record("T2", "failed")
+        self.record_blocker()
+        request = self.request("T3")
+        state = self.state()
+        ref = self.store("admission-refusal", admission_refusal(self.root, state, request))
+        before = (self.root / STATE_REF).read_bytes()
+        for decision in (self.decision("tests_passed", "CODE_REVIEW", [ref], admission_refusal=ref),
+                         self.decision("testing_blocked", "BLOCKED", [ref],
+                                       admission_refusal=ref, recovery_resolution=ref)):
+            with self.assertRaises(CheckError):
+                self.stage_publish(decision)
+            self.assertEqual((self.root / STATE_REF).read_bytes(), before)
+
+    def test_vp006_publication_refuses_changed_evidence_and_retains_state(self):
+        # Focused CAS fixture: upstream context/history validation is stubbed,
+        # but evidence observation, state lock and transition publish are real.
+        import json
+        import knowledge_transition
+        self.record("T1", "failed")
+        self.record("T2", "failed")
+        self.record_blocker()
+        before=(self.root / STATE_REF).read_bytes()
+        state=self.state()
+        request=self.request("T3")
+        proposal=admission_refusal(self.root,state,request)
+        obs=self.store("admission-observation",{"contract":"knowledge-core-admission-observation/v1",
+                                                 "observation":proposal["observation"]})
+        proposal["observation_pointer"]=obs
+        ref=self.store("admission-refusal",proposal)
+        decision=self.decision("testing_blocked","BLOCKED",[ref],admission_refusal=ref)
+        evidence_dir=self.root/PREFIX
+        stable={p.name for p in evidence_dir.iterdir()}
+        def cleanup():
+            # Only delete disposable test-created diagnostic files. Assert
+            # runtime bytes first so failed publications cannot be hidden.
+            self.assertEqual((self.root / STATE_REF).read_bytes(),before)
+            for p in evidence_dir.iterdir():
+                if p.name not in stable:
+                    p.unlink()
+        for contract in ("knowledge-core-native-admission/v1","knowledge-core-native-start/v1",
+                         "knowledge-core-native-terminal/v1","knowledge-core-native-veto/v1",
+                         "knowledge-core-claim-rejection/v1","knowledge-core-lifecycle-rejection/v1",
+                         "knowledge-core-publication-rejection/v1","knowledge-core-admission-refusal/v1"):
+            with self.subTest(contract=contract):
+                self.store("fixture-new-evidence",{"contract":contract,"dispatch_id":"T3"})
+                try:
+                    self.assert_code("core_admission_uncertain",self.stage_publish,decision)
+                finally:
+                    cleanup()
+        for path in ("orphan-arm.json","core-parent-live.json","core-delegated-writer-live.json","T3-unparseable.json"):
+            with self.subTest(marker=path):
+                (evidence_dir/path).write_bytes(b"{bad")
+                try:
+                    # The public transition's parent-idle guard precedes the
+                    # observation reader for these two live markers.
+                    if path in ("core-parent-live.json","core-delegated-writer-live.json"):
+                        with self.assertRaisesRegex(CheckError,"parent/delegated writer lifecycle still live"):
+                            self.stage_publish(decision)
+                    else:
+                        self.assert_code("core_admission_uncertain",self.stage_publish,decision)
+                finally:
+                    cleanup()
+        occupant=self.root/worktree.OCCUPANT
+        owned=occupant.read_bytes()
+        try:
+            occupant.write_bytes(worktree.occupant_bytes("foreign",self.knowledge()["worktree_identity"]))
+            self.assert_code("core_admission_uncertain",self.stage_publish,decision)
+        finally:
+            occupant.write_bytes(owned)
+            cleanup()
+        # Change the held lock after the publisher captured its bytes. The
+        # observer must refuse, not exclude it by the operation name alone.
+        original=knowledge_transition.proposal
+        def alter_lock(root,value,req,*,audit=None):
+            target=lock_path(root/STATE_REF)
+            raw=target.read_bytes()
+            changed=json.loads(raw)
+            changed["guard_token"]="foreign"
+            target.write_bytes(json.dumps(changed).encode())
+            try:
+                return original(root,value,req,audit=audit)
+            finally:
+                target.write_bytes(raw)
+        with patch.object(knowledge_transition,"proposal",side_effect=alter_lock):
+            self.assert_code("core_admission_uncertain",self.stage_publish,decision)
+        cleanup()
+        # External lock excludes publication altogether.
+        with state_lock(self.root/STATE_REF,digest_bytes(before),operation="arm"):
+            with self.assertRaises(FileExistsError):
+                self.stage_publish(decision)
+        cleanup()
+        # Concurrent publication invalidates the proposal's source-state CAS.
+        changed=copy.deepcopy(state)
+        self.knowledge(changed)["outstanding_boundary"]=request["dispatch"]
+        self.persist(changed)
+        changed_bytes=(self.root/STATE_REF).read_bytes()
+        with self.assertRaises(CheckError):
+            publish(self.root,STATE_REF,digest_bytes(before),decision)
+        self.assertEqual((self.root/STATE_REF).read_bytes(),changed_bytes)
+        # Reproduce the outstanding-work refusal against the new state too.
+        with self.assertRaisesRegex(CheckError,"outstanding core work"):
+            self.stage_publish(decision)
+        self.assertEqual((self.root/STATE_REF).read_bytes(),changed_bytes)
+        self.persist(state)
+        cleanup()
+        self.assertEqual(self.stage_publish(decision)["current_state"],"BLOCKED")
+
+    def test_vp015_harness_protected_index_refusal_preserves_state(self):
+        state = self.state()
+        self.knowledge(state)["outstanding_boundary"] = self.store("fixture-boundary", {"dispatch_id": "T1"})
+        self.persist(state)
+        before = (self.root / STATE_REF).read_bytes()
+        with self.assertRaisesRegex(CheckError, "Protected indexing requires pinned B2 profile"):
+            publish_update(self.root, STATE_REF, digest_bytes(before), "index-result", {})
+        self.assertEqual((self.root / STATE_REF).read_bytes(), before)
+
+
+if __name__ == "__main__":
+    unittest.main()

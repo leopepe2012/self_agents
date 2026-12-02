@@ -55,7 +55,7 @@ Status: proposal pending user approval. Requirements: [spec.md](spec.md). Tasks:
 - a closed record exists whose dispatch is the designated writer, with outcome `accepted`;
 - the existing predecessor checks pass.
 
-The predecessor checks require the same slot, intent, role and state; a predecessor outcome that is not `accepted`; and attempts in `(1,2)`. An absent or unsuccessful writer is refused with `retry_not_eligible`. Pending is still allowed only for earlier IDs. The historical validator applies the same predicate when replaying retained records, so a restart or historical replay changes nothing.
+The generic predecessor checks require the same slot, intent, role and state; a predecessor outcome that is not `accepted`; and attempts in `(1,2)`. The harness-only unreserved POST exception additionally requires a genuine failed ordinary return (outcome `failed` with return, acceptance, receipt and claim). Recovery outcomes such as `not_started`, `interrupted`, and `uncorrectable_return` do not satisfy REQ-001's genuine-return condition. The accepted designated writer must belong to the same intent and IMPLEMENTATION role/state. An absent or unsuccessful writer or a non-return predecessor is refused with `retry_not_eligible`. Pending is still allowed only for earlier IDs. The historical validator applies the same predicate and re-derives the logical slot from retained history, so restart or historical replay changes nothing.
 
 **DEC-003 — Observation-bound admission refusal (REQ-002, F2).**
 - `core-admission-refusal` (read-only) takes request `{dispatch, allowed_paths}` and returns `knowledge-core-admission-refusal/v1`, with:

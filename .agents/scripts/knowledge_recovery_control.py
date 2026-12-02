@@ -22,7 +22,8 @@ PREFIX=".agents/orchestration/runtime/"
 OPERATIONS={"bind","arm","review-arm","claim","commit","review-commit","complete",
             "no-start","interrupted","record-partial","recover-parent","recover-writer",
             "recover-lease","recover-orphan-arm","recover-binding","bootstrap-publish",
-            "transition-publish","ordinary-publish","tester-stage","enroll-recovery-authority","recover-owner","recover-owner-cleanup"}
+            "transition-publish","ordinary-publish","tester-stage","enroll-recovery-authority","recover-owner","recover-owner-cleanup",
+            "recover-occupant","correction-arm","correction-claim","correction-commit","uncorrectable"}
 
 
 def reject(message):
@@ -62,6 +63,11 @@ def lock_observation(root,state,guard):
             or not re.fullmatch(r"[0-9a-f]{64}",value["expected_state_sha256"])
             or not re.fullmatch(r"[0-9a-f]{32}",value["token"])):
         reject("Unattributable/legacy publication lock; retain for offline review")
+    if "project_knowledge" not in state.get("execution", {}):
+        if value["operation"] != "bootstrap-publish":
+            reject("Unenrolled state permits only exact bootstrap publication lock recovery")
+        from knowledge_bootstrap import verify_initial
+        verify_initial(root, ref, state)
     lease=None
     if optional_regular_path(root,worktree.REF) is not None:
         lease={"ref":worktree.REF,"sha256":digest_bytes(evidence_bytes(root,worktree.REF))}
@@ -164,12 +170,15 @@ def retained_binding(root,state,request,*,under_lock=False):
                 "binding":{"ref":binding_ref(root,workflow),"sha256":digest_bytes(evidence_bytes(root,binding_ref(root,workflow)))},
                 "owner":binding["session_sha256"]}
     from workflow_definition import harness_profile
-    if harness_profile(state["execution"]["project_knowledge"]):
-        diagnostic["occupant"] = worktree.occupant_pointer(root)
+    is_harness = harness_profile(state["execution"]["project_knowledge"])
+    if is_harness:
+        diagnostic["occupant"] = worktree.owned_occupant(root, state)
     if "diagnostic" in request:
         persisted = pointer(root,workflow,request["diagnostic"])
         comparable = dict(diagnostic)
-        if comparable.get("occupant") is None and persisted.get("occupant") is not None:
+        if is_harness and comparable.get("occupant") is None and persisted.get("occupant") is not None:
+            if persisted["occupant"] != worktree.expected_occupant(root, state):
+                raise CheckError("occupant_replaced", "Recovery diagnostic does not identify this workflow's occupant")
             comparable["occupant"] = persisted["occupant"]
         if comparable != persisted:
             if diagnostic.get("occupant") != persisted.get("occupant"):
@@ -191,14 +200,18 @@ def recover_binding(root,state_ref,expected,request):
             if (state["current_state"] not in TERMINAL or persisted.get("contract")!="knowledge-core-binding-recovery/v1"
                     or persisted.get("workflow_id")!=workflow or persisted.get("state_sha256")!=expected):
                 reject("Binding recovery diagnostic differs from terminal state")
+            from workflow_definition import harness_profile
             if persisted.get("occupant") is not None:
+                if (not harness_profile(state["execution"]["project_knowledge"])
+                        or persisted["occupant"] != worktree.expected_occupant(root, state)):
+                    raise CheckError("occupant_replaced", "Recovery diagnostic does not identify this workflow's occupant")
                 worktree.remove_occupant(root,persisted["occupant"])
             return {"outcome":"binding_already_recovered","diagnostic":request["diagnostic"],"transition_authorized":False}
         result=retained_binding(root,state,request,under_lock=True)
         binding=result["diagnostic"]["binding"]
+        evidence_bytes(root,binding["ref"],binding["sha256"])
         if result["diagnostic"].get("occupant") is not None:
             worktree.remove_occupant(root,result["diagnostic"]["occupant"])
-        evidence_bytes(root,binding["ref"],binding["sha256"])
         (root/binding["ref"]).unlink()
         _sync_dir(target.parent)
         return {"outcome":"binding_recovered","diagnostic":request["diagnostic"],

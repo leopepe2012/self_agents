@@ -21,9 +21,9 @@ from knowledge_core import context, prepare, resolve, CLAIM, complete, completed
 from knowledge_transition import model, publish as publish_transition
 from check_result_contract import build_report
 from test_check_result_contract import build_dispatch, build_result, build_evidence, DATA_REL, GATE
-from knowledge_recovery import historical, recovery_status, interrupted, retained_parent, retained_writer, no_start, partial_mutation
+from knowledge_recovery import historical, recovery_status, interrupted, retained_parent, retained_writer, no_start, partial_mutation, admission_refusal
 from knowledge_lifecycle import lifecycle_ref, current_binding, for_resolution
-from knowledge_recovery_control import retained_lock, orphan_arm, retained_binding
+from knowledge_recovery_control import retained_lock, orphan_arm, retained_binding, recover_binding
 from runtime_state_publication import state_lock
 from check_knowledge_targets import CheckError
 import argparse
@@ -396,6 +396,29 @@ class CandidateIntegrationTests(unittest.TestCase):
     def test_candidate_approval_to_atomic_completion_with_actual_tester_open_close(self):
         self.run_stages(lifecycle=True,active_v6=True,incident_close=True)
 
+    def test_vp031_vp032_vp040_harness_full_correction_and_drain(self):
+        self.run_stages(lifecycle=True, active_v6=True, capture="greenfield", harness_lifecycle=True)
+
+    def test_vp001_vp029_harness_real_post_retry_and_history(self):
+        self.run_stages(lifecycle=True, active_v6=True, capture="greenfield",
+                        harness_lifecycle=True, harness_post_retry=True)
+
+    def test_vp002_vp004_harness_real_exhausted_admission_and_blocked(self):
+        self.run_stages(lifecycle=True, active_v6=True, capture="greenfield",
+                        harness_lifecycle=True, harness_post_retry="exhausted")
+
+    def test_vp033_harness_indexed_uncorrectable_retains_index_and_blocks(self):
+        self.run_stages(lifecycle=True, active_v6=True, capture="greenfield",
+                        harness_lifecycle=True, harness_indexed_uncorrectable=True)
+
+    def test_vp033_harness_receipt_violation_is_uncorrectable(self):
+        self.run_stages(lifecycle=True, active_v6=True, capture="greenfield",
+                        harness_lifecycle=True, harness_indexed_uncorrectable="receipt")
+
+    def test_vp034_harness_correction_exhaustion_real_recovery(self):
+        self.run_stages(lifecycle=True, active_v6=True, capture="greenfield",
+                        harness_lifecycle=True, harness_correction_exhausted=True)
+
     def test_candidate_preparation_to_atomic_completion(self):
         self.run_stages(lifecycle=True, preparation=True)
 
@@ -446,6 +469,73 @@ class CandidateIntegrationTests(unittest.TestCase):
     def test_external_unknown_execution_and_idle_owner_transfer(self):
         self.run_stages(lifecycle=True,preparation=True,owner_recovery="unknown",active_v6=True)
 
+    def test_vp007_harness_plan_check_requires_pinned_schedule_before_pre(self):
+        from workflow_definition import default_live_enabled
+        import knowledge_worktree as worktree
+        from test_check_knowledge_targets import INDEX, DOCS, REFUND, fence
+        if not default_live_enabled():
+            self.skipTest("Harness enrollment requires active v6")
+        ws = Workspace(self, index=False)
+        main = ws.root
+        with (main / ".git/info/exclude").open("a", encoding="utf-8") as handle:
+            handle.write("\n.agents/orchestration/runtime/\n")
+        root = ws.outside / "linked"
+        subprocess.run(["git", "worktree", "add", "--detach", str(root)], cwd=main,
+                       check=True, capture_output=True)
+        ws.root = root
+        workflow = WORKFLOW_ID
+        folder = f".agents/orchestration/runtime/{workflow}-evidence/"
+        state_ref = f".agents/orchestration/runtime/{workflow}.json"
+        def save(ref, value):
+            raw = canonical_bytes(value)
+            ws.write(ref, raw.decode("utf-8"))
+            return {"ref": ref, "sha256": sha256(raw)}
+        plan = ".agents/plans/b07/implementation.md"
+        source = "src/refund/new.py"
+        verification = "tests/test_refund.py"
+        doc = DOCS[REFUND]
+        planned = [source, verification, INDEX, doc]
+        ws.write(plan, "# fixture change\nREQ-001 VP-001 TASK-001\n" + fence(
+            "knowledge_bootstrap: true\nknowledge_targets:\n"
+            f"  - capability: {REFUND}\n    doc: {doc}\n"
+            "    operation: create\n    capture_class: new_capability\n    tasks: [TASK-001]\n"
+            "knowledge_registry_changes:\n"
+            f"  - capability: {REFUND}\n    doc: {doc}\n"
+            f"    operation: register\n    sources: [src/refund/**, {verification}]\n    tasks: [TASK-001]\n"))
+        subprocess.run(["git", "add", "-f", "--", plan], cwd=root, check=True, capture_output=True)
+        ws.commit("fixture plan")
+        status = {}
+        status_preview(root, argparse.Namespace(policy_snapshot=None), status)
+        policy = save(folder+"knowledge-policy.json", status["policy_snapshot"])
+        identity = worktree.identity_pointer(root, workflow)
+        worktree.enroll(root, workflow, identity)
+        state = {"workflow_id": workflow, "workflow_name": "wf_feature_development",
+                 "workflow_definition_version": 6, "current_state": "PLAN_REVIEW",
+                 "artifacts": {"implementation_plan": plan},
+                 "approval": {"status": "approved", "knowledge_approval_ref": "fixture-approval",
+                              "approved_scope": [source, INDEX, doc], "approved_verification_scope": [verification]},
+                 "execution": {"project_knowledge": fragment(policy, profile="knowledge-core/harness-v1", worktree_identity=identity)}}
+        before = save(state_ref, state)
+        def check(staging):
+            scope = save(folder+("scheduled" if staging else "unscheduled")+"-scope.json",
+                make_scope_check(root, workflow, plan, policy["sha256"], planned,
+                                 state["artifacts"], [plan], staging))
+            req = save(folder+"plan-request.json", {"scope_check": scope})
+            p = subprocess.run([sys.executable, str(REPO_ROOT/".agents/scripts/knowledge_runtime.py"),
+                "--root", str(root), "--state", state_ref, "--phase", "activation-plan",
+                "--core-request", req["ref"]], capture_output=True, text=True, encoding="utf-8", timeout=30)
+            self.assertEqual(sha256((root/state_ref).read_bytes()), before["sha256"])
+            return p.returncode, json.loads(p.stdout)
+        code, result = check(None)
+        self.assertNotEqual(code, 0, result)
+        self.assertIn("staging_schedule_required", [f["code"] for f in result["findings"]])
+        staging = save(folder+"staging.json", {"writer_dispatch_id": "implementation-1-1",
+            "before_writer_dispatch_ids": ["pre_implement_testing-1-1"]})["ref"]
+        code, result = check(staging)
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["outcome"], "passed")
+        self.assertFalse(result["transition_authorized"])
+
     def test_scheduled_early_retry_reservation_and_reapproval(self):
         self.run_stages(lifecycle=True,active_v6=True,capture="greenfield",schedule_retry=True)
 
@@ -460,7 +550,11 @@ class CandidateIntegrationTests(unittest.TestCase):
     def test_vp020_testing_blocked_requires_blocker_first(self):
         diagnostic, before, after = self.run_stages(lifecycle=True, active_v6=True, blocker_preflight=True)
         self.assertEqual(after, before)
-        self.assertRegex(diagnostic, r"ordinary-publish.*execution\.blocker")
+        # Both terms and the required ordering must be present; prose may name
+        # the blocker before the publication command (or vice versa).
+        self.assertIn("execution.blocker", diagnostic)
+        self.assertIn("ordinary-publish", diagnostic)
+        self.assertIn("before BLOCKED publication", diagnostic)
 
     def test_local_operator_claimed_recovery_refusals_partial_cleanup_and_audit(self):
         self.run_stages(lifecycle=True,preparation=True,owner_recovery="started",active_v6=True,local_operator=True)
@@ -668,7 +762,9 @@ class CandidateIntegrationTests(unittest.TestCase):
         self.assertEqual(report_path.read_bytes(),raw_report)
 
     def run_stages(self, *, lifecycle, preparation=False, remediation=None, workflow_name="wf_feature_development", advisor_only=False,
-                   resume=False, revision=False, expand_scope=False,recovery_cancel=False,owner_recovery=False,active_v6=False,supplied_plan=False,capture=None,b1_profile=False,b2_profile=False,reject_review=False,reject_mutation=False,reject_artifact=False,sealed_recovery=False,b3_infrastructure=False,b3_delivery=False,b4_planning=False,static_reuse=False,reuse_origin=None,shared_workspace=None,incident_close=False,local_operator=False,schedule_retry=False,blocker_preflight=False,index_refusal=False,foreign_scope=False):
+                   resume=False, revision=False, expand_scope=False,recovery_cancel=False,owner_recovery=False,active_v6=False,supplied_plan=False,capture=None,b1_profile=False,b2_profile=False,reject_review=False,reject_mutation=False,reject_artifact=False,sealed_recovery=False,b3_infrastructure=False,b3_delivery=False,b4_planning=False,static_reuse=False,reuse_origin=None,shared_workspace=None,incident_close=False,local_operator=False,schedule_retry=False,blocker_preflight=False,index_refusal=False,foreign_scope=False,
+                   harness_lifecycle=False,harness_post_retry=False,harness_indexed_uncorrectable=False,
+                   harness_correction_exhausted=False):
         b2_profile=b2_profile or b3_delivery or b4_planning
         # Real Git and checker; fixture child returns (not installed agents).
         # This is not an authorized workflow transition or installed agent test.
@@ -684,6 +780,20 @@ class CandidateIntegrationTests(unittest.TestCase):
                 ws.write("tests/test_refund.py","fixture unchanged verification\n")
         with (root / ".git/info/exclude").open("a", encoding="utf-8") as handle:
             handle.write("\n.agents/orchestration/runtime/\n")
+        if harness_lifecycle:
+            from workflow_definition import default_live_enabled, HARNESS_ENROLLMENT_ENABLED
+            from harness_evidence_fixture import NativeEvidenceFixture, MODEL
+            import knowledge_worktree as harness_worktree
+            from capture_context_observation import capture as capture_observation, selected_gate
+            if not default_live_enabled():
+                self.skipTest("Harness requires active v6")
+            self.assertFalse(HARNESS_ENROLLMENT_ENABLED)
+            self.assertTrue(active_v6 and capture=="greenfield")
+            linked = ws.outside / "harness-linked"
+            subprocess.run(["git", "worktree", "add", "--detach", str(linked)],
+                           cwd=root, check=True, capture_output=True)
+            root = ws.root = linked
+            ws.write(".codex/AGENTS.md", "Fixture gate\n")
         workflow = "b4-reuse-consumer" if reuse_origin else WORKFLOW_ID
         folder = f".agents/orchestration/runtime/{workflow}-evidence/"
         def save(ref, value):
@@ -764,6 +874,11 @@ class CandidateIntegrationTests(unittest.TestCase):
                  "approval": {"status": "approved", "knowledge_approval_ref": "fixture-approval",
                               "approved_scope": [source]+knowledge_paths, "approved_verification_scope": [verification]},
                  "execution": {"project_knowledge": fragment(policy)}}
+        if harness_lifecycle:
+            identity = harness_worktree.identity_pointer(root, workflow)
+            harness_worktree.enroll(root, workflow, identity)
+            state["execution"]["project_knowledge"] = fragment(policy,
+                profile="knowledge-core/harness-v1", worktree_identity=identity)
         if b1_profile or b2_profile:
             from workflow_definition import B1_CONTRACT_PROFILE,B2_CONTRACT_PROFILE
             state["execution"]["project_knowledge"]["contract_profile"]=B2_CONTRACT_PROFILE if b2_profile else B1_CONTRACT_PROFILE
@@ -988,7 +1103,7 @@ class CandidateIntegrationTests(unittest.TestCase):
         if not active_v6:
             persisted["execution"]["review_cycle"] = 1
         previous = "PLAN_REVIEW"
-        def advance(event,target,completion=None,advisor_check=None,revision_decision=None,recovery_resolution=None):
+        def advance(event,target,completion=None,advisor_check=None,revision_decision=None,recovery_resolution=None,admission_refusal=None):
             nonlocal persisted
             source_state=persisted["current_state"]
             _,edges=model(root,name)
@@ -1008,6 +1123,9 @@ class CandidateIntegrationTests(unittest.TestCase):
             if recovery_resolution is not None:
                 decision_value["recovery_resolution"]=recovery_resolution
                 decision_value["evidence"].append(recovery_resolution)
+            if admission_refusal is not None:
+                decision_value["admission_refusal"]=admission_refusal
+                decision_value["evidence"].append(admission_refusal)
             if advisor_check is not None:
                 check=save(folder+"advisor-check.json",advisor_check)
                 decision_value.update(advisor_check=check,advisor_concern_ids=advisor_check["outstanding"])
@@ -1169,6 +1287,12 @@ class CandidateIntegrationTests(unittest.TestCase):
                 if not advisor_only:
                     stages[-1]=("CODE_REVIEW","code_reviewer","reviewer.review","findings_found","blocked")
                 stages+=([rem_stage] if remediation=="production" else [])+[test_stage,review_stage]
+            if harness_post_retry:
+                idx=next(n for n,stage in enumerate(stages) if stage[0]=="TESTING")
+                stages.insert(idx,("TESTING","tester","tester.verify","testing_blocked","testing_blocked"))
+                if harness_post_retry=="exhausted":
+                    stages[idx+1]=("TESTING","tester","tester.verify","testing_blocked","testing_blocked")
+                    stages=stages[:idx+2]
             if resume:
                 idx=next(n for n,stage in enumerate(stages) if stage[0]=="IMPLEMENTATION")
                 stages.insert(idx,("IMPLEMENTATION","implementer","implementer.change","blocked","compile_failed"))
@@ -1194,7 +1318,182 @@ class CandidateIntegrationTests(unittest.TestCase):
             self.assertEqual(result["outcome"],"ordinary_updated")
             persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
             advance("approved","PREPARE_CODEBASE" if preparation else "PRE_IMPLEMENT_TESTING")
+        def harness_native(active, boundary, claim, action="write", action_path=None, *, late=False, terminal_status="completed"):
+            # Synthetic OMP session records; the actual capture parser and native
+            # lifecycle checks run on the retained session bytes.
+            did = boundary["dispatch_id"]
+            session = ws.outside / (did + ".jsonl")
+            transcript = NativeEvidenceFixture.transcript(action=action, action_path=action_path, late=late)
+            gate = selected_gate(root, MODEL)
+            transcript = transcript.replace(b".codex/AGENTS.md", gate.encode())
+            session.write_bytes(transcript)
+            session_sha = sha256(str(session.resolve()).encode())
+            admission = save(lifecycle_ref(workflow,active,"admitted"), {
+                "contract":"knowledge-core-native-admission/v1","workflow_id":workflow,
+                "boundary":active,"claim":claim,"dispatch_id":did,"role":boundary["role"],
+                "state":boundary["state"],"owner":owner,"tool_call_id":did,"index":0})
+            started = save(lifecycle_ref(workflow,active,"started"), {
+                "contract":"knowledge-core-native-start/v1","admission":admission,
+                "child_id":did,"session_sha256":session_sha})
+            save(lifecycle_ref(workflow,active,"terminal"),{
+                "contract":"knowledge-core-native-terminal/v1","admission":admission,
+                "started":started,"child_id":did,"session_sha256":session_sha,"status":terminal_status})
+            if terminal_status!="completed":
+                return None
+            observed=capture_observation(root,workflow,active,session)
+            self.assertEqual(observed["verdict"],"violated" if late else "evidenced",observed)
+            if late:
+                self.assertEqual(observed["reason"],"gate_read_after_work")
+            return save(folder+did+"-context.json",observed)
+
+        def harness_correction(parent, parent_claim, parent_observation, artifact, corrected, original_bytes, *, ordinary=None, original=None):
+            nonlocal persisted
+            import knowledge_return_correction as correction
+            parent_did=parent["dispatch_id"]
+            dispatch = save(folder+parent_did+"-correction-dispatch.json",{
+                "dispatch_id":parent_did+"-c1","workflow_id":workflow,
+                "agent":parent["role"],"current_state":parent["state"],"receipt_policy":"model-gate/v1",
+                "agent_config":{"model":MODEL}})
+            request={"dispatch":dispatch,"context_observation":parent_observation}
+            if ordinary is not None:
+                request.update(raw_return=original,ordinary_evidence=ordinary)
+            proposal=correction.prepare(root,persisted,request)["boundary"]
+            ptr=save(folder+parent_did+"-correction-boundary.json",proposal)
+            def publish(operation, request):
+                nonlocal persisted
+                result=publish_update(root,state_ref,sha256((root/state_ref).read_bytes()),operation,request)
+                persisted=json.loads((root/state_ref).read_bytes())
+                return result
+            self.assertEqual(publish("correction-arm",{"boundary":ptr})["outcome"],"correction_armed")
+            claim=save(folder+parent_did+"-correction-claim.json",{"contract":CLAIM,
+                "workflow_id":workflow,"boundary":ptr,"dispatch_id":proposal["dispatch_id"],
+                "intent_digest":proposal["intent_digest"]})
+            self.assertEqual(publish("correction-claim",{"boundary":ptr,"claim":claim})["outcome"],"claimed")
+            if parent["role"]=="tester":
+                before=(root/state_ref).read_bytes()
+                refusal=stage_tool("close",expected=2)
+                self.assertFalse(refusal["runtime_updated"])
+                self.assertEqual((root/state_ref).read_bytes(),before)
+                self.assertIn("correction",str(refusal).lower())
+            (root/artifact).write_bytes(corrected)
+            observation=harness_native(ptr,proposal,claim,action_path=artifact)
+            settlement=correction.resolve(root,persisted,{"context_observation":observation})["resolution"]
+            self.assertEqual(settlement["outcome"],"corrected",settlement)
+            resolution=save(folder+parent_did+"-correction-resolution.json",settlement)
+            self.assertEqual(publish("correction-commit",{"context_observation":observation,
+                "resolution":resolution})["outcome"],"correction_committed")
+            k=persisted["execution"]["project_knowledge"]
+            self.assertEqual(k["outstanding_boundary"],proposal["parent_boundary"])
+            self.assertEqual(k["dispatch_claim"],parent_claim)
+            self.assertNotIn("correction_boundary",k)
+            self.assertEqual(k["correction_lineage"][parent_did][0]["resolution"],resolution)
+            self.assertEqual((root/proposal["originals"][0]["snapshot"]["ref"]).read_bytes(),
+                             original_bytes)
+
+        def exhaust_pre_corrections(parent, parent_claim, parent_observation, artifact, malformed):
+            nonlocal persisted
+            import knowledge_return_correction as correction
+            parent_did=parent["dispatch_id"]
+            initial=copy.deepcopy(persisted["execution"]["project_knowledge"])
+            active=initial["outstanding_boundary"]
+            initial_token=persisted["execution"]["dispatch_return"]["cycle_token"]
+            retained=[]
+            def publish(operation, req):
+                nonlocal persisted
+                result=publish_update(root,state_ref,sha256((root/state_ref).read_bytes()),operation,req)
+                persisted=json.loads((root/state_ref).read_bytes())
+                return result
+            def request(index):
+                return {"dispatch":save(folder+parent_did+f"-exhaust-c{index}-dispatch.json",{
+                    "dispatch_id":parent_did+f"-c{index}","workflow_id":workflow,
+                    "agent":parent["role"],"current_state":parent["state"],"receipt_policy":"model-gate/v1",
+                    "agent_config":{"model":MODEL}}),"context_observation":parent_observation}
+            for index in (1,2):
+                proposal=correction.prepare(root,persisted,request(index))["boundary"]
+                ptr=save(folder+parent_did+f"-exhaust-c{index}-boundary.json",proposal)
+                self.assertEqual(publish("correction-arm",{"boundary":ptr})["outcome"],"correction_armed")
+                claim=save(folder+parent_did+f"-exhaust-c{index}-claim.json",{"contract":CLAIM,
+                    "workflow_id":workflow,"boundary":ptr,"dispatch_id":proposal["dispatch_id"],
+                    "intent_digest":proposal["intent_digest"]})
+                publish("correction-claim",{"boundary":ptr,"claim":claim})
+                # A fixture child rewrites only the canonical report. Grammar
+                # remains invalid; the second child aborts after a bounded write.
+                attempted=malformed+b"\n"*index
+                (root/artifact).write_bytes(attempted)
+                child_observation=harness_native(ptr,proposal,claim,action_path=artifact,
+                    terminal_status="completed" if index==1 else "aborted")
+                settle_request={"context_observation":child_observation} if child_observation else {}
+                settlement=correction.resolve(root,persisted,settle_request)["resolution"]
+                self.assertEqual(settlement["outcome"],"correction_failed",settlement)
+                if index==2:
+                    self.assertEqual(settlement["diagnostic"]["code"],"correction_native_failed")
+                self.assertEqual((root/settlement["attempt_snapshots"][0]["snapshot"]["ref"]).read_bytes(),attempted)
+                resolution=save(folder+parent_did+f"-exhaust-c{index}-resolution.json",settlement)
+                settle_request["resolution"]=resolution
+                self.assertEqual(publish("correction-commit",settle_request)["outcome"],"correction_committed")
+                retained.append({"index":index,"boundary":ptr,"resolution":resolution})
+                before=(root/state_ref).read_bytes()
+                self.assertEqual(publish("correction-arm",{"boundary":ptr})["outcome"],"correction_already_armed")
+                self.assertEqual((root/state_ref).read_bytes(),before)
+                self.assertEqual(publish("correction-commit",settle_request)["outcome"],"correction_already_committed")
+                self.assertEqual((root/state_ref).read_bytes(),before)
+                k=persisted["execution"]["project_knowledge"]
+                self.assertEqual(k["outstanding_boundary"],active)
+                self.assertEqual(k["dispatch_claim"],parent_claim)
+                self.assertEqual(k["correction_lineage"][parent_did],retained)
+                self.assertEqual(k.get("boundary_history",[]),initial.get("boundary_history",[]))
+                self.assertEqual(persisted["execution"]["dispatch_return"]["cycle_token"],initial_token)
+                self.assertEqual((root/proposal["originals"][0]["snapshot"]["ref"]).read_bytes(),malformed)
+            denied=request(3)
+            before=(root/state_ref).read_bytes()
+            with self.assertRaises(CheckError) as caught:
+                correction.prepare(root,persisted,denied)
+            self.assertEqual(caught.exception.code,"correction_limit_exhausted")
+            probe=save(folder+parent_did+"-exhaust-c3-request.json",denied)
+            run=subprocess.run([sys.executable,str(REPO_ROOT/".agents/scripts/knowledge_runtime.py"),
+                "--root",str(root),"--state",state_ref,"--phase","core-correction-prepare","--core-request",probe["ref"]],
+                capture_output=True,text=True,encoding="utf-8",timeout=60)
+            self.assertNotEqual(run.returncode,0,run.stdout)
+            self.assertIn("correction_limit_exhausted",run.stdout)
+            self.assertEqual((root/state_ref).read_bytes(),before)
+            # VP-034(h) cannot legally transition an unresolved parent.
+            # Assert the existing guard instead of introducing a bypass.
+            with self.assertRaisesRegex(CheckError,"outstanding core work"):
+                advance("pre_testing_blocked","BLOCKED")
+            self.assertEqual((root/state_ref).read_bytes(),before)
+            request_value={"reason":"fixture correction budget exhausted"}
+            proposal=correction.uncorrectable(root,persisted,request_value)
+            resolution=save(folder+parent_did+"-exhaust-uncorrectable.json",proposal["resolution"])
+            self.assertEqual(proposal["resolution"]["correction_lineage"],retained)
+            self.assertFalse(publish("uncorrectable",{**request_value,"resolution":resolution})["ordinary_success"])
+            k=persisted["execution"]["project_knowledge"]
+            self.assertIsNone(k["outstanding_boundary"])
+            self.assertEqual(k["correction_lineage"][parent_did],retained)
+            self.assertEqual(k.get("results",[]),initial.get("results",[]))
+            candidate=copy.deepcopy(persisted)
+            candidate["execution"]["blocker"]={"resume_target":"PRE_IMPLEMENT_TESTING","reason":request_value["reason"]}
+            ordinary_update(candidate,"pre-exhausted-blocker")
+            advance("pre_testing_blocked","BLOCKED",recovery_resolution=resolution)
+            self.assertEqual(persisted["testing"]["pre_implementation"]["status"],"blocked")
+            advance("resume_pre_testing","PRE_IMPLEMENT_TESTING")
+            self.assertEqual(persisted["execution"]["project_knowledge"]["correction_lineage"][parent_did],retained)
+            with self.assertRaisesRegex(CheckError,"active mutation boundary"):
+                correction.prepare(root,persisted,denied)
+            candidate=copy.deepcopy(persisted)
+            candidate["execution"]["blocker"]={"resume_target":"PRE_IMPLEMENT_TESTING","reason":"fixture exhausted original parent"}
+            ordinary_update(candidate,"pre-exhausted-resume-blocker")
+            advance("pre_testing_blocked","BLOCKED",recovery_resolution=resolution)
+            advance("cancelled","CANCELLED")
+            self.assertEqual(historical(root,persisted)["resolution_count"],1)
+            expected=sha256((root/state_ref).read_bytes())
+            diagnostic=save(folder+"pre-exhaust-terminal-recovery.json",retained_binding(root,persisted,{})["diagnostic"])
+            self.assertEqual(recover_binding(root,state_ref,expected,{"diagnostic":diagnostic})["outcome"],"binding_recovered")
+            self.assertIsNone(harness_worktree.occupant_pointer(root))
+            self.assertEqual(sha256((root/state_ref).read_bytes()),expected)
+            self.assertEqual(historical(root,persisted)["resolution_count"],1)
+
         visits={}
+        first_post=None
         explicit_pre=None
         explicit_final=None
         for stage, agent, variant, passed_event, failed_event in stages:
@@ -1219,10 +1518,14 @@ class CandidateIntegrationTests(unittest.TestCase):
                 attempts=(1,2,3) if b3_infrastructure and stage=="PREPARE_CODEBASE" else ((2,) if lifecycle and resume and stage=="IMPLEMENTATION" and visits[stage]==2 else ((1,) if lifecycle else (1,2)))
                 for attempt in attempts:
                     success = lifecycle or attempt == 2
+                    if harness_post_retry and stage=="TESTING":
+                        attempt=visits[stage]
                     did = f"{stage.lower()}-{visits[stage]}-{attempt}"
                     prefix = folder+did+"-"
                     event = passed_event if success else failed_event
                     if lifecycle and event in ("blocked","spec_or_scope_change_required"):
+                        success=False
+                    if harness_post_retry and event=="testing_blocked":
                         success=False
                     dispatch = build_dispatch(workflow_id=workflow, dispatch_id=did, current_state=stage,
                         agent=agent, variant=variant, allowed_events=[passed_event, failed_event],
@@ -1230,6 +1533,10 @@ class CandidateIntegrationTests(unittest.TestCase):
                             "write_intent": "none" if review else "test_artifacts" if agent == "tester" else "production",
                             "baseline_required": not review})
                     dispatch["agent_config"]["repository_root"] = str(root)
+                    if harness_lifecycle:
+                        dispatch["receipt_policy"]="model-gate/v1"
+                        dispatch["agent_config"]["model"]=MODEL
+                        dispatch["allowed_events"]=list(dict.fromkeys(dispatch["allowed_events"]))
                     dispatch_ref = save(prefix+"dispatch.json", dispatch)
                     request = {"dispatch": dispatch_ref}
                     if not review:
@@ -1237,6 +1544,40 @@ class CandidateIntegrationTests(unittest.TestCase):
                             expanded_source if expand_scope and stage=="REMEDIATION" else source)]
                         if capture=="greenfield" and stage=="IMPLEMENTATION":
                             request["allowed_paths"]+=knowledge_paths
+                    if harness_post_retry=="exhausted" and agent=="tester" and visits[stage]==1:
+                        # VP-005: refuse before opening a new transport. PRE is
+                        # pending but this dispatch has no reserved earlier ID;
+                        # TESTING's deliberately out-of-scope path is refused.
+                        denied_dispatch=copy.deepcopy(dispatch)
+                        denied_dispatch["dispatch_id"]=did+"-before-open"
+                        denied={"dispatch":save(prefix+"before-open-dispatch.json",denied_dispatch),
+                                "allowed_paths":[verification if stage=="PRE_IMPLEMENT_TESTING" else source]}
+                        expected_code=("pending_schedule_missing" if stage=="PRE_IMPLEMENT_TESTING"
+                                       else "scope_exceeds_approval")
+                        candidate=copy.deepcopy(persisted)
+                        candidate["execution"]["blocker"]={"resume_target":stage,"reason":"fixture pre-open admission refusal"}
+                        ordinary_update(candidate,prefix.rsplit("/",1)[-1]+"before-open-blocker")
+                        before=copy.deepcopy(persisted)
+                        names=set(p.name for p in (root/folder).iterdir())
+                        refusal=admission_refusal(root,persisted,denied)
+                        self.assertEqual(refusal["code"],expected_code)
+                        observation_pointer=save(prefix+"before-open-observation.json",
+                            {"contract":"knowledge-core-admission-observation/v1","observation":refusal["observation"]})
+                        refusal["observation_pointer"]=observation_pointer
+                        refusal_ref=save(prefix+"before-open-refusal.json",refusal)
+                        advance("pre_testing_blocked" if stage=="PRE_IMPLEMENT_TESTING" else "testing_blocked",
+                                "BLOCKED",admission_refusal=refusal_ref)
+                        added=set(p.name for p in (root/folder).iterdir())-names
+                        self.assertEqual(len(added),4,added)
+                        self.assertEqual(persisted["execution"]["project_knowledge"].get("boundary_history"),
+                                         before["execution"]["project_knowledge"].get("boundary_history"))
+                        for field in ("dispatch_return","stage_clock"):
+                            self.assertEqual(field in persisted["execution"],field in before["execution"])
+                            self.assertEqual(persisted["execution"].get(field),before["execution"].get(field))
+                        self.assertEqual(persisted["testing"]["cycle"],before["testing"]["cycle"])
+                        if stage=="PRE_IMPLEMENT_TESTING":
+                            self.assertEqual(persisted["testing"]["pre_implementation"]["status"],"blocked")
+                        advance("resume_pre_testing" if stage=="PRE_IMPLEMENT_TESTING" else "resume_testing",stage)
                     token=did
                     if agent == "tester":
                         if lifecycle:
@@ -1436,6 +1777,20 @@ class CandidateIntegrationTests(unittest.TestCase):
                             prepare(root,exhausted,request,review=True)
                     proposal = prepare(root, persisted, request, review=review)
                     self.assertEqual(proposal["boundary"]["attempt"], attempt)
+                    if harness_post_retry and stage=="TESTING":
+                        if attempt==1:
+                            first_post=(proposal["boundary"]["slot_id"],persisted["testing"]["cycle"])
+                        else:
+                            self.assertEqual((proposal["boundary"]["slot_id"],persisted["testing"]["cycle"]),first_post)
+                            self.assertIsNone(proposal["boundary"]["staging_slot"])
+                            # A clean interpreter must independently reproduce
+                            # the exact retry proposal before arm.
+                            probe=save(prefix+"prepare-request.json",request)
+                            proc=subprocess.run([sys.executable,str(REPO_ROOT/".agents/scripts/knowledge_runtime.py"),
+                                "--root",str(root),"--state",state_ref,"--phase","core-prepare",
+                                "--core-request",probe["ref"]],capture_output=True,text=True,timeout=60)
+                            self.assertEqual(proc.returncode,0,proc.stdout+proc.stderr)
+                            self.assertEqual(json.loads(proc.stdout)["boundary"],proposal["boundary"])
                     for key in ("readiness",) if review else ("baseline", "preflight"):
                         request[key] = save(prefix+key+".json", proposal[key])
                     boundary = dict(proposal["boundary"])
@@ -1510,7 +1865,13 @@ class CandidateIntegrationTests(unittest.TestCase):
                         "boundary": active, "dispatch_id": did, "intent_digest": req["intent"]["sha256"]})
                     publish_update(root, state_ref, armed["state_sha256"], "claim", {"boundary": active, "claim": claim})
                     # Signed recovery modes stage their own unknown/started native chain below; a pre-recorded completed chain would hide it.
-                    if active_v6 and not (owner_recovery and owner_recovery!="sealed" and not local_operator):
+                    observation=None
+                    if harness_lifecycle:
+                        observation=harness_native(active,boundary,claim,
+                            action="read" if review else "write",
+                            action_path=verification if agent=="tester" else source,
+                            late=harness_indexed_uncorrectable=="receipt" and stage=="IMPLEMENTATION")
+                    elif active_v6 and not (owner_recovery and owner_recovery!="sealed" and not local_operator):
                         admission=save(lifecycle_ref(workflow,active,"admitted"),{
                             "contract":"knowledge-core-native-admission/v1","workflow_id":workflow,
                             "boundary":active,"claim":claim,"dispatch_id":did,"role":agent,"state":stage,
@@ -1847,6 +2208,8 @@ class CandidateIntegrationTests(unittest.TestCase):
                     payload = build_result(root, workflow_id=workflow, dispatch_id=did, agent=agent,
                         executor_agent=agent, current_state=stage, variant=variant, proposed_event=event, changed_paths=changed)
                     payload["context_preflight"]["role_instruction"] = f".agents/agent_instructions/{agent}.md"
+                    if harness_lifecycle:
+                        payload["context_preflight"].update(resolved_model=MODEL,authoritative_gate=selected_gate(root,MODEL))
                     if variant == "implementer.prepare":
                         manifest = save(prefix+"manifest.json", {"targets": []}) if success else None
                         payload["result"] = {"codebase_preparation_manifest_ref": manifest["ref"] if manifest else None,
@@ -1905,6 +2268,12 @@ class CandidateIntegrationTests(unittest.TestCase):
                             "case_results":case_results,
                             "conclusion":{"result":"passed","blocking_failures":[]},"failures":[]}) if lifecycle else (
                                 save(prefix+"test-report.json", {"status": "passed"}) if success else None)
+                        if harness_post_retry and not success:
+                            value=json.loads((root/report["ref"]).read_bytes())
+                            value.update(status="blocked",case_results=[],
+                                conclusion={"result":"blocked","blocking_failures":["fixture runner unavailable"]},
+                                failures=[{"classification":"environment_or_tooling","probable_cause":"fixture runner unavailable"}])
+                            report=save(report["ref"],value)
                         payload["result"] = {"test_report": {"status": "passed" if success else "blocked",
                             "cycle_token": token, "report_ref": report["ref"] if report else None}}
                     elif review:
@@ -1924,22 +2293,123 @@ class CandidateIntegrationTests(unittest.TestCase):
                         method="tool_history" if review else "baseline_comparison", mutation_observed=False,
                         baseline_ref=None if review else request["baseline"]["ref"], actual_changed_paths=changed,
                         gate_paths_read=[GATE]))
+                    if harness_indexed_uncorrectable and stage=="IMPLEMENTATION":
+                        import knowledge_return_correction as correction
+                        receipt_violation=harness_indexed_uncorrectable=="receipt"
+                        if not receipt_violation:
+                            malformed=copy.deepcopy(payload)
+                            malformed.pop("executor_agent")
+                            ret=save(ret["ref"],malformed)
+                        code, checker, _=build_report(argparse.Namespace(dispatch=dispatch_ref["ref"],
+                            result=ret["ref"],boundary_evidence=ordinary["ref"],context_observation=observation["ref"]),root)
+                        self.assertNotEqual(code,0,checker)
+                        self.assertEqual(checker["schema"]["outcome"],"valid" if receipt_violation else "invalid")
+                        if receipt_violation:
+                            self.assertIn("gate_read_after_work",str(checker))
+                        acceptance=save(prefix+"invalid-acceptance.json",checker)
+                        persisted=json.loads((root/state_ref).read_bytes())
+                        indexed={"result_contract":"result-contract/v1","dispatch_id":did,"agent":agent,
+                                 "variant":variant,"result_ref":ret["ref"],"acceptance_ref":acceptance["ref"]}
+                        if not receipt_violation:
+                            candidate=copy.deepcopy(persisted)
+                            candidate["metadata"]["raw_context"]["agent_outputs"].append(indexed)
+                            ordinary_update(candidate,"indexed-malformed-return")
+                        request={"raw_return":ret,"ordinary_evidence":ordinary,
+                            "context_observation":observation,"reason":"fixture receipt violation" if receipt_violation else "fixture indexed malformed return"}
+                        before=(root/state_ref).read_bytes()
+                        with self.assertRaises(CheckError) as refused:
+                            correction.prepare(root,persisted,request)
+                        self.assertEqual(refused.exception.code,
+                            "correction_preflight_invalid" if receipt_violation else "correction_ineligible")
+                        self.assertEqual((root/state_ref).read_bytes(),before)
+                        proposal=correction.uncorrectable(root,persisted,request)
+                        if receipt_violation:
+                            self.assertNotIn("indexed_return",proposal["diagnostic"])
+                        else:
+                            self.assertEqual(proposal["diagnostic"]["indexed_return"]["entry"],indexed)
+                        resolution=save(prefix+"uncorrectable-resolution.json",proposal["resolution"])
+                        result=publish_update(root,state_ref,sha256((root/state_ref).read_bytes()),
+                            "uncorrectable",{**request,"resolution":resolution})
+                        self.assertFalse(result["ordinary_success"])
+                        persisted=json.loads((root/state_ref).read_bytes())
+                        if receipt_violation:
+                            self.assertFalse(any(row.get("dispatch_id")==did for row in persisted["metadata"]["raw_context"]["agent_outputs"]))
+                        else:
+                            self.assertIn(indexed,persisted["metadata"]["raw_context"]["agent_outputs"])
+                        self.assertIsNone(persisted["execution"]["project_knowledge"]["outstanding_boundary"])
+                        candidate=copy.deepcopy(persisted)
+                        candidate["execution"]["blocker"]={"resume_target":"IMPLEMENTATION","reason":request["reason"]}
+                        ordinary_update(candidate,"uncorrectable-blocker")
+                        advance("blocked","BLOCKED",recovery_resolution=resolution)
+                        advance("cancelled","CANCELLED")
+                        self.assertEqual(historical(root,persisted)["resolution_count"],2)
+                        altered=copy.deepcopy(persisted)
+                        if receipt_violation:
+                            altered["metadata"]["raw_context"]["agent_outputs"].append(indexed)
+                        else:
+                            altered["metadata"]["raw_context"]["agent_outputs"][-1]["acceptance_ref"]=ret["ref"]
+                        with self.assertRaisesRegex(CheckError,"Historical recovery contradicts ordinary result index"):
+                            historical(root,altered)
+                        expected=sha256((root/state_ref).read_bytes())
+                        diagnostic=save(prefix+"terminal-recovery.json",retained_binding(root,persisted,{})["diagnostic"])
+                        self.assertEqual(recover_binding(root,state_ref,expected,{"diagnostic":diagnostic})["outcome"],"binding_recovered")
+                        self.assertIsNone(harness_worktree.occupant_pointer(root))
+                        return
+                    if harness_lifecycle and not harness_post_retry and stage=="IMPLEMENTATION":
+                        malformed=copy.deepcopy(payload)
+                        malformed.pop("executor_agent")
+                        original=save(ret["ref"],malformed)
+                        persisted=json.loads((root/state_ref).read_bytes())
+                        harness_correction(boundary,claim,observation,ret["ref"],canonical_bytes(payload),
+                            (root/ret["ref"]).read_bytes(),ordinary=ordinary,original=original)
+                        ret={"ref":ret["ref"],"sha256":sha256((root/ret["ref"]).read_bytes())}
                     code, report, _ = build_report(argparse.Namespace(dispatch=dispatch_ref["ref"], result=ret["ref"],
-                        boundary_evidence=ordinary["ref"]), root)
+                        boundary_evidence=ordinary["ref"],context_observation=observation["ref"] if observation else None), root)
                     self.assertEqual(code, 0, report)
                     acceptance = save(prefix+"acceptance.json", report)
                     persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
                     index_entry={"result_contract":"result-contract/v1","dispatch_id":did,"agent":agent,
                                  "variant":variant,"result_ref":ret["ref"],"acceptance_ref":acceptance["ref"]}
+                    if harness_lifecycle and not harness_post_retry and not harness_indexed_uncorrectable and stage=="PRE_IMPLEMENT_TESTING":
+                        # Artifact slots are orchestrator-owned; publish them
+                        # before correction but do not index the ordinary return.
+                        candidate=copy.deepcopy(persisted)
+                        candidate["artifacts"]["pre_test_report"]=payload["result"]["pre_test_report"]["report_ref"]
+                        candidate["artifacts"]["base_spec_test_manifest"]=payload["result"]["pre_test_report"]["manifest_ref"]
+                        ordinary_update(candidate,"pre-correction-artifact-slots")
+                        artifact=persisted["artifacts"]["pre_test_report"]
+                        correct=(root/artifact).read_bytes()
+                        malformed=correct.replace(b"    - artifact_id: A1\n      requirement_or_case_ids: [REQ-001, VP-001]\n      observation: passed",
+                            b"    - {artifact_id: A1, requirement_or_case_ids: [REQ-001, VP-001], observation: passed}")
+                        self.assertNotEqual(malformed,correct)
+                        (root/artifact).write_bytes(malformed)
+                        if harness_correction_exhausted:
+                            exhaust_pre_corrections(boundary,claim,observation,artifact,malformed)
+                            return
+                        harness_correction(boundary,claim,observation,artifact,correct,malformed)
+                        # Both values are valid PRE observations. A valid
+                        # grammar is insufficient after correction settlement.
+                        tampered=correct.replace(b"observation: passed",b"observation: expected_red")
+                        self.assertNotEqual(tampered,correct)
+                        (root/artifact).write_bytes(tampered)
+                        try:
+                            before=(root/state_ref).read_bytes()
+                            refused=stage_tool("close",expected=1)
+                            self.assertIn("settled correction artifact identity",str(refused))
+                            self.assertEqual((root/state_ref).read_bytes(),before)
+                        finally:
+                            (root/artifact).write_bytes(correct)
                     if not b2_profile:
                         persisted["metadata"]["raw_context"]["agent_outputs"].append(index_entry)
                     resolution_request = {"return": ret, "ordinary_evidence": ordinary, "acceptance": acceptance}
+                    if observation:
+                        resolution_request["context_observation"]=observation
                     if success and variant == "implementer.prepare":
                         persisted["artifacts"]["codebase_preparation_manifest"] = payload["result"]["codebase_preparation_manifest_ref"]
                     elif (success or lifecycle) and variant == "tester.pre":
                         persisted["artifacts"]["pre_test_report"] = payload["result"]["pre_test_report"]["report_ref"]
                         persisted["artifacts"]["base_spec_test_manifest"] = payload["result"]["pre_test_report"]["manifest_ref"]
-                    elif success and variant == "tester.verify":
+                    elif (success or (harness_post_retry and stage=="TESTING")) and variant == "tester.verify":
                         persisted["artifacts"]["test_report"] = payload["result"]["test_report"]["report_ref"]
                     if agent == "tester" and success:
                         wrong_token = {**persisted, "execution": {**persisted["execution"],
@@ -1986,6 +2456,31 @@ class CandidateIntegrationTests(unittest.TestCase):
                         closed_stage=stage_tool("close")
                         self.assertTrue(closed_stage["delivered"])
                         persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
+                        if harness_lifecycle:
+                            # VP-026: real close telemetry must append exactly one
+                            # record per transport token without affecting the seal.
+                            self.assertTrue(closed_stage["telemetry"]["written"],closed_stage)
+                            metrics=root/closed_stage["telemetry"]["path"]
+                            metrics_bytes=metrics.read_bytes()
+                            records=[json.loads(line) for line in metrics_bytes.splitlines()]
+                            selected=[row for row in records if row["cycle_token"]==token]
+                            self.assertEqual(len(selected),1)
+                            self.assertEqual(selected[0]["phase"],stage)
+                            self.assertEqual(selected[0]["outcome"],"delivered")
+                            returned=persisted["execution"]["stage_clock"]["returned_at"]
+                            seal=copy.deepcopy(persisted["execution"]["dispatch_return"]["delivered_report"])
+                            repeated=stage_tool("close")
+                            self.assertTrue(repeated["delivered"])
+                            self.assertFalse(repeated["telemetry"]["written"])
+                            self.assertEqual(metrics.read_bytes(),metrics_bytes)
+                            persisted=json.loads((root/state_ref).read_bytes())
+                            self.assertEqual(persisted["execution"]["stage_clock"]["returned_at"],returned)
+                            self.assertEqual(persisted["execution"]["dispatch_return"]["delivered_report"],seal)
+                            before_summary=(root/state_ref).read_bytes()
+                            summary=stage_tool("summary")
+                            self.assertEqual(summary["records"],len(records))
+                            self.assertEqual(summary["invalid_lines"],0)
+                            self.assertEqual((root/state_ref).read_bytes(),before_summary)
                         if b3_delivery:
                             summary=stage_tool("summary")
                             projection=summary["retry_accounting"][workflow]
@@ -2373,7 +2868,77 @@ class CandidateIntegrationTests(unittest.TestCase):
                 if lifecycle:
                     targets={"PREPARE_CODEBASE":"PRE_IMPLEMENT_TESTING","PRE_IMPLEMENT_TESTING":"IMPLEMENTATION","IMPLEMENTATION":"TESTING","TESTING":"CODE_REVIEW","CODE_REVIEW":"COMPLETED","REMEDIATION":"TESTING"}
                     target=targets[stage]
-                    if resume and passed_event=="blocked" and stage=="IMPLEMENTATION":
+                    if harness_post_retry and stage=="TESTING" and passed_event=="testing_blocked":
+                        ordinary=copy.deepcopy(persisted)
+                        ordinary["execution"]["blocker"]={"resume_target":"TESTING","reason":"fixture runner unavailable"}
+                        ordinary_update(ordinary,"record-post-blocker")
+                        advance("testing_blocked","BLOCKED")
+                        advance("resume_testing","TESTING")
+                        self.assertEqual(persisted["testing"]["cycle"],first_post[1])
+                        if harness_post_retry=="exhausted" and visits[stage]==2:
+                            from knowledge_core import closed
+                            # Both attempts are genuinely settled; open a fresh
+                            # transport token, but do not charge a logical attempt.
+                            opened=stage_tool("open","--case-id","VP-001","--requirement-id","REQ-001",
+                                "--testing-source-state",persisted["testing"]["source_state"],
+                                "--report",persisted["artifacts"]["implementation_report"])
+                            self.assertTrue(opened["valid"])
+                            persisted=json.loads((root/state_ref).read_bytes())
+                            k=persisted["execution"]["project_knowledge"]
+                            before_history=copy.deepcopy(k["boundary_history"])
+                            before_outputs=copy.deepcopy(persisted["metadata"]["raw_context"]["agent_outputs"])
+                            records=closed(root,workflow,k)
+                            self.assertEqual([e["outcome"] for b,e in records if b["state"]=="TESTING"],["failed","failed"])
+                            exhausted=copy.deepcopy(dispatch)
+                            exhausted["dispatch_id"]="testing-exhausted-3"
+                            denied={"dispatch":save(folder+"exhausted-dispatch.json",exhausted),"allowed_paths":[verification]}
+                            before=(root/state_ref).read_bytes()
+                            with self.assertRaises(CheckError) as caught:
+                                prepare(root,persisted,denied)
+                            self.assertEqual(caught.exception.code,"slot_attempts_exhausted")
+                            self.assertEqual((root/state_ref).read_bytes(),before)
+                            for index in (1,2):
+                                if index==2:
+                                    exhausted["dispatch_id"]="testing-exhausted-4"
+                                    denied["dispatch"]=save(folder+"exhausted-dispatch-4.json",exhausted)
+                                candidate=copy.deepcopy(persisted)
+                                candidate["execution"]["blocker"]={"resume_target":"TESTING","reason":"fixture attempt budget exhausted"}
+                                ordinary_update(candidate,"exhausted-blocker-"+str(index))
+                                # Exclude only the exact proposal, observation,
+                                # and decision pointers. Assert evidence delta.
+                                evidence_dir=root/folder
+                                names=set(p.name for p in evidence_dir.iterdir())
+                                proposal=admission_refusal(root,persisted,denied)
+                                self.assertEqual(proposal["code"],"slot_attempts_exhausted")
+                                observation=save(folder+"exhausted-observation-"+str(index)+".json",
+                                    {"contract":"knowledge-core-admission-observation/v1","observation":proposal["observation"]})
+                                proposal["observation_pointer"]=observation
+                                refusal=save(folder+"exhausted-refusal-"+str(index)+".json",proposal)
+                                advance("testing_blocked","BLOCKED",admission_refusal=refusal)
+                                added=set(p.name for p in evidence_dir.iterdir())-names
+                                self.assertEqual(len(added),4,added)
+                                self.assertTrue(any("transition-provenance" in name for name in added),added)
+                                knowledge=persisted["execution"]["project_knowledge"]
+                                self.assertEqual(knowledge["boundary_history"],before_history)
+                                self.assertIsNone(knowledge.get("outstanding_boundary"))
+                                self.assertIsNone(knowledge.get("dispatch_claim"))
+                                self.assertEqual(persisted["metadata"]["raw_context"]["agent_outputs"],before_outputs)
+                                self.assertEqual(persisted["testing"]["cycle"],first_post[1])
+                                if index==1:
+                                    advance("resume_testing","TESTING")
+                                    with self.assertRaises(CheckError) as caught:
+                                        prepare(root,persisted,denied)
+                                    self.assertEqual(caught.exception.code,"slot_attempts_exhausted")
+                            advance("cancelled","CANCELLED")
+                            self.assertEqual(historical(root,persisted)["resolution_count"],4)
+                            expected=sha256((root/state_ref).read_bytes())
+                            diagnostic=save(folder+"exhausted-terminal-recovery.json",retained_binding(root,persisted,{})["diagnostic"])
+                            self.assertEqual(recover_binding(root,state_ref,expected,{"diagnostic":diagnostic})["outcome"],"binding_recovered")
+                            self.assertIsNone(harness_worktree.occupant_pointer(root))
+                            self.assertEqual(sha256((root/state_ref).read_bytes()),expected)
+                            self.assertEqual(historical(root,persisted)["resolution_count"],4)
+                            return
+                    elif resume and passed_event=="blocked" and stage=="IMPLEMENTATION":
                         ordinary=copy.deepcopy(persisted)
                         ordinary["execution"]["blocker"]={"resume_target":"IMPLEMENTATION","reason":"fixture resolved blocker"}
                         ordinary_update(ordinary,"record-blocker")
@@ -2559,6 +3124,41 @@ class CandidateIntegrationTests(unittest.TestCase):
                 self.assertEqual(validator.returncode,0,validator.stdout+validator.stderr)
                 verified=subprocess.run([sys.executable,str(REPO_ROOT/".agents/scripts/knowledge_runtime.py"),"--root",str(root),"--state",state_ref,"--phase","verify"],capture_output=True,text=True)
                 self.assertEqual(verified.returncode,0,verified.stdout+verified.stderr)
+            if harness_lifecycle:
+                from knowledge_core import closed
+                records=closed(root,workflow,persisted["execution"]["project_knowledge"],historical=True)
+                if harness_post_retry:
+                    tests=[(b,e) for b,e in records if b["state"]=="TESTING"]
+                    self.assertEqual([b["attempt"] for b,e in tests],[1,2])
+                    self.assertEqual([e["outcome"] for b,e in tests],["failed","accepted"])
+                    self.assertEqual(tests[0][0]["slot_id"],tests[1][0]["slot_id"])
+                    # A content-addressed replacement of the writer resolution
+                    # must not create an apparently valid retry lineage.
+                    altered=copy.deepcopy(persisted)
+                    knowledge=altered["execution"]["project_knowledge"]
+                    index=next(i for i,(b,e) in enumerate(records) if b["state"]=="IMPLEMENTATION")
+                    writer=copy.deepcopy(records[index][1])
+                    writer_receipt=json.loads((root/writer["receipt"]["ref"]).read_bytes())
+                    writer_receipt["ordinary_success"]=False
+                    writer["receipt"]=save(folder+"tampered-writer-receipt.json",writer_receipt)
+                    writer["outcome"]="failed"
+                    knowledge["boundary_history"][index]=save(folder+"tampered-writer-resolution.json",writer)
+                    for entry in knowledge["results"]:
+                        if entry["dispatch_id"]==writer["dispatch_id"]:
+                            entry["evidence"]=writer["receipt"]
+                    with self.assertRaises(CheckError):
+                        historical(root,altered)
+                    self.assertEqual(historical(root,persisted)["resolution_count"],expected_count)
+                else:
+                    self.assertEqual([len(e.get("correction_lineage",[])) for b,e in records],[1,1,0,0])
+                expected=sha256((root/state_ref).read_bytes())
+                diagnostic=save(folder+"terminal-binding-recovery.json",retained_binding(root,persisted,{})["diagnostic"])
+                result=recover_binding(root,state_ref,expected,{"diagnostic":diagnostic})
+                self.assertEqual(result["outcome"],"binding_recovered")
+                self.assertIsNone(current_binding(root,workflow))
+                self.assertIsNone(harness_worktree.occupant_pointer(root))
+                self.assertEqual(sha256((root/state_ref).read_bytes()),expected)
+                self.assertEqual(historical(root,persisted)["resolution_count"],expected_count)
             if static_reuse and not reuse_origin:
                 # Two actual staged lifecycle runs in the same unchanged Git
                 # workspace; source returns remain synthetic fixtures except

@@ -465,7 +465,11 @@ def main(argv: list[str] | None = None) -> int:
         initial_sha=digest_bytes(raw)
         state = obj(strict_json(raw, args.state, "runtime_knowledge_invalid"), "Runtime state")
         try:
-            kind = phase_kind(state,args.phase)
+            # A crash before the bootstrap CAS leaves a pristine state without
+            # enrollment. Only the exact lock recovery path may enter it.
+            routing_phase = ("core-recover-lock" if args.phase == "activation-publish"
+                             and args.publish_operation == "recover-lock" else args.phase)
+            kind = phase_kind(state,routing_phase)
         except ValueError as exc:
             refuse(str(exc))
         if kind == "core":
@@ -477,7 +481,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.state != f".agents/orchestration/runtime/{workflow}.json":
                 refuse("Core operation requires canonical state reference")
             journal(root,state)
-        if kind == "core" and args.phase == "activation-publish" and state.get("current_state") in TERMINAL and args.publish_operation not in ("recover-lock","recover-binding"):
+        if kind == "core" and args.phase == "activation-publish" and state.get("current_state") in TERMINAL and args.publish_operation not in ("recover-lock","recover-binding","recover-occupant"):
             refuse("Historical state is read-only except exact control cleanup")
         if args.phase != "scope-plan" and (args.control_path or args.staging_ref):
             refuse("Scope arguments apply only to staged scope-plan")

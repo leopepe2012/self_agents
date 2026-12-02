@@ -74,16 +74,60 @@ jobs:
             test_knowledge_candidate_integration.CandidateIntegrationTests.test_scheduled_early_retry_reservation_and_reapproval \
             test_knowledge_candidate_integration.CandidateIntegrationTests.test_scheduled_writer_retry_and_earlier_dispatch_after_writer_refusals \
             test_knowledge_candidate_integration.CandidateIntegrationTests.test_local_operator_claimed_recovery_refusals_partial_cleanup_and_audit
-      - name: Test staged harness observations and diagnostics (not installed certification)
+
+  harness-profile-validation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # Staged fixture evidence only; no production enrollment or installed certification.
+      - name: Test harness enrollment and linked-worktree recovery
+        run: |
+          python -m unittest discover -s .agents/tests -p 'test_knowledge_bootstrap.py' -k vp -v
+          PYTHONPATH=.agents/tests python -m unittest -v test_knowledge_worktree.HarnessOccupantTests
+      - name: Test correction invariants
+        if: ${{ !cancelled() }}
+        run: |
+          python -m unittest discover -s .agents/tests -p 'test_knowledge_return_correction.py' -v
+          python -m unittest discover -s .agents/tests -p 'test_knowledge_return_correction_lifecycle.py' -v
+      - name: Test active-v6 tester ownership and correction hold
+        if: ${{ !cancelled() }}
+        run: PYTHONPATH=.agents/tests python -m unittest -v test_tester_stage.ActiveV6OwnershipTests
+      - name: Test context observations and strict result diagnostics
+        if: ${{ !cancelled() }}
         run: |
           PYTHONPATH=.agents/tests python -m unittest -v test_capture_context_observation
-          python -m unittest discover -s .agents/tests -p 'test_knowledge_activation.py' -k vp -v
-          python -m unittest discover -s .agents/tests -p 'test_knowledge_bootstrap.py' -k vp -v
           python -m unittest discover -s .agents/tests -p 'test_check_result_contract.py' -k vp -v
+      - name: Test report and path diagnostics
+        if: ${{ !cancelled() }}
+        run: |
+          python -m unittest discover -s .agents/tests -p 'test_knowledge_activation.py' -k vp -v
           python -m unittest discover -s .agents/tests -p 'test_pre_report_diagnostics.py' -k vp -v
-          node --test '--test-name-pattern=^VP-' .agents/tests/test_knowledge_core_task_guard.mjs .agents/tests/test_advisor_reconciliation_stage3.mjs
-        # Native context capture is orchestrator-owned after terminal; CI fixtures
-        # follow docs/domain/harness/result-contract-evidence.md, not live sessions.
+          python -m unittest discover -s .agents/tests -p 'test_build_test_execution_plan.py' -k vp016 -v
+      - name: Test native admission and replay diagnostics
+        if: ${{ !cancelled() }}
+        run: node --test '--test-name-pattern=^VP-' .agents/tests/test_knowledge_core_task_guard.mjs .agents/tests/test_advisor_reconciliation_stage3.mjs
+      - name: Test harness retry and admission refusal publication
+        if: ${{ !cancelled() }}
+        run: python -m unittest discover -s .agents/tests -p 'test_harness_admission.py' -v
+      - name: Test harness lifecycle and candidate regression paths
+        if: ${{ !cancelled() }}
+        run: |
+          PYTHONPATH=.agents/tests python -m unittest -v \
+            test_knowledge_candidate_integration.CandidateIntegrationTests.test_vp031_vp032_vp040_harness_full_correction_and_drain \
+            test_knowledge_candidate_integration.CandidateIntegrationTests.test_vp001_vp029_harness_real_post_retry_and_history \
+            test_knowledge_candidate_integration.CandidateIntegrationTests.test_vp002_vp004_harness_real_exhausted_admission_and_blocked \
+            test_knowledge_candidate_integration.CandidateIntegrationTests.test_vp033_harness_indexed_uncorrectable_retains_index_and_blocks \
+            test_knowledge_candidate_integration.CandidateIntegrationTests.test_vp033_harness_receipt_violation_is_uncorrectable \
+            test_knowledge_candidate_integration.CandidateIntegrationTests.test_vp034_harness_correction_exhaustion_real_recovery \
+            test_knowledge_candidate_integration.CandidateIntegrationTests.test_vp007_harness_plan_check_requires_pinned_schedule_before_pre \
+            test_knowledge_candidate_integration.CandidateIntegrationTests.test_vp015_unprofiled_index_refusal_preserves_state \
+            test_knowledge_candidate_integration.CandidateIntegrationTests.test_vp011_foreign_out_of_scope_file_is_refused_naming_the_path \
+            test_knowledge_candidate_integration.CandidateIntegrationTests.test_vp020_testing_blocked_requires_blocker_first
 
   v5-compatibility-fixtures:
     runs-on: ubuntu-latest

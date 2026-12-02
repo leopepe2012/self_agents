@@ -234,6 +234,9 @@ def publish(root, ref, expected_state_sha256):
         evidence_bytes(root, ref, expected_state_sha256)
         proposal = propose(root, ref, state)
         if proposal["outcome"] == "already_initialized":
+            if proposal["project_knowledge"].get("worktree_identity") is not None:
+                import knowledge_worktree
+                knowledge_worktree.verify_identity(root, state)
             return proposal
         if proposal["project_knowledge"].get("worktree_identity") is not None:
             import knowledge_worktree

@@ -805,6 +805,8 @@ def close_stage(args: argparse.Namespace) -> int:
             from knowledge_artifact_history import retain_bytes
             raw=evidence_bytes(root,ref)
             report_pointer={"ref":ref,"sha256":hashlib.sha256(raw).hexdigest()}
+            from knowledge_return_correction import tester_corrected_selection
+            tester_corrected_selection(root,state,report_pointer)
             dependencies=validate_tester_delivery(root,state,raw)
             from workflow_definition import b2_profile
             profiled=b2_profile(state["execution"]["project_knowledge"])
@@ -816,6 +818,7 @@ def close_stage(args: argparse.Namespace) -> int:
                 # Exact state CAS, exact validated report bytes and dependency
                 # identities. No result envelope is required at report close.
                 current=evidence_bytes(root,ref,report_pointer["sha256"])
+                tester_corrected_selection(root,state,report_pointer)
                 if validate_tester_delivery(root,state,current)!=dependencies:
                     raise CheckError("tester_delivery_changed","Tester report dependencies changed before seal")
                 retain_bytes(root,args.workflow_id,current)

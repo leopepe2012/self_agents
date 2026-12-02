@@ -18,6 +18,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT / ".agents/scripts"
+sys.path.insert(0, str(SCRIPTS))
+from workflow_definition import default_live_enabled
+
 NOW = "2026-10-24T12:00:00+00:00"
 USAGE_KEYS = ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_tokens", "total_tokens", "cost")
 # Runs tester_stage.py with only the runtime-state replace made to fail (CR-003). The script itself is
@@ -150,6 +153,7 @@ class StageFixture(unittest.TestCase):
         return output
 
 
+@unittest.skipIf(default_live_enabled(), "Legacy tester transport is exercised in the pinned-v5 CI lane")
 class OpenTests(StageFixture):
     def test_vp001_open_testing_fixture_o1(self):
         result, output = self.open()
@@ -535,6 +539,7 @@ class OpenTests(StageFixture):
         target.write_text(json.dumps(self.projection, indent=2), encoding="utf-8")
 
 
+@unittest.skipIf(default_live_enabled(), "Legacy tester transport is exercised in the pinned-v5 CI lane")
 class CloseTests(StageFixture):
     def test_vp003_vp004_close_matches_checker_verdicts_and_never_claims_acceptance(self):
         for case, verdict in (("absent", "not_started"), ("stale", "stale_leftover"), ("sidecar", "in_progress"),
@@ -645,6 +650,7 @@ class CloseTests(StageFixture):
         self.assertEqual(self.metrics.read_bytes(), metrics_before)
 
 
+@unittest.skipIf(default_live_enabled(), "Legacy tester transport is exercised in the pinned-v5 CI lane")
 class TelemetryTests(StageFixture):
     def lines(self):
         return [json.loads(line) for line in self.metrics.read_text(encoding="utf-8").splitlines()]
@@ -746,6 +752,37 @@ class TelemetryTests(StageFixture):
         self.assertEqual(delivered["cycle"], superseded["cycle"])
         self.assertTrue(delivered["retest"])
         self.assertIsNotNone(delivered["elapsed_minutes"])
+
+
+@unittest.skipUnless(default_live_enabled(), "Active v6 ownership gate")
+class ActiveV6OwnershipTests(StageFixture):
+    def test_unenrolled_delivery_cannot_open_or_close(self):
+        # The v5 transport fixture must not acquire a v6 dispatch merely by
+        # using the current template version.
+        for action in ("open", "close"):
+            with self.subTest(action=action):
+                self.state["execution"].pop("project_knowledge", None)
+                self.write_state()
+                before = self.path.read_bytes()
+                result, output = self.open() if action == "open" else self.run_stage("close")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Missing or incompatible default enrollment", json.dumps(output["errors"]))
+                self.assertEqual(self.path.read_bytes(), before)
+                self.assertFalse(self.envelope_path.exists())
+                self.assertFalse(self.metrics.exists())
+
+    def test_close_refuses_outstanding_correction_without_mutation(self):
+        self.state["execution"]["project_knowledge"] = {
+            "contract_profile": "knowledge-core/harness-v1",
+            "correction_boundary": {"ref": "held", "sha256": "a"*64}}
+        self.write_state()
+        before = self.path.read_bytes()
+        result, output = self.run_stage("close")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("Outstanding correction", json.dumps(output["errors"]))
+        self.assertFalse(output["runtime_updated"])
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertFalse(self.metrics.exists())
 
 
 class SummaryTests(unittest.TestCase):

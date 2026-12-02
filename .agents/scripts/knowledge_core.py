@@ -11,7 +11,7 @@ import re
 
 from check_knowledge_targets import (
     CheckError, canonical_digest, capture_v2_baseline, changed_paths_v2,
-    evidence_bytes, evidence_json, ignored_runtime_ref, load_intent,
+    digest_bytes, evidence_bytes, evidence_json, ignored_runtime_ref, load_intent,
     reconcile_intent, scope_matches_intent, strict_v6_git_boundary, strict_json,
 )
 from knowledge_bootstrap import verify_default_policy
@@ -216,6 +216,8 @@ def closed(root, workflow, k, *, historical=False):
                 snapshot = read(pair["snapshot"], json=False)
                 if digest_bytes(snapshot) != pair["original"]["sha256"]:
                     reject("Uncorrectable original snapshot differs")
+            from knowledge_return_correction import verify_uncorrectable_index
+            verify_uncorrectable_index(root, workflow, boundary, diagnostic, historical=historical)
         elif is_rejected(entry):
             from knowledge_return_rejection import verify
             verify(root,workflow,boundary,entry,historical=historical)
@@ -346,8 +348,21 @@ def closed(root, workflow, k, *, historical=False):
                 if entry.get("context_observation") is None:
                     reject("Historical harness return lacks required context observation")
                 observation = read(entry["context_observation"])
-                if observation.get("boundary") != entry["boundary"] or observation.get("verdict") != "evidenced":
+                if (observation.get("boundary") != entry["boundary"] or observation.get("verdict") != "evidenced"
+                        or observation.get("native_lifecycle") != entry.get("native_lifecycle")
+                        or observation.get("dispatch") != boundary["dispatch"]):
                     reject("Historical harness return lacks evidenced original context")
+                if lineage:
+                    from knowledge_return_correction import corrected_selection
+                    if boundary["role"] == "tester":
+                        selected = [receipt.get("tester_delivery")]
+                        if boundary["state"] == "PRE_IMPLEMENT_TESTING":
+                            selected.append(receipt.get("stage_dependencies", {}).get("manifest"))
+                    else:
+                        selected = [entry["return"]]
+                    # The report may be overwritten in a later cycle; exact
+                    # immutable snapshot coverage was verified above.
+                    corrected_selection(root, workflow, lineage, entry["boundary"], selected, historical=True)
         records.append((boundary, entry))
     if b2_profile(k):
         from knowledge_delivery_revision import chain,CORRECTION_LIMIT
@@ -467,6 +482,26 @@ def logical_slot(state, intent_digest):
                              "entry_sequence": entry, "intent_digest": intent_digest})
 
 
+def post_retry_eligible(k, attempt, role, stage, intent_digest, writer, records, prior):
+    """REQ-001: the unreserved POST exception requires a genuine failed return.
+    The caller has already validated closed records and same-slot ancestry.
+    Recovery resolutions consume attempts but do not establish a return.
+    """
+    if not (harness_profile(k) and attempt == 2 and role == "tester"
+            and stage == "TESTING" and prior):
+        return False
+    predecessor = prior[-1][1]
+    if predecessor.get("outcome") != "failed" or any(
+            not predecessor.get(field) for field in ("return", "acceptance", "receipt", "claim")):
+        return False
+    if predecessor.get("return_disposition") == "rejected":
+        return False
+    return any(b["dispatch_id"] == writer and e["outcome"] == "accepted"
+               and b["intent_digest"] == intent_digest
+               and b["role"] == "implementer" and b["state"] == "IMPLEMENTATION"
+               for b, e in records)
+
+
 def prepare(root, state, request, *, review=False):
     k, intent, workflow = context(root, state)
     worktree.require_parent_idle(root,workflow)
@@ -511,9 +546,8 @@ def prepare(root, state, request, *, review=False):
                                   for b, _ in records):
             raise CheckError("schedule_order_violation", "Earlier dispatch order differs from approved schedule")
         if attempt > 1 and did not in earlier:
-            post_retry = (harness_profile(k) and attempt == 2 and role == "tester"
-                          and state["current_state"] == "TESTING"
-                          and any(b["dispatch_id"] == writer and e["outcome"] == "accepted" for b, e in records))
+            post_retry = post_retry_eligible(k, attempt, role, state["current_state"],
+                                            k["intent"]["sha256"], writer, records, prior)
             if not post_retry:
                 raise CheckError("retry_not_eligible", "Scheduled retry requires reserved earlier ID or explicit reapproval")
     from knowledge_provenance import check_live
@@ -573,7 +607,10 @@ def prepare(root, state, request, *, review=False):
             reject("B3 tester allocation requires a unique opened cycle token")
         common["tester_cycle_token"]=token
     preflight = reconcile(root, workflow, k, intent, "preflight")
-    if (harness_profile(k) and preflight.get("outcome") == "pending"
+    # Preflight's ready outcome means the gate could be evaluated, not
+    # that all capture obligations are fulfilled. Reconciliation reports
+    # unfulfilled obligations in the pending list even when outcome=ready.
+    if (harness_profile(k) and (preflight.get("pending") or preflight.get("outcome") == "pending")
             and did not in ([schedule["writer_dispatch_id"]] + schedule["before_writer_dispatch_ids"] if schedule else [])
             and state["current_state"] not in ("IMPLEMENTATION", "REMEDIATION")):
         raise CheckError("pending_schedule_missing", "Pending preflight requires a scheduled writer deadline before arming")
@@ -721,6 +758,11 @@ def actual_return(root, state, workflow, boundary, request, *, require_index=Tru
     dispatch = pointer(root, workflow, boundary["dispatch"])
     raw = pointer(root, workflow, request["return"], json=False)
     evidence = pointer(root, workflow, request["ordinary_evidence"])
+    k = state["execution"]["project_knowledge"]
+    if harness_profile(k) and boundary["role"] != "tester":
+        from knowledge_return_correction import corrected_selection
+        corrected_selection(root, workflow, k.get("correction_lineage", {}).get(boundary["dispatch_id"], []),
+                            k.get("outstanding_boundary") or k.get("expected_review"), [request["return"]])
     payload, errors = extract_payload(raw.decode("utf-8-sig"))
     if errors or not isinstance(payload, dict) or any(payload.get(key) != dispatch.get(key)
             for key in ("dispatch_id", "agent", "workflow_id", "current_state", "invocation_kind")):
@@ -740,6 +782,8 @@ def actual_return(root, state, workflow, boundary, request, *, require_index=Tru
     # before using its result. Candidate indexing and resolution share this path.
     for ref in (boundary["dispatch"],request["return"],request["ordinary_evidence"]):
         pointer(root,workflow,ref,json=False)
+    if context_observation is not None:
+        pointer(root, workflow, context_observation)
     verify_stage_projection(root, state, payload)
     if require_index:
         indexed_acceptance(root, state, workflow, dispatch, request, report)
@@ -780,7 +824,23 @@ def resolve(root,state,request,*,review=False):
         observation = request.get("context_observation")
         if observation is None:
             reject("Harness resolution requires evidenced context observation")
-        pointer(root, workflow, observation)
+        observed = pointer(root, workflow, observation)
+        resolution = proposal["resolution"]
+        boundary = pointer(root, workflow, resolution["boundary"])
+        if (observed.get("boundary") != resolution["boundary"] or observed.get("verdict") != "evidenced"
+                or observed.get("native_lifecycle") != resolution.get("native_lifecycle")
+                or observed.get("dispatch") != boundary["dispatch"]):
+            reject("Harness resolution requires context observation of the exact original invocation")
+        if lineage:
+            from knowledge_return_correction import corrected_selection
+            if boundary["role"] == "tester":
+                receipt = proposal["receipt"]
+                selected = [receipt.get("tester_delivery")]
+                if boundary["state"] == "PRE_IMPLEMENT_TESTING":
+                    selected.append(receipt.get("stage_dependencies", {}).get("manifest"))
+            else:
+                selected = [resolution["return"]]
+            corrected_selection(root, workflow, lineage, resolution["boundary"], selected)
         proposal["resolution"]["context_observation"] = observation
     resolution=proposal["resolution"]
     boundary=pointer(root,workflow,resolution["boundary"])

@@ -62,12 +62,31 @@ function verifyWorktree(root, workflow, k) {
   const git = flag => {
     const result=spawnSync('git',['rev-parse',flag],{cwd:root,encoding:'utf8',windowsHide:true});
     if(result.status!==0) throw new Error('worktree_identity_mismatch');
-    return fs.realpathSync(path.resolve(root,result.stdout.trim()));
+    return fs.realpathSync.native(path.resolve(root,result.stdout.trim()));
   };
-  if(identity.worktree!==git('--show-toplevel') || identity.git_dir!==git('--absolute-git-dir') ||
-     identity.common_dir!==git('--git-common-dir') || identity.git_dir===identity.common_dir ||
-     !isDeepStrictEqual(occupantOwner(root),{workflow_id:workflow,identity:k.worktree_identity}))
-    throw new Error('worktree_identity_mismatch; retain bytes and use partial or quarantine-successor recovery');
+  // Python's Path.resolve and Node's realpath may use different spelling
+  // (drive/case/short names) on Windows. Require the same existing directory,
+  // not a case-folded string or a guessed path; the evidence digest and
+  // occupant pointer are still exact.
+  const sameDirectory=(a,b)=>{
+    if(typeof a!=='string'||typeof b!=='string'||!path.isAbsolute(a)||!path.isAbsolute(b)) return false;
+    if(a===b) return true;
+    if(process.platform!=='win32') return false;
+    try {
+      const left=fs.statSync(a,{bigint:true}),right=fs.statSync(b,{bigint:true});
+      return left.isDirectory()&&right.isDirectory()&&left.ino!==0n&&
+        left.ino===right.ino&&left.dev===right.dev;
+    } catch { return false; }
+  };
+  const mismatch=[
+    !sameDirectory(identity.worktree,git('--show-toplevel'))?'worktree':null,
+    !sameDirectory(identity.git_dir,git('--absolute-git-dir'))?'git_dir':null,
+    !sameDirectory(identity.common_dir,git('--git-common-dir'))?'common_dir':null,
+    sameDirectory(identity.git_dir,identity.common_dir)?'linked_worktree_required':null,
+    !isDeepStrictEqual(occupantOwner(root),{workflow_id:workflow,identity:k.worktree_identity})?'occupant':null
+  ].filter(Boolean);
+  if(mismatch.length)
+    throw new Error('worktree_identity_mismatch ('+mismatch.join(', ')+'); retain bytes and use partial or quarantine-successor recovery');
 }
 function boundaryOwner(root, items, session) {
   const lines=items.flatMap(item=>typeof item?.task==='string'?item.task.split(/\r?\n/).filter(line=>line.startsWith(MARKER)):[]);
@@ -387,18 +406,20 @@ export function releaseCoreWriter(root,event) {
   return true;
 }
 
-function publishBindingRelease(root,workflow,expected,diagnostic) {
-  const ptr=store(root,workflow,'binding-recovery',diagnostic);
+function publishBindingRelease(root,workflow,expected,diagnostic,operation='recover-binding') {
+  const ptr=store(root,workflow,operation==='recover-occupant'?'occupant-recovery':'binding-recovery',diagnostic);
   const request=store(root,workflow,'request',{diagnostic:ptr});
   const args=['.agents/scripts/knowledge_runtime.py','--root','.','--state',ROOT+workflow+'.json',
-    '--phase','activation-publish','--publish-operation','recover-binding',
+    '--phase','activation-publish','--publish-operation',operation,
     '--expected-state-sha256',expected,'--core-request',request.ref];
   let result=spawnSync('python',args,{cwd:root,encoding:'utf8',windowsHide:true,timeout:45000});
   if(result.error?.code==='ENOENT' && process.platform!=='win32')
     result=spawnSync('python3',args,{cwd:root,encoding:'utf8',timeout:45000});
   if(result.error||result.status!==0) throw new Error('terminal binding release refused: '+(result.stdout||result.error?.message||'').slice(0,800));
   const output=JSON.parse(result.stdout);
-  if(output.outcome!=='binding_recovered'||output.transition_authorized!==false)
+  const outcomes=operation==='recover-occupant' ?
+    ['occupant_recovered','occupant_already_recovered'] : ['binding_recovered','binding_already_recovered'];
+  if(!outcomes.includes(output.outcome)||output.transition_authorized!==false)
     throw new Error('unexpected binding release result');
 }
 
@@ -437,7 +458,11 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
     const workflow=owner.workflow_id,state=read(root,owner.state_ref).value;
     const k=pinnedPolicy(root,workflow,state);
     let boundary=k.correction_boundary||k.outstanding_boundary||k.expected_review,claim=k.correction_boundary?k.correction_claim:k.dispatch_claim;
-    if(!boundary || !claim) {
+    const currentAdmission=boundary && claim ? lifecyclePointer(root,workflow,boundary,'admitted') : null;
+    if(!currentAdmission || evidence(root,workflow,currentAdmission).tool_call_id!==event?.parentToolCallId) {
+      // A settled correction's terminal callback can be replayed after its
+      // claim is cleared while the original parent remains claimed.
+      boundary=null; claim=null;
       const folder=path.join(root,ROOT+workflow+'-evidence');
       for(const item of fs.readdirSync(folder,{withFileTypes:true})) {
         if(!item.isFile() || !/^core-lifecycle-[a-f0-9]{64}-admitted\.json$/.test(item.name)) continue;
@@ -682,22 +707,36 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
     const statuses={COMPLETED:'completed',DEFERRED:'deferred',CANCELLED:'cancelled'};
     if(state.workflow_id!==workflow || state.workflow_definition_version!==6 || !DELIVERY.has(state.workflow_name) ||
        !TERMINAL.has(state.current_state) || state.status!==statuses[state.current_state] ||
-       k.outstanding_boundary || k.expected_review || k.dispatch_claim || k.plan_control_window)
+       k.outstanding_boundary || k.expected_review || k.dispatch_claim || k.plan_control_window ||
+       k.correction_boundary || k.correction_claim || k.partial_recovery)
       throw new Error('verified terminal state and no outstanding core work required');
     const legacy=retainedBinding(root,workflow);
     if(safeFile(root,ROOT+workflow+'-bootstrap.lock',true)) throw new Error('retained bootstrap lock');
     audit(root,workflow);
     if(hash(read(root,owner.state_ref).raw)!==hash(current.raw))
       throw new Error('terminal state changed during release');
+    const harness=k.contract_profile==='knowledge-core/harness-v1';
+    let occupant=null;
+    if(harness) {
+      const retained=read(root,OCCUPANT,true);
+      if(retained) {
+        // Never derive deletion authority from a successor's current occupant.
+        verifyWorktree(root,workflow,k);
+        occupant={ref:OCCUPANT,sha256:hash(retained.raw)};
+      }
+    }
     if(legacy) {
       const ref=read(root,bindingRef(workflow),true)?bindingRef(workflow):BINDING;
       releaseBinding(root,workflow,hash(current.raw),{contract:'knowledge-core-binding-recovery/v1',
         workflow_id:workflow,state_sha256:hash(current.raw),
         binding:{ref,sha256:hash(legacy.raw)},owner:legacy.value.session_sha256,
-        ...(k.contract_profile==='knowledge-core/harness-v1' ? {occupant: (() => {
-          const raw=read(root,OCCUPANT,true)?.raw;
-          return raw ? {ref:OCCUPANT,sha256:hash(raw)} : null;
-        })()} : {})});
+        ...(harness ? {occupant} : {})});
+    } else if(occupant) {
+      // Binding unlink may already have completed. Do not report release
+      // while leaving a retained occupant stranded.
+      releaseBinding(root,workflow,hash(current.raw),{
+        contract:'knowledge-core-occupant-recovery/v1',workflow_id:workflow,
+        state_sha256:hash(current.raw),occupant,identity:k.worktree_identity},'recover-occupant');
     }
     selectedWorkflows.delete(root+'\0'+sessionIdentity(ctx));
     return {status:'released',workflow_id:workflow};
@@ -789,13 +828,14 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
         return reason ? fail(reason) : undefined;
       }
       const selection=marked && !correctionMarked ? boundaryOwner(ctx.cwd,items,sessionIdentity(ctx)) : selectedOwner(ctx.cwd,ctx);
-      if(!selection) return undefined;
+      if(!selection) return correctionMarked ? fail('correction task requires selected workflow') : undefined;
       const owner={...selection};
       const boundState = read(ctx.cwd,owner.state_ref).value;
       if (!liveCandidate(boundState) || boundState.workflow_id !== owner.workflow_id || boundState.status !== 'running')
         return fail('bound workflow is not running; explicit terminal/recovery review required');
       const boundKnowledge = pinnedPolicy(ctx.cwd,owner.workflow_id,boundState);
       if(boundKnowledge.correction_boundary) {
+        verifyWorktree(root,owner.workflow_id,boundKnowledge);
         const active=boundKnowledge.correction_boundary;
         const boundary=evidence(ctx.cwd,owner.workflow_id,active);
         const exact=CORRECTION_MARKER+boundary.parent_dispatch_id+' '+boundary.index+' '+active.sha256;

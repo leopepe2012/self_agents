@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT / ".agents/scripts"
 sys.path.insert(0, str(SCRIPTS))
 from knowledge_bootstrap import canonical_bytes, publish, propose
-from workflow_definition import definition_error
+from workflow_definition import definition_error, default_live_enabled
 from check_knowledge_targets import CheckError
 
 
@@ -120,6 +120,7 @@ class BootstrapTests(unittest.TestCase):
         with patch("workflow_definition.HARNESS_ENROLLMENT_ENABLED", enrolled):
             return publish(where, ref, digest)
 
+    @unittest.skipUnless(default_live_enabled(), "Harness enrollment requires active v6")
     def test_vp010_vp024_linked_bootstrap_pins_harness_profile(self):
         linked = self.linked_worktree("linked-a")
         result = self.bootstrap_in(linked, "w1")
@@ -128,6 +129,211 @@ class BootstrapTests(unittest.TestCase):
         self.assertTrue((linked / identity["ref"]).is_file())
         self.assertTrue((linked / ".agents/orchestration/runtime/.knowledge-core-worktree-occupant.json").is_file())
 
+
+    @unittest.skipUnless(default_live_enabled(), "Harness enrollment requires active v6")
+    def test_vp010_legacy_nonterminal_occupies_linked_worktree(self):
+        linked = self.linked_worktree("linked-a")
+        legacy = self.template("wf_feature_development")
+        legacy.update(workflow_id="legacy", workflow_definition_version=5)
+        legacy["execution"].pop("project_knowledge", None)
+        ref = linked / ".agents/orchestration/runtime/legacy.json"
+        ref.parent.mkdir(parents=True, exist_ok=True)
+        ref.write_bytes(canonical_bytes(legacy))
+        before = ref.read_bytes()
+        with self.assertRaisesRegex(CheckError, "legacy"):
+            self.bootstrap_in(linked, "w1")
+        self.assertEqual(ref.read_bytes(), before)
+        self.assertFalse((ref.parent / ".knowledge-core-worktree-occupant.json").exists())
+
+    @unittest.skipUnless(default_live_enabled(), "Harness enrollment requires active v6")
+    def test_vp038_partial_bootstrap_publication_replays_exact_identity_and_occupant(self):
+        from unittest.mock import patch
+        import knowledge_worktree as worktree
+        for stop_after in ("identity", "occupant"):
+            with self.subTest(stop_after=stop_after):
+                linked = self.linked_worktree("linked-" + stop_after)
+                original = worktree.retain_exact
+                def fail_after(root, ref, raw):
+                    original(root, ref, raw)
+                    if ((stop_after == "identity" and ref.endswith("core-worktree-identity.json"))
+                            or (stop_after == "occupant" and ref == worktree.OCCUPANT)):
+                        raise OSError("injected publication interruption")
+                with patch.object(worktree, "retain_exact", side_effect=fail_after):
+                    with self.assertRaisesRegex(OSError, "injected publication interruption"):
+                        self.bootstrap_in(linked, "w1")
+                state_ref = ".agents/orchestration/runtime/w1.json"
+                identity = linked / worktree.identity_pointer(linked, "w1")["ref"]
+                retained_identity = identity.read_bytes()
+                occupant = linked / worktree.OCCUPANT
+                retained_occupant = occupant.read_bytes() if occupant.exists() else None
+                before = hashlib.sha256((linked / state_ref).read_bytes()).hexdigest()
+                with patch("workflow_definition.HARNESS_ENROLLMENT_ENABLED", True):
+                    result = publish(linked, state_ref, before)
+                self.assertEqual(result["outcome"], "ready")
+                self.assertEqual(identity.read_bytes(), retained_identity)
+                if retained_occupant is not None:
+                    self.assertEqual(occupant.read_bytes(), retained_occupant)
+                worktree.verify_identity(linked, json.loads((linked / state_ref).read_bytes()))
+
+    @unittest.skipUnless(default_live_enabled(), "Harness enrollment requires active v6")
+    def test_vp038_hard_process_exit_requires_exact_lock_recovery_before_bootstrap_replay(self):
+        import knowledge_worktree as worktree
+        from runtime_state_publication import lock_path, guard_path
+        from unittest.mock import patch
+        for stop_after in ("identity", "occupant"):
+            with self.subTest(stop_after=stop_after):
+                linked = self.linked_worktree("crash-" + stop_after)
+                ref = ".agents/orchestration/runtime/w1.json"
+                target = linked / ref
+                target.parent.mkdir(parents=True, exist_ok=True)
+                state = self.template("wf_feature_development")
+                state["workflow_id"] = "w1"
+                target.write_bytes(canonical_bytes(state))
+                before = target.read_bytes()
+                sha = hashlib.sha256(before).hexdigest()
+                # Exit the child without executing finally blocks: both OS
+                # guards are released, but the publication record must remain.
+                script = """
+import os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import workflow_definition, knowledge_worktree
+from knowledge_bootstrap import publish
+workflow_definition.HARNESS_ENROLLMENT_ENABLED = True
+original = knowledge_worktree.retain_exact
+def stop(root, ref, raw):
+    original(root, ref, raw)
+    if ((sys.argv[4] == "identity" and ref.endswith("core-worktree-identity.json"))
+            or (sys.argv[4] == "occupant" and ref == knowledge_worktree.OCCUPANT)):
+        os._exit(73)
+knowledge_worktree.retain_exact = stop
+publish(Path(sys.argv[2]), ".agents/orchestration/runtime/w1.json", sys.argv[3])
+"""
+                run = subprocess.run([sys.executable, "-c", script, str(SCRIPTS), str(linked), sha, stop_after],
+                                     capture_output=True, text=True, timeout=30)
+                self.assertEqual(run.returncode, 73, run.stdout + run.stderr)
+                self.assertEqual(target.read_bytes(), before)
+                lock = lock_path(target)
+                guard = guard_path(target)
+                retained_lock = lock.read_bytes()
+                retained_guard = guard.read_bytes()
+                identity = linked / worktree.identity_pointer(linked, "w1")["ref"]
+                retained_identity = identity.read_bytes()
+                occupant = linked / worktree.OCCUPANT
+                retained_occupant = occupant.read_bytes() if occupant.exists() else None
+                with patch("workflow_definition.HARNESS_ENROLLMENT_ENABLED", True):
+                    with self.assertRaises(FileExistsError):
+                        publish(linked, ref, sha)
+                self.assertEqual(lock.read_bytes(), retained_lock)
+                def write_request(name, value):
+                    path = identity.parent / name
+                    path.write_bytes(canonical_bytes(value))
+                    return {"ref": path.relative_to(linked).as_posix(),
+                            "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+                def cli(phase, request, operation=None):
+                    args = [sys.executable, str(SCRIPTS / "knowledge_runtime.py"), "--root", str(linked),
+                            "--state", ref, "--phase", phase, "--core-request", request["ref"]]
+                    if operation:
+                        args += ["--publish-operation", operation, "--expected-state-sha256", sha]
+                    p = subprocess.run(args, capture_output=True, text=True, timeout=30)
+                    self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                    return json.loads(p.stdout)
+                preview = cli("core-recover-lock", write_request("lock-preview.json", {}))
+                diagnostic = write_request("lock-diagnostic.json", preview["diagnostic"])
+                result = cli("activation-publish", write_request("lock-request.json", {"diagnostic": diagnostic}), "recover-lock")
+                self.assertEqual(result["outcome"], "publication_lock_recovered")
+                self.assertFalse(lock.exists())
+                self.assertEqual(guard.read_bytes(), retained_guard)
+                self.assertEqual(target.read_bytes(), before)
+                self.assertEqual(identity.read_bytes(), retained_identity)
+                if retained_occupant is not None:
+                    self.assertEqual(occupant.read_bytes(), retained_occupant)
+                with patch("workflow_definition.HARNESS_ENROLLMENT_ENABLED", True):
+                    self.assertEqual(publish(linked, ref, sha)["outcome"], "ready")
+                self.assertEqual(identity.read_bytes(), retained_identity)
+                if retained_occupant is not None:
+                    self.assertEqual(occupant.read_bytes(), retained_occupant)
+                worktree.verify_identity(linked, json.loads(target.read_bytes()))
+
+    @unittest.skipUnless(default_live_enabled(), "Harness enrollment requires active v6")
+    def test_vp038_terminal_occupant_recovery_cli_drain_and_exact_replay(self):
+        from workflow_definition import HARNESS_ENROLLMENT_ENABLED
+        import knowledge_worktree as worktree
+        self.assertFalse(HARNESS_ENROLLMENT_ENABLED, "fixture exercises enrollment-off drain")
+        linked = self.linked_worktree("linked-a")
+        self.bootstrap_in(linked, "w1")
+        ref = ".agents/orchestration/runtime/w1.json"
+        target = linked / ref
+        occupant = linked / worktree.OCCUPANT
+        owned = occupant.read_bytes()
+        evidence = target.parent / "w1-evidence"
+        def write_request(name, value):
+            path = evidence / name
+            raw = canonical_bytes(value)
+            path.write_bytes(raw)
+            return {"ref": path.relative_to(linked).as_posix(), "sha256": hashlib.sha256(raw).hexdigest()}
+        preview = write_request("occupant-preview.json", {})
+        def run(phase, request, operation=None):
+            args = [sys.executable, str(SCRIPTS / "knowledge_runtime.py"), "--root", str(linked),
+                    "--state", ref, "--phase", phase, "--core-request", request["ref"]]
+            if operation:
+                args += ["--publish-operation", operation, "--expected-state-sha256",
+                         hashlib.sha256(target.read_bytes()).hexdigest()]
+            p = subprocess.run(args, capture_output=True, text=True)
+            return p.returncode, json.loads(p.stdout)
+        code, out = run("core-recover-occupant", preview)
+        self.assertNotEqual(code, 0, out)
+        self.assertEqual(occupant.read_bytes(), owned)
+        # This fixture tests terminal cleanup routing, not terminal history certification.
+        state = json.loads(target.read_bytes())
+        state.update(current_state="CANCELLED", status="cancelled", active_agent=None)
+        target.write_bytes(canonical_bytes(state))
+        before = target.read_bytes()
+        for field in ("correction_boundary", "correction_claim", "partial_recovery"):
+            with self.subTest(outstanding=field):
+                altered = json.loads(before)
+                altered["execution"]["project_knowledge"][field] = preview
+                target.write_bytes(canonical_bytes(altered))
+                code, out = run("core-recover-occupant", preview)
+                self.assertNotEqual(code, 0, out)
+                self.assertEqual(occupant.read_bytes(), owned)
+        target.write_bytes(before)
+        code, out = run("core-recover-occupant", preview)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(occupant.read_bytes(), owned)
+        diagnostic = write_request("occupant-diagnostic.json", out["diagnostic"])
+        request = write_request("occupant-request.json", {"diagnostic": diagnostic})
+        occupant.write_bytes(worktree.occupant_bytes("foreign", state["execution"]["project_knowledge"]["worktree_identity"]))
+        foreign = occupant.read_bytes()
+        code, out = run("activation-publish", request, "recover-occupant")
+        self.assertNotEqual(code, 0, out)
+        self.assertEqual(occupant.read_bytes(), foreign)
+        occupant.write_bytes(owned)
+        for expected in ("occupant_recovered", "occupant_already_recovered"):
+            code, out = run("activation-publish", request, "recover-occupant")
+            self.assertEqual(code, 0, out)
+            self.assertEqual(out["outcome"], expected)
+            self.assertFalse(out["transition_authorized"])
+            self.assertFalse(occupant.exists())
+            self.assertEqual(target.read_bytes(), before)
+        code, out = run("activation-publish", request, "claim")
+        self.assertNotEqual(code, 0, out)
+        self.assertEqual(target.read_bytes(), before)
+
+    @unittest.skipUnless(default_live_enabled(), "Harness enrollment requires active v6")
+    def test_vp024_bootstrap_replay_checks_pinned_occupant(self):
+        linked = self.linked_worktree("linked-a")
+        first = self.bootstrap_in(linked, "w1")
+        ref = ".agents/orchestration/runtime/w1.json"
+        digest = hashlib.sha256((linked / ref).read_bytes()).hexdigest()
+        self.assertEqual(publish(linked, ref, digest)["project_knowledge"], first["project_knowledge"])
+        occupant = linked / ".agents/orchestration/runtime/.knowledge-core-worktree-occupant.json"
+        occupant.unlink()
+        with self.assertRaisesRegex(CheckError, "occupant changed"):
+            publish(linked, ref, digest)
+        self.assertFalse(occupant.exists())
+
+    @unittest.skipUnless(default_live_enabled(), "Harness enrollment requires active v6")
     def test_vp010_occupied_worktree_refuses_a_second_workflow_naming_the_occupant(self):
         linked = self.linked_worktree("linked-a")
         self.bootstrap_in(linked, "w1")
@@ -135,10 +341,12 @@ class BootstrapTests(unittest.TestCase):
             self.bootstrap_in(linked, "w2")
         self.assertIn("w1", str(refused.exception))
 
+    @unittest.skipUnless(default_live_enabled(), "Harness enrollment requires active v6")
     def test_vp010_second_workflow_in_another_linked_worktree_is_admitted(self):
         self.bootstrap_in(self.linked_worktree("linked-a"), "w1")
         self.assertEqual(self.bootstrap_in(self.linked_worktree("linked-b"), "w2")["outcome"], "ready")
 
+    @unittest.skipUnless(default_live_enabled(), "Harness enrollment requires active v6")
     def test_vp010_main_checkout_refuses_enrollment(self):
         self.linked_worktree("linked-a")
         with self.assertRaisesRegex(CheckError, "linked_worktree_required"):
@@ -149,6 +357,14 @@ class BootstrapTests(unittest.TestCase):
         result = self.bootstrap_in(linked, "w1", enrolled=False)
         knowledge = result["project_knowledge"]
         self.assertNotEqual(knowledge.get("contract_profile"), "knowledge-core/harness-v1")
+        self.assertNotIn("worktree_identity", knowledge)
+        self.assertFalse((linked / ".agents/orchestration/runtime/.knowledge-core-worktree-occupant.json").exists())
+
+    @unittest.skipIf(default_live_enabled(), "Pinned-v5 compatibility fixture only")
+    def test_vp024_v5_switch_does_not_enroll_harness(self):
+        linked = self.linked_worktree("linked-a")
+        knowledge = self.bootstrap_in(linked, "w1")["project_knowledge"]
+        self.assertNotIn("contract_profile", knowledge)
         self.assertNotIn("worktree_identity", knowledge)
         self.assertFalse((linked / ".agents/orchestration/runtime/.knowledge-core-worktree-occupant.json").exists())
 

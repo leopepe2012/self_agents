@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from runtime_state_publication import publication_guard
 
 
 from check_knowledge_targets import (
@@ -62,6 +63,13 @@ def retain_exact(root, ref, raw):
 
 
 def enroll(root, workflow, pointer):
+    # All cooperating occupant writers share this persistent, worktree-local
+    # OS guard. Workflow state locks remain per-workflow and are acquired first.
+    with publication_guard(root / OCCUPANT):
+        _enroll_locked(root, workflow, pointer)
+
+
+def _enroll_locked(root, workflow, pointer):
     current = current_identity(root)
     expected = identity_pointer(root, workflow)
     if pointer != expected:
@@ -80,6 +88,9 @@ def enroll(root, workflow, pointer):
     if occupant is not None and occupant != expected_occupant:
         owner = strict_json(occupant, OCCUPANT, "worktree_identity_mismatch")
         raise CheckError("worktree_occupied", "Worktree occupied by " + str(owner.get("workflow_id")) + "; resume it or use a separate linked worktree")
+    # Fresh bootstrap has not yet created the workflow evidence directory.
+    optional_regular_path(root, pointer["ref"])
+    (root / pointer["ref"]).parent.mkdir(exist_ok=True)
     retain_exact(root, pointer["ref"], canonical(current))
     retain_exact(root, OCCUPANT, expected_occupant)
 
@@ -102,16 +113,35 @@ def occupant_pointer(root):
     return None if raw is None else {"ref": OCCUPANT, "sha256": digest_bytes(raw)}
 
 
-def remove_occupant(root, pointer):
+def expected_occupant(root, state):
+    """Derive authority from the pinned workflow, never from the current occupant."""
+    workflow = state["workflow_id"]
+    identity = state["execution"]["project_knowledge"].get("worktree_identity")
+    if identity != identity_pointer(root, workflow):
+        raise CheckError("worktree_identity_mismatch", "Occupant identity changed")
+    evidence_bytes(root, identity["ref"], identity["sha256"])
+    return {"ref": OCCUPANT, "sha256": digest_bytes(occupant_bytes(workflow, identity))}
+
+
+def owned_occupant(root, state):
+    expected = expected_occupant(root, state)
     current = occupant_pointer(root)
-    if current is None:
-        return False
-    if current != pointer:
+    if current is not None and current != expected:
         raise CheckError("occupant_replaced", "Worktree occupant replaced; nothing deleted")
-    (root / OCCUPANT).unlink()
-    from knowledge_bootstrap import _sync_dir
-    _sync_dir((root / OCCUPANT).parent)
-    return True
+    return current
+
+
+def remove_occupant(root, pointer):
+    with publication_guard(root / OCCUPANT):
+        current = occupant_pointer(root)
+        if current is None:
+            return False
+        if current != pointer:
+            raise CheckError("occupant_replaced", "Worktree occupant replaced; nothing deleted")
+        (root / OCCUPANT).unlink()
+        from knowledge_bootstrap import _sync_dir
+        _sync_dir((root / OCCUPANT).parent)
+        return True
 
 
 def recover_occupant(root, state, request):
@@ -122,14 +152,15 @@ def recover_occupant(root, state, request):
     workflow = state["workflow_id"]
     if not harness_profile(k) or state["current_state"] not in TERMINAL or current_binding(root, workflow) is not None:
         raise CheckError("occupant_recovery_invalid", "Resume the occupant workflow or use a separate linked worktree; terminal state without binding required")
+    statuses = {"COMPLETED": "completed", "DEFERRED": "deferred", "CANCELLED": "cancelled"}
+    if state.get("status") != statuses[state["current_state"]] or any(k.get(field) for field in (
+            "outstanding_boundary", "expected_review", "dispatch_claim", "plan_control_window",
+            "correction_boundary", "correction_claim", "partial_recovery")):
+        raise CheckError("occupant_recovery_invalid", "Consistent terminal state without outstanding work required")
+    require_parent_idle(root, workflow)
     identity = k.get("worktree_identity")
-    if identity != identity_pointer(root, workflow):
-        raise CheckError("worktree_identity_mismatch", "Occupant identity changed")
-    evidence_bytes(root, identity["ref"], identity["sha256"])
-    expected = {"ref": OCCUPANT, "sha256": digest_bytes(occupant_bytes(workflow, identity))}
-    current = occupant_pointer(root)
-    if current is not None and current != expected:
-        raise CheckError("occupant_replaced", "Worktree occupant replaced; nothing deleted")
+    expected = expected_occupant(root, state)
+    owned_occupant(root, state)
     diagnostic = {"contract": "knowledge-core-occupant-recovery/v1", "workflow_id": workflow,
                   "occupant": expected, "state_sha256": digest_bytes(evidence_bytes(root, f".agents/orchestration/runtime/{workflow}.json")),
                   "identity": identity}

@@ -11,10 +11,11 @@ from check_knowledge_targets import CheckError
 
 class CoreBoundaryTests(unittest.TestCase):
     def test_outstanding_blocks_new_dispatch(self):
-        state = {}
         for key in ("outstanding_boundary", "expected_review"):
-            with self.subTest(key=key), patch.object(core, "context", return_value=({key: {"ref": "x"}}, {}, "w")):
-                with self.assertRaises(CheckError):
+            k = {key: {"ref": "x"}}
+            state = {"workflow_id": "w", "execution": {"project_knowledge": k}}
+            with self.subTest(key=key), patch.object(core, "context", return_value=(k, {}, "w")):
+                with self.assertRaisesRegex(CheckError, "Outstanding boundary or dispatch claim"):
                     core.prepare(Path("."), state, {})
 
     def test_history_cannot_drop_accepted_result(self):
@@ -28,17 +29,20 @@ class CoreBoundaryTests(unittest.TestCase):
 
     def test_duplicate_dispatch_rejected(self):
         k = {"results": []}
-        state = {"current_state": "IMPLEMENTATION"}
+        state = {"workflow_id": "w", "current_state": "IMPLEMENTATION",
+                 "execution": {"project_knowledge": k}}
         with patch.object(core, "context", return_value=(k, {}, "w")), \
                 patch.object(core, "closed", return_value=[({"dispatch_id": "d"}, {})]), \
                 patch.object(core, "dispatch_identity", return_value=({"dispatch_id": "d"}, "implementer", "approved_production")):
-            with self.assertRaises(CheckError):
+            with self.assertRaisesRegex(CheckError, "Dispatch identity already used"):
                 core.prepare(Path("."), state, {})
 
     def test_result_without_boundary_rejected(self):
-        with patch.object(core, "context", return_value=({"results": []}, {}, "w")):
-            with self.assertRaises(CheckError):
-                core.resolve(Path("."), {}, {})
+        k = {"results": []}
+        state = {"workflow_id": "w", "execution": {"project_knowledge": k}}
+        with patch.object(core, "context", return_value=(k, {}, "w")):
+            with self.assertRaisesRegex(CheckError, "No outstanding boundary"):
+                core.resolve(Path("."), state, {})
 
     def test_invalid_pointer_rejected(self):
         with self.assertRaises(CheckError):

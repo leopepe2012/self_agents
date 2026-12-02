@@ -11,7 +11,7 @@ from knowledge_core import (pointer, closed, context, reconcile, MUTATION, REVIE
 from check_result_contract import extract_payload
 from check_knowledge_targets import canonical_digest, RECONCILE_CONTRACT
 from knowledge_bootstrap import verify_default_policy
-from workflow_definition import requires_default, TERMINAL
+from workflow_definition import requires_default, TERMINAL, harness_profile
 import knowledge_worktree as worktree
 
 
@@ -547,7 +547,14 @@ def historical_stage(root,state,intent,boundary,resolution,previous):
         verify(root,workflow,boundary,resolution,historical=True)
     if resolution["outcome"] in ("not_started", "interrupted", "uncorrectable_return") or is_rejected(resolution):
         outputs=state.get("metadata",{}).get("raw_context",{}).get("agent_outputs",[])
-        if not isinstance(outputs,list) or any(isinstance(e,dict) and e.get("dispatch_id")==boundary["dispatch_id"] for e in outputs):
+        if not isinstance(outputs,list):
+            reject("Historical recovery contradicts ordinary result index")
+        matches = [e for e in outputs if isinstance(e,dict) and e.get("dispatch_id")==boundary["dispatch_id"]]
+        indexed = None
+        if resolution["outcome"] == "uncorrectable_return":
+            from knowledge_return_correction import verify_uncorrectable_index
+            indexed = verify_uncorrectable_index(root,workflow,boundary,read(resolution["diagnostic"]),historical=True)
+        if matches != ([indexed] if indexed is not None else []):
             reject("Historical recovery contradicts ordinary result index")
         return
     from knowledge_result_lineage import committed_pointer
@@ -637,7 +644,8 @@ def historical(root, state):
     k = state["execution"]["project_knowledge"]
     if "native_guard" in k or "native_adoption_ref" in k:
         reject("Native history uses separate verification")
-    if k.get("outstanding_boundary") or k.get("expected_review") or k.get("dispatch_claim") or k.get("partial_recovery"):
+    if any(k.get(field) for field in ("outstanding_boundary", "expected_review", "dispatch_claim",
+                                      "partial_recovery", "correction_boundary", "correction_claim")):
         reject("Terminal candidate retains unresolved boundary, claim or partial mutation")
     from knowledge_native import journal
     journal(root,state)
@@ -715,12 +723,13 @@ def historical(root, state):
         if type(entry) is not int or entry<last_entry:
             reject("Historical stage entry order differs")
         last_entry=entry
-        if b3_profile(k):
+        if b3_profile(k) or harness_profile(k):
             from knowledge_core import logical_slot
             if (not 0<entry<=len(state["history"]) or
                     logical_slot({**state,"current_state":boundary["state"],
                                   "history":state["history"][:entry]},digest)!=boundary["slot_id"]):
-                reject("Historical B3 allocation differs from derived logical slot")
+                profile = "harness" if harness_profile(k) else "B3"
+                reject("Historical " + profile + " allocation differs from derived logical slot")
         schedule=intents[digest].get("staging_schedule") or {}
         if schedule:
             writer=schedule["writer_dispatch_id"]
@@ -732,10 +741,9 @@ def historical(root, state):
                     or any(b["dispatch_id"] in earlier and earlier.index(b["dispatch_id"])>=earlier.index(did) for b,e in seen)):
                 reject("Historical dispatch order violates approved schedule")
             if boundary["attempt"]>1 and did not in earlier:
-                from workflow_definition import harness_profile
-                post_retry = (harness_profile(k) and boundary["attempt"] == 2
-                              and boundary["role"] == "tester" and boundary["state"] == "TESTING"
-                              and any(b["dispatch_id"] == writer and e["outcome"] == "accepted" for b, e in seen))
+                from knowledge_core import post_retry_eligible
+                post_retry = post_retry_eligible(k, boundary["attempt"], boundary["role"],
+                                                 boundary["state"], digest, writer, seen, prior)
                 if not post_retry:
                     reject("Historical retry lacks reserved schedule ID")
             if boundary["contract"]==MUTATION and boundary.get("staging_slot")!=(did if did in [writer,*earlier] else None):
@@ -876,6 +884,10 @@ def admission_observation(root, state, did, *, excluded=(), own_lock=None, guard
     for ref, (raw, value) in sorted(files.items()):
         pin = {"ref": ref, "sha256": digest_bytes(raw)}
         contract = value.get("contract", "") if isinstance(value, dict) else ""
+        if not isinstance(contract, str):
+            # Invalid contract metadata is not evidence of no execution.
+            value = None
+            contract = ""
         if (ref, pin["sha256"]) in excluded and contract in (
                 "knowledge-core-admission-refusal/v1", "knowledge-core-admission-observation/v1", "orchestrator-transition-decision/v1"):
             continue
@@ -894,7 +906,10 @@ def admission_observation(root, state, did, *, excluded=(), own_lock=None, guard
     raw_lock = read_optional_bytes(root, lock_ref)
     if raw_lock is not None and own_lock is not None and raw_lock == own_lock:
         lock = strict_json(raw_lock, lock_ref, "core_admission_uncertain")
-        if lock.get("operation") == "transition-publish" and lock.get("guard_token") == guard:
+        if (lock.get("operation") == "transition-publish" and isinstance(guard, str)
+                and lock.get("guard_token") == guard
+                and lock.get("state_name") == workflow + ".json"
+                and lock.get("expected_state_sha256") == digest_bytes(evidence_bytes(root, f".agents/orchestration/runtime/{workflow}.json"))):
             raw_lock = None
     closed_ids = [pointer(root, workflow, pointer(root, workflow, p)["boundary"])["dispatch_id"]
                   for p in k.get("boundary_history", [])]

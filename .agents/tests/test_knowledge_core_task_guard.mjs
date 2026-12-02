@@ -76,13 +76,13 @@ function occupiedLinkedFixture(t) {
   const gitDir = fs.realpathSync(execFileSync('git', ['rev-parse', '--absolute-git-dir'], {cwd:linked, encoding:'utf8'}).trim());
   const commonDir = fs.realpathSync(path.resolve(linked, execFileSync('git', ['rev-parse', '--git-common-dir'], {cwd:linked, encoding:'utf8'}).trim()));
   const identity = put(runtime+'/'+f.workflow+'-evidence/core-worktree-identity.json', {
-    contract:'knowledge-core-worktree-identity/v1', workspace:fs.realpathSync(linked), git_dir:gitDir, common_dir:commonDir
+    worktree:fs.realpathSync(linked), git_dir:gitDir, common_dir:commonDir
   });
   f.state.execution.project_knowledge.contract_profile = 'knowledge-core/harness-v1';
   f.state.execution.project_knowledge.worktree_identity = identity;
   put(f.stateRef, f.state);
   put(runtime+'/.knowledge-core-worktree-occupant.json', {
-    contract:'knowledge-core-worktree-occupant/v1', workflow_id:f.workflow, identity
+    workflow_id:f.workflow, identity
   });
   const ownerSession = path.join(linked, 'main.jsonl');
   fs.writeFileSync(ownerSession, '{}\n');
@@ -92,7 +92,7 @@ function occupiedLinkedFixture(t) {
   fs.writeFileSync(foreignSession, '{}\n');
   const foreign = {cwd:linked, agent:{kind:'main'}, sessionManager:{getSessionFile:()=>foreignSession}};
   const owner = {cwd:linked, agent:{kind:'main'}, sessionManager:{getSessionFile:()=>ownerSession}};
-  return {linked, foreign, owner, f};
+  return {linked, foreign, owner, f, put, identity};
 }
 
 test('VP-012 occupied linked worktree isolates foreign sessions and keeps read-only work', async t => {
@@ -113,6 +113,106 @@ test('VP-012 occupied linked worktree isolates foreign sessions and keeps read-o
     const verdict = guard.guardWrite({toolName:'edit', input:{path:path.join(linked, 'src/a.py')}}, foreign);
     assert.match(verdict?.reason ?? '', /use a separate linked worktree/);
   });
+});
+
+test('VP-035 correction marker, child limits and lifecycle replay retain original claim', t => {
+  const {linked, owner, foreign, f, put}=occupiedLinkedFixture(t);
+  const k=f.state.execution.project_knowledge;
+  const folder='.agents/orchestration/runtime/'+f.workflow+'-evidence/';
+  const parentClaim=put(folder+'parent-claim.json',{contract:'knowledge-core-dispatch-claim/v1',
+    workflow_id:f.workflow,boundary:f.boundary,dispatch_id:'d1',intent_digest:'a'.repeat(64)});
+  k.dispatch_claim=parentClaim;
+  const report=folder+'ordinary-return.md';
+  const boundary=put(folder+'correction-boundary.json',{
+    contract:'knowledge-core-correction-boundary/v1',workflow_id:f.workflow,
+    parent_boundary:f.boundary,parent_claim:parentClaim,parent_dispatch_id:'d1',
+    dispatch_id:'d1-c1',index:1,role:'implementer',state:'IMPLEMENTATION',
+    intent_digest:'a'.repeat(64),allowed_paths:[report],
+    native_owner:hash(Buffer.from(fs.realpathSync(owner.sessionManager.getSessionFile())))});
+  k.correction_boundary=boundary;
+  put(f.stateRef,f.state);
+  let claims=0;
+  const guard=createCoreTaskGuard((root,workflow,expected,request,operation)=>{
+    assert.equal(operation,'correction-claim');
+    assert.equal(expected,hash(fs.readFileSync(path.join(root,f.stateRef))));
+    const value=JSON.parse(fs.readFileSync(path.join(root,request.ref),'utf8'));
+    assert.deepEqual(value.boundary,boundary);
+    k.correction_claim=value.claim;
+    put(f.stateRef,f.state);
+    claims++;
+  });
+  guard.bind(f.workflow,owner);
+  const evt={toolName:'task',toolCallId:'correction-call',input:{tasks:[{
+    agent:'implementer',task:'KNOWLEDGE_CORE_CORRECTION d1 1 '+boundary.sha256}]}};
+  assert.equal(guard.before(evt,foreign).block,true);
+  assert.equal(guard.before({...evt,input:{tasks:[{agent:'tester',task:evt.input.tasks[0].task}]}},owner).block,true);
+  assert.equal(guard.before(evt,owner,{commit:false}),undefined);
+  assert.equal(guard.before(evt,owner),undefined);
+  assert.equal(claims,1);
+  assert.equal(guard.before(evt,owner).block,true);
+  const childFile=path.join(linked,'correction-child.jsonl');
+  fs.writeFileSync(childFile,'{}\n');
+  const native={parentToolCallId:evt.toolCallId,index:0,agent:'implementer',id:'correction-child',sessionFile:childFile};
+  guard.lifecycle({...native,status:'started'});
+  const child={cwd:linked,agent:{kind:'sub',id:native.id},sessionManager:{getSessionFile:()=>childFile}};
+  assert.equal(guard.guardWrite({toolName:'read',input:{path:report}},child),undefined);
+  assert.equal(guard.guardWrite({toolName:'write',input:{path:path.join(linked,report)}},child),undefined);
+  for(const toolName of ['bash','edit','task']) {
+    const result=toolName==='task'?guard.before({toolName,input:{agent:'thinker',task:'nested'}},child):
+      guard.guardWrite({toolName,input:{path:path.join(linked,'src/a.py')}},child);
+    assert.equal(result?.block,true,toolName);
+  }
+  guard.lifecycle({...native,id:'foreign-child',status:'completed'});
+  const terminal=path.join(linked,folder+'core-lifecycle-'+boundary.sha256+'-terminal.json');
+  assert.equal(fs.existsSync(terminal),false);
+  guard.lifecycle({...native,status:'completed'});
+  const original=fs.readFileSync(terminal);
+  const dir=path.join(linked,folder);
+  // After settlement the original parent claim remains. A restarted guard
+  // must locate the correction admission by call identity, not parent claim.
+  delete k.correction_boundary;
+  delete k.correction_claim;
+  put(f.stateRef,f.state);
+  const restarted=createCoreTaskGuard();
+  restarted.bind(f.workflow,owner);
+  const before=fs.readdirSync(dir).sort();
+  restarted.lifecycle({...native,status:'started'});
+  restarted.lifecycle({...native,status:'completed'});
+  assert.deepEqual(fs.readdirSync(dir).sort(),before);
+  restarted.lifecycle({...native,id:'foreign-after-restart',status:'completed'});
+  assert.equal(fs.readdirSync(dir).length,before.length+1);
+  assert.deepEqual(fs.readFileSync(terminal),original);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(linked,f.stateRef))).execution.project_knowledge.dispatch_claim,parentClaim);
+});
+
+test('VP-038 terminal release cannot select a foreign occupant or strand its own', t => {
+  const {linked,owner,f,put,identity}=occupiedLinkedFixture(t);
+  const occupantRef='.agents/orchestration/runtime/.knowledge-core-worktree-occupant.json';
+  const occupantPath=path.join(linked,occupantRef);
+  const owned=fs.readFileSync(occupantPath);
+  let calls=0;
+  const guard=createCoreTaskGuard(()=>assert.fail('must not claim'),()=>assert.fail('must not bootstrap'),
+    null,()=>{},(root,workflow,expected,diagnostic,operation)=>{
+      assert.equal(operation,'recover-occupant');
+      assert.equal(diagnostic.occupant.sha256,hash(owned));
+      assert.deepEqual(diagnostic.identity,identity);
+      calls++;
+      fs.unlinkSync(occupantPath);
+    });
+  guard.bind(f.workflow,owner);
+  f.state.current_state='CANCELLED';f.state.status='cancelled';
+  delete f.state.execution.project_knowledge.outstanding_boundary;
+  put(f.stateRef,f.state);
+  fs.unlinkSync(path.join(linked,f.bindingRef));
+  put(occupantRef,{workflow_id:'foreign',identity});
+  const foreign=fs.readFileSync(occupantPath);
+  assert.throws(()=>guard.release(f.workflow,owner),/worktree_identity_mismatch/);
+  assert.deepEqual(fs.readFileSync(occupantPath),foreign);
+  assert.equal(calls,0);
+  fs.writeFileSync(occupantPath,owned);
+  assert.equal(guard.release(f.workflow,owner).status,'released');
+  assert.equal(calls,1);
+  assert.equal(fs.existsSync(occupantPath),false);
 });
 
 test('VP-039 occupied linked worktree preserves foreign-edited bytes', t => {

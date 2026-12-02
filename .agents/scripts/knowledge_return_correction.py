@@ -47,6 +47,7 @@ def parent(root, state, *, outstanding=False):
     lifecycle = inspect_lifecycle(root, workflow, active, boundary, claim, owner=boundary.get("native_owner"))
     if lifecycle["status"] != "completed":
         reject("correction_uncertain", "Parent native terminal must be completed; retain boundary for interrupted/partial recovery")
+    pointer(root, workflow, boundary["baseline"])
     delta = changed_paths_v2(root, boundary["baseline"]["ref"])
     if delta - set(boundary["allowed_paths"]):
         reject("correction_uncertain", "Parent delta outside allowed paths: " + ", ".join(sorted(delta - set(boundary["allowed_paths"]))))
@@ -163,14 +164,26 @@ def remaining(baseline, allowed):
 
 def check_context(root, state, boundary, observation_ref, payload=None):
     from check_result_contract import Findings, context_findings
-    observation = pointer(root, state["workflow_id"], observation_ref)
-    dispatch = pointer(root, state["workflow_id"], boundary["dispatch"])
+    workflow = state["workflow_id"]
+    observation = pointer(root, workflow, observation_ref)
+    k = state["execution"]["project_knowledge"]
+    correcting = boundary.get("contract") == BOUNDARY
+    active = k.get("correction_boundary" if correcting else "outstanding_boundary")
+    claim = k.get("correction_claim" if correcting else "dispatch_claim")
+    if not active or observation.get("boundary") != active or pointer(root, workflow, active) != boundary:
+        reject("correction_preflight_invalid", "Context observation differs from exact current boundary")
+    chain = inspect_lifecycle(root, workflow, active, boundary, claim, owner=boundary.get("native_owner"))
+    if observation.get("native_lifecycle") != chain:
+        reject("correction_preflight_invalid", "Context observation differs from exact native lifecycle")
+    dispatch = pointer(root, workflow, boundary["dispatch"])
     if payload is None:
         epochs = observation.get("epochs", [])
         payload = {"context_preflight": {"resolved_model": observation.get("final_actual_model"),
                     "authoritative_gate": epochs[-1].get("selected_gate") if epochs else None}}
     found = Findings()
     verdict = context_findings(payload, dispatch, observation, root, found)
+    if correcting and verdict == "violated" and "correction_execution_forbidden" in found.codes():
+        reject("correction_execution_forbidden", "Correction child executed a forbidden tool")
     if verdict != "evidenced" or found.outcome() != "verified":
         reject("correction_preflight_invalid", "Receipt/context observation is not correctable; completed parent requires core-uncorrectable")
     return observation
@@ -183,14 +196,28 @@ def prepare(root, state, request, *, eligibility_only=False):
         reject("correction_limit_exhausted", "Correction budget exhausted; use core-uncorrectable")
     if lineage and lineage[-1].get("resolution") is None:
         reject("correction_held", "Unsettled correction remains charged and held")
+    if lineage and pointer(root, workflow, lineage[-1]["resolution"]).get("outcome") == "corrected":
+        reject("correction_held", "Correction already settled successfully; continue original delivery with exact corrected evidence")
     did = boundary["dispatch_id"]
     outputs = state.get("metadata", {}).get("raw_context", {}).get("agent_outputs", [])
     block = state["execution"].get("dispatch_return", {})
-    if any(isinstance(row, dict) and row.get("dispatch_id") == did for row in outputs) or block.get("delivered_report") or block.get("last_verdict") == "delivered":
+    # A completed PRE tester transport can remain in runtime state during
+    # IMPLEMENTATION. Its seal must not disqualify the implementer's return.
+    sealed_tester = boundary["role"] == "tester" and (
+        block.get("delivered_report") or block.get("last_verdict") == "delivered")
+    if any(isinstance(row, dict) and row.get("dispatch_id") == did for row in outputs) or sealed_tester:
         reject("correction_ineligible", "Indexed, sealed or delivered returns require core-uncorrectable")
     kind, allowed = canonical_artifacts(state, boundary, request)
     if any(not isinstance(path, str) or not path.startswith(f".agents/orchestration/runtime/{workflow}-evidence/") for path in allowed):
         reject("correction_ineligible", "Correction artifacts must be canonical workflow artifacts")
+    if kind == "return":
+        requested = request.get("raw_return") or request.get("return")
+        if lineage:
+            first = pointer(root, workflow, lineage[0]["boundary"])
+            if requested != first["originals"][0]["original"] or allowed != first["allowed_paths"]:
+                reject("correction_identity_mismatch", "Retry must name the exact first original return")
+        else:
+            pointer(root, workflow, requested, json=False)
     originals = []
     for ref in allowed:
         raw = evidence_bytes(root, ref)
@@ -209,12 +236,18 @@ def prepare(root, state, request, *, eligibility_only=False):
     observation = request.get("context_observation")
     if boundary["role"] == "tester":
         from knowledge_stage_evidence import tester_plan
-        if tester_plan(root, state) != boundary.get("tester_plan"):
-            reject("correction_ineligible", "Tester plan or dependency drift is not correctable")
+        try:
+            unchanged = tester_plan(root, state) == boundary.get("tester_plan")
+        except (CheckError, ValueError, OSError, KeyError, TypeError) as exc:
+            reject("correction_uncertain", "Tester plan or dependency drift; retain boundary: " + str(exc))
+        if not unchanged:
+            reject("correction_uncertain", "Tester plan or dependency drift; retain boundary")
     if not observation:
         reject("correction_uncertain", "Trusted parent context observation unavailable; retain boundary for interruption recovery")
     check_context(root, state, boundary, observation, facts if kind == "return" else None)
     repairs, evidence = repair_pins(root, facts)
+    if lineage and (repairs != first["ref_repairs"] or evidence != first["evidence"]):
+        reject("correction_changes_fact", "Pinned original correction evidence changed between attempts")
     failure = None
     if kind in ("pre", "final"):
         try:
@@ -224,11 +257,21 @@ def prepare(root, state, request, *, eligibility_only=False):
             failure = {"code": getattr(exc, "code", "report_grammar_invalid"), "detail": str(exc)}
     if kind == "return":
         from check_result_contract import build_report
-        from knowledge_return_rejection import checker_classification
+        from knowledge_return_rejection import (checker_classification, verify_rejection_boundary_evidence,
+                                                verify_claimed_delta)
         ordinary = request.get("ordinary_evidence")
         if not ordinary:
             reject("correction_uncertain", "Ordinary boundary evidence is unavailable; retain the parent boundary")
-        _, checker, _ = build_report(argparse.Namespace(dispatch=boundary["dispatch"]["ref"], result=originals[0]["original"]["ref"],
+        if lineage and ordinary != first["request"].get("ordinary_evidence"):
+            reject("correction_identity_mismatch", "Retry must retain the original ordinary boundary evidence")
+        ordinary_value = pointer(root, workflow, ordinary)
+        verify_rejection_boundary_evidence(boundary, ordinary_value, verified_delta=True)
+        if set(ordinary_value["actual_changed_paths"]) != delta:
+            reject("correction_uncertain", "Ordinary boundary evidence differs from actual parent delta")
+        verify_claimed_delta(raw, ordinary_value, boundary)
+        # The live alias may contain a previous failed correction. Classify
+        # the first immutable original, never the most recent attempted edit.
+        _, checker, _ = build_report(argparse.Namespace(dispatch=boundary["dispatch"]["ref"], result=originals[0]["snapshot"]["ref"],
             boundary_evidence=ordinary["ref"], context_observation=observation["ref"]), root)
         category, code = checker_classification(pointer(root, workflow, boundary["dispatch"]), raw, checker)
         if code != "schema_invalid":
@@ -321,7 +364,10 @@ def same_facts(root, boundary, corrected):
     raw = pointer(root, boundary["workflow_id"], boundary["originals"][0]["snapshot"], json=False).decode("utf-8-sig")
     evidence_text = raw
     for ref, digest in boundary["evidence"].items():
-        data = evidence_bytes(root, ref, digest)
+        try:
+            data = evidence_bytes(root, ref, digest)
+        except CheckError:
+            reject("correction_changes_fact", "Pinned correction evidence changed: " + ref)
         evidence_text += "\n" + data.decode("utf-8-sig", errors="replace")
     def compare(old, new, key=""):
         if isinstance(old, dict) and isinstance(new, dict):
@@ -340,8 +386,8 @@ def same_facts(root, boundary, corrected):
             return isinstance(new, str) and bool(new.strip()) and new in evidence_text
         if isinstance(old, str) and (key.endswith("_ref") or key.endswith("_refs")) and old in boundary["ref_repairs"]:
             pin = boundary["ref_repairs"][old]
-            return new == pin["ref"] and digest_bytes(evidence_bytes(root, pin["ref"])) == pin["sha256"]
-        return old == new
+            return new == pin["ref"] and boundary["evidence"].get(pin["ref"]) == pin["sha256"]
+        return type(old) is type(new) and old == new
     if boundary["kind"] == "return":
         dispatch = pointer(root, boundary["workflow_id"], pointer(root, boundary["workflow_id"], boundary["parent_boundary"])["dispatch"])
         originals = copy.deepcopy(originals)
@@ -398,7 +444,8 @@ def resolve(root, state, request):
             for pair in boundary["originals"][1:]:
                 original = strict_json(pointer(root, workflow, pair["snapshot"], json=False), pair["snapshot"]["ref"], "correction_ineligible")
                 corrected_artifact = strict_json(evidence_bytes(root, pair["original"]["ref"]), pair["original"]["ref"], "correction_invalid")
-                same_facts(root, {**boundary, "kind": "manifest", "facts": original}, corrected_artifact)
+                same_facts(root, {**boundary, "kind": "manifest", "facts": original,
+                                  "originals": [pair]}, corrected_artifact)
             if boundary["kind"] in ("pre", "final"):
                 from knowledge_stage_evidence import validate_tester_delivery
                 validate_tester_delivery(root, state, corrected_raw)
@@ -406,6 +453,8 @@ def resolve(root, state, request):
                 from check_result_contract import build_report
                 original_request = boundary["request"]
                 parent_boundary = pointer(root, workflow, boundary["parent_boundary"])
+                pointer(root, workflow, original_request["ordinary_evidence"])
+                pointer(root, workflow, boundary["context_observation"])
                 code, _, _ = build_report(argparse.Namespace(dispatch=parent_boundary["dispatch"]["ref"],
                     result=boundary["allowed_paths"][0], boundary_evidence=original_request["ordinary_evidence"]["ref"],
                     context_observation=boundary["context_observation"]["ref"]), root)
@@ -445,10 +494,37 @@ def commit(root, state, request):
 def verify_lineage(root, workflow, lineage, parent_boundary, *, historical=False):
     if not isinstance(lineage, list) or len(lineage) > HARNESS_CORRECTION_LIMIT:
         reject("correction_lineage_invalid", "Invalid charged correction lineage")
+    if not lineage:
+        return lineage
+    original_parent = pointer(root, workflow, parent_boundary, historical=historical)
+    first = None
     for index, row in enumerate(lineage, 1):
         boundary = pointer(root, workflow, row["boundary"], historical=historical)
-        if boundary.get("contract") != BOUNDARY or boundary.get("parent_boundary") != parent_boundary or row.get("index") != index or boundary.get("index") != index:
+        if (boundary.get("contract") != BOUNDARY or boundary.get("parent_boundary") != parent_boundary
+                or row.get("index") != index or boundary.get("index") != index
+                or boundary.get("workflow_id") != workflow
+                or boundary.get("parent_dispatch_id") != original_parent["dispatch_id"]
+                or boundary.get("dispatch_id") != f"{original_parent['dispatch_id']}-c{index}"
+                or any(boundary.get(field) != original_parent.get(field)
+                       for field in ("role", "state", "intent_digest", "native_owner"))):
             reject("correction_lineage_invalid", "Correction parent or index differs")
+        if first is None:
+            first = boundary
+        elif any(boundary.get(field) != first.get(field) for field in (
+                "originals", "facts", "allowed_paths", "ref_repairs", "evidence",
+                "kind", "parent_claim", "parent_lifecycle", "cycle_token", "report_identity")):
+            reject("correction_lineage_invalid", "Correction retry changed the pinned original or parent evidence")
+        parent_claim = pointer(root, workflow, boundary["parent_claim"], historical=historical)
+        if parent_claim != {"contract": "knowledge-core-dispatch-claim/v1",
+                            "workflow_id": workflow, "boundary": parent_boundary,
+                            "dispatch_id": original_parent["dispatch_id"],
+                            "intent_digest": original_parent["intent_digest"]}:
+            reject("correction_lineage_invalid", "Correction parent claim differs")
+        parent_chain = inspect_lifecycle(root, workflow, parent_boundary, original_parent,
+                                         boundary["parent_claim"], historical=historical,
+                                         owner=original_parent.get("native_owner"))
+        if parent_chain["status"] != "completed" or boundary.get("parent_lifecycle") != parent_chain:
+            reject("correction_lineage_invalid", "Correction parent lifecycle differs")
         for pair in boundary["originals"]:
             raw = pointer(root, workflow, pair["snapshot"], json=False, historical=historical)
             if digest_bytes(raw) != pair["original"]["sha256"]:
@@ -457,12 +533,17 @@ def verify_lineage(root, workflow, lineage, parent_boundary, *, historical=False
             reject("correction_held", "Unsettled correction remains held")
         value = pointer(root, workflow, row["resolution"], historical=historical)
         if (value.get("contract") != RESOLUTION or value.get("boundary") != row["boundary"]
+                or value.get("parent_boundary") != parent_boundary or value.get("workflow_id") != workflow
+                or value.get("dispatch_id") != boundary.get("parent_dispatch_id")
                 or value.get("index") != index or value.get("outcome") not in ("corrected", "correction_failed", "correction_not_started")):
             reject("correction_lineage_invalid", "Correction settlement differs")
-        chain = inspect_lifecycle(root, workflow, row["boundary"], boundary, value.get("claim"), historical=historical)
+        chain = inspect_lifecycle(root, workflow, row["boundary"], boundary, value.get("claim"),
+                                  historical=historical, owner=boundary.get("native_owner"))
         if chain != value.get("native_lifecycle"):
             reject("correction_lineage_invalid", "Correction lifecycle changed")
         if value["outcome"] == "corrected":
+            if index != len(lineage):
+                reject("correction_lineage_invalid", "Correction continued after successful settlement")
             observed = pointer(root, workflow, value["context_observation"], historical=historical)
             if (chain["status"] != "completed" or observed.get("verdict") != "evidenced"
                     or observed.get("boundary") != row["boundary"] or observed.get("native_lifecycle") != chain):
@@ -472,15 +553,114 @@ def verify_lineage(root, workflow, lineage, parent_boundary, *, historical=False
                 reject("correction_lineage_invalid", "Correction no-start contradicts lifecycle or delta")
         elif chain["status"] not in ("completed", "failed", "aborted"):
             reject("correction_lineage_invalid", "Failed correction requires a native terminal")
-        for pair in value.get("attempt_snapshots", []):
-            pointer(root, workflow, pair["snapshot"], json=False, historical=historical)
+        attempts = value.get("attempt_snapshots", [])
+        expected_paths = [] if value["outcome"] == "correction_not_started" else boundary["allowed_paths"]
+        if [pair["original"]["ref"] for pair in attempts] != expected_paths:
+            reject("correction_lineage_invalid", "Correction attempt snapshot paths differ")
+        for pair in attempts:
+            raw = pointer(root, workflow, pair["snapshot"], json=False, historical=historical)
+            if digest_bytes(raw) != pair["original"]["sha256"]:
+                reject("correction_lineage_invalid", "Correction attempt snapshot identity differs")
     return lineage
+
+
+def corrected_selection(root, workflow, lineage, parent_boundary, selected, *, historical=False):
+    """Bind the ordinary delivery to the last successful correction's exact bytes.
+
+    A valid schema or a matching cycle token alone cannot authorize later
+    changes to facts. Historical reads compare pointers, not mutable aliases.
+    """
+    if not lineage:
+        return
+    verify_lineage(root, workflow, lineage, parent_boundary, historical=historical)
+    row = lineage[-1]
+    boundary = pointer(root, workflow, row["boundary"], historical=historical)
+    result = pointer(root, workflow, row["resolution"], historical=historical)
+    if result["outcome"] != "corrected":
+        reject("correction_held", "No successful correction settlement; retain parent for correction or uncorrectable recovery")
+    if selected != [pair["original"] for pair in result["attempt_snapshots"]]:
+        reject("correction_changes_fact", "Ordinary delivery differs from settled correction artifact identity")
+    if not historical:
+        for ref in selected:
+            pointer(root, workflow, ref, json=False)
+
+def tester_corrected_selection(root, state, report):
+    k = state["execution"]["project_knowledge"]
+    if not harness_profile(k):
+        return
+    active = k.get("outstanding_boundary")
+    if not active:
+        return
+    workflow = state["workflow_id"]
+    boundary = pointer(root, workflow, active)
+    lineage = k.get("correction_lineage", {}).get(boundary["dispatch_id"], [])
+    if not lineage:
+        return
+    selected = [report]
+    if boundary["state"] == "PRE_IMPLEMENT_TESTING":
+        manifest = state["artifacts"]["base_spec_test_manifest"]
+        selected.append({"ref": manifest, "sha256": digest_bytes(evidence_bytes(root, manifest))})
+    corrected_selection(root, workflow, lineage, active, selected)
+
+
+def indexed_uncorrectable(root, state, boundary):
+    """Preserve, rather than delete or accept, a previously indexed return."""
+    workflow = state["workflow_id"]
+    outputs = state.get("metadata", {}).get("raw_context", {}).get("agent_outputs", [])
+    if not isinstance(outputs, list):
+        reject("correction_uncertain", "Ordinary result index is not readable")
+    matches = [row for row in outputs if isinstance(row, dict)
+               and row.get("dispatch_id") == boundary["dispatch_id"]]
+    if not matches:
+        return None
+    if len(matches) != 1:
+        reject("correction_uncertain", "Ambiguous ordinary result index; retain parent boundary")
+    row = copy.deepcopy(matches[0])
+    dispatch = pointer(root, workflow, boundary["dispatch"])
+    if any(row.get(field) != dispatch.get(field) for field in
+           ("result_contract", "agent", "variant", "dispatch_id")):
+        reject("correction_uncertain", "Indexed result identity differs from parent dispatch")
+    snapshots = []
+    for field in ("result_ref", "acceptance_ref"):
+        ref = row.get(field)
+        if not isinstance(ref, str):
+            reject("correction_uncertain", "Missing exact indexed return or acceptance")
+        raw = evidence_bytes(root, ref)
+        original = {"ref": ref, "sha256": digest_bytes(raw)}
+        pointer(root, workflow, original, json=False)
+        snapshots.append({"original": original, "snapshot": retain_bytes(root, workflow, raw)})
+    return {"entry": row, "snapshots": snapshots}
+
+
+def verify_uncorrectable_index(root, workflow, boundary, diagnostic, *, historical=False):
+    value = diagnostic.get("indexed_return")
+    if value is None:
+        return None
+    row = value["entry"]
+    dispatch = pointer(root, workflow, boundary["dispatch"], historical=historical)
+    if any(row.get(field) != dispatch.get(field) for field in
+           ("result_contract", "agent", "variant", "dispatch_id")):
+        reject("correction_lineage_invalid", "Uncorrectable index identity differs")
+    snapshots = value["snapshots"]
+    if len(snapshots) != 2 or [p["original"]["ref"] for p in snapshots] != [
+            row.get("result_ref"), row.get("acceptance_ref")]:
+        reject("correction_lineage_invalid", "Uncorrectable index snapshot paths differ")
+    for pair in snapshots:
+        raw = pointer(root, workflow, pair["snapshot"], json=False, historical=historical)
+        digest = pair["original"]["sha256"]
+        if digest_bytes(raw) != digest or pair["snapshot"] != {
+                "ref": f".agents/orchestration/runtime/{workflow}-evidence/core-artifact-{digest}.bin",
+                "sha256": digest}:
+            reject("correction_lineage_invalid", "Uncorrectable index snapshot digest differs")
+    return row
 
 
 def uncorrectable(root, state, request):
     k, _, workflow, active, boundary, claim_ref, lifecycle, delta = parent(root, state)
     lineage = k.get("correction_lineage", {}).get(boundary["dispatch_id"], [])
     verify_lineage(root, workflow, lineage, active)
+    if lineage and pointer(root, workflow, lineage[-1]["resolution"]).get("outcome") == "corrected":
+        reject("correction_held", "Successful correction requires exact ordinary delivery, not uncorrectable settlement")
     reason = request.get("reason")
     if not isinstance(reason, str) or not reason.strip():
         reject("correction_ineligible", "Certain ineligibility or exhaustion reason required")
@@ -503,6 +683,11 @@ def uncorrectable(root, state, request):
     diagnostic = {"contract": "knowledge-core-uncorrectable/v1", "workflow_id": workflow,
                   "boundary": active, "dispatch_id": boundary["dispatch_id"], "reason": reason,
                   "originals": originals, "correction_lineage": lineage, "delta": sorted(delta)}
+    indexed = indexed_uncorrectable(root, state, boundary)
+    if indexed is not None:
+        if boundary["role"] != "tester" and originals[0]["original"] != indexed["snapshots"][0]["original"]:
+            reject("correction_uncertain", "Uncorrectable original differs from indexed return")
+        diagnostic["indexed_return"] = indexed
     diagnostic_pointer = store(root, workflow, "uncorrectable", diagnostic)
     resolution = {"contract": "knowledge-core-resolution/v1", "workflow_id": workflow, "boundary": active,
                   "dispatch_id": boundary["dispatch_id"], "outcome": "uncorrectable_return", "claim": claim_ref,
