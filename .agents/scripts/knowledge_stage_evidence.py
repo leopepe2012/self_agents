@@ -723,6 +723,34 @@ def tester_allowed_events(phase,status,classes):
     return compatible or {blocked}
 
 
+def tester_report_evidence_paths(report,*,pre):
+    """Raw evidence paths a tester report must resolve through dependency_pointer.
+
+    Single source for the delivery validator and the correction policy, so
+    "evidence the validator always requires" cannot diverge. `report` has the
+    validator's own projection form (PRE: pre_projection rows, final: JSON).
+    """
+    paths=set()
+    if pre:
+        for row in report["observations"]:
+            if row.get("evidence_refs"):
+                paths.update(yaml_ids(row["evidence_refs"]))
+        for row in report["blockers"]:
+            if row.get("evidence_ref") and row["evidence_ref"].strip() not in ("null","~"):
+                paths.add(yaml_scalar(row["evidence_ref"]))
+    else:
+        for row in report["case_results"]:
+            paths.update(row.get("evidence_refs",[]))
+            if row.get("origin_evidence_ref"):
+                paths.add(row["origin_evidence_ref"])
+        for row in report.get("failures",[]):
+            if row.get("stack_trace_ref"):
+                paths.add(row["stack_trace_ref"])
+            for key in ("file_refs","artifact_refs"):
+                paths.update(row.get(key,[]))
+    return paths
+
+
 def validate_tester_delivery(root,state,raw,*,result=None,event=None):
     """Validate the exact report bytes, independent of return transport or native success."""
     from knowledge_core import pointer
@@ -754,26 +782,9 @@ def validate_tester_delivery(root,state,raw,*,result=None,event=None):
     # Capture exact dependency pointers. Existing plan/input pins are checked
     # by tester_plan; output dependencies are rechecked before the seal CAS.
     refs={"plan":plan_ref,**tester_inputs(root,state)}
-    paths=set()
-    if phase=="PRE_IMPLEMENT_TESTING":
-        if report["manifest_ref"] is not None:
-            refs["manifest"]=artifact_pointer(root,state,"base_spec_test_manifest")
-        for row in report["observations"]:
-            if row.get("evidence_refs"):
-                paths.update(yaml_ids(row["evidence_refs"]))
-        for row in report["blockers"]:
-            if row.get("evidence_ref") and row["evidence_ref"].strip() not in ("null","~"):
-                paths.add(yaml_scalar(row["evidence_ref"]))
-    else:
-        for row in report["case_results"]:
-            paths.update(row.get("evidence_refs",[]))
-            if row.get("origin_evidence_ref"):
-                paths.add(row["origin_evidence_ref"])
-        for row in report.get("failures",[]):
-            if row.get("stack_trace_ref"):
-                paths.add(row["stack_trace_ref"])
-            for key in ("file_refs","artifact_refs"):
-                paths.update(row.get(key,[]))
+    if phase=="PRE_IMPLEMENT_TESTING" and report["manifest_ref"] is not None:
+        refs["manifest"]=artifact_pointer(root,state,"base_spec_test_manifest")
+    paths=tester_report_evidence_paths(report,pre=phase=="PRE_IMPLEMENT_TESTING")
     from workflow_definition import b4_profile
     if b4_profile(state.get("execution",{}).get("project_knowledge",{})):
         for path in paths-reuse_paths:

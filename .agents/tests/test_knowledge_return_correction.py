@@ -73,13 +73,45 @@ class CorrectionInvariantTests(unittest.TestCase):
                 self.assertEqual(refused.exception.code, "correction_changes_fact")
 
     def test_tester_policy_refuses_missing_evidence_before_any_normalization(self):
-        facts = {"case_results": [{"case_id": "VP-001", "result": "passed",
-                                   "evidence_refs": ["missing.log"]}]}
-        with patch("knowledge_stage_evidence.validate_tester_delivery") as validate:
-            policy = correction.tester_failure_policy(Path("."), {}, b"{}", "final",
-                facts, {}, {}, ValueError("delivery refused"))
-        self.assertEqual(policy, "invalid_or_stale_evidence")
-        validate.assert_not_called()
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            facts = {"case_results": [{"case_id": "VP-001", "result": "passed",
+                                       "evidence_refs": ["missing.log"]}]}
+            with patch("knowledge_stage_evidence.validate_tester_delivery") as validate:
+                policy = correction.tester_failure_policy(Path(folder), {}, b"{}", "final",
+                    facts, {}, {}, ValueError("delivery refused"))
+            self.assertEqual(policy, "missing_original_evidence")
+            validate.assert_not_called()
+
+    def test_tester_policy_classifies_unpinned_original_evidence(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "occupied-dir").mkdir()
+            cases = (
+                ("absent_posix", {"case_results": [{"case_id": "VP-001", "evidence_refs": ["missing.log"]}]},
+                 "missing_original_evidence"),
+                ("absolute", {"case_results": [{"case_id": "VP-001", "evidence_refs": ["/abs/missing.log"]}]},
+                 "missing_original_evidence"),
+                ("backslash", {"case_results": [{"case_id": "VP-001", "evidence_refs": ["missing\\path.log"]}]},
+                 "missing_original_evidence"),
+                ("absent_line_suffix", {"case_results": [{"case_id": "VP-001", "evidence_refs": ["missing.log:12"]}]},
+                 "missing_original_evidence"),
+                ("directory", {"case_results": [{"case_id": "VP-001", "evidence_refs": ["occupied-dir"]}]},
+                 "invalid_or_stale_evidence"),
+                ("non_evidence_field", {"case_results": [], "other_ref": "missing.log"},
+                 "invalid_or_stale_evidence"),
+                ("mixed", {"case_results": [{"case_id": "VP-001",
+                                             "evidence_refs": ["missing.log", "occupied-dir"]}]},
+                 "invalid_or_stale_evidence"),
+            )
+            for name, facts, expected in cases:
+                with self.subTest(case=name), \
+                        patch("knowledge_stage_evidence.validate_tester_delivery") as validate:
+                    policy = correction.tester_failure_policy(root, {}, b"{}", "final",
+                        facts, {}, {}, ValueError("delivery refused"))
+                    self.assertEqual(policy, expected)
+                    validate.assert_not_called()
 
     def test_post_policy_only_probes_exact_pinned_ref_repairs(self):
         facts = {"status": "failed", "case_results": [{"case_id": "VP-001",

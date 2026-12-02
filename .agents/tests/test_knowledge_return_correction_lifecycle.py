@@ -236,6 +236,134 @@ class CorrectionLifecycleTests(NativeEvidenceFixture):
         self.assertEqual(value["outcome"], "correction_failed")
         self.assertEqual(value["diagnostic"]["code"], "correction_execution_forbidden")
 
+    def report_with_evidence(self, ref):
+        return (self.header + "    - artifact_id: PRE-O-020\n"
+                "      requirement_or_case_ids: [REQ-012, VP-031]\n"
+                "      observation: expected_red\n"
+                f"      evidence_refs: [{ref}]\n"
+                "  blockers: []\n\x60\x60\x60\n").encode()
+
+    def test_vp001_certain_missing_original_evidence_settles_uncorrectable(self):
+        missing = PREFIX + "missing-observation.log"
+        original = self.report_with_evidence(missing)
+        self.save(self.report, original)
+        before = (self.root / STATE_REF).read_bytes()
+        request = {"context_observation": self.parent_observation, "dispatch": self.dispatch("tester-1-c1")}
+        with self.assertRaises(CheckError) as refused:
+            correction.prepare(self.root, self.state(), request)
+        self.assertEqual(refused.exception.code, "correction_ineligible")
+        proposal = correction.uncorrectable(self.root, self.state(),
+            {"reason": "original evidence is certainly absent", "context_observation": self.parent_observation})
+        self.assertEqual(proposal["resolution"]["outcome"], "uncorrectable_return")
+        self.assertFalse(proposal["transition_authorized"])
+        self.assertEqual((self.root / STATE_REF).read_bytes(), before)
+        self.assert_parent_held()
+        originals = proposal["diagnostic"]["originals"]
+        self.assertEqual([row["original"]["ref"] for row in originals],
+                         [self.report, self.state()["artifacts"]["base_spec_test_manifest"]])
+        self.assertEqual(pointer(self.root, WORKFLOW, originals[0]["snapshot"], json=False), original)
+        ref = self.store("fixture-uncorrectable-resolution", proposal["resolution"])
+        result = self.publish("uncorrectable", {"reason": "original evidence is certainly absent",
+            "context_observation": self.parent_observation, "resolution": ref})
+        self.assertFalse(result["ordinary_success"])
+        knowledge = self.knowledge()
+        self.assertIsNone(knowledge["outstanding_boundary"])
+        self.assertEqual(knowledge["results"], [])
+        self.assertEqual(knowledge["boundary_history"], [ref])
+
+    def test_vp003_held_classes_stay_held_on_both_routes(self):
+        def refused(prepare, uncorrectable):
+            before = (self.root / STATE_REF).read_bytes()
+            with self.assertRaises(CheckError) as first:
+                correction.prepare(self.root, self.state(), prepare)
+            self.assertEqual(first.exception.code, "correction_uncertain")
+            message = str(first.exception)
+            self.assertIn("unclassified_or_unproved", message)
+            self.assertNotIn("authorized fresh execution", message)
+            self.assertNotIn("fresh execution", message)
+            self.assertIn("partial/interrupted recovery", message)
+            with self.assertRaises(CheckError) as second:
+                correction.uncorrectable(self.root, self.state(), uncorrectable)
+            self.assertEqual(second.exception.code, "correction_uncertain")
+            self.assertEqual((self.root / STATE_REF).read_bytes(), before)
+            self.assert_parent_held()
+
+        # (i) an unpinned ref whose path is occupied by a directory is unsafe, not absent.
+        self.save(self.report, self.report_with_evidence(PREFIX + "evidence-dir"))
+        (self.root / PREFIX / "evidence-dir").mkdir()
+        refused({"context_observation": self.parent_observation, "dispatch": self.dispatch("tester-1-c1")},
+                {"reason": "unsafe pin", "context_observation": self.parent_observation})
+        (self.root / PREFIX / "evidence-dir").rmdir()
+
+        # (ii) every ref is pinned; validation still fails for an unclassified reason.
+        self.save(self.report, self.corrected.replace(b"status: ready", b"status: blocked"))
+        refused({"context_observation": self.parent_observation, "dispatch": self.dispatch("tester-1-c1")},
+                {"reason": "unclassified refusal", "context_observation": self.parent_observation})
+
+    def test_vp004_child_edit_of_allowed_pinned_manifest_settles_failed(self):
+        active, boundary, claim = self.prepare_arm_claim(1)
+        manifest_ref = self.state()["artifacts"]["base_spec_test_manifest"]
+        edited = (self.root / manifest_ref).read_bytes() + b" "
+        (self.root / manifest_ref).write_bytes(edited)
+        observation = self.capture(active, self.chain(active, boundary, claim))
+        value, _ = self.settle(observation)
+        self.assertEqual(value["outcome"], "correction_failed")
+        self.assertEqual(value["diagnostic"]["code"], "correction_changes_fact")
+        self.assertEqual([pair["original"]["ref"] for pair in value["attempt_snapshots"]],
+                         boundary["allowed_paths"])
+        pair = next(pair for pair in value["attempt_snapshots"] if pair["original"]["ref"] == manifest_ref)
+        self.assertEqual(pointer(self.root, WORKFLOW, pair["snapshot"], json=False), edited)
+        self.assertEqual(len(self.knowledge()["correction_lineage"]["tester-1"]), 1)
+
+    def test_vp005_retained_attempt_bytes_are_certainly_ineligible(self):
+        active, boundary, claim = self.prepare_arm_claim(1)
+        manifest_ref = self.state()["artifacts"]["base_spec_test_manifest"]
+        (self.root / manifest_ref).write_bytes((self.root / manifest_ref).read_bytes() + b" ")
+        observation = self.capture(active, self.chain(active, boundary, claim))
+        value, _ = self.settle(observation)
+        self.assertEqual(value["outcome"], "correction_failed")
+        lineage = copy.deepcopy(self.knowledge()["correction_lineage"]["tester-1"])
+        self.assertEqual(len(lineage), 1)
+        before = (self.root / STATE_REF).read_bytes()
+        with self.assertRaises(CheckError) as refused:
+            correction.prepare(self.root, self.state(), {"context_observation": self.parent_observation,
+                "dispatch": self.dispatch("tester-1-c2")})
+        self.assertEqual(refused.exception.code, "correction_ineligible")
+        self.assertEqual(self.knowledge()["correction_lineage"]["tester-1"], lineage)
+        self.assertEqual((self.root / STATE_REF).read_bytes(), before)
+        proposal = correction.uncorrectable(self.root, self.state(),
+            {"reason": "retained attempt bytes", "context_observation": self.parent_observation})
+        self.assertEqual(proposal["resolution"]["outcome"], "uncorrectable_return")
+        self.assertEqual(proposal["resolution"]["correction_lineage"], lineage)
+        self.assertEqual((self.root / STATE_REF).read_bytes(), before)
+        ref = self.store("fixture-uncorrectable-resolution", proposal["resolution"])
+        result = self.publish("uncorrectable", {"reason": "retained attempt bytes",
+            "context_observation": self.parent_observation, "resolution": ref})
+        self.assertFalse(result["ordinary_success"])
+        self.assertIsNone(self.knowledge()["outstanding_boundary"])
+
+    def test_vp006_unrelated_drift_stays_held(self):
+        active, boundary, claim = self.prepare_arm_claim(1)
+        manifest_ref = self.state()["artifacts"]["base_spec_test_manifest"]
+        original = (self.root / manifest_ref).read_bytes()
+        (self.root / manifest_ref).write_bytes(original + b" ")
+        observation = self.capture(active, self.chain(active, boundary, claim))
+        value, _ = self.settle(observation)
+        self.assertEqual(value["outcome"], "correction_failed")
+        (self.root / manifest_ref).write_bytes(original + b"  ")
+        before = (self.root / STATE_REF).read_bytes()
+        outside = {"correction_ineligible", "correction_identity_mismatch", "correction_preflight_invalid"}
+        with self.assertRaises(CheckError) as refused:
+            correction.prepare(self.root, self.state(), {"context_observation": self.parent_observation,
+                "dispatch": self.dispatch("tester-1-c2")})
+        self.assertNotIn(refused.exception.code, outside)
+        with self.assertRaises(CheckError) as refused:
+            correction.uncorrectable(self.root, self.state(),
+                {"reason": "third-party drift", "context_observation": self.parent_observation})
+        self.assertNotIn(refused.exception.code, outside)
+        self.assertEqual((self.root / STATE_REF).read_bytes(), before)
+        self.assert_parent_held()
+
 
 @unittest.skipUnless(default_live_enabled(), "Harness correction requires active v6")
 class OrdinaryReturnCorrectionTests(NativeEvidenceFixture):

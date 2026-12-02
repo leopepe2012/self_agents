@@ -1,7 +1,9 @@
 """Legacy worktree-lease identity reader, per-record CAS and ordinary acceptance identity regression."""
+import stat
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -214,6 +216,31 @@ class OrdinaryIndexTests(unittest.TestCase):
         with patch.object(core, "pointer", return_value={}):
             with self.assertRaises(CheckError):
                 core.indexed_acceptance(Path("."), state, "w", dispatch, request, report)
+
+
+
+class SameDirectoryParityTests(unittest.TestCase):
+    @staticmethod
+    def stat(ino, dev=7, mode=stat.S_IFDIR):
+        return types.SimpleNamespace(st_mode=mode, st_ino=ino, st_dev=dev)
+
+    def same(self, left, right, *, name="nt", values=None):
+        fake = types.SimpleNamespace(name=name, stat=lambda path: values[path])
+        with patch.object(lease, "os", fake):
+            return lease.same_directory(left, right)
+
+    def test_vp016_matches_js_identity_rule(self):
+        with tempfile.TemporaryDirectory() as left, tempfile.TemporaryDirectory() as right:
+            zero = {left: self.stat(0), right: self.stat(0)}
+            equal = {left: self.stat(5), right: self.stat(5)}
+            file_leaf = {left: self.stat(5), right: self.stat(5, mode=stat.S_IFREG)}
+            self.assertFalse(self.same(left, right, values=zero))
+            self.assertTrue(self.same(left, right, values=equal))
+            self.assertFalse(self.same(left, "relative", values=equal))
+            self.assertFalse(self.same(None, right, values=equal))
+            self.assertFalse(self.same(left, right, values=file_leaf))
+            self.assertFalse(self.same(left, right, name="posix", values=equal))
+            self.assertTrue(self.same(left, left, values=zero))
 
 
 if __name__ == "__main__":

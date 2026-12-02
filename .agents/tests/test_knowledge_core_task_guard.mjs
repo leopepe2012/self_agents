@@ -4,6 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import cp from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { createCoreTaskGuard, coreNestedReason, reserveCoreWriter, releaseCoreWriter } from '../scripts/knowledge-core-task-guard.mjs';
 
@@ -93,6 +96,217 @@ function occupiedLinkedFixture(t) {
   const foreign = {cwd:linked, agent:{kind:'main'}, sessionManager:{getSessionFile:()=>foreignSession}};
   const owner = {cwd:linked, agent:{kind:'main'}, sessionManager:{getSessionFile:()=>ownerSession}};
   return {linked, foreign, owner, f, put, identity};
+}
+
+const REPO_ROOT = path.resolve(fileURLToPath(new URL('../../', import.meta.url)));
+const canonicalValue = value => Array.isArray(value)
+  ? value.map(canonicalValue)
+  : value && typeof value === 'object'
+    ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonicalValue(value[key])]))
+    : value;
+const canonical = value => Buffer.from(JSON.stringify(canonicalValue(value)) + '\n');
+
+const FIXTURE_SCRIPT = String.raw`
+import argparse, hashlib, io, json, os, re, subprocess, sys, tempfile
+from contextlib import redirect_stdout
+from pathlib import Path
+cfg = json.loads(sys.argv[1])
+REPO = Path(cfg["repo"])
+sys.path.insert(0, str(REPO / ".agents/scripts"))
+sys.path.insert(0, str(REPO / ".agents/tests"))
+from knowledge_bootstrap import canonical_bytes, fragment
+from check_knowledge_targets import status_preview, digest_bytes
+import knowledge_worktree as worktree
+import knowledge_owner_recovery as owner
+from knowledge_lifecycle import current_binding
+LOCAL = "local_operator_cooperative"
+
+def sdig(p):
+    return hashlib.sha256(os.path.realpath(p).encode()).hexdigest()
+
+def write(root, ref, value):
+    raw = canonical_bytes(value)
+    target = root / ref
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(raw)
+    return {"ref": ref, "sha256": digest_bytes(raw)}
+
+def state_of(root, wf):
+    return json.loads((root / (".agents/orchestration/runtime/" + wf + ".json")).read_bytes())
+
+def save_state(root, wf, state):
+    (root / (".agents/orchestration/runtime/" + wf + ".json")).write_bytes(canonical_bytes(state))
+
+def arm(root, wf, native_owner, owner_epoch):
+    state = state_of(root, wf)
+    k = state["execution"]["project_knowledge"]
+    k["intent"] = {"sha256": "a" * 64}
+    value = {"contract": "knowledge-core-boundary/v1", "workflow_id": wf, "dispatch_id": "d1",
+             "role": "req_analyzer", "state": "QUICK_ANALYSIS", "intent_digest": "a" * 64,
+             "native_owner": native_owner, "owner_epoch": owner_epoch,
+             "allowed_paths": ["src/a.py"],
+             "baseline": {"ref": ".agents/orchestration/runtime/" + wf + "-evidence/baseline.json",
+                          "sha256": "b" * 64}}
+    pointer = write(root, ".agents/orchestration/runtime/" + wf + "-evidence/boundary.json", value)
+    k["outstanding_boundary"] = pointer
+    save_state(root, wf, state)
+    return pointer
+
+if cfg["mode"] == "enroll":
+    base = Path(tempfile.mkdtemp(prefix="core-guard-"))
+    main = base / "main"
+    main.mkdir()
+    subprocess.run(["git", "init", "-q", str(main)], check=True)
+    (main / ".gitignore").write_text(".agents/orchestration/runtime/\n", encoding="utf-8")
+    (main / "anchor.txt").write_text("fixture\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(main), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "add", "."], check=True)
+    subprocess.run(["git", "-C", str(main), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "anchor"], check=True)
+    linked = base / "linked"
+    subprocess.run(["git", "-C", str(main), "worktree", "add", "--detach", str(linked)], check=True, capture_output=True)
+    wf = "wf-test"
+    runtime = linked / ".agents/orchestration/runtime"
+    (runtime / (wf + "-evidence")).mkdir(parents=True)
+    (linked / ".agents/project-knowledge.json").write_text('{"mode":"disabled"}', encoding="utf-8")
+    preview = {}
+    status_preview(linked, argparse.Namespace(policy_snapshot=None), preview)
+    policy = write(linked, ".agents/orchestration/runtime/" + wf + "-evidence/knowledge-policy.json", preview["policy_snapshot"])
+    identity = worktree.identity_pointer(linked, wf)
+    worktree.enroll(linked, wf, identity)
+    initial_session = linked / "initial.jsonl"
+    next_session = linked / "next.jsonl"
+    for session in (initial_session, next_session):
+        session.write_text("{}\n", encoding="utf-8")
+    write(linked, ".agents/orchestration/runtime/" + wf + "-evidence/core-session-binding.json",
+          {"contract": "knowledge-core-session-binding/v1", "workflow_id": wf,
+           "state_ref": ".agents/orchestration/runtime/" + wf + ".json",
+           "workspace": str(linked.resolve()), "session_sha256": sdig(initial_session)})
+    state = {"workflow_id": wf, "workflow_name": "wf_quick_update", "workflow_definition_version": 6,
+             "current_state": "QUICK_ANALYSIS", "active_agent": "req_analyzer", "status": "running",
+             "history": [], "metadata": {"raw_context": {"agent_outputs": []}},
+             "execution": {"project_knowledge": fragment(policy, profile="knowledge-core/harness-v1",
+                                                         worktree_identity=identity)}}
+    save_state(linked, wf, state)
+    choice = write(linked, ".agents/orchestration/runtime/" + wf + "-evidence/trust-choice.json",
+                   {"answer": {"recovery_mode": LOCAL}, "accepted_assurance_limit": "fixture limit"})
+    enrolled = owner.enroll(linked, state, {"mode": LOCAL, "trust_choice": choice})
+    state["execution"]["project_knowledge"] = enrolled["project_knowledge"]
+    save_state(linked, wf, state)
+    print(json.dumps({"root": str(linked), "base": str(base), "workflow": wf,
+        "stateRef": ".agents/orchestration/runtime/" + wf + ".json",
+        "initialSession": str(initial_session), "nextSession": str(next_session),
+        "initialOwner": sdig(initial_session), "nextOwner": sdig(next_session)}))
+elif cfg["mode"] == "transfer":
+    root = Path(cfg["root"])
+    wf = cfg["workflow"]
+    new_owner = sdig(cfg["nextSession"])
+    from knowledge_operator_recovery import main as operator_main
+    class Console:
+        def __init__(self):
+            self.lines = []
+            self.tail = ""
+        def _emit(self, text=""):
+            self.tail = str(text)
+            self.lines.append(self.tail)
+        write_line = print = write = writeln = output = _emit
+        def read_line(self, prompt=""):
+            text = str(prompt) + "\n" + self.tail
+            token = re.findall(re.escape(wf) + r" ([0-9a-f]{12})", "\n".join(self.lines + [str(prompt)]))
+            if re.search(re.escape(wf) + r" [0-9a-f]{12}", text):
+                return wf + " " + token[-1]
+            if "NO-RESTART" in text:
+                return "NO-RESTART"
+            if "STOPPED" in text:
+                return "STOPPED"
+            if "reason" in text.lower():
+                return "fixture reason"
+            if "declared_by" in text.lower() or "declared by" in text.lower():
+                return "fixture-operator"
+            return ""
+        input = readline = prompt = read_line
+    console = Console()
+    captured = io.StringIO()
+    with redirect_stdout(captured):
+        rc = operator_main(["recover", "--root", str(root), "--workflow", wf,
+                            "--new-owner", new_owner], console=console)
+    state = state_of(root, wf)
+    k = state["execution"]["project_knowledge"]
+    current = current_binding(root, wf)["session_sha256"]
+    pointer = arm(root, wf, current, len(k.get("owner_transfers", [])))
+    print(json.dumps({"rc": rc, "pointer": pointer, "owner": current,
+                      "transfers": len(k.get("owner_transfers", []))}))
+elif cfg["mode"] == "arm":
+    root = Path(cfg["root"])
+    wf = cfg["workflow"]
+    native_owner = cfg.get("nativeOwner")
+    if native_owner == "current":
+        native_owner = current_binding(root, wf)["session_sha256"]
+    pointer = arm(root, wf, native_owner, cfg["ownerEpoch"])
+    print(json.dumps({"pointer": pointer}))
+`;
+
+function runFixture(mode, config) {
+  const output = execFileSync(process.env.PYTHON || 'python', ['-', JSON.stringify({mode, repo: REPO_ROOT, ...config})],
+    {input: FIXTURE_SCRIPT, encoding: 'utf8', cwd: REPO_ROOT, maxBuffer: 16 * 1024 * 1024});
+  return JSON.parse(output);
+}
+
+function enrolledFixture(t) {
+  const fixture = runFixture('enroll', {});
+  t.after(() => {
+    const base = path.resolve(fixture.base);
+    assert.ok(path.basename(base).startsWith('core-guard-'), 'unexpected fixture base ' + base);
+    fs.rmSync(base, {recursive: true, force: true});
+  });
+  fixture.statePath = path.join(fixture.root, fixture.stateRef);
+  fixture.readState = () => JSON.parse(fs.readFileSync(fixture.statePath, 'utf8'));
+  fixture.writeState = state => fs.writeFileSync(fixture.statePath, canonical(state));
+  fixture.write = (ref, value) => {
+    const raw = canonical(value);
+    const target = path.join(fixture.root, ref);
+    fs.mkdirSync(path.dirname(target), {recursive: true});
+    fs.writeFileSync(target, raw);
+    return {ref, sha256: hash(raw)};
+  };
+  fixture.ctx = file => ({cwd: fixture.root, agent: {kind: 'main'}, sessionManager: {getSessionFile: () => file}});
+  fixture.original = fixture.ctx(fixture.initialSession);
+  fixture.next = fixture.ctx(fixture.nextSession);
+  return fixture;
+}
+
+function claimRunnerFor(fixture) {
+  let claims = 0;
+  const run = (root, workflow, expected, request) => {
+    const state = JSON.parse(fs.readFileSync(path.join(root, fixture.stateRef), 'utf8'));
+    const req = JSON.parse(fs.readFileSync(path.join(root, request.ref), 'utf8'));
+    state.execution.project_knowledge.dispatch_claim = req.claim;
+    fs.writeFileSync(path.join(root, fixture.stateRef), canonical(state));
+    claims += 1;
+  };
+  run.count = () => claims;
+  return run;
+}
+
+function markedEvent(fixture, pointer, toolCallId = 'call-1') {
+  const boundary = JSON.parse(fs.readFileSync(path.join(fixture.root, pointer.ref), 'utf8'));
+  return {toolName: 'task', toolCallId, input: {tasks: [{agent: boundary.role,
+    task: 'Assignment\nKNOWLEDGE_CORE_BOUNDARY ' + boundary.dispatch_id + ' ' + pointer.sha256}]}};
+}
+
+function countSpawns(run) {
+  const original = cp.spawnSync;
+  const counts = {git: 0, python: 0};
+  cp.spawnSync = (command, ...rest) => {
+    if (command === 'git' && Array.isArray(rest[0]) && rest[0][0] === 'rev-parse') counts.git += 1;
+    else if (command === 'python' || command === 'python3') counts.python += 1;
+    return original(command, ...rest);
+  };
+  syncBuiltinESMExports();
+  try {
+    return {...run(), counts};
+  } finally {
+    cp.spawnSync = original;
+    syncBuiltinESMExports();
+  }
 }
 
 test('VP-012 occupied linked worktree isolates foreign sessions and keeps read-only work', async t => {
@@ -445,7 +659,7 @@ test('explicit boundary marker resolves only its own workflow despite another no
   assert.equal(hash(fs.readFileSync(path.join(f.root, dir+'wf-other.json'))), otherState.sha256);
 });
 
-test('retained owner_epoch provenance still refuses a boundary that disagrees with the transfer lineage', t => {
+test('bare recovery authority without an enrolled lineage fails closed with one exact message', t => {
   const f = fixture(t);
   const guard = createCoreTaskGuard(() => assert.fail('must not claim'));
   guard.bind(f.workflow, f.ctx);
@@ -453,8 +667,10 @@ test('retained owner_epoch provenance still refuses a boundary that disagrees wi
   f.put(f.stateRef, f.state);
   const verdict = guard.before(f.event, f.ctx);
   assert.equal(verdict.block, true);
-  assert.match(verdict.reason, /verified owner lineage unavailable|outstanding boundary differs/);
-  assert.throws(()=>guard.bind(f.workflow,f.ctx), /verified owner lineage unavailable/);
+  assert.equal(verdict.reason, 'Knowledge core candidate: verified owner lineage unavailable');
+  let bound;
+  try { bound = guard.bind(f.workflow, f.ctx); } catch (error) { assert.equal(error.message, 'verified owner lineage unavailable'); }
+  assert.equal(bound, undefined);
 });
 
 test('fresh explicit bind calls bootstrap and admits only current support role', t=>{
@@ -783,4 +999,234 @@ test('operator recovery command and records are agent-refused but compile-only c
   assert.equal(bash('python -m py_compile .agents/scripts/knowledge_operator_recovery.py'),undefined);
   const record='.agents/orchestration/runtime/'+f.workflow+'-evidence/core-operator-retirement-'+'a'.repeat(64)+'.json';
   assert.equal(guard.guardWrite({toolName:'write',input:{path:record}},f.ctx)?.block,true);
+});
+
+const EXACT_FOREIGN = 'Knowledge core candidate: foreign or retired owner; use a separate linked worktree or authorized recovery';
+const EXACT_OCCUPIED = 'Knowledge core candidate: occupied worktree; use a separate linked worktree';
+
+test('VP-010 unbound foreign session is refused by the occupant pre-check and read-only use stays allowed', t => {
+  const {linked, foreign, f} = occupiedLinkedFixture(t);
+  const guard = createCoreTaskGuard(() => assert.fail('must not claim'));
+  const before = fs.readFileSync(path.join(linked, f.stateRef));
+  const edit = guard.guardWrite({toolName:'edit', input:{path:path.join(linked,'src/a.py')}}, foreign);
+  const marked = {toolName:'task', toolCallId:'foreign-call',
+    input:{tasks:[{agent:'implementer', task:'Assignment\nKNOWLEDGE_CORE_BOUNDARY d1 '+f.boundary.sha256}]}};
+  const dry = guard.before(marked, foreign, {commit:false});
+  const commit = guard.before(marked, foreign);
+  const readWrite = guard.guardWrite({toolName:'read', input:{path:path.join(linked,'anchor.txt')}}, foreign);
+  const readBefore = guard.before({toolName:'read', toolCallId:'foreign-read',
+    input:{path:path.join(linked,'anchor.txt')}}, foreign);
+  const observed = JSON.stringify({edit, dry, commit, readWrite, readBefore});
+  assert.equal(edit?.block, true, 'foreign edit must be blocked: ' + observed);
+  assert.equal(edit.reason, EXACT_OCCUPIED, observed);
+  assert.equal(dry?.block, true, 'foreign marked task dry run must be blocked: ' + observed);
+  assert.equal(dry.reason, EXACT_OCCUPIED, observed);
+  assert.equal(commit?.block, true, 'foreign marked task must be blocked: ' + observed);
+  assert.equal(commit.reason, EXACT_OCCUPIED, observed);
+  assert.equal(readWrite, undefined, 'foreign read must stay allowed: ' + observed);
+  assert.equal(readBefore, undefined, 'foreign read must stay allowed: ' + observed);
+  assert.deepEqual(fs.readFileSync(path.join(linked, f.stateRef)), before);
+});
+
+test('VP-011 owner transfer admits the effective owner and refuses the retired session', t => {
+  const f = enrolledFixture(t);
+  const runner = claimRunnerFor(f);
+  const guard = createCoreTaskGuard(runner);
+  assert.equal(guard.bind(f.workflow, f.original).status, 'bound');
+  const transfer = runFixture('transfer', {root:f.root, workflow:f.workflow, nextSession:f.nextSession});
+  assert.equal(transfer.rc, 0);
+  assert.equal(transfer.transfers, 1);
+  assert.equal(guard.bind(f.workflow, f.next).status, 'bound');
+  const state = f.readState();
+  const pointer = state.execution.project_knowledge.outstanding_boundary;
+  assert.equal(pointer.sha256, transfer.pointer.sha256);
+  assert.equal(guard.guardWrite({toolName:'bash', input:{command:'true'}}, f.next), undefined);
+  const ownerEvent = markedEvent(f, pointer, 'owner-call');
+  assert.equal(guard.before(ownerEvent, f.next, {commit:false}), undefined);
+  assert.equal(runner.count(), 0);
+  assert.equal(guard.before(ownerEvent, f.next), undefined);
+  assert.equal(runner.count(), 1);
+  assert.equal(guard.guardWrite({toolName:'bash', input:{command:'true'}}, f.original)?.reason, EXACT_FOREIGN);
+  const retired = guard.before(markedEvent(f, pointer, 'retired-call'), f.original);
+  assert.equal(retired?.block, true);
+  assert.equal(retired.reason, EXACT_FOREIGN);
+});
+
+test('VP-008 one task event verifies worktree and owner once', t => {
+  const plain = occupiedLinkedFixture(t);
+  const plainRunner = claimRunnerFor(plain.f);
+  const plainGuard = createCoreTaskGuard(plainRunner);
+  plainGuard.bind(plain.f.workflow, plain.owner);
+  const w = countSpawns(() => ({write: plainGuard.guardWrite(plain.f.event, plain.owner)}));
+  const d = countSpawns(() => ({dry: plainGuard.before(plain.f.event, plain.owner, {commit:false})}));
+  const c = countSpawns(() => ({commit: plainGuard.before(plain.f.event, plain.owner)}));
+  const plainCounts = {write:w.write, dry:d.dry, commit:c.commit,
+    counts:{git:w.counts.git+d.counts.git+c.counts.git, python:w.counts.python+d.counts.python+c.counts.python}};
+  assert.equal(plainCounts.write, undefined);
+  assert.equal(plainCounts.dry, undefined);
+  assert.equal(plainCounts.commit, undefined);
+  assert.equal(plainCounts.counts.git, 3);
+  assert.equal(plainCounts.counts.python, 0);
+  assert.equal(plainRunner.count(), 1);
+
+  const f = enrolledFixture(t);
+  const runner = claimRunnerFor(f);
+  const guard = createCoreTaskGuard(runner);
+  guard.bind(f.workflow, f.original);
+  const transfer = runFixture('transfer', {root:f.root, workflow:f.workflow, nextSession:f.nextSession});
+  assert.equal(transfer.rc, 0);
+  guard.bind(f.workflow, f.next);
+  const pointer = f.readState().execution.project_knowledge.outstanding_boundary;
+  const event = markedEvent(f, pointer, 'enrolled-call');
+  const counts = countSpawns(() => {
+    const write = guard.guardWrite(event, f.next);
+    const dry = guard.before(event, f.next, {commit:false});
+    const commit = guard.before(event, f.next);
+    return {write, dry, commit};
+  });
+  assert.equal(counts.write, undefined);
+  assert.equal(counts.dry, undefined);
+  assert.equal(counts.commit, undefined);
+  assert.equal(counts.counts.git, 3);
+  assert.equal(counts.counts.python, 1);
+  assert.equal(runner.count(), 1);
+});
+
+test('VP-009 the memo does not cross events, ignores changed bytes and never caches failures', t => {
+  const f = enrolledFixture(t);
+  const runner = claimRunnerFor(f);
+  const guard = createCoreTaskGuard(runner);
+  guard.bind(f.workflow, f.original);
+  const transfer = runFixture('transfer', {root:f.root, workflow:f.workflow, nextSession:f.nextSession});
+  assert.equal(transfer.rc, 0);
+  guard.bind(f.workflow, f.next);
+  const pointer = f.readState().execution.project_knowledge.outstanding_boundary;
+
+  const first = countSpawns(() => guard.guardWrite({toolName:'bash', input:{command:'true'}}, f.next));
+  const second = countSpawns(() => guard.guardWrite({toolName:'bash', input:{command:'true'}}, f.next));
+  assert.equal(first.counts.git, 3);
+  assert.equal(second.counts.git, 3);
+
+  const event = markedEvent(f, pointer, 'byte-call');
+  assert.equal(guard.guardWrite(event, f.next), undefined);
+  const changed = f.readState();
+  changed.metadata = {...changed.metadata, byte_change: 'between phases'};
+  f.writeState(changed);
+  const recheck = countSpawns(() => ({verdict: guard.before(event, f.next, {commit:false})}));
+  assert.equal(recheck.verdict, undefined);
+  assert.equal(recheck.counts.git, 3);
+
+  const occupantPath = path.join(f.root, '.agents/orchestration/runtime/.knowledge-core-worktree-occupant.json');
+  const occupant = fs.readFileSync(occupantPath);
+  const broken = JSON.parse(occupant.toString('utf8'));
+  broken.identity = {...broken.identity, sha256: '0'.repeat(64)};
+  fs.writeFileSync(occupantPath, canonical(broken));
+  const failedEvent = markedEvent(f, pointer, 'failed-call');
+  const firstTry = countSpawns(() => ({verdict: guard.guardWrite(failedEvent, f.next)}));
+  assert.equal(firstTry.verdict?.block, true);
+  assert.match(firstTry.verdict.reason, /worktree_identity_mismatch/);
+  assert.equal(firstTry.counts.git, 3);
+  const secondTry = countSpawns(() => ({verdict: guard.before(failedEvent, f.next, {commit:false})}));
+  assert.equal(secondTry.verdict?.block, true);
+  assert.match(secondTry.verdict.reason, /worktree_identity_mismatch/);
+  assert.equal(secondTry.counts.git, 3);
+  assert.equal(runner.count(), 0);
+  fs.writeFileSync(occupantPath, occupant);
+});
+
+test('VP-012 enrolled workflow without a retained binding is refused', t => {
+  const f = enrolledFixture(t);
+  const armed = runFixture('arm', {root:f.root, workflow:f.workflow, nativeOwner:'current', ownerEpoch:0});
+  const runner = claimRunnerFor(f);
+  const guard = createCoreTaskGuard(runner);
+  guard.bind(f.workflow, f.original);
+  const before = fs.readFileSync(f.statePath);
+  fs.rmSync(path.join(f.root, '.agents/orchestration/runtime/' + f.workflow + '-evidence/core-session-binding.json'));
+  fs.rmSync(path.join(f.root, '.agents/orchestration/runtime/.knowledge-core-session-binding.json'), {force:true});
+  assert.equal(guard.guardWrite({toolName:'bash', input:{command:'true'}}, f.original)?.reason,
+    'Knowledge core candidate: original durable binding required');
+  assert.equal(guard.before(markedEvent(f, armed.pointer, 'no-binding-call'), f.original)?.reason,
+    'Knowledge core candidate: original durable binding required');
+  const third = path.join(f.root, 'third.jsonl');
+  fs.writeFileSync(third, '{}\n');
+  assert.throws(() => createCoreTaskGuard(() => assert.fail('must not claim')).bind(f.workflow, f.ctx(third)),
+    /original durable binding required for enrolled workflow/);
+  assert.deepEqual(fs.readFileSync(f.statePath), before);
+  assert.equal(runner.count(), 0);
+});
+
+test('VP-013 owner state change during admission is refused', t => {
+  const f = enrolledFixture(t);
+  const armed = runFixture('arm', {root:f.root, workflow:f.workflow, nativeOwner:'current', ownerEpoch:0});
+  const runner = claimRunnerFor(f);
+  const guard = createCoreTaskGuard(runner);
+  guard.bind(f.workflow, f.original);
+  const originalSpawn = cp.spawnSync;
+  const originalRead = fs.readFileSync;
+  let afterPython = false;
+  let flipped = false;
+  cp.spawnSync = (command, ...rest) => {
+    if (command === 'python' || command === 'python3') afterPython = true;
+    return originalSpawn(command, ...rest);
+  };
+  syncBuiltinESMExports();
+  fs.readFileSync = (file, ...args) => {
+    const buffer = originalRead(file, ...args);
+    if (afterPython && !flipped && path.resolve(String(file)) === path.resolve(f.statePath)) {
+      flipped = true;
+      const changed = JSON.parse(buffer.toString('utf8'));
+      changed.metadata = {...changed.metadata, changed: 'during admission'};
+      return Buffer.from(JSON.stringify(changed));
+    }
+    return buffer;
+  };
+  let verdict;
+  try {
+    verdict = guard.before(markedEvent(f, armed.pointer, 'changed-call'), f.original);
+  } finally {
+    fs.readFileSync = originalRead;
+    cp.spawnSync = originalSpawn;
+    syncBuiltinESMExports();
+  }
+  assert.equal(verdict?.block, true);
+  assert.equal(verdict.reason, 'Knowledge core candidate: owner state changed during admission');
+  assert.equal(runner.count(), 0);
+});
+
+test('VP-014 armed boundary with a foreign native owner is refused', t => {
+  const f = enrolledFixture(t);
+  const armed = runFixture('arm', {root:f.root, workflow:f.workflow, nativeOwner:f.nextOwner, ownerEpoch:0});
+  const runner = claimRunnerFor(f);
+  const guard = createCoreTaskGuard(runner);
+  guard.bind(f.workflow, f.original);
+  const verdict = guard.before(markedEvent(f, armed.pointer, 'armed-call'), f.original);
+  assert.equal(verdict?.block, true);
+  assert.equal(verdict.reason, 'Knowledge core candidate: armed boundary differs from current authorized owner');
+  assert.equal(runner.count(), 0);
+});
+
+test('VP-015 owner epoch mismatch has one exact message and a matching control is admitted', t => {
+  const f = enrolledFixture(t);
+  const runner = claimRunnerFor(f);
+  const guard = createCoreTaskGuard(runner);
+  guard.bind(f.workflow, f.original);
+  const transfer = runFixture('transfer', {root:f.root, workflow:f.workflow, nextSession:f.nextSession});
+  assert.equal(transfer.rc, 0);
+  guard.bind(f.workflow, f.next);
+  let state = f.readState();
+  const pointer = state.execution.project_knowledge.outstanding_boundary;
+  const value = JSON.parse(fs.readFileSync(path.join(f.root, pointer.ref), 'utf8'));
+  const mismatched = f.write(pointer.ref, {...value, owner_epoch: 0});
+  state.execution.project_knowledge.outstanding_boundary = mismatched;
+  f.writeState(state);
+  const refusal = guard.before(markedEvent(f, mismatched, 'mismatch-call'), f.next);
+  assert.equal(refusal?.block, true);
+  assert.equal(refusal.reason, 'Knowledge core candidate: current outstanding boundary differs from dispatch');
+  assert.equal(runner.count(), 0);
+  const matching = f.write(pointer.ref, {...value, owner_epoch: 1});
+  state = f.readState();
+  state.execution.project_knowledge.outstanding_boundary = matching;
+  f.writeState(state);
+  assert.equal(guard.before(markedEvent(f, matching, 'control-call'), f.next), undefined);
+  assert.equal(runner.count(), 1);
 });

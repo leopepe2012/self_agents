@@ -3,8 +3,8 @@
 Date: 2026-12-02. PR [#84](https://github.com/chiendao1808/self_agents/pull/84), draft. Basis: Phase 1 Workflow Blocking Resilience Design r2 and Tasks r2, V01–V25 and INV-01–09. This is a new acceptance report, not a rewrite of the original R3 incident's final-report.md.
 
 - Baseline: `0cd3e3ca60d1c48e12b94fac143f0dfc67366735`.
-- Evaluated code checkpoint: `3441d26caee1ba347dc5274e5a55ab622c23fbde` (G01 correction); the report-only successor does not change runtime behavior.
-- Status: **PARTIAL / CI BLOCKED / PENDING_USER installed OMP**. Neither repository acceptance nor release readiness is certified. User elected to verify installed OMP through actual workflows; this is not a waiver of repository failures or safety gates.
+- Evaluated code checkpoint: `b0afaed` (a squash of `14079dac`; tree identity not verified; supersedes `3441d26caee1ba347dc5274e5a55ab622c23fbde`). CI run 46902303236, cited by that commit's message, is unverified (HTTP 404); no CI pass is claimed.
+- Status: **PARTIAL / CI BLOCKED / PENDING_USER installed OMP**. Neither repository acceptance nor release readiness is certified. User elected to verify installed OMP through actual workflows; this is not a waiver of repository failures or safety gates. Open residual risks from the `b0afaed` review (remediation package `2026-12-02-b0afaed-review-remediation`, VP references below are qualified by that package; coverage PENDING, not executed): RC-001, RC-002, PG-001, PG-002, PG-003, DOC-002.
 - No new runtime profile, state, schema, framework, routing, authority, enrollment or migration; no test removal. Scope is PR #84, not Phase 2.
 
 ## G.1 — Consolidated CI audit
@@ -54,8 +54,8 @@ The following are source-mapped candidate regressions, not certified PASS. All s
 | V01 | test_runtime_state_publication.py: shared lock/stale writer, retry no-progress; C04 disables automatic replay without durable equivalence budget | PARTIAL: bounded successful automatic retry not implemented; safe hold only |
 | V02 | test_runtime_state_publication.py: changed state not overwritten; test_harness_admission.py: V23 claim recheck | PENDING |
 | V03 | test_runtime_state_publication.py: confirmed commit survives cleanup failure; test_knowledge_operator_recovery.py: verified retirement reconciliation | PENDING |
-| V04 | test_knowledge_return_correction_lifecycle.py: VP031 format-only PRE correction; test_knowledge_candidate_integration.py: VP031/032/040 correction/drain | PENDING fixture; original incident replay absent |
-| V05 | test_knowledge_return_correction.py: missing evidence refusal; test_knowledge_core.py: historical accepted result protection; test_knowledge_candidate_integration.py: receipt violation | PENDING |
+| V04 | test_knowledge_return_correction_lifecycle.py: VP031 format-only PRE correction; test_knowledge_candidate_integration.py: VP031/032/040 correction/drain | PENDING fixture; original incident replay absent. Open residual risk RC-002 (correction child edit to the pinned PRE manifest); package `2026-12-02-b0afaed-review-remediation` VP-004..VP-006 in test_knowledge_return_correction_lifecycle.py, PENDING |
+| V05 | package `2026-12-02-b0afaed-review-remediation` VP-001..VP-003 (test_knowledge_return_correction_lifecycle.py) and VP-002 (test_knowledge_return_correction.py): certain-missing evidence settles as ineligible, other held classes stay held; test_knowledge_core.py: historical accepted result protection; test_knowledge_candidate_integration.py: receipt violation | PENDING. Open residual risks RC-001, DOC-002; the former "missing evidence refusal" mapping pinned the defective classification |
 | V06 | test_knowledge_candidate_integration.py: disabled checked intent, no live policy/registry/optional selector call; test_resolve_knowledge_context.py: unavailable registry read report | PARTIAL: paired enabled optional failure through actual unrelated transition not demonstrated |
 | V07 | test_check_knowledge_targets.py: required registry retained, unplanned mapping rejected; test_harness_admission.py: missing pending schedule | PENDING |
 | V08 | test_knowledge_operator_recovery.py: idle recovery single CAS and epoch; test_knowledge_candidate_integration.py: external owner retirement and crash cleanup | PENDING fixture, installed user verification |
@@ -68,14 +68,14 @@ The following are source-mapped candidate regressions, not certified PASS. All s
 | V15 | test_runtime_state_publication.py: semantic drift and no-progress refusal | PENDING |
 | V16 | test_knowledge_candidate_integration.py: interrupted native execution recovery and retry; test_knowledge_operator_recovery.py: pre-CAS orphan records | FAIL → PENDING G01 retest |
 | V17 | test_runtime_state_publication.py: confirmed commit survives cleanup failure; test_knowledge_candidate_integration.py: external owner retirement crash cleanup; test_knowledge_worktree.py: idempotent exact binding recovery | PENDING |
-| V18 | test_knowledge_return_correction_lifecycle.py: VP031 format-only PRE, original parent; test_knowledge_default_activation.py: B3 redelivery/review | PENDING |
+| V18 | test_knowledge_return_correction_lifecycle.py: VP031 format-only PRE, original parent; test_knowledge_default_activation.py: B3 redelivery/review | PENDING. Open residual risk RC-002 (manifest edit case not covered by VP031); see V04 |
 | V19 | test_resolve_knowledge_context.py: optional freshness/registry failure; test_evaluate_jev_optional_dispatch.py: optional decision fallback | PARTIAL: actual optional resolver timeout + legal transition integration not demonstrated |
 | V20 | test_knowledge_candidate_integration.py: initial registry conflict survives activation adapter; test_check_knowledge_targets.py: removal and byte drift require successor | PENDING |
-| V21 | test_knowledge_core_task_guard.mjs: D05 read-only bypass does not repair corrupt occupant or authorize writes; VP012 foreign sessions | PENDING |
+| V21 | test_knowledge_core_task_guard.mjs: D05 read-only bypass does not repair corrupt occupant or authorize writes; VP012 foreign sessions | PENDING. Open residual risks PG-002 (owner-lineage refusals untested), PG-001 (guard re-verification cost), PG-003 (Python/JS directory-identity parity) |
 | V22 | test_harness_admission.py: V22 schedule parity, VP001 retry; test_knowledge_candidate_integration.py: VP001/029 real POST retry/history | PENDING |
 | V23 | test_harness_admission.py: V23 claim allocation recheck; test_knowledge_return_correction_lifecycle.py: cycle/input pins | PENDING |
 | V24 | test_knowledge_bootstrap.py: checked replay pinned not fresh; test_tester_stage.py: attempt/summary capability parity; test_knowledge_default_activation.py: staged reader matrix | PENDING |
-| V25 | test_runtime_state_publication.py: conservative failure outcome; test_check_knowledge_targets.py: bound reconciliation keeps required registry; test_knowledge_return_correction.py: missing evidence refusal | PARTIAL: complete required-operation consumption inventory and paired integration unverified |
+| V25 | test_runtime_state_publication.py: conservative failure outcome; test_check_knowledge_targets.py: bound reconciliation keeps required registry; package `2026-12-02-b0afaed-review-remediation` VP-001..VP-003 (test_knowledge_return_correction_lifecycle.py), VP-002 (test_knowledge_return_correction.py) | PARTIAL: complete required-operation consumption inventory and paired integration unverified. Open residual risks RC-001, DOC-002; the former "missing evidence refusal" mapping pinned the defective classification |
 
 ### Incident evidence
 

@@ -481,6 +481,34 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
     return (agent?.id===child || agent?.parentId===child || agent?.id?.startsWith(child+'.')) ? evidence(root,occupant.workflow_id,active) : null;
   }
   const parentCalls=new Map();
+  // One tool_call reaches guardWrite and then before() twice with the same event
+  // object; each re-verifies identical bytes (git/python spawns). Remember only a
+  // success, only for that event, and only for the exact fingerprint of every
+  // retained input. A failure, an unreadable input or any byte change re-verifies.
+  const eventVerified=new WeakMap();
+  function verifiedOnce(event,kind,root,workflow,state,session,verify) {
+    const fingerprint=()=>{
+      try {
+        const current=read(root,ROOT+workflow+'.json');
+        if(!isDeepStrictEqual(current.value,state)) return null; // verified object must be these bytes
+        const part=ref=>{ const file=safeFile(root,ref,true); return file===null?'absent':hash(fs.readFileSync(file)); };
+        const identityRef=state.execution?.project_knowledge?.worktree_identity?.ref;
+        return JSON.stringify([kind,fs.realpathSync(root),workflow,session??null,hash(current.raw),
+          part(bindingRef(workflow)),part(BINDING),part(OCCUPANT),typeof identityRef==='string'?part(identityRef):'absent']);
+      } catch { return null; }
+    };
+    if(event===null || typeof event!=='object') return verify();
+    const key=fingerprint();
+    if(key===null) return verify();
+    let seen=eventVerified.get(event);
+    if(seen?.has(key)) return undefined;
+    verify();
+    if(fingerprint()===key) {
+      if(!seen) { seen=new Set(); eventVerified.set(event,seen); }
+      seen.add(key);
+    }
+    return undefined;
+  }
   let attached=null;
   function attach(ctx) {
     if(ctx?.agent?.kind!=='main') return;
@@ -808,8 +836,10 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
       if(correction) {
         if(['write','edit'].includes(event?.toolName)) {
           const state=read(root,ROOT+correction.workflow_id+'.json').value;
-          verifyWorktree(root,correction.workflow_id,pinnedPolicy(root,correction.workflow_id,state));
-          requireCurrentOwner(root,correction.workflow_id,state,correction.native_owner);
+          const policy=pinnedPolicy(root,correction.workflow_id,state);
+          verifiedOnce(event,'worktree',root,correction.workflow_id,state,null,()=>verifyWorktree(root,correction.workflow_id,policy));
+          verifiedOnce(event,'owner',root,correction.workflow_id,state,correction.native_owner,
+            ()=>requireCurrentOwner(root,correction.workflow_id,state,correction.native_owner));
           const ref=path.relative(root,path.resolve(root,event.input?.path??'')).split(path.sep).join('/');
           if(!correction.allowed_paths.includes(ref)) return fail('correction writes only canonical allowed artifacts');
           safeFile(root,ref,true);
@@ -832,8 +862,10 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
         const state=read(root,owner.state_ref).value;
         const k=state.execution?.project_knowledge;
         if(k?.contract_profile==='knowledge-core/harness-v1'||k?.recovery_authority||k?.owner_transfers?.length) {
-          verifyWorktree(root,owner.workflow_id,pinnedPolicy(root,owner.workflow_id,state));
-          requireCurrentOwner(root,owner.workflow_id,state,ctx.agent?.kind==='main'?sessionIdentity(ctx):owner.session_sha256);
+          const policy=pinnedPolicy(root,owner.workflow_id,state);
+          verifiedOnce(event,'worktree',root,owner.workflow_id,state,null,()=>verifyWorktree(root,owner.workflow_id,policy));
+          const session=ctx.agent?.kind==='main'?sessionIdentity(ctx):owner.session_sha256;
+          verifiedOnce(event,'owner',root,owner.workflow_id,state,session,()=>requireCurrentOwner(root,owner.workflow_id,state,session));
         }
       }
       if(!['write','edit'].includes(event?.toolName) || typeof event.input?.path!=='string')
@@ -906,10 +938,10 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
         return fail('bound workflow is not running; explicit terminal/recovery review required');
       const boundKnowledge = pinnedPolicy(ctx.cwd,owner.workflow_id,boundState);
       const session=sessionIdentity(ctx);
-      requireCurrentOwner(root,owner.workflow_id,boundState,session);
+      verifiedOnce(event,'owner',root,owner.workflow_id,boundState,session,()=>requireCurrentOwner(root,owner.workflow_id,boundState,session));
       if(boundKnowledge.recovery_authority || boundKnowledge.contract_profile==='knowledge-core/harness-v1')
         owner.session_sha256=session; // derived selection, never a binding rewrite
-      verifyWorktree(root,owner.workflow_id,boundKnowledge);
+      verifiedOnce(event,'worktree',root,owner.workflow_id,boundState,null,()=>verifyWorktree(root,owner.workflow_id,boundKnowledge));
       if(boundKnowledge.correction_boundary) {
         const active=boundKnowledge.correction_boundary;
         const boundary=evidence(ctx.cwd,owner.workflow_id,active);

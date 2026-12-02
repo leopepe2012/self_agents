@@ -283,8 +283,13 @@ def retain_preseal_failure(root, state, report, raw, expected_state_sha256):
             "retry_safe": False, "transition_authorized": False}
 
 
-def verify_tester_correction_inputs(root, state, parent_boundary, correction=None):
-    """Recheck live pins at every correction boundary; never infer freshness."""
+def verify_tester_correction_inputs(root, state, parent_boundary, correction=None, *, child_editable=()):
+    """Recheck live pins at every correction boundary; never infer freshness.
+
+    Phase, cycle and plan drift always holds. `child_editable` paths are
+    artifacts the correction child may rewrite; their pinned digests are judged
+    by same_facts (resolve) or retained_attempt_drift (retry), not as drift here.
+    """
     from knowledge_stage_evidence import tester_plan
     token = state["execution"].get("dispatch_return", {}).get("cycle_token")
     if (parent_boundary.get("role") != "tester" or parent_boundary.get("state") != state["current_state"]
@@ -296,19 +301,49 @@ def verify_tester_correction_inputs(root, state, parent_boundary, correction=Non
         unchanged = tester_plan(root, state) == parent_boundary.get("tester_plan")
         if correction is not None:
             for ref, digest in correction["evidence"].items():
-                evidence_bytes(root, ref, digest)
+                if ref not in child_editable:
+                    evidence_bytes(root, ref, digest)
     except (CheckError, ValueError, OSError, KeyError, TypeError) as exc:
         reject("correction_uncertain", "Tester correction evidence or freshness drift; retain boundary: " + str(exc))
     if not unchanged:
         reject("correction_uncertain", "Tester plan or dependency drift; retain boundary")
 
 
+def certainly_unpinnable(root, kind, raw, facts, unpinned):
+    """True only when no correction can ever make every unpinned ref resolve.
+
+    A ref is certain only if the delivery validator always resolves it through
+    dependency_pointer AND its raw value is non-POSIX (never pinnable) or a
+    POSIX path with an absent component. Unsafe pins, unreadable paths and refs
+    outside the validator's evidence fields stay unproved; OSError propagates.
+    """
+    from check_knowledge_targets import relative_posix
+    from knowledge_stage_evidence import pre_projection, tester_report_evidence_paths
+    try:
+        required = tester_report_evidence_paths(pre_projection(raw) if kind == "pre" else facts, pre=kind == "pre")
+    except (CheckError, ValueError, KeyError, TypeError, AttributeError):
+        return False  # projection unavailable: unproved, so hold
+    for ref in unpinned:
+        if ref not in required:
+            return False
+        if relative_posix(ref):
+            try:
+                if optional_regular_path(root, ref) is not None:
+                    return False  # reappeared: classification changes, hold
+            except CheckError:
+                return False  # symlink/reparse/non-regular: unsafe, not absent
+    return True
+
+
 def tester_failure_policy(root, state, raw, kind, facts, repairs, evidence, error):
     """Classify a refused delivery, not the underlying execution verdict."""
     from knowledge_stage_evidence import validate_tester_delivery
-    # Missing original evidence cannot be repaired by formatting or repinning.
-    if any(ref not in evidence and ref not in repairs for ref in refs_in(facts)):
-        return "invalid_or_stale_evidence"
+    # Unpinned original evidence cannot be repaired by formatting or repinning:
+    # same_facts keeps its raw value, so the validator's result never changes.
+    unpinned = [ref for ref in refs_in(facts) if ref not in evidence and ref not in repairs]
+    if unpinned:
+        return ("missing_original_evidence" if certainly_unpinnable(root, kind, raw, unpinned=unpinned, facts=facts)
+                else "invalid_or_stale_evidence")
     if kind == "pre":
         normalized = normalize_pre_rows(raw)
         try:
@@ -344,6 +379,27 @@ def tester_failure_policy(root, state, raw, kind, facts, repairs, evidence, erro
             except (CheckError, ValueError):
                 pass
     return "invalid_or_stale_evidence"
+
+
+def retained_attempt_drift(root, workflow, lineage, first, repairs, evidence):
+    """True only when pinned-evidence drift is exactly a failed attempt's own output.
+
+    Every drifted ref must lie in the first boundary's allowed paths and hold the
+    digest recorded in the last correction_failed resolution's attempt_snapshots.
+    Deletion, key changes or any other drift is not proved, so it stays held.
+    """
+    if set(evidence) != set(first["evidence"]) or set(repairs) != set(first["ref_repairs"]):
+        return False
+    if any(repairs[ref]["ref"] != first["ref_repairs"][ref]["ref"] for ref in repairs):
+        return False
+    drifted = {ref for ref, digest in evidence.items() if digest != first["evidence"][ref]}
+    if not drifted or not drifted <= set(first["allowed_paths"]):
+        return False
+    last = pointer(root, workflow, lineage[-1]["resolution"])
+    if last.get("outcome") != "correction_failed":
+        return False
+    retained = {pair["original"]["ref"]: pair["original"]["sha256"] for pair in last.get("attempt_snapshots", [])}
+    return all(retained.get(ref) == evidence[ref] for ref in drifted)
 
 
 def prepare(root, state, request, *, eligibility_only=False):
@@ -395,12 +451,15 @@ def prepare(root, state, request, *, eligibility_only=False):
             reject("correction_identity_mismatch", "A contradictory original dispatch identity is not correctable")
     observation = request.get("context_observation")
     if boundary["role"] == "tester":
-        verify_tester_correction_inputs(root, state, boundary, first if lineage else None)
+        verify_tester_correction_inputs(root, state, boundary, first if lineage else None,
+                                        child_editable=set(first["allowed_paths"]) if lineage else ())
     if not observation:
         reject("correction_uncertain", "Trusted parent context observation unavailable; retain boundary for interruption recovery")
     check_context(root, state, boundary, observation, facts if kind == "return" else None)
     repairs, evidence = repair_pins(root, facts)
     if lineage and (repairs != first["ref_repairs"] or evidence != first["evidence"]):
+        if retained_attempt_drift(root, workflow, lineage, first, repairs, evidence):
+            reject("correction_ineligible", "Pinned evidence holds a failed correction attempt's own output; no retry can pass; use core-uncorrectable")
         reject("correction_changes_fact", "Pinned original correction evidence changed between attempts")
     failure = None
     correction_policy = None
@@ -411,8 +470,11 @@ def prepare(root, state, request, *, eligibility_only=False):
         except (CheckError, ValueError) as exc:
             failure = {"code": getattr(exc, "code", "report_grammar_invalid"), "detail": str(exc)}
             correction_policy = tester_failure_policy(root, state, raw, kind, facts, repairs, evidence, exc)
+            if correction_policy == "missing_original_evidence":
+                reject("correction_ineligible", "Original tester evidence is certainly missing or unpinnable; no correction can supply it; use core-uncorrectable")
             if correction_policy == "invalid_or_stale_evidence":
-                reject("correction_uncertain", "Tester evidence is invalid or freshness/repair equivalence is unproved; retain parent and require genuine evidence or authorized fresh execution")
+                reject("correction_uncertain", "unclassified_or_unproved: tester evidence is invalid/stale or repair equivalence is unproved; retain the parent and use existing parent partial/interrupted recovery "
+                       "(core-recovery-status; core-record-partial and exact baseline restoration when unreconciled_paths exist; then core-interrupted; quarantine-successor when ownership cannot be verified)")
     if kind == "return":
         from check_result_contract import build_report
         from knowledge_return_rejection import (checker_classification, verify_rejection_boundary_evidence,
@@ -575,7 +637,8 @@ def resolve(root, state, request):
         reject("correction_held", "No outstanding correction")
     boundary = pointer(root, workflow, active)
     if boundary["kind"] in ("pre", "final"):
-        verify_tester_correction_inputs(root, state, pointer(root, workflow, boundary["parent_boundary"]), boundary)
+        verify_tester_correction_inputs(root, state, pointer(root, workflow, boundary["parent_boundary"]), boundary,
+                                        child_editable=set(boundary["allowed_paths"]))
     claim_ref = k.get("correction_claim")
     chain = inspect_lifecycle(root, workflow, active, boundary, claim_ref, owner=boundary.get("native_owner"))
     current = capture_v2_baseline(root)

@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import knowledge_core as core
 import knowledge_recovery as recovery
 from check_knowledge_targets import CheckError, digest_bytes
+from knowledge_bootstrap import canonical_bytes
 import knowledge_lifecycle as lifecycle
 import knowledge_result_lineage as lineage
 
@@ -194,6 +195,79 @@ class RecoveryTests(unittest.TestCase):
                 patch.object(recovery, "pointer", side_effect=[boundary, {"outcome": "unknown"}]):
             with self.assertRaises(CheckError):
                 recovery.no_start(Path("."), state, {"diagnostic": {}})
+
+
+class RecoveryOwnerEpochTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
+        (self.root / ".git/info/exclude").write_text(".agents/orchestration/runtime/\n", encoding="utf-8")
+        (self.root / ".agents/orchestration/runtime/w-evidence").mkdir(parents=True)
+        self.state = {"workflow_id": "w", "current_state": "CODE_REVIEW",
+                      "execution": {"project_knowledge": {"results": []}},
+                      "metadata": {"raw_context": {"agent_outputs": []}}}
+
+    def write_boundary(self, **overrides):
+        value = {"contract": "knowledge-core-review-boundary/v1", "workflow_id": "w",
+                 "dispatch_id": "d1", "role": "code_reviewer", "state": "CODE_REVIEW",
+                 "intent_digest": "a"*64, "native_owner": "1"*64, "owner_epoch": 1, **overrides}
+        ref = ".agents/orchestration/runtime/w-evidence/b.json"
+        raw = canonical_bytes(value)
+        (self.root / ref).write_bytes(raw)
+        self.active = {"ref": ref, "sha256": digest_bytes(raw)}
+        self.state["execution"]["project_knowledge"]["outstanding_boundary"] = self.active
+        return value
+
+    def write_chain(self, boundary, owner):
+        claim = {"ref": ".agents/orchestration/runtime/w-evidence/c.json", "sha256": "b"*64}
+        self.state["execution"]["project_knowledge"]["dispatch_claim"] = claim
+
+        def put(phase, value):
+            ref = lifecycle.lifecycle_ref("w", self.active, phase)
+            raw = canonical_bytes(value)
+            (self.root / ref).write_bytes(raw)
+            return {"ref": ref, "sha256": digest_bytes(raw)}
+
+        admission = put("admitted", {"contract": "knowledge-core-native-admission/v1", "workflow_id": "w",
+            "boundary": self.active, "claim": claim, "dispatch_id": "d1", "role": "code_reviewer",
+            "state": "CODE_REVIEW", "owner": owner, "tool_call_id": "call-1", "index": 0})
+        start = put("started", {"contract": "knowledge-core-native-start/v1", "admission": admission,
+            "child_id": "child-1", "session_sha256": "d"*64})
+        put("terminal", {"contract": "knowledge-core-native-terminal/v1", "admission": admission,
+            "started": start, "child_id": "child-1", "session_sha256": "d"*64, "status": "completed"})
+        return claim
+
+    def ownership(self, epoch, owner="1"*64):
+        return {"mode": "not_enrolled", "owner_epoch": epoch, "binding_owner": owner,
+                "external_recovery_available": False, "local_recovery_available": False}
+
+    def status(self, ownership):
+        k = self.state["execution"]["project_knowledge"]
+        with patch.object(recovery, "context", return_value=(k, {}, "w")), \
+                patch("knowledge_owner_recovery.owner_status", return_value=ownership):
+            return recovery.recovery_status(self.root, self.state)
+
+    def test_vp007_recovery_status_refuses_mismatched_boundary_owner(self):
+        for name, value, epoch, owner in (
+                ("owner_epoch", {"owner_epoch": 0, "native_owner": "1"*64}, 1, "1"*64),
+                ("native_owner", {"owner_epoch": 1, "native_owner": "2"*64}, 1, "1"*64)):
+            with self.subTest(field=name):
+                boundary = self.write_boundary(**value)
+                self.write_chain(boundary, boundary["native_owner"])
+                with self.assertRaises(CheckError) as refused:
+                    self.status(self.ownership(epoch, owner))
+                self.assertEqual(str(refused.exception), "Outstanding boundary differs from verified owner epoch")
+                self.assertEqual(refused.exception.code, "core_recovery_invalid")
+
+    def test_vp007_not_enrolled_owner_does_not_raise_the_epoch_refusal(self):
+        boundary = self.write_boundary()
+        self.write_chain(boundary, boundary["native_owner"])
+        result = self.status(self.ownership(None))
+        self.assertEqual(result["outcome"], "recovery_status")
+        self.assertFalse(result["transition_authorized"])
+        self.assertEqual(result["status"], "completed")
 
 
 if __name__ == "__main__":

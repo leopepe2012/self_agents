@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 from pathlib import Path
 from runtime_state_publication import publication_guard
 
@@ -96,16 +97,23 @@ def _enroll_locked(root, workflow, pointer):
 
 
 def same_directory(left, right):
-    if not isinstance(left, str) or not Path(left).is_absolute():
+    """Mirror knowledge-core-task-guard.mjs sameDirectory; Python and JS must agree.
+
+    Both absolute strings, both directories, nonzero file ID, equal ID and device.
+    A zero ID carries no identity, so it never proves two directories are the same.
+    """
+    if not all(isinstance(path, str) and Path(path).is_absolute() for path in (left, right)):
         return False
     if left == right:
         return True
     if os.name != "nt":
         return False
     try:
-        return Path(left).is_dir() and Path(right).is_dir() and os.path.samefile(left, right)
+        first, second = os.stat(left), os.stat(right)
     except OSError:
         return False
+    return (stat.S_ISDIR(first.st_mode) and stat.S_ISDIR(second.st_mode)
+            and first.st_ino != 0 and first.st_ino == second.st_ino and first.st_dev == second.st_dev)
 
 
 def verified_identity(root, state):
