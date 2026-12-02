@@ -373,10 +373,12 @@ class OrdinaryReturnCorrectionTests(NativeEvidenceFixture):
             "result_ref": self.raw["ref"], "acceptance_ref": self.ordinary["ref"]})
         self.persist(indexed)
         before = (self.root / STATE_REF).read_bytes()
-        with self.assertRaises(CheckError):
-            correction.uncorrectable(self.root, self.state(), cases[0])
-        self.assertEqual((self.root / STATE_REF).read_bytes(), before)
-        self.assertEqual((self.root / self.raw["ref"]).read_bytes(), self.original_bytes)
+        for invalid in cases:
+            with self.subTest(indexed_invalid=invalid):
+                with self.assertRaises(CheckError):
+                    correction.uncorrectable(self.root, self.state(), invalid)
+                self.assertEqual((self.root / STATE_REF).read_bytes(), before)
+                self.assertEqual((self.root / self.raw["ref"]).read_bytes(), self.original_bytes)
 
 
 if __name__ == "__main__":

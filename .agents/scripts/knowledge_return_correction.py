@@ -184,7 +184,8 @@ def check_context(root, state, boundary, observation_ref, payload=None):
     verdict = context_findings(payload, dispatch, observation, root, found)
     if correcting and verdict == "violated" and "correction_execution_forbidden" in found.codes():
         reject("correction_execution_forbidden", "Correction child executed a forbidden tool")
-    if verdict == "violated" and found.outcome() == "violated":
+    if (verdict == "violated" and found.outcome() == "violated") or (
+            verdict == "evidenced" and found.codes() == ["gate_selection_mismatch"]):
         reject("correction_preflight_invalid", "Receipt/context observation is not correctable; completed parent requires core-uncorrectable")
     if verdict != "evidenced" or found.outcome() != "verified":
         reject("correction_uncertain", "Receipt/context evidence is not verified; retain parent for integrity review")
@@ -682,6 +683,24 @@ def uncorrectable(root, state, request):
             if first and supplied != first["request"].get(field):
                 reject("correction_uncertain", "Original evidence differs from first correction pin: " + field)
             pointer(root, workflow, supplied)
+    # A known index or seal cannot excuse contradictory supplied evidence.
+    # Validate these before prepare's early certain-ineligibility branch.
+    ordinary = request.get("ordinary_evidence")
+    if boundary["role"] != "tester" and ordinary is not None:
+        from knowledge_return_rejection import verify_rejection_boundary_evidence, verify_claimed_delta
+        evidence = pointer(root, workflow, ordinary)
+        verify_rejection_boundary_evidence(boundary, evidence, verified_delta=True)
+        if set(evidence["actual_changed_paths"]) != delta:
+            reject("correction_uncertain", "Ordinary evidence differs from actual parent delta")
+        original = pointer(root, workflow, first["originals"][0]["snapshot"] if first else raw_return, json=False)
+        verify_claimed_delta(original, evidence, boundary)
+    observed = request.get("context_observation")
+    if observed is not None:
+        try:
+            check_context(root, state, boundary, observed)
+        except CheckError as exc:
+            if exc.code != "correction_preflight_invalid":
+                raise
     if len(lineage) < HARNESS_CORRECTION_LIMIT:
         try:
             prepare(root, state, request, eligibility_only=True)

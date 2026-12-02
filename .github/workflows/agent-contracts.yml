@@ -284,3 +284,5 @@ jobs:
         run: python -m unittest discover -s .agents/tests -p test_knowledge_worktree.py -v
       - name: Test Windows native core lifecycle receipts
         run: node --test .agents/tests/test_knowledge_core_task_guard.mjs
+      - name: Test Windows correction context path parity
+        run: python -m unittest discover -s .agents/tests -p test_capture_context_observation.py -k sr003 -v
