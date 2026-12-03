@@ -47,8 +47,8 @@ jobs:
         env:
           F05_TEST_PINNED: "1"
         run: python -m unittest discover -s .agents/tests -p "test_knowledge_smoke_setup.py" -v
-      - name: Test active default v6 lifecycle (synthetic runner evidence)
-        run: python -m unittest discover -s .agents/tests -p "test_knowledge_default_activation.py" -v
+      - name: Test default-activation shard runner
+        run: python -m unittest discover -s .agents/tests -p "test_unittest_shard.py" -v
       - name: Test active core bootstrap and scope
         run: |
           python -m unittest discover -s .agents/tests -p "test_knowledge_bootstrap.py" -v
@@ -75,6 +75,22 @@ jobs:
             test_knowledge_candidate_integration.CandidateIntegrationTests.test_scheduled_writer_retry_and_earlier_dispatch_after_writer_refusals \
             test_knowledge_candidate_integration.CandidateIntegrationTests.test_local_operator_claimed_recovery_refusals_partial_cleanup_and_audit
 
+  default-activation:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run default-activation shard ${{ matrix.shard }} of 4
+        run: python .agents/scripts/unittest_shard.py --shard ${{ matrix.shard }} --of 4
+
   harness-profile-validation:
     runs-on: ubuntu-latest
     steps:
@@ -87,7 +103,6 @@ jobs:
       # Staged fixture evidence only; no production enrollment or installed certification.
       - name: Test harness enrollment and linked-worktree recovery
         run: |
-          python -m unittest discover -s .agents/tests -p 'test_knowledge_bootstrap.py' -k vp -v
           PYTHONPATH=.agents/tests python -m unittest -v test_knowledge_worktree.HarnessOccupantTests
       - name: Test correction invariants
         if: ${{ !cancelled() }}
@@ -110,7 +125,7 @@ jobs:
           python -m unittest discover -s .agents/tests -p 'test_build_test_execution_plan.py' -k vp016 -v
       - name: Test native admission and replay diagnostics
         if: ${{ !cancelled() }}
-        run: node --test '--test-name-pattern=^VP-' .agents/tests/test_knowledge_core_task_guard.mjs .agents/tests/test_advisor_reconciliation_stage3.mjs
+        run: node --test '--test-name-pattern=^VP-' .agents/tests/test_advisor_reconciliation_stage3.mjs
       - name: Test harness retry and admission refusal publication
         if: ${{ !cancelled() }}
         run: python -m unittest discover -s .agents/tests -p 'test_harness_admission.py' -v

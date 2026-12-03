@@ -14,7 +14,7 @@ import os
 import re
 import uuid
 from pathlib import Path
-from check_knowledge_targets import CheckError
+from check_knowledge_targets import CheckError, evidence_membership_pass
 
 LOCK_CONTRACT="knowledge-core-publication-lock/v1"
 MAX_PUBLICATION_RETRIES=2
@@ -59,7 +59,10 @@ def observe_state_commit(fn):
         attempt={"target":target,"sha256":None}
         token=_commit_attempt.set(attempt)
         try:
-            return fn(root,*args,**kwargs)
+            # One publisher run observes Git membership once; nested publishers
+            # reuse the same pass, and the next run queries again.
+            with evidence_membership_pass():
+                return fn(root,*args,**kwargs)
         except (CheckError,OSError,ValueError,TypeError,KeyError,AttributeError) as exc:
             if attempt["sha256"] is not None:
                 exc.committed_state_sha256=attempt["sha256"]

@@ -1,14 +1,20 @@
 """B02 scope evidence: temporary Git and real checker/adapter fixtures."""
 from __future__ import annotations
 
+import contextlib
 import json
 import subprocess
 import sys
+import os
+import shutil
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from test_check_knowledge_targets import Workspace, REPO_ROOT, WORKFLOW_ID, SCRIPT, sha256
+RUNTIME = ".agents/orchestration/runtime/"
 sys.path.insert(0, str(REPO_ROOT / ".agents/scripts"))
+import check_knowledge_targets as ckt
 from check_knowledge_targets import (
     CheckError, make_scope_check, read_scope_check, verify_scope_controls,
     scope_matches_intent, capture_v2_baseline, changed_paths_v2,
@@ -109,6 +115,234 @@ class ScopeEvidenceTests(unittest.TestCase):
         self.ws.commit("tracked runtime control")
         with self.assertRaises(CheckError):
             self.check(controls=[ref])
+
+    # ---- membership-pass baseline (CI git-query batching VP-001..VP-005) ----
+    REFUSAL = "Runtime evidence must be ignored and untracked"
+
+    def outcome(self, root, ref):
+        """None when accepted, else (code, message, path) of the CheckError."""
+        try:
+            ckt.ignored_runtime_ref(root, self.workflow, ref)
+        except CheckError as exc:
+            return (exc.code, str(exc), exc.path)
+        return None
+
+    def counted(self, call):
+        """(result, number of git subprocesses) of call(); wraps subprocess.run without any production hook."""
+        real, argvs = subprocess.run, []
+
+        def spy(argv, *args, **kwargs):
+            if argv and argv[0] == "git":
+                argvs.append(list(argv))
+            return real(argv, *args, **kwargs)
+
+        with mock.patch.object(ckt.subprocess, "run", spy):
+            return call(), len(argvs)
+
+    def in_pass(self, call):
+        with ckt.evidence_membership_pass():
+            return call()
+
+    def test_vp001_tracked_runtime_ref_refused_with_exact_error_in_and_out_of_pass(self):
+        ref = self.folder + "diagnostic.json"
+        self.save(ref, {})
+        self.git("add", "-f", "--", ref)
+        self.ws.commit("tracked runtime ref")
+        expected = ("scope_evidence_invalid", self.REFUSAL, ref)
+        self.assertEqual(self.outcome(self.root, ref), expected)
+        self.assertEqual(self.in_pass(lambda: self.outcome(self.root, ref)), expected)
+
+    def test_vp002_untracked_not_ignored_runtime_ref_refused_in_and_out_of_pass(self):
+        ws = Workspace(self, index=False)  # no runtime exclude entry
+        ref = self.folder + "diagnostic.json"
+        ws.write(ref, "{}")
+        expected = ("scope_evidence_invalid", self.REFUSAL, ref)
+        self.assertEqual(self.outcome(ws.root, ref), expected)
+        self.assertEqual(self.in_pass(lambda: self.outcome(ws.root, ref)), expected)
+
+    def test_vp003_check_order_and_live_filesystem_check_preserved_in_pass(self):
+        ref = self.folder + "r.json"
+        foreign = f".agents/orchestration/runtime/{WORKFLOW_ID}x-evidence/r.json"
+        noncanonical = self.folder + "../r.json"
+        self.save(ref, {})
+
+        def replace_by_dir():
+            (self.root / ref).unlink()
+            (self.root / ref).mkdir()
+
+        def run(use_pass):
+            if (self.root / ref).is_dir():
+                (self.root / ref).rmdir()
+            self.save(ref, {})
+            results = {}
+            with (ckt.evidence_membership_pass() if use_pass else contextlib.nullcontext()):
+                self.assertIsNone(self.outcome(self.root, ref))
+                replace_by_dir()
+                results["dir"] = self.counted(lambda: self.outcome(self.root, ref))
+                results["foreign"] = self.counted(lambda: self.outcome(self.root, foreign))
+                results["noncanonical"] = self.counted(lambda: self.outcome(self.root, noncanonical))
+            return results
+
+        live, inside = run(False), run(True)
+        for name in ("dir", "foreign", "noncanonical"):
+            self.assertEqual(inside[name][0], live[name][0], name)
+            self.assertIsNotNone(inside[name][0], name)
+        self.assertEqual(inside["foreign"][1], 0)
+        self.assertEqual(inside["noncanonical"][1], 0)
+
+    def test_vp004_membership_changes_between_passes_are_observed(self):
+        ref = self.folder + "r.json"
+        refused = ("scope_evidence_invalid", self.REFUSAL, ref)
+        self.save(ref, {})
+        with ckt.evidence_membership_pass():
+            with ckt.evidence_membership_pass():
+                self.assertIsNone(self.outcome(self.root, ref))
+            self.assertIsNone(self.outcome(self.root, ref))
+        self.git("add", "-f", "--", ref)
+        self.ws.commit("track")
+        with ckt.evidence_membership_pass():
+            self.assertEqual(self.outcome(self.root, ref), refused)
+        self.git("rm", "--cached", "-q", "--", ref)
+        self.ws.commit("untrack")
+        with ckt.evidence_membership_pass():
+            self.assertIsNone(self.outcome(self.root, ref))
+        # no pass active after the outermost block: a call issues a live git query
+        self.assertGreaterEqual(self.counted(lambda: self.outcome(self.root, ref))[1], 1)
+
+    def test_vp004_same_sequences_without_a_pass(self):
+        ref = self.folder + "r.json"
+        self.save(ref, {})
+        self.assertIsNone(self.outcome(self.root, ref))
+        self.git("add", "-f", "--", ref)
+        self.ws.commit("track")
+        self.assertEqual(self.outcome(self.root, ref), ("scope_evidence_invalid", self.REFUSAL, ref))
+        self.git("rm", "--cached", "-q", "--", ref)
+        self.ws.commit("untrack")
+        self.assertIsNone(self.outcome(self.root, ref))
+
+    def test_vp005_pass_costs_constant_git_subprocesses_with_equal_outcomes(self):
+        names = [f"ref{i:02}.json" for i in range(17)] + ["with space.json", "caf\u00e9.json", "nested/dir/deep.json"]
+        refs = [self.folder + n for n in names]
+        for ref in refs:
+            self.save(ref, {})
+        tracked = self.folder + "tracked.json"
+        self.save(tracked, {})
+        self.git("add", "-f", "--", tracked)
+        self.ws.commit("tracked ref")
+        absent = self.folder + "absent.json"
+        every = refs + [tracked]
+
+        baseline, calls = self.counted(lambda: [self.outcome(self.root, r) for r in every])
+        self.assertGreaterEqual(calls, len(every))  # no pass: at least one git call per ref
+        self.assertEqual(baseline[-1], ("scope_evidence_invalid", self.REFUSAL, tracked))
+        self.assertEqual(baseline[:-1], [None] * len(refs))
+
+        def twice():
+            return [self.outcome(self.root, r) for r in every], [self.outcome(self.root, r) for r in every]
+
+        (first, second), calls = self.counted(lambda: self.in_pass(twice))
+        self.assertEqual((first, second), (baseline, baseline))
+        self.assertLessEqual(calls, 2, "existing refs must cost a constant number of git subprocesses per pass")
+
+        with ckt.evidence_membership_pass():
+            self.assertIsNone(self.counted(lambda: self.outcome(self.root, refs[0]))[0])  # prime
+            result, calls = self.counted(lambda: self.outcome(self.root, absent))
+            self.assertLessEqual(calls, 1)
+            self.assertIsNone(result)
+            self.save(absent, {})
+            result, calls = self.counted(lambda: self.outcome(self.root, absent))
+            self.assertIsNone(result)
+            self.assertEqual(calls, 0)
+
+    def test_negated_ignore_rules_give_same_outcome_in_and_out_of_pass(self):
+        ref = self.folder + "r.json"
+        self.save(ref, {})
+        with (self.root / ".git/info/exclude").open("a", encoding="utf-8") as handle:
+            handle.write("!" + ref + "\n")  # parent directory stays excluded: re-include has no effect
+        self.assertIsNone(self.outcome(self.root, ref))
+        self.assertIsNone(self.in_pass(lambda: self.outcome(self.root, ref)))
+        ws = Workspace(self, index=False)  # file-level rule fully re-included: ref is not ignored
+        with (ws.root / ".git/info/exclude").open("a", encoding="utf-8") as handle:
+            handle.write(f"\n{RUNTIME}**/*.json\n!{ref}\n")
+        ws.write(ref, "{}")
+        expected = ("scope_evidence_invalid", self.REFUSAL, ref)
+        self.assertEqual(self.outcome(ws.root, ref), expected)
+        self.assertEqual(self.in_pass(lambda: self.outcome(ws.root, ref)), expected)
+
+    def test_malformed_membership_output_is_git_unavailable(self):
+        ref = self.folder + "r.json"
+        self.save(ref, {})
+        real = ckt.git
+
+        def fake(root, *args, **kwargs):
+            if "--stdin" in args:
+                return mock.Mock(stdout=b"a\0b\0c\0", returncode=0)
+            return real(root, *args, **kwargs)
+
+        with mock.patch.object(ckt, "git", fake), self.assertRaises(CheckError) as caught:
+            self.in_pass(lambda: ckt.ignored_runtime_ref(self.root, self.workflow, ref))
+        self.assertEqual(caught.exception.code, "git_unavailable")
+
+    def test_pass_state_is_reset_after_exception(self):
+        with self.assertRaises(RuntimeError):
+            with ckt.evidence_membership_pass():
+                self.assertIsNotNone(ckt._MEMBERSHIP_PASS.get())
+                raise RuntimeError("boom")
+        self.assertIsNone(ckt._MEMBERSHIP_PASS.get())
+
+    def test_tracked_child_of_ref_is_ambiguous_in_and_out_of_pass(self):
+        ref = self.folder + "r.json"
+        self.save(ref + "/child", {})
+        self.git("add", "-f", "--", ref + "/child")
+        self.ws.commit("tracked child")
+        shutil.rmtree(self.root / ref)  # live check passes; only the index is ambiguous
+        outside = self.outcome(self.root, ref)
+        self.assertIsNotNone(outside)
+        self.assertIn("Ambiguous", outside[1])
+        self.assertEqual(self.in_pass(lambda: self.outcome(self.root, ref)), outside)
+
+    def link(self, target, link):
+        """Symlink, or a Windows junction when symlinks are unprivileged; skip if neither works."""
+        try:
+            os.symlink(target, link, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            if os.name != "nt":
+                self.skipTest("symlinks unsupported")
+            import _winapi
+            _winapi.CreateJunction(str(target), str(link))
+
+    def assert_pass_equals_live(self, refs, linked):
+        """Pass outcome equals live outcome while Git fails like a real symlink (exit 128 'beyond a
+        symbolic link') for any --stdin batch naming a path under `linked`; junctions don't trigger it on Windows."""
+        live = [self.outcome(self.root, r) for r in refs]
+        real = ckt.git
+
+        def spy(root, *args, **kwargs):
+            if "--stdin" in args and linked.encode() in kwargs.get("input", b""):
+                raise CheckError("git_unavailable", "fatal: pathspec is beyond a symbolic link")
+            return real(root, *args, **kwargs)
+
+        with mock.patch.object(ckt, "git", spy):
+            self.assertEqual(self.in_pass(lambda: [self.outcome(self.root, r) for r in refs]), live)
+        return live
+
+    def test_linked_subfolder_does_not_break_clean_sibling_in_pass(self):
+        ref = self.folder + "ok.json"
+        self.save(ref, {})
+        (self.root / "elsewhere").mkdir()
+        (self.root / "elsewhere/x.json").write_text("{}", encoding="utf-8")
+        self.link(self.root / "elsewhere", self.root / (self.folder + "linked"))
+        self.assertEqual(self.assert_pass_equals_live([ref], 'linked/'), [None])
+
+    def test_linked_evidence_folder_does_not_break_workflow_state_ref_in_pass(self):
+        state = f".agents/orchestration/runtime/{self.workflow}.json"
+        self.save(state, {})
+        shutil.rmtree(self.root / self.folder)
+        (self.root / "elsewhere").mkdir()
+        (self.root / "elsewhere/x.json").write_text("{}", encoding="utf-8")
+        self.link(self.root / "elsewhere", self.root / self.folder.rstrip("/"))
+        self.assertEqual(self.assert_pass_equals_live([state], 'x.json'), [None])
+
 
     def test_sparse_and_hidden_index_block_even_without_capture(self):
         self.git("config", "core.sparseCheckout", "true")

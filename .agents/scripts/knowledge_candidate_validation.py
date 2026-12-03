@@ -3,7 +3,7 @@
 Use the existing structural validator and knowledge evidence readers, not a
 second schema. Dispatch identity comes from the workflow and immutable boundary.
 """
-from check_knowledge_targets import CheckError, ignored_runtime_ref
+from check_knowledge_targets import CheckError, evidence_membership_pass, ignored_runtime_ref
 from knowledge_bootstrap import verify_default_policy
 from knowledge_core import context, closed, pointer, require_claim, ROLES, REVIEW, MUTATION
 from knowledge_recovery import historical
@@ -15,6 +15,11 @@ def reject(message):
 
 
 def candidate_errors(root, state):
+    with evidence_membership_pass():
+        return _candidate_errors(root, state)
+
+
+def _candidate_errors(root, state):
     try:
         if lifecycle_kind(state)!="core":
             reject("Core validation requires default v6 delivery")

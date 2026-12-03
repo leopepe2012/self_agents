@@ -11,7 +11,7 @@ import re
 
 from check_knowledge_targets import (
     CheckError, canonical_digest, capture_v2_baseline, changed_paths_v2,
-    digest_bytes, evidence_bytes, evidence_json, ignored_runtime_ref, load_intent,
+    digest_bytes, evidence_bytes, evidence_json, evidence_membership_pass, ignored_runtime_ref, load_intent,
     reconcile_intent, scope_matches_intent, strict_v6_git_boundary, strict_json,
 )
 from knowledge_bootstrap import verify_default_policy
@@ -113,6 +113,11 @@ def context(root, state):
 
 
 def closed(root, workflow, k, *, historical=False):
+    with evidence_membership_pass():
+        return _closed(root, workflow, k, historical=historical)
+
+
+def _closed(root, workflow, k, *, historical=False):
     from workflow_definition import b2_profile
     def read(value, *, json=True):
         return pointer(root, workflow, value, json=json, historical=historical)

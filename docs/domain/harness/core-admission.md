@@ -17,6 +17,7 @@ Keep bounded core work progressing or return an honest BLOCKED outcome without f
 - Corrections may read and write only the canonical return/report artifacts; no tests, builds, shell/code execution or source edits. The parent original snapshot, per-case outcomes, classifications, selected IDs, measurements and evidence identities remain fixed. Malformed refs can only become the proposal-pinned exact path/digest; missing reasons must already occur verbatim in original evidence.
 - Completed bounded correction settles `corrected` or `correction_failed`; exact pre-start veto or claim-less empty-delta no-start settles `correction_not_started`. Missing/conflicting lifecycle, foreign delta or changed remaining workspace stays held for existing interrupted/partial/quarantine-successor recovery. Tester close and uncorrectable resolution refuse while held.
 - Corrected ordinary flow resumes the same parent claim, slot, attempt and cycle, carrying correction lineage. Exhaustion or certain ineligibility can resolve `uncorrectable_return` only through the original stage BLOCKED edge. No result indexing or B2 delivery revision is added.
+- Runtime-evidence Git membership is reused only inside an explicit bounded pass: `check_knowledge_targets.evidence_membership_pass()` opens a context-local pass keyed by resolved root and workflow; nested entries share it and the outermost exit discards it. The first membership query for a key primes the pass with one `git ls-files` under the runtime prefix and one batched `git check-ignore --stdin`; a ref absent at priming gets one live `check-ignore -q`, memoized for the rest of the pass. Outside a pass every `ignored_runtime_ref` call stays live. Inside a pass, membership is the state Git reported at the pass's first query for that key; the filesystem check (`optional_regular_path`) and `closed()` content/lineage verification are never cached. Inline binding/control-file checks in `knowledge_lifecycle.current_binding` and `knowledge_recovery_control.control_ref` stay live per call.
 
 ## Reasons and decisions
 
@@ -26,6 +27,8 @@ Identity and occupant prevent cooperating sessions from sharing a mutable checko
 
 Never delete a foreign occupant or restore/edit failed correction bytes as orchestrator. Terminal release removes only the exact diagnostic-pinned occupant, then binding; absent expected bytes support idempotent replay. A replaced occupant yields `occupant_replaced`. Terminal workflows without binding use `core-recover-occupant`. Same-OS unguarded edits are outside attribution guarantees; known contamination is preserved and refused.
 
+Never cache `optional_regular_path` liveness or `closed()` integrity in the membership pass, and never widen the pass to process lifetime or across an operation that stages, commits or edits ignore rules. The pass only batches Git membership; check order, error codes and messages stay contractual, and the next pass must re-query.
+
 ## Entry points
 
 - `workflow_definition.py`: raw profile validation, capability selection and enrollment switch.
@@ -33,6 +36,7 @@ Never delete a foreign occupant or restore/edit failed correction bytes as orche
 - `knowledge_core.py`, `knowledge_recovery.py`, `knowledge_transition.py`, `knowledge_transition_history.py`: retry, refusal, settlement and historical validation.
 - `knowledge-core-task-guard.mjs`: lazy identity, isolation, correction admission and native replay.
 - `knowledge_return_correction.py`, `tester_stage.py`: correction lifecycle and close barrier.
+- `check_knowledge_targets.py`: `evidence_membership_pass` and `ignored_runtime_ref` own the bounded membership rule; its pass scopes are entered by `runtime_state_publication.observe_state_commit`, `knowledge_candidate_validation.candidate_errors` and `knowledge_core.closed`.
 
 All scripts above live under `.agents/scripts/`. The normative operational rules are in [RUNTIME_CONTRACT](../../../.agents/orchestration/contracts/RUNTIME_CONTRACT.md).
 
@@ -41,6 +45,8 @@ All scripts above live under `.agents/scripts/`. The normative operational rules
 Installed acceptance, process restarts and release activation are separate TASK-013/TASK-017 work. R0 code is staged, not an effective default fix. Same-path session rewrites retain identity. Downgrading below the harness reader is unsupported: switch off, drain and release every instance first; otherwise quarantine it and use a successor worktree.
 
 ## Change history
+
+- Added pass-scoped runtime-evidence membership batching while preserving admission decisions and inline live checks: [approved implementation plan](../../../.agents/plans/2026-12-03-ci-git-query-batching/implementation-plan.md).
 
 - Added harness admission, linked-worktree isolation, observation-bound refusal and bounded correction: [approved implementation plan](../../../.agents/plans/2026-12-01-harness-runtime-blockers/implementation-plan.md).
 

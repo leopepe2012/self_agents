@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -11,6 +12,7 @@ import re
 import stat
 import subprocess
 import sys
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -384,10 +386,11 @@ def capabilities_for(path: str, rows: dict[str, Row], targets: dict[str, Target]
 
 
 def git(root: Path, *args: str, allowed: tuple[int, ...] = (0,),
-        code: str = "git_unavailable") -> subprocess.CompletedProcess[bytes]:
+        code: str = "git_unavailable", input: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
     try:
         result = subprocess.run(
             ["git", "-c", "core.fsmonitor=false", *args], cwd=root, capture_output=True, check=False,
+            input=input,
             env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1", "GIT_LITERAL_PATHSPECS": "0"},
         )
     except OSError as exc:
@@ -1323,6 +1326,93 @@ def tracked_index_entry(root: Path, path: str) -> str:
     return header
 
 
+_MEMBERSHIP_PASS: ContextVar[dict | None] = ContextVar("evidence_membership_pass", default=None)
+
+
+@contextlib.contextmanager
+def evidence_membership_pass():
+    """Bound one pass of runtime-evidence Git membership checks.
+
+    The outermost entry opens an empty pass; nested entries share it and the
+    state is context-local, so no answer outlives the pass. Outside a pass
+    every check stays live. Git membership inside a pass is the state observed
+    at the pass's first query for that root and workflow; never widen this
+    scope to process lifetime, and never cache optional_regular_path here.
+    """
+    current = _MEMBERSHIP_PASS.get()
+    token = _MEMBERSHIP_PASS.set({} if current is None else current)
+    try:
+        yield
+    finally:
+        _MEMBERSHIP_PASS.reset(token)
+
+
+def _walkable(path: Path) -> bool:
+    """True only for a real directory; symlinks and reparse points are not walked.
+
+    optional_regular_path refuses any ref below such an entry, so priming must
+    not inventory it; a linked path can also fail Git's pathspec handling for
+    the whole batch.
+    """
+    try:
+        entry = path.lstat()
+    except OSError:
+        return False
+    return stat.S_ISDIR(entry.st_mode) and not (
+        stat.S_ISLNK(entry.st_mode)
+        or getattr(entry, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+
+
+def _prime_membership(root: Path, workflow: str) -> dict:
+    """Batch tracked paths and ignore rules for one pass with two git calls."""
+    tracked = set(git_paths(git(
+        root, "ls-files", "-z", "--", ":(literal)" + RUNTIME_PREFIX).stdout))
+    inputs = [RUNTIME_PREFIX + workflow + ".json"]
+    directory = root / (RUNTIME_PREFIX + workflow + "-evidence/")
+    if _walkable(directory):
+        for base, directories, files in os.walk(directory):
+            directories[:] = [name for name in sorted(directories)
+                              if _walkable(Path(base, name))]
+            for name in sorted(files):
+                inputs.append(os.path.relpath(os.path.join(base, name), root).replace(os.sep, "/"))
+    raw = b"\0".join(os.fsencode(path) for path in inputs) + b"\0"
+    output = git(root, "check-ignore", "--stdin", "-z", "-v", "-n",
+                 input=raw, allowed=(0, 1)).stdout
+    fields = output.split(b"\0")
+    if fields and not fields[-1]:
+        fields.pop()
+    if len(fields) % 4:
+        raise CheckError("git_unavailable", "Unparseable check-ignore membership output")
+    ignored = {}
+    for index in range(0, len(fields), 4):
+        pattern, path = fields[index + 2], os.fsdecode(fields[index + 3])
+        # A negated rule is reported, not applied; the parent-directory rule wins
+        # exactly as it does for a live `check-ignore -q` on the same path.
+        ignored[path] = bool(pattern) and not pattern.startswith(b"!")
+    return {"tracked": tracked, "ignored": ignored}
+
+
+def _pass_refuses(root: Path, workflow: str, ref: str) -> bool | None:
+    """Return True when the ref must be refused inside the active pass, or None outside one."""
+    passes = _MEMBERSHIP_PASS.get()
+    if passes is None:
+        return None
+    key = (os.path.realpath(root), workflow)
+    snapshot = passes.get(key)
+    if snapshot is None:
+        snapshot = passes[key] = _prime_membership(root, workflow)
+    entries = [entry for entry in snapshot["tracked"] if entry == ref or entry.startswith(ref + "/")]
+    if entries and entries != [ref]:
+        scope_error("Ambiguous tracked path identity", ref)
+    if entries:
+        return True
+    ignored = snapshot["ignored"].get(ref)
+    if ignored is None:
+        ignored = git(root, "check-ignore", "-q", "--", ref, allowed=(0, 1)).returncode == 0
+        snapshot["ignored"][ref] = ignored
+    return not ignored
+
+
 def ignored_runtime_ref(root: Path, workflow: str, ref: str) -> None:
     valid_workflow_id(workflow)
     if not isinstance(ref, str) or not relative_posix(ref):
@@ -1331,7 +1421,11 @@ def ignored_runtime_ref(root: Path, workflow: str, ref: str) -> None:
             or ref.startswith(RUNTIME_PREFIX + workflow + "-evidence/")):
         scope_error("Runtime evidence must belong to this workflow", ref)
     optional_regular_path(root, ref)
-    if tracked_exact(root, ref) or git(root, "check-ignore", "-q", "--", ref, allowed=(0, 1)).returncode != 0:
+    refused = _pass_refuses(root, workflow, ref)
+    if refused is None:
+        refused = tracked_exact(root, ref) or git(
+            root, "check-ignore", "-q", "--", ref, allowed=(0, 1)).returncode != 0
+    if refused:
         scope_error("Runtime evidence must be ignored and untracked", ref)
 
 

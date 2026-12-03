@@ -2220,6 +2220,50 @@ class ContextHubPhase2ContractTests(unittest.TestCase):
         with self.subTest(case="a shell comment hides the rest of its line in a literal scalar"):
             self.assertEqual(enrolled("    run: |", f'      python -m unittest discover -s .agents/tests # -p "{name}" -v'), [])
 
+    # ---- CI-shard contract: default-activation runs as one fail-fast:false matrix job via unittest_shard.py ----
+    # shortcut: matrix shard list is read only as a one-line flow sequence (`shard: [1, 2, 3, 4]`), upgrade with a YAML parser.
+    def ci_shard_gaps(self, text: str) -> list[str]:
+        gaps = []
+        runners = [(block, tokens) for block in self.ci_step_blocks(text) for tokens in self.ci_block_commands(block)
+                   if any(Path(token).name == "unittest_shard.py" for token in tokens)]
+        if len(runners) != 1:
+            return [f"expected one unittest_shard.py step, found {len(runners)}"]
+        block, tokens = runners[0]
+        command = " ".join(tokens)  # the tokenizer splits `${{ matrix.shard }}` on spaces
+        count = (re.search(r"--of (\d+)(?:\s|$)", command) or [None, None])[1]
+        if not re.search(r"--shard \$\{\{ matrix\.shard \}\}(?:\s|$)", command):
+            gaps.append("--shard must be ${{ matrix.shard }}")
+        if count is None:
+            return gaps + ["--of N missing"]
+        lines = text.splitlines()
+        start = next(i for i in range(len(lines)) if lines[i:i + len(block)] == block)
+        header = re.compile(r"  [\w-]+:\s*$")
+        first = max(i for i in range(start + 1) if header.match(lines[i]))
+        last = next((i for i in range(start + 1, len(lines)) if header.match(lines[i])), len(lines))
+        job = "\n".join(lines[first:last])
+        matrix = re.search(r"^\s*shard:\s*\[([^\]]*)\]", job, re.M)
+        if not matrix or [item.strip() for item in matrix.group(1).split(",")] != [str(n) for n in range(1, int(count) + 1)]:
+            gaps.append("matrix shard list must equal [1..N]")
+        if not re.search(r"^\s*fail-fast:\s*false\s*(?:#.*)?$", job, re.M):
+            gaps.append("fail-fast: false missing")
+        steps = self.ci_discover_steps(text)
+        if "test_knowledge_default_activation.py" in steps:
+            gaps.append("whole-file default-activation step still runs")
+        if steps.count("test_unittest_shard.py") != 1:
+            gaps.append("test_unittest_shard.py needs exactly one per-file discover step")
+        if not re.search(r"^on:\s*\n(?:\s+.*\n)*?  pull_request:", text, re.M):
+            gaps.append("pull_request trigger missing")
+        return gaps
+
+    def test_vp008_ci_runs_default_activation_as_a_fail_fast_false_shard_matrix(self) -> None:
+        text = self.CI_WORKFLOW.read_text(encoding="utf-8")
+        self.assertEqual(self.ci_shard_gaps(text), [])
+        for label, old, new in (("a shard value removed", "[1, 2, 3, 4]", "[1, 2, 3]"),
+                                ("--of changed to 3", "--of 4", "--of 3"),
+                                ("fail-fast removed", "fail-fast: false", "")):
+            with self.subTest(mutation=label):
+                self.assertNotEqual(self.ci_shard_gaps(self.swap(text, old, new)), [])
+
     # ---- VP-010 / VP-011 / VP-012 / VP-018 (CHG-020): meaning-level anchors for the clauses marked "auto" ----------
     # An anchor is an exact backticked literal, a decided number, or key terms close together. The values whose direction
     # decides a rule are bound to their predicate inside one clause: the negation of "guard regression", the lower bound
