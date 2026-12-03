@@ -50,7 +50,7 @@ function fixture(t) {
   const ctx = { cwd: root, agent: { kind: 'main' }, sessionManager: { getSessionFile: () => sessionFile } };
   const bindingRef=dir+workflow+'-evidence/core-session-binding.json';
   const bind=()=>put(bindingRef,{contract:'knowledge-core-session-binding/v1',workflow_id:workflow,
-    state_ref:stateRef,workspace:fs.realpathSync(root),session_sha256:hash(Buffer.from(fs.realpathSync(sessionFile)))});
+    state_ref:stateRef,workspace:fs.realpathSync(root),session_sha256:hash(Buffer.from(fs.realpathSync.native(sessionFile)))});
   bind();
   const event = { toolName: 'task', toolCallId: 'call-1', input: { tasks: [
     { agent: 'implementer', task: 'Assignment\nKNOWLEDGE_CORE_BOUNDARY d1 ' + boundary.sha256 }
@@ -90,7 +90,7 @@ function occupiedLinkedFixture(t) {
   const ownerSession = path.join(linked, 'main.jsonl');
   fs.writeFileSync(ownerSession, '{}\n');
   put(f.bindingRef, {contract:'knowledge-core-session-binding/v1', workflow_id:f.workflow,
-    state_ref:f.stateRef, workspace:fs.realpathSync(linked), session_sha256:hash(Buffer.from(fs.realpathSync(ownerSession)))});
+    state_ref:f.stateRef, workspace:fs.realpathSync(linked), session_sha256:hash(Buffer.from(fs.realpathSync.native(ownerSession)))});
   const foreignSession = path.join(linked, 'foreign.jsonl');
   fs.writeFileSync(foreignSession, '{}\n');
   const foreign = {cwd:linked, agent:{kind:'main'}, sessionManager:{getSessionFile:()=>foreignSession}};
@@ -357,7 +357,7 @@ test('VP-035 correction marker, child limits and lifecycle replay retain origina
     parent_boundary:f.boundary,parent_claim:parentClaim,parent_dispatch_id:'d1',
     dispatch_id:'d1-c1',index:1,role:'implementer',state:'IMPLEMENTATION',
     intent_digest:'a'.repeat(64),allowed_paths:[report],
-    native_owner:hash(Buffer.from(fs.realpathSync(owner.sessionManager.getSessionFile())))});
+    native_owner:hash(Buffer.from(fs.realpathSync.native(owner.sessionManager.getSessionFile())))});
   k.correction_boundary=boundary;
   put(f.stateRef,f.state);
   let claims=0;
@@ -910,7 +910,7 @@ test('B4 planner window requires exact native marker and correlates completion',
     workflow_name:f.state.workflow_name,knowledge_policy:k.policy};
   k.retry_policy_ref=f.put('.agents/orchestration/runtime/'+f.workflow+'-evidence/core-retry-policy.json',k.retry_policy);
   const prefix='.agents/orchestration/runtime/'+f.workflow+'-evidence/';
-  const owner=hash(Buffer.from(fs.realpathSync(f.sessionFile)));
+  const owner=hash(Buffer.from(fs.realpathSync.native(f.sessionFile)));
   const window=f.put(prefix+'core-plan-window-fixture.json',{contract:'knowledge-plan-control-window/v1',
     workflow_id:f.workflow,dispatch_id:'planner-1',native_owner:owner,policy:k.policy,
     declaration:{state:'PLANNING',entry_sequence:0}});

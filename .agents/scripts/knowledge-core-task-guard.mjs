@@ -23,7 +23,8 @@ function sessionPathDigest(file) {
   if (typeof file !== 'string' || !path.isAbsolute(file))
     throw new Error('actual session file required');
   let canonical;
-  try { canonical = fs.realpathSync(file); }
+  // Expand 8.3 short names like Python os.path.realpath.
+  try { canonical = fs.realpathSync.native(file); }
   catch { throw new Error('session file unavailable'); }
   if (!fs.statSync(canonical).isFile()) throw new Error('session file unavailable');
   return hash(Buffer.from(canonical));
