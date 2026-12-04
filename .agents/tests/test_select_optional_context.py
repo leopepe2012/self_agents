@@ -300,15 +300,21 @@ class SelectorActivationTests(SelectorFixture):
     def test_vp006_fixture_state_is_valid_under_the_real_runtime_validator(self) -> None:
         # Fixture integrity (not selector behavior): the persisted records used below are shape-valid.
         entries = [self.record("a"), self.record("b", supersedes=["a"]), self.record("c", question="q2")]
-        with tempfile.TemporaryDirectory() as tmp:
-            validator_root = Path(tmp)
+        from test_check_knowledge_targets import Workspace
+        from test_runtime_state_schema import materialize_v6_policy
+        with tempfile.TemporaryDirectory():
+            validator_root = Workspace(self, index=False).root
+            with (validator_root / ".git/info/exclude").open("a", encoding="utf-8") as handle:
+                handle.write("\n.agents/orchestration/runtime/\n")
             target = validator_root / ".agents" / "orchestration"
             target.parent.mkdir(parents=True)
             shutil.copytree(ORCHESTRATION, target, ignore=shutil.ignore_patterns("runtime"))
             (target / "runtime").mkdir()
             state = self.state(entries)
             copy = target / "runtime" / state.name
-            shutil.copyfile(state, copy)
+            candidate = json.loads(state.read_text(encoding="utf-8"))
+            materialize_v6_policy(validator_root, candidate)
+            copy.write_text(json.dumps(candidate, indent=2) + "\n", encoding="utf-8")
             result = subprocess.run(
                 [sys.executable, "-B", str(SCRIPTS / "validate_runtime_state.py"), "--root", str(validator_root),
                  "--state", str(copy.relative_to(validator_root))],

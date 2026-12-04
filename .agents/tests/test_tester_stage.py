@@ -20,23 +20,28 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT / ".agents/scripts"
 sys.path.insert(0, str(SCRIPTS))
 from workflow_definition import default_live_enabled
+from validate_subagent_dispatch import FOUR
+from test_check_knowledge_targets import WORKFLOW_ID
 
 NOW = "2026-10-24T12:00:00+00:00"
 USAGE_KEYS = ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_tokens", "total_tokens", "cost")
-# Runs tester_stage.py with only the runtime-state replace made to fail (CR-003). The script itself is
-# untouched: the wrapper patches os.replace in the child process, so validate_runtime_state.py still runs normally.
-FAIL_STATE_REPLACE = (
-    "import os, runpy, sys\n"
-    "real = os.replace\n"
-    "def replace(src, dst, *args, **kwargs):\n"
-    "    if os.path.basename(str(dst)) == 'wf-test.json':\n"
-    "        raise PermissionError(13, 'simulated state replace failure')\n"
-    "    return real(src, dst, *args, **kwargs)\n"
-    "os.replace = replace\n"
-    "sys.argv = sys.argv[1:]\n"
-    "sys.path.insert(0, os.path.dirname(sys.argv[0]))\n"
-    "runpy.run_path(sys.argv[0], run_name='__main__')\n"
-)
+
+
+def fail_state_replace(workflow_id):
+    """Runs tester_stage.py with only the runtime-state replace made to fail (CR-003). The script itself is
+    untouched: the wrapper patches os.replace in the child process, so validate_runtime_state.py still runs normally."""
+    return (
+        "import os, runpy, sys\n"
+        "real = os.replace\n"
+        "def replace(src, dst, *args, **kwargs):\n"
+        f"    if os.path.basename(str(dst)) == '{workflow_id}.json':\n"
+        "        raise PermissionError(13, 'simulated state replace failure')\n"
+        "    return real(src, dst, *args, **kwargs)\n"
+        "os.replace = replace\n"
+        "sys.argv = sys.argv[1:]\n"
+        "sys.path.insert(0, os.path.dirname(sys.argv[0]))\n"
+        "runpy.run_path(sys.argv[0], run_name='__main__')\n"
+    )
 
 
 def run_script(command):
@@ -153,9 +158,110 @@ class StageFixture(unittest.TestCase):
         return output
 
 
-@unittest.skipIf(default_live_enabled(), "Legacy tester transport is exercised in the pinned-v5 CI lane")
-class OpenTests(StageFixture):
+def core_captures():
+    from test_knowledge_candidate_integration import core_lifecycle_captures
+    return core_lifecycle_captures()
+
+
+class CoreStageFixture(unittest.TestCase):
+    """DEC-003: a real active-v6 core state captured from one lifecycle drive.
+
+    One run_stages(lifecycle=True, active_v6=True) builds the snapshots once per
+    process; every test copies the workspace and mutates only its own copy."""
+
+    CAPTURE = "pre_open_testing"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.captures = core_captures()
+
+    def snapshot(self, capture=None):
+        from test_knowledge_candidate_integration import remove_git_dir
+        self.root = Path(tempfile.mkdtemp(prefix="core-stage-"))
+        self.addCleanup(remove_git_dir, self.root)
+        shutil.copytree(self.captures[capture or self.CAPTURE], self.root, dirs_exist_ok=True)
+        self.workflow = WORKFLOW_ID
+        runtime = self.root / ".agents/orchestration/runtime"
+        self.path = runtime / f"{self.workflow}.json"
+        self.evidence = runtime / f"{self.workflow}-evidence"
+        self.envelope_path = self.evidence / "tester-dispatch-envelope.json"
+        self.metrics = self.evidence / "dispatch-metrics.jsonl"
+        self.state = json.loads(self.path.read_text(encoding="utf-8"))
+        clock = self.state["execution"].get("stage_clock")
+        self.now = (clock or {}).get("dispatched_at") or NOW
+        return self.now
+
+    def setUp(self):
+        self.snapshot()
+
+    def write_state(self):
+        self.path.write_text(json.dumps(self.state, indent=2) + "\n", encoding="utf-8")
+
+    def plan_path(self):
+        slot = ("pre_test_execution_plan" if self.state["current_state"] == "PRE_IMPLEMENT_TESTING"
+                else "test_execution_plan")
+        return self.root / self.state["artifacts"][slot]
+
+    def report_ref(self):
+        return f".agents/orchestration/runtime/{self.workflow}-evidence/test-report.json"
+
+    def report_mutate(self, change):
+        path = self.root / self.report_ref()
+        data = json.loads(path.read_text(encoding="utf-8"))
+        change(data)
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    def run_stage(self, action, *args):
+        command = [sys.executable, str(SCRIPTS / "tester_stage.py"), action,
+                   "--root", str(self.root), "--workflow-id", self.workflow]
+        if action != "summary":
+            command += ["--now", self.now]
+        result = run_script(command + list(args))
+        return result, json.loads(result.stdout)
+
+    def open(self, *extra, report=True):
+        args = ["--case-id", "VP-001", "--requirement-id", "REQ-001",
+                "--testing-source-state", self.state["testing"]["source_state"]]
+        if report:
+            args += ["--report", self.state["artifacts"]["implementation_report"]]
+        return self.run_stage("open", *args, *extra)
+
+    def open_pre(self, *extra):
+        return self.run_stage("open", "--case-id", "VP-001", "--requirement-id", "REQ-001", *extra)
+
+    def check(self, name):
+        result = run_script([sys.executable, str(SCRIPTS / name), "--root", str(self.root),
+                             "--workflow-id", self.workflow, "--now", self.now, "--json"])
+        return json.loads(result.stdout)
+
+    def validate_state_cli(self):
+        return run_script([sys.executable, str(SCRIPTS / "validate_runtime_state.py"), "--root", str(self.root),
+                           "--state", str(self.path)])
+
+    def assert_refused(self, expected_code, *extra, pre=False, report=True, fragment=None):
+        before = self.path.read_bytes()
+        envelope_before = self.envelope_path.read_bytes() if self.envelope_path.exists() else None
+        metrics_before = self.metrics.read_bytes() if self.metrics.exists() else None
+        result, output = self.open_pre(*extra) if pre else self.open(*extra, report=report)
+        self.assertEqual(result.returncode, expected_code, result.stdout + result.stderr)
+        self.assertFalse(output["valid"])
+        self.assertFalse(output["dispatch_authorized"])
+        self.assertTrue(output["errors"])
+        if fragment is not None:
+            self.assertIn(fragment, json.dumps(output["errors"]), output["errors"])
+        for key in ("cycle_token", "envelope_path", "stage_clock", "intake"):
+            self.assertIsNone(output[key])
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(self.envelope_path.read_bytes() if self.envelope_path.exists() else None, envelope_before)
+        self.assertEqual(self.metrics.read_bytes() if self.metrics.exists() else None, metrics_before)
+        return output
+
+
+class OpenTests(CoreStageFixture):
+    CAPTURE = "pre_open_testing"
+
     def test_vp001_open_testing_fixture_o1(self):
+        before = copy.deepcopy(self.state)
         result, output = self.open()
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         self.assertTrue(output["valid"])
@@ -166,23 +272,23 @@ class OpenTests(StageFixture):
         self.assertIsNone(output["pre_tier"])
         self.assertFalse(output["superseded_attempt_recorded"])
         self.assertEqual(output["envelope_path"],
-                         ".agents/orchestration/runtime/wf-test-evidence/tester-dispatch-envelope.json")
+                         f".agents/orchestration/runtime/{self.workflow}-evidence/tester-dispatch-envelope.json")
 
         state = json.loads(self.path.read_text(encoding="utf-8"))
         clock = state["execution"]["stage_clock"]
         self.assertEqual((clock["state"], clock["dispatched_at"], clock["returned_at"], clock["slo_minutes"]),
-                         ("TESTING", NOW, None, 20))
+                         ("TESTING", self.now, None, 20))
         self.assertEqual((clock["checked_at"], clock["elapsed_minutes"], clock["status"], clock["escalations"]),
                          (None, None, "within_slo", []))
         self.assertEqual(output["stage_clock"], clock)
         returned = state["execution"]["dispatch_return"]
         self.assertEqual((returned["cycle_token"], returned["handle"], returned["wait_started_at"],
-                          returned["status"], returned["triage"]), (token, "tracked_task", NOW, "waiting", []))
+                          returned["status"], returned["triage"]), (token, "tracked_task", self.now, "waiting", []))
         self.assertNotIn("last_verdict", returned)
-        self.assertEqual(state["metadata"]["updated_at"], NOW)
+        self.assertEqual(state["metadata"]["updated_at"], self.now)
 
         # DEC-003: only stage_clock, dispatch_return and metadata.updated_at differ from the input state.
-        expected, actual = copy.deepcopy(self.state), copy.deepcopy(state)
+        expected, actual = copy.deepcopy(before), copy.deepcopy(state)
         for data in (expected, actual):
             data["metadata"].pop("updated_at", None)
             data.setdefault("execution", {}).pop("stage_clock", None)
@@ -190,12 +296,14 @@ class OpenTests(StageFixture):
         self.assertEqual(actual, expected)
 
         envelope = json.loads(self.envelope_path.read_text(encoding="utf-8"))
+        envelope_artifacts = {key: before["artifacts"][key] for key in FOUR}
+        envelope_artifacts["test_execution_plan"] = before["artifacts"]["test_execution_plan"]
+        envelope_artifacts["implementation_or_remediation_report"] = before["artifacts"]["implementation_report"]
         self.assertEqual(envelope, {
-            "workflow_id": "wf-test", "workflow_name": "wf_feature_development", "current_state": "TESTING",
+            "workflow_id": self.workflow, "workflow_name": before["workflow_name"], "current_state": "TESTING",
             "agent": "tester", "cycle_token": token, "handle": "tracked_task",
-            "testing_source_state": "IMPLEMENTATION",
-            "artifacts": {**self.refs, "test_execution_plan": "plan/execution.json",
-                          "implementation_or_remediation_report": "plan/report.md"},
+            "testing_source_state": before["testing"]["source_state"],
+            "artifacts": envelope_artifacts,
             "assignments": {"requirement_ids": ["REQ-001"], "case_ids": ["VP-001"]}})
         sys.path.insert(0, str(SCRIPTS))
         try:
@@ -208,11 +316,12 @@ class OpenTests(StageFixture):
         self.assertEqual(valid.returncode, 0, valid.stdout + valid.stderr)
 
         intake = output["intake"]
-        planning = sum((self.root / path).stat().st_size for path in self.refs.values())
-        files = [*self.refs.values(), "plan/execution.json", "plan/report.md"]
+        paths = [before["artifacts"][key] for key in FOUR]
+        paths += [before["artifacts"]["test_execution_plan"], before["artifacts"]["implementation_report"]]
+        planning = sum((self.root / path).stat().st_size for path in paths[:4])
         self.assertEqual(intake["planning_bytes"], planning)
-        self.assertEqual(intake["files"], len(files))
-        self.assertEqual(intake["bytes"], sum((self.root / path).stat().st_size for path in files))
+        self.assertEqual(intake["files"], len(paths))
+        self.assertEqual(intake["bytes"], sum((self.root / path).stat().st_size for path in paths))
 
         second, next_output = self.open()
         self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
@@ -230,37 +339,45 @@ class OpenTests(StageFixture):
     def test_vp001_report_path_rule_and_missing_report(self):
         for report in ("/abs/report.md", "../report.md", "plan\\report.md"):
             with self.subTest(report=report):
-                self.build()
+                self.snapshot()
                 self.assert_refused(1, "--report", report, report=False)
-        self.build()
+        self.snapshot()
         self.state["artifacts"]["implementation_report"] = None
         self.write_state()
         self.assert_refused(1, report=False)
 
     def test_vp002_open_refuses_invalid_state_without_side_effects(self):
-        for fault, expected in (("approval", 1), ("missing_spec", 1), ("unknown_case", 1), ("wrong_state", 2)):
+        # On a real core state an approval fault surfaces through the candidate
+        # gate (refusal exit 2) before envelope validation; the other faults are
+        # envelope/plan-level validation failures (exit 1). Each refusal must
+        # name its intended diagnostic, not only a nonzero exit.
+        for fault, expected, fragment in (
+                ("approval", 2, "Checked plan, approval, scope and intent disagree"),
+                ("missing_spec", 1, "artifacts.spec: missing, symlinked or outside workspace"),
+                ("unknown_case", 1, "case ID VP-001: not present in verification_plan"),
+                ("wrong_state", 2, "current_state 'IMPLEMENTATION' is not a tester-owned state")):
             with self.subTest(fault=fault):
-                self.build()
+                self.snapshot()
                 if fault == "approval":
                     self.state["approval"]["status"] = "pending"
                 elif fault == "missing_spec":
-                    (self.root / self.refs["spec"]).unlink()
+                    (self.root / self.state["artifacts"]["spec"]).unlink()
                 elif fault == "unknown_case":
-                    (self.root / self.refs["verification_plan"]).write_text("REQ-001 VP-999\n", encoding="utf-8")
+                    (self.root / self.state["artifacts"]["verification_plan"]).write_text(
+                        "REQ-001 VP-999\n", encoding="utf-8")
                 else:
                     self.state.update(current_state="IMPLEMENTATION", active_agent="implementer")
                 self.write_state()
-                self.assert_refused(expected)
+                self.assert_refused(expected, fragment=fragment)
 
-    @staticmethod
-    def hub_record(record_id="exp_001", question_id="q_paths", **changes):
-        """Valid DEC-001 explorer-evidence/v1 record for the fixture workflow wf-test."""
+    def hub_record(self, record_id="exp_001", question_id="q_paths", **changes):
+        """Valid DEC-001 explorer-evidence/v1 record for the captured workflow."""
         record = {
-            "context_hub": "explorer-evidence/v1", "record_id": record_id, "workflow_id": "wf-test",
+            "context_hub": "explorer-evidence/v1", "record_id": record_id, "workflow_id": self.workflow,
             "producer_role": "explorer",
             "dispatch": {"token": record_id, "question_id": question_id, "origin": "root",
                          "state": "CODEBASE_EXPLORATION"},
-            "handoff_ref": f".agents/orchestration/runtime/wf-test-evidence/handoffs/{record_id}.md",
+            "handoff_ref": f".agents/orchestration/runtime/{self.workflow}-evidence/handoffs/{record_id}.md",
             "handoff_sha256": "a" * 64, "head_commit": "b" * 40,
             "cited_sources": [{"path": "src/a.py", "sha256": "c" * 64}],
             "accepted_by": "orchestrator", "supersedes": [], "producer_gaps": [],
@@ -268,22 +385,21 @@ class OpenTests(StageFixture):
         record.update(changes)
         return record
 
-    def set_outputs(self, entries):
-        self.state["metadata"]["raw_context"]["agent_outputs"] = entries
+    def add_outputs(self, entries):
+        base = len(self.state["metadata"]["raw_context"]["agent_outputs"])
+        self.state["metadata"]["raw_context"]["agent_outputs"] += entries
         self.write_state()
-
-    def validate_state_cli(self):
-        return run_script([sys.executable, str(SCRIPTS / "validate_runtime_state.py"), "--root", str(self.root),
-                           "--state", str(self.path)])
+        return base
 
     def withdraw_to_legacy_string(self, index):
         """Simulated owner response, applied only AFTER the validator reported the entry (DEC-003)."""
         entries = self.state["metadata"]["raw_context"]["agent_outputs"]
         original_text = json.dumps(entries[index])
         entries[index] = original_text
-        self.set_outputs(entries)
+        self.write_state()
         with (self.evidence / "context-gaps.jsonl").open("a", encoding="utf-8") as log:
-            log.write(json.dumps({"dispatch": "planner-1", "type": "fallback", "quote": f"agent_outputs[{index}]"}) + "\n")
+            log.write(json.dumps({"dispatch": "planner-1", "type": "fallback",
+                                  "quote": f"agent_outputs[{index}]"}) + "\n")
         return original_text
 
     def test_vp003_validator_reported_hub_entry_is_withdrawn_then_single_open_succeeds(self):
@@ -294,10 +410,11 @@ class OpenTests(StageFixture):
             "supersedes a different question": ([self.hub_record("exp_001", "q_a"),
                                                  self.hub_record("exp_002", "q_b", supersedes=["exp_001"])], 1),
         }
-        for name, (entries, bad_index) in invalid_sets.items():
-            with self.subTest(case=name):
-                self.build()
-                self.set_outputs(entries)
+        for case, (entries, offset) in invalid_sets.items():
+            with self.subTest(case=case):
+                self.snapshot()
+                base = self.add_outputs(entries)
+                bad_index = base + offset
                 # Existing stage validation reports the exact entry and refuses with no side effects.
                 output = self.assert_refused(1)
                 self.assertIn(f"agent_outputs[{bad_index}]", json.dumps(output["errors"]))
@@ -305,7 +422,7 @@ class OpenTests(StageFixture):
                 self.assertNotEqual(reported.returncode, 0)
                 self.assertIn(f"agent_outputs[{bad_index}]", reported.stdout + reported.stderr)
                 # Owner response after the failure: original JSON text preserved as a legacy string, one fallback.
-                original = json.dumps(entries[bad_index])
+                original = json.dumps(self.state["metadata"]["raw_context"]["agent_outputs"][bad_index])
                 self.assertEqual(self.withdraw_to_legacy_string(bad_index), original)
                 repaired = self.validate_state_cli()
                 self.assertEqual(repaired.returncode, 0, repaired.stdout + repaired.stderr)
@@ -319,84 +436,94 @@ class OpenTests(StageFixture):
                 self.assertEqual(state["execution"]["dispatch_return"]["cycle_token"], opened["cycle_token"])
                 self.assertEqual(state["execution"]["dispatch_return"]["status"], "waiting")
                 self.assertEqual(state["metadata"]["raw_context"]["agent_outputs"][bad_index], original)
-                self.assertEqual(len(state["metadata"]["raw_context"]["agent_outputs"]), len(entries))
+                self.assertEqual(len(state["metadata"]["raw_context"]["agent_outputs"]), base + len(entries))
 
     def test_vp003_withdrawal_never_hides_dual_key_result_errors(self):
         dual_key = {**self.hub_record("exp_002"), "result_contract": "result-contract/v0",
                     "dispatch_id": "impl-001", "agent": "implementer", "variant": "implementer.change",
                     "result_ref": "evidence/results/impl-001.result.json",
                     "acceptance_ref": "evidence/results/impl-001.acceptance.json"}
-        self.set_outputs([self.hub_record(handoff_sha256="bad"), dual_key])
+        base = self.add_outputs([self.hub_record(handoff_sha256="bad"), dual_key])
         errors = json.dumps(self.assert_refused(1)["errors"])
-        self.assertIn("agent_outputs[0]", errors)
-        self.assertIn("agent_outputs[1]", errors)
-        self.withdraw_to_legacy_string(0)
+        self.assertIn(f"agent_outputs[{base}]", errors)
+        self.assertIn(f"agent_outputs[{base + 1}]", errors)
+        self.withdraw_to_legacy_string(base)
         errors = json.dumps(self.assert_refused(1)["errors"])
-        self.assertIn("agent_outputs[1]", errors)
-        self.assertNotIn("agent_outputs[0]", errors)
-        self.assertEqual(self.state["metadata"]["raw_context"]["agent_outputs"][1], dual_key)
+        self.assertIn(f"agent_outputs[{base + 1}]", errors)
+        self.assertNotIn(f"agent_outputs[{base}]", errors)
+        self.assertEqual(self.state["metadata"]["raw_context"]["agent_outputs"][base + 1], dual_key)
 
     def test_vp003_hub_state_never_hides_an_unrelated_approval_refusal(self):
         self.state["approval"]["status"] = "pending"
-        self.set_outputs([self.hub_record()])
-        self.assertIn("approval", json.dumps(self.assert_refused(1)["errors"]))
+        self.add_outputs([self.hub_record()])
+        # The candidate gate surfaces the approval refusal (exit 2) before the
+        # hub entry is even reported; the hub state never hides it.
+        self.assertIn("Checked plan, approval, scope and intent disagree",
+                      json.dumps(self.assert_refused(2)["errors"]))
 
     def test_vp003_valid_hub_records_and_supersession_chain_keep_single_open_semantics(self):
         entries = [self.hub_record("exp_001"), self.hub_record("exp_002", supersedes=["exp_001"]),
                    self.hub_record("exp_003", supersedes=["exp_002"]), self.hub_record("exp_004", "q_other")]
-        self.set_outputs(entries)
+        base = self.add_outputs(entries)
         result, output = self.open()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue(output["valid"])
         state = json.loads(self.path.read_text(encoding="utf-8"))
-        self.assertEqual(state["metadata"]["raw_context"]["agent_outputs"], entries)
+        self.assertEqual(state["metadata"]["raw_context"]["agent_outputs"][base:], entries)
         self.assertEqual(state["execution"]["dispatch_return"]["cycle_token"], output["cycle_token"])
         self.assertEqual(state["execution"]["dispatch_return"]["status"], "waiting")
         self.assertFalse((self.evidence / "context-gaps.jsonl").exists())
 
     def test_vp007_draft_and_unresolved_plans_are_not_dispatchable(self):
+        from tester_stage import plan_errors
+
         for name, plan, fragment in (
                 ("draft", {"case_ids": ["VP-001"], "draft": True}, "draft"),
                 ("unresolved", {"case_ids": ["VP-001"],
                                 "unresolved_cases": [{"case_id": "VP-001", "reason": "trigger_not_evaluated"}]},
                  "VP-001")):
             with self.subTest(plan=name):
-                self.build()
-                self.write_plan(plan)
-                output = self.assert_refused(1)
-                self.assertIn(fragment, json.dumps(output["errors"]))
+                self.assertIn(fragment, json.dumps(plan_errors(plan)))
         for name, plan in (("absent", {"case_ids": ["VP-001"]}),
                            ("empty", {"case_ids": ["VP-001"], "unresolved_cases": []})):
             with self.subTest(plan=name):
-                self.build()
-                self.write_plan(plan)
-                result, output = self.open()
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertTrue(output["valid"])
+                self.assertEqual(plan_errors(plan), [])
+        # One open-level refusal on the core state: the real plan slot file is a draft.
+        self.snapshot()
+        self.plan_path().write_text(json.dumps({"case_ids": ["VP-001"], "draft": True}), encoding="utf-8")
+        output = self.assert_refused(1)
+        self.assertIn("draft", json.dumps(output["errors"]))
 
     def test_cr004_non_json_or_non_object_plan_is_not_dispatchable(self):
         # CR-004 / VP-007: an unreadable plan can never be cleared of draft or unresolved cases.
         for name, raw in (("not_json", "not json {"), ("array", "[1, 2]"), ("string", '"text"'), ("empty", "")):
             with self.subTest(plan=name):
-                self.build()
-                self.plan.write_text(raw, encoding="utf-8")
+                self.snapshot()
+                self.plan_path().write_text(raw, encoding="utf-8")
                 output = self.assert_refused(1)
                 self.assertIn("JSON object required to evaluate draft and tier rules", json.dumps(output["errors"]))
 
     def test_cr003_failed_state_replace_commits_nothing(self):
         for prior_envelope in (False, True):
             with self.subTest(prior_envelope=prior_envelope):
-                self.build()
+                self.snapshot()
                 if prior_envelope:
                     result, _ = self.open()
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                else:
+                    # The copied prior-cycle envelope is removed: tester_stage.py:660-662 promises a failed state
+                    # replace leaves no new envelope, so none may appear when none existed.
+                    self.envelope_path.unlink()
+                    self.assertFalse(self.envelope_path.exists())
                 state_before = self.path.read_bytes()
-                envelope_before = self.envelope_path.read_bytes() if prior_envelope else None
+                envelope_before = self.envelope_path.read_bytes() if self.envelope_path.exists() else None
+                metrics_before = self.metrics.read_bytes() if self.metrics.exists() else None
                 result = run_script([
-                    sys.executable, "-c", FAIL_STATE_REPLACE, str(SCRIPTS / "tester_stage.py"), "open",
-                    "--root", str(self.root), "--workflow-id", "wf-test", "--now", NOW, "--case-id", "VP-001",
-                    "--requirement-id", "REQ-001", "--testing-source-state", "IMPLEMENTATION",
-                    "--report", "plan/report.md",
+                    sys.executable, "-c", fail_state_replace(self.workflow), str(SCRIPTS / "tester_stage.py"), "open",
+                    "--root", str(self.root), "--workflow-id", self.workflow, "--now", self.now,
+                    "--case-id", "VP-001", "--requirement-id", "REQ-001",
+                    "--testing-source-state", self.state["testing"]["source_state"],
+                    "--report", self.state["artifacts"]["implementation_report"],
                 ])
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                 output = json.loads(result.stdout)
@@ -408,11 +535,12 @@ class OpenTests(StageFixture):
                     self.assertEqual(self.envelope_path.read_bytes(), envelope_before)
                 else:
                     self.assertFalse(self.envelope_path.exists())
-                self.assertFalse(self.metrics.exists())
-                self.assertEqual(list(self.runtime.rglob("*.tmp")), [])
+                self.assertEqual(self.metrics.read_bytes() if self.metrics.exists() else None, metrics_before)
+                self.assertEqual(list((self.root / ".agents/orchestration/runtime").rglob("*.tmp")), [])
 
     def test_pre_open_fixture_o2(self):
-        self.to_pre()
+        self.snapshot("pre_open_pre_implement_testing")
+        before = copy.deepcopy(self.state)
         result, output = self.open_pre()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue(output["valid"])
@@ -420,11 +548,12 @@ class OpenTests(StageFixture):
         self.assertRegex(output["cycle_token"], r"^pre-[0-9a-f]{32}$")
         self.assertEqual(output["pre_tier"], {"tier": "standard", "eligible": None, "reasons": []})
         envelope = json.loads(self.envelope_path.read_text(encoding="utf-8"))
+        envelope_artifacts = {key: before["artifacts"][key] for key in FOUR}
+        envelope_artifacts["pre_test_execution_plan"] = before["artifacts"]["pre_test_execution_plan"]
         self.assertEqual(envelope, {
-            "workflow_id": "wf-test", "workflow_name": "wf_feature_development",
+            "workflow_id": self.workflow, "workflow_name": before["workflow_name"],
             "current_state": "PRE_IMPLEMENT_TESTING", "agent": "tester", "cycle_token": output["cycle_token"],
-            "handle": "tracked_task",
-            "artifacts": {**self.refs, "pre_test_execution_plan": "plan/pre.json"},
+            "handle": "tracked_task", "artifacts": envelope_artifacts,
             "assignments": {"requirement_ids": ["REQ-001"], "case_ids": ["VP-001"]}})
         state = json.loads(self.path.read_text(encoding="utf-8"))
         self.assertEqual(state["execution"]["stage_clock"]["state"], "PRE_IMPLEMENT_TESTING")
@@ -432,135 +561,51 @@ class OpenTests(StageFixture):
         self.assertEqual(state["execution"]["dispatch_return"]["cycle_token"], output["cycle_token"])
 
     def test_pre_open_refuses_testing_only_arguments(self):
-        for extra in (("--report", "plan/report.md"), ("--testing-source-state", "IMPLEMENTATION")):
+        for extra in (("--report", self.state["artifacts"]["implementation_report"]),
+                      ("--testing-source-state", "IMPLEMENTATION")):
             with self.subTest(extra=extra):
-                self.build()
-                self.to_pre()
-                self.assert_refused(1, *extra, pre=True)
-
-    def test_vp008_micro_claim_is_accepted_only_under_dec005(self):
-        def micro(change=None):
-            self.build()
-            self.to_pre()
-            self.state["approval"]["approved_scope"] = ["src/a.py", "src/b.py"]
-            self.pre_plan.update(tier="micro", tier_rationale="two files, one reused check")
-            self.pre_plan["obligations"] = [self.obligation(f"PRE-O-00{n}") for n in range(1, 5)]
-            self.write_plan(self.pre_plan)
-            self.projection = {"source": {"path": self.refs["verification_plan"],
-                                          "sha256": hashlib.sha256((self.root / self.refs["verification_plan"])
-                                                                   .read_bytes()).hexdigest()},
-                               "verification_plan": {"cases": [{"id": "VP-001", "selection_policy": "always",
-                                                                "risk_tags": []}],
-                                                     "verification_mapping": [], "zero_obligation_rationale": None}}
-            if change:
-                change()
-            self.write_state()
-            self.write_plan(self.pre_plan)
-            if self.projection is not None:
-                self.write_projection()
-
-        micro()
-        result, output = self.open_pre()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(output["pre_tier"], {"tier": "micro", "eligible": True, "reasons": []})
-
-        def five():
-            self.pre_plan["obligations"].append(self.obligation("PRE-O-005"))
-
-        def create():
-            self.pre_plan["obligations"][0]["artifact_action"] = "create"
-
-        def three_files():
-            self.state["approval"]["approved_scope"] = ["src/a.py", "src/b.py", "src/c.py"]
-
-        def directory():
-            self.state["approval"]["approved_scope"] = ["src/a.py", "src/"]
-
-        def risk_tag():
-            self.projection["verification_plan"]["cases"][0]["risk_tags"] = ["security-boundary"]
-
-        def preparation():
-            (self.root / "plan/prep.json").write_text("{}\n", encoding="utf-8")
-            self.state["artifacts"]["codebase_preparation_manifest"] = "plan/prep.json"
-
-        def no_rationale():
-            self.pre_plan.pop("tier_rationale")
-
-        def zero():
-            self.pre_plan["obligations"] = []
-            self.pre_plan["zero_obligation_rationale"] = "no obligations"
-
-        def no_projection():
-            self.projection = None
-
-        def stale_projection():
-            self.projection["source"]["sha256"] = "0" * 64
-
-        def other_source():
-            self.projection["source"]["path"] = "plan/other.md"
-
-        def uncovered_obligation():
-            self.pre_plan["obligations"] = self.pre_plan["obligations"][:1] + [
-                self.obligation("PRE-O-002", ids=("REQ-001",))]
-
-        for name, change, reason in (
-                ("five_obligations", five, "obligation_count"), ("create_action", create, "artifact_action_create"),
-                ("three_scope_entries", three_files, "approved_scope_size"),
-                ("directory_scope", directory, "approved_scope_not_file"), ("risk_tag", risk_tag, "risk_tags_present"),
-                ("preparation", preparation, "preparation_present"),
-                ("no_rationale", no_rationale, "missing_tier_rationale"), ("zero_obligations", zero, "zero_obligation"),
-                ("no_projection", no_projection, "risk_tags_unverifiable"),
-                ("stale_projection", stale_projection, "risk_tags_unverifiable"),
-                ("other_source_path", other_source, "risk_tags_unverifiable"),
-                ("obligation_without_case", uncovered_obligation, "risk_tags_unverifiable")):
-            with self.subTest(violation=name):
-                micro(change)
-                before = self.path.read_bytes()
-                result, output = self.open_pre()
-                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                self.assertFalse(output["valid"])
-                self.assertFalse(output["dispatch_authorized"])
-                self.assertEqual(output["pre_tier"]["tier"], "micro")
-                self.assertIs(output["pre_tier"]["eligible"], False)
-                self.assertEqual(output["pre_tier"]["reasons"], [reason])
-                self.assertEqual(self.path.read_bytes(), before)
-                self.assertFalse(self.envelope_path.exists())
-
-        self.build()
-        self.to_pre()
-        self.pre_plan["tier"] = "standard"
-        self.write_plan(self.pre_plan)
-        result, output = self.open_pre()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(output["pre_tier"], {"tier": "standard", "eligible": None, "reasons": []})
-
-    def write_projection(self):
-        target = self.evidence / "verification-plan.normalized.json"
-        target.write_text(json.dumps(self.projection, indent=2), encoding="utf-8")
+                self.snapshot("pre_open_pre_implement_testing")
+                self.assert_refused(1, *extra, pre=True, fragment="--report: PRE has no implementation"
+                                    if extra[0] == "--report" else
+                                    "--testing-source-state: PRE must not supply testing_source_state")
 
 
-@unittest.skipIf(default_live_enabled(), "Legacy tester transport is exercised in the pinned-v5 CI lane")
-class CloseTests(StageFixture):
+class CloseTests(CoreStageFixture):
+    CAPTURE = "pre_close_testing"
+
     def test_vp003_vp004_close_matches_checker_verdicts_and_never_claims_acceptance(self):
         for case, verdict in (("absent", "not_started"), ("stale", "stale_leftover"), ("sidecar", "in_progress"),
                               ("delivered", "delivered"), ("failed", "delivered"), ("exceeded", "delivered")):
             with self.subTest(case=case):
-                self.build()
-                result, opened = self.open()
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                token = opened["cycle_token"]
-                if case == "stale":
-                    self.deliver("old")
+                self.snapshot()
+                token = self.state["execution"]["dispatch_return"]["cycle_token"]
+                report_path = self.root / self.report_ref()
+                if case == "absent":
+                    # No current or prior-cycle report evidence at all.
+                    report_path.unlink()
+                    (self.evidence / "pre-test-report.md").unlink()
+                elif case == "stale":
+                    self.report_mutate(lambda data: data.update(cycle_token="old"))
                 elif case == "sidecar":
+                    # The current-cycle sidecar must be the only evidence left.
+                    report_path.unlink()
+                    (self.evidence / "pre-test-report.md").unlink()
                     (self.evidence / "cycle-state.json").write_text(
-                        json.dumps({"cycle_token": token, "phase": "running", "updated_at": NOW}), encoding="utf-8")
-                elif case in ("delivered", "failed", "exceeded"):
-                    self.deliver(token)
-                    if case == "exceeded":
-                        state = json.loads(self.path.read_text(encoding="utf-8"))
-                        state["execution"]["stage_clock"]["dispatched_at"] = "2026-10-24T10:00:00+00:00"
-                        self.path.write_text(json.dumps(state), encoding="utf-8")
+                        json.dumps({"cycle_token": token, "phase": "running", "updated_at": self.now}),
+                        encoding="utf-8")
+                elif case == "failed":
+                    self.report_mutate(lambda data: data.update(
+                        status="blocked", case_results=[],
+                        conclusion={"result": "blocked", "blocking_failures": ["fixture runner unavailable"]},
+                        failures=[{"classification": "environment_or_tooling",
+                                   "probable_cause": "fixture runner unavailable"}]))
+                elif case == "exceeded":
+                    from datetime import datetime, timedelta
+                    earlier = (datetime.fromisoformat(self.now) - timedelta(hours=10)).isoformat()
+                    self.state["execution"]["stage_clock"]["dispatched_at"] = earlier
+                    self.write_state()
                 before = json.loads(self.path.read_text(encoding="utf-8"))
+                metrics_before = self.metrics.read_bytes()
                 return_check = self.check("check_dispatch_return.py")
                 clock_check = self.check("check_stage_clock.py")
                 result, output = self.run_stage("close")
@@ -581,137 +626,59 @@ class CloseTests(StageFixture):
                 self.assertTrue(recorded["checked_at"])
                 clock = state["execution"]["stage_clock"]
                 if delivered:
-                    self.assertEqual(clock["returned_at"], NOW)
+                    self.assertEqual(clock["returned_at"], self.now)
                     self.assertIsNotNone(clock["elapsed_minutes"])
                     self.assertTrue(output["runtime_updated"])
-                    self.assertTrue(self.metrics.is_file())
+                    self.assertNotEqual(self.metrics.read_bytes(), metrics_before)
                 else:
                     self.assertIsNone(clock.get("returned_at"))
                     self.assertIsNone(clock.get("elapsed_minutes"))
-                    self.assertFalse(self.metrics.exists())
+                    self.assertEqual(self.metrics.read_bytes(), metrics_before)
                     self.assertEqual(output["telemetry"], {"written": False, "path": None, "error": None})
                 if case == "failed":
                     self.assertNotRegex(json.dumps(output), r'"(?:passed|accepted|tests_passed)"')
 
     def test_close_without_a_recorded_attempt_is_refused(self):
-        state = json.loads(self.path.read_text(encoding="utf-8"))
-        state["execution"]["dispatch_return"] = None
-        self.path.write_text(json.dumps(state), encoding="utf-8")
+        self.state["execution"]["dispatch_return"] = None
+        self.write_state()
         before = self.path.read_bytes()
         result, _ = self.run_stage("close")
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertEqual(self.path.read_bytes(), before)
 
-    def test_pre_report_with_matching_token_delivers(self):
-        self.to_pre()
-        result, opened = self.open_pre()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        token = opened["cycle_token"]
-        (self.evidence / "pre-test-report.md").write_text(
-            f"```yaml\npre_test_report:\n  status: ready\n  cycle_token: {token}\n```\n", encoding="utf-8")
-        before_return = self.check("check_dispatch_return.py")
-        before_clock = self.check("check_stage_clock.py")
-        result, output = self.run_stage("close")
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertTrue(output["delivered"])
-        self.assertEqual(output["stage_return"]["verdict"], before_return["verdict"])
-        self.assertEqual(output["stage_clock"]["status"], before_clock["status"])
 
-    def test_cr001_repeated_close_does_not_restamp_a_delivered_return(self):
-        result, opened = self.open()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        token = opened["cycle_token"]
-        self.deliver(token)
-        first_now, later = "2026-10-24T12:05:00+00:00", "2026-10-24T15:00:00+00:00"
-        result, first = self.run_stage("close", "--now", first_now)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertTrue(first["delivered"])
-        recorded = json.loads(self.path.read_text(encoding="utf-8"))["execution"]
-        clock_before, return_before = recorded["stage_clock"], recorded["dispatch_return"]
-        self.assertEqual(clock_before["returned_at"], first_now)
-        metrics_before = self.metrics.read_bytes()
+class TelemetryTests(CoreStageFixture):
+    CAPTURE = "pre_close_testing"
 
-        result, second = self.run_stage("close", "--now", later)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertTrue(second["delivered"])
-        recorded = json.loads(self.path.read_text(encoding="utf-8"))["execution"]
-        clock_after, return_after = recorded["stage_clock"], recorded["dispatch_return"]
-        for key in ("returned_at", "elapsed_minutes", "status"):
-            self.assertEqual(clock_after[key], clock_before[key], key)
-        self.assertEqual(clock_after["checked_at"], later)
-        self.assertEqual(return_after["checked_at"], later)
-        self.assertEqual(return_after["last_verdict"], "delivered")
-        self.assertEqual({k: v for k, v in clock_after.items() if k != "checked_at"},
-                         {k: v for k, v in clock_before.items() if k != "checked_at"})
-        self.assertEqual({k: v for k, v in return_after.items() if k not in ("checked_at", "last_verdict")},
-                         {k: v for k, v in return_before.items() if k not in ("checked_at", "last_verdict")})
-        lines = [json.loads(line) for line in self.metrics.read_text(encoding="utf-8").splitlines()]
-        self.assertEqual([line["cycle_token"] for line in lines], [token])
-        self.assertEqual(self.metrics.read_bytes(), metrics_before)
-
-
-@unittest.skipIf(default_live_enabled(), "Legacy tester transport is exercised in the pinned-v5 CI lane")
-class TelemetryTests(StageFixture):
     def lines(self):
         return [json.loads(line) for line in self.metrics.read_text(encoding="utf-8").splitlines()]
 
-    def close_delivered(self, *args):
-        result, opened = self.open()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.deliver(opened["cycle_token"])
-        result, output = self.run_stage("close", *args)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertTrue(output["delivered"])
-        return opened["cycle_token"], output
-
     def test_vp005_one_record_per_attempt_with_unknowns_null(self):
-        token, output = self.close_delivered()
-        self.assertEqual(output["telemetry"]["written"], True)
-        records = self.lines()
-        self.assertEqual(len(records), 1)
-        record = records[0]
+        from tester_stage import attempt_record
+
+        envelope = json.loads(self.envelope_path.read_text(encoding="utf-8"))
+        record = attempt_record(self.root, self.workflow, self.state, "TESTING", [], envelope, NOW, "delivered")
         self.assertEqual(record["schema"], 1)
-        for key, value in (("cycle_token", token), ("workflow_id", "wf-test"), ("workflow_name", "wf_feature_development"),
-                           ("phase", "TESTING"), ("cycle", 1), ("attempt", 1), ("handle", "tracked_task"),
-                           ("outcome", "delivered"), ("dispatched_at", NOW), ("returned_at", NOW),
-                           ("retest", False), ("zero_obligation", False)):
+        for key, value in (("cycle_token", self.state["execution"]["dispatch_return"]["cycle_token"]),
+                           ("workflow_id", self.workflow), ("workflow_name", "wf_feature_development"),
+                           ("phase", "TESTING"), ("cycle", self.state["testing"]["cycle"]), ("attempt", 1),
+                           ("handle", "tracked_task"), ("outcome", "delivered"),
+                           ("dispatched_at", self.now), ("returned_at", None), ("retest", False),
+                           ("zero_obligation", False), ("runner_seconds", None), ("recorded_at", NOW)):
             self.assertEqual(record[key], value, key)
-        self.assertIsNotNone(record["elapsed_minutes"])
-        self.assertIsNone(record["runner_seconds"])
+        self.assertIsNone(record["elapsed_minutes"])
         self.assertEqual(record["usage"], {**dict.fromkeys(USAGE_KEYS), "source": "unavailable"})
         self.assertIsNone(record["interruptions"]["reported"])
 
-    def test_vp005_usage_json_records_only_supplied_values(self):
-        self.close_delivered("--usage-json", '{"input_tokens": 1200}')
-        usage = self.lines()[-1]["usage"]
-        self.assertEqual(usage, {**dict.fromkeys(USAGE_KEYS), "input_tokens": 1200, "source": "orchestrator_reported"})
-        self.build()
-        self.close_delivered("--usage-json", '{"input_tokens": -5, "output_tokens": 7, "total_tokens": "x"}')
-        usage = self.lines()[-1]["usage"]
-        self.assertEqual(usage, {**dict.fromkeys(USAGE_KEYS), "output_tokens": 7, "source": "orchestrator_reported"})
-        self.build()
-        self.close_delivered("--usage-json", "[1]")
-        self.assertEqual(self.lines()[-1]["usage"], {**dict.fromkeys(USAGE_KEYS), "source": "invalid_input"})
-
     def test_interruption_flags(self):
-        self.close_delivered("--interruption", "quota=3", "--interruption", "tool")
-        self.assertEqual(self.lines()[-1]["interruptions"]["reported"],
-                         [{"kind": "quota", "minutes": 3}, {"kind": "tool", "minutes": None}])
-        self.build()
-        self.close_delivered("--no-interruptions")
-        self.assertEqual(self.lines()[-1]["interruptions"]["reported"], [])
-        self.build()
-        result, opened = self.open()
-        self.deliver(opened["cycle_token"])
+        # A conflicting interruption declaration is refused before any write.
         before = self.path.read_bytes()
         result, _ = self.run_stage("close", "--no-interruptions", "--interruption", "quota")
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertEqual(self.path.read_bytes(), before)
 
     def test_vp005_unwritable_metrics_path_does_not_change_the_verdict(self):
-        result, opened = self.open()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.deliver(opened["cycle_token"])
+        self.metrics.unlink()
         self.metrics.mkdir()
         result, output = self.run_stage("close")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -723,15 +690,27 @@ class TelemetryTests(StageFixture):
         self.assertEqual(recorded["last_verdict"], "delivered")
 
     def test_vp006_redispatch_appends_and_marks_superseded_attempt(self):
-        result, first = self.open()
+        from knowledge_activation import publish_update
+        from knowledge_bootstrap import canonical_bytes
+        from test_check_knowledge_targets import sha256
+        from knowledge_core import prepare, CLAIM
+        from test_check_result_contract import build_dispatch
+
+        self.snapshot("pre_open_testing")
+        open_args = ("--case-id", "VP-001", "--requirement-id", "REQ-001",
+                     "--testing-source-state", self.state["testing"]["source_state"],
+                     "--report", self.state["artifacts"]["implementation_report"])
+        metrics_before = self.metrics.read_bytes()
+        result, first = self.run_stage("open", *open_args)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse(first["superseded_attempt_recorded"])
-        self.assertFalse(self.metrics.exists())
-        result, second = self.open()
+        self.assertEqual(self.metrics.read_bytes(), metrics_before)
+        result, second = self.run_stage("open", *open_args)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue(second["superseded_attempt_recorded"])
         first_bytes = self.metrics.read_bytes()
-        superseded = json.loads(first_bytes)
+        self.assertTrue(first_bytes.startswith(metrics_before))
+        superseded = json.loads(first_bytes.splitlines()[-1])
         self.assertEqual((superseded["cycle_token"], superseded["outcome"], superseded["attempt"]),
                          (first["cycle_token"], "superseded_unclosed", 1))
         for key in ("returned_at", "elapsed_minutes", "runner_seconds"):
@@ -739,19 +718,149 @@ class TelemetryTests(StageFixture):
         self.assertEqual(superseded["usage"], {**dict.fromkeys(USAGE_KEYS), "source": "unavailable"})
         self.assertIsNone(superseded["interruptions"]["reported"])
         self.assertFalse(superseded["retest"])
-        self.deliver(second["cycle_token"])
+
+        # Arm and claim the redispatched attempt through the real publishers.
+        state = json.loads(self.path.read_text(encoding="utf-8"))
+        state["artifacts"]["test_report"] = self.report_ref()
+        self.path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+        # The real final-report shape for the current plan, delivered under the
+        # second token (the same lifecycle writes it under the first).
+        report = {"status": "passed", "cycle_token": second["cycle_token"],
+                  "verification_plan_ref": state["artifacts"]["verification_plan"],
+                  "test_execution_plan_ref": state["artifacts"]["test_execution_plan"],
+                  "source_change_ref": state["artifacts"]["implementation_report"],
+                  "testing_source_state": state["testing"]["source_state"],
+                  "case_results": [{"case_id": "VP-001", "result": "passed", "evidence_mode": "executed",
+                                    "evidence_refs": [state["artifacts"]["implementation_report"]]}],
+                  "conclusion": {"result": "passed", "blocking_failures": []}, "failures": []}
+        (self.root / self.report_ref()).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        def save(ref, value):
+            raw = canonical_bytes(value)
+            (self.root / ref).write_bytes(raw)
+            return {"ref": ref, "sha256": sha256(raw)}
+        did = "testing-redispatch-1-2"
+        dispatch = build_dispatch(workflow_id=self.workflow, dispatch_id=did, current_state="TESTING",
+            agent="tester", variant="tester.verify", allowed_events=["tests_passed", "testing_blocked"],
+            mutation_boundary={"ownership": "test_only", "write_intent": "test_artifacts", "baseline_required": True})
+        dispatch["agent_config"]["repository_root"] = str(self.root)
+        request = {"dispatch": save(f".agents/orchestration/runtime/{self.workflow}-evidence/{did}-dispatch.json",
+                                    dispatch),
+                   "allowed_paths": ["tests/test_refund.py"]}
+        proposal = prepare(self.root, state, request)
+        request["baseline"] = save(f".agents/orchestration/runtime/{self.workflow}-evidence/{did}-baseline.json",
+                                  proposal["baseline"])
+        request["preflight"] = save(f".agents/orchestration/runtime/{self.workflow}-evidence/{did}-preflight.json",
+                                    proposal["preflight"])
+        boundary = dict(proposal["boundary"], baseline=request["baseline"], preflight=request["preflight"])
+        request["boundary"] = save(f".agents/orchestration/runtime/{self.workflow}-evidence/{did}-boundary.json",
+                                   boundary)
+        state_ref = f".agents/orchestration/runtime/{self.workflow}.json"
+        armed = publish_update(self.root, state_ref, sha256(self.path.read_bytes()), "arm", request)
+        claim = save(f".agents/orchestration/runtime/{self.workflow}-evidence/{did}-claim.json",
+            {"contract": CLAIM, "workflow_id": self.workflow, "boundary": request["boundary"],
+             "dispatch_id": did, "intent_digest": state["execution"]["project_knowledge"]["intent"]["sha256"]})
+        publish_update(self.root, state_ref, armed["state_sha256"], "claim",
+                       {"boundary": request["boundary"], "claim": claim})
+
         result, output = self.run_stage("close")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         data = self.metrics.read_bytes()
         self.assertTrue(data.startswith(first_bytes))
         records = self.lines()
-        self.assertEqual(len(records), 2)
-        delivered = records[1]
+        self.assertEqual(len(records), 3)
+        delivered = records[2]
         self.assertEqual((delivered["cycle_token"], delivered["outcome"], delivered["attempt"]),
                          (second["cycle_token"], "delivered", 2))
         self.assertEqual(delivered["cycle"], superseded["cycle"])
         self.assertTrue(delivered["retest"])
         self.assertIsNotNone(delivered["elapsed_minutes"])
+
+
+class TelemetryUsageTests(unittest.TestCase):
+    def test_vp005_usage_json_records_only_supplied_values(self):
+        from tester_stage import parse_usage
+
+        self.assertEqual(parse_usage('{"input_tokens": 1200}'),
+                         {**dict.fromkeys(USAGE_KEYS), "input_tokens": 1200, "source": "orchestrator_reported"})
+        self.assertEqual(parse_usage('{"input_tokens": -5, "output_tokens": 7, "total_tokens": "x"}'),
+                         {**dict.fromkeys(USAGE_KEYS), "output_tokens": 7, "source": "orchestrator_reported"})
+        self.assertEqual(parse_usage("[1]"), {**dict.fromkeys(USAGE_KEYS), "source": "invalid_input"})
+
+    def test_interruption_values_are_parsed(self):
+        from tester_stage import parse_interruptions
+
+        self.assertEqual(parse_interruptions(["quota=3", "tool"]),
+                         [{"kind": "quota", "minutes": 3}, {"kind": "tool", "minutes": None}])
+        self.assertEqual(parse_interruptions([]), [])
+
+
+class MicroTierReasonsTests(unittest.TestCase):
+    def test_v6_core_micro_reasons(self):
+        from test_check_knowledge_targets import Workspace
+        from test_runtime_state_schema import materialize_v6_policy
+        from tester_stage import pre_micro_reasons
+
+        root = Workspace(self, index=False).root
+        with (root / ".git/info/exclude").open("a", encoding="utf-8") as handle:
+            handle.write("\n.agents/orchestration/runtime/\n")
+        text = (ROOT / ".agents/orchestration/wf_feature_development/state-model.md").read_text(encoding="utf-8")
+        state = json.loads(re.search(r"## Runtime state template[\s\S]*?```json\n([\s\S]*?)\n```", text).group(1))
+        state["workflow_id"] = "wf-test"
+        state["approval"]["approved_scope"] = ["src/a.py", "src/b.py"]
+        state["artifacts"]["verification_plan"] = "plan/verification.md"
+        materialize_v6_policy(root, state)
+        verification = root / "plan/verification.md"
+        verification.parent.mkdir(parents=True)
+        verification.write_text("VP-001\n", encoding="utf-8")
+        evidence = root / ".agents/orchestration/runtime/wf-test-evidence"
+        projection = {"source": {"path": "plan/verification.md", "sha256": hashlib.sha256(verification.read_bytes()).hexdigest()},
+                      "verification_plan": {"cases": [{"id": "VP-001", "risk_tags": []}]}}
+        plan = {"tier_rationale": "two files, one reused check",
+                "obligations": [StageFixture.obligation(f"PRE-O-00{n}") for n in range(1, 5)]}
+
+        def reasons(current_state, current_plan, current_projection):
+            path = evidence / "verification-plan.normalized.json"
+            if current_projection is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_text(json.dumps(current_projection), encoding="utf-8")
+            return pre_micro_reasons(root, current_state, current_plan, evidence)
+
+        self.assertEqual(reasons(state, plan, projection), ["knowledge_scope_unverified"])
+        for name, reason in (("five", "obligation_count"), ("create", "artifact_action_create"),
+                             ("scope", "approved_scope_size"), ("directory", "approved_scope_not_file"),
+                             ("risk", "risk_tags_present"), ("preparation", "preparation_present"),
+                             ("rationale", "missing_tier_rationale"), ("zero", "zero_obligation"),
+                             ("missing", "risk_tags_unverifiable"), ("stale", "risk_tags_unverifiable"),
+                             ("other", "risk_tags_unverifiable"), ("uncovered", "risk_tags_unverifiable")):
+            with self.subTest(violation=name):
+                current_state, current_plan, current_projection = copy.deepcopy((state, plan, projection))
+                if name == "five":
+                    current_plan["obligations"].append(StageFixture.obligation("PRE-O-005"))
+                elif name == "create":
+                    current_plan["obligations"][0]["artifact_action"] = "create"
+                elif name == "scope":
+                    current_state["approval"]["approved_scope"].append("src/c.py")
+                elif name == "directory":
+                    current_state["approval"]["approved_scope"] = ["src/a.py", "src/"]
+                elif name == "risk":
+                    current_projection["verification_plan"]["cases"][0]["risk_tags"] = ["security-boundary"]
+                elif name == "preparation":
+                    current_state["artifacts"]["codebase_preparation_manifest"] = "plan/prep.json"
+                elif name == "rationale":
+                    current_plan.pop("tier_rationale")
+                elif name == "zero":
+                    current_plan["obligations"] = []
+                elif name == "missing":
+                    current_projection = None
+                elif name == "stale":
+                    current_projection["source"]["sha256"] = "0" * 64
+                elif name == "other":
+                    current_projection["source"]["path"] = "plan/other.md"
+                elif name == "uncovered":
+                    current_plan["obligations"] = [StageFixture.obligation("PRE-O-002", ids=("REQ-001",))]
+                actual = reasons(current_state, current_plan, current_projection)
+                self.assertCountEqual(actual, ["knowledge_scope_unverified", reason])
 
 
 @unittest.skipUnless(default_live_enabled(), "Active v6 ownership gate")

@@ -4,6 +4,7 @@ import argparse
 import json
 import hashlib
 import tempfile
+import shutil
 import unittest
 from pathlib import Path
 import sys
@@ -78,18 +79,32 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(bound_references(self.root, self.args, {}, state)[1], "native_task_prompt_bound")
 
     def test_mutation_epoch_changes_without_git(self):
-        state_ref = ".agents/orchestration/runtime/wf-test.json"
-        k = {"intent": None, "results": []}
-        state = {"workflow_id": "wf-test", "execution": {"project_knowledge": k}}
-        self.write(state_ref, state)
-        _, first = runtime_epoch(self.root, state_ref, "wf-test")
-        result_ref = self.directory + "/result.json"
-        digest = self.write(result_ref, {"workflow_id": "wf-test", "dispatch_id": "d1",
-                           "phase": "result", "findings": [], "outcome": "passed"})
-        k["results"].append({"dispatch_id": "d1", "evidence": {"ref": result_ref, "sha256": digest}})
-        self.write(state_ref, state)
-        _, second = runtime_epoch(self.root, state_ref, "wf-test")
-        self.assertNotEqual(first, second)
+        # A real accepted core mutation changes the epoch without Git replay:
+        # the same live v6 lifecycle, snapshotted at PRE open (no accepted
+        # mutation yet) and at TESTING open (the implementer commit closed).
+        # The epoch digests retained evidence; git is only the ignored-evidence
+        # membership precondition, never replayed into the epoch.
+        from test_check_knowledge_targets import WORKFLOW_ID
+        from test_knowledge_candidate_integration import core_lifecycle_captures, remove_git_dir
+        captures = core_lifecycle_captures()
+        epochs, later = [], None
+        for point in ("pre_open_pre_implement_testing", "pre_open_testing"):
+            root = Path(tempfile.mkdtemp(prefix="mutation-epoch-"))
+            self.addCleanup(remove_git_dir, root)
+            shutil.copytree(captures[point], root, dirs_exist_ok=True)
+            state_ref = f".agents/orchestration/runtime/{WORKFLOW_ID}.json"
+            state, epoch = runtime_epoch(root, state_ref, WORKFLOW_ID)
+            self.assertIsNotNone(epoch)
+            epochs.append(epoch)
+            later = state
+        self.assertNotEqual(epochs[0], epochs[1])
+        knowledge = later["execution"]["project_knowledge"]
+        self.assertEqual([entry["dispatch_id"] for entry in knowledge["results"]],
+                         ["pre_implement_testing-1-1", "implementation-1-1"])
+        self.assertEqual(len(knowledge["boundary_history"]), 2)
+        resolution = json.loads((root / knowledge["boundary_history"][1]["ref"]).read_text(encoding="utf-8"))
+        self.assertEqual(resolution["dispatch_id"], "implementation-1-1")
+        self.assertEqual(resolution["outcome"], "accepted")
 
 
 if __name__ == "__main__":

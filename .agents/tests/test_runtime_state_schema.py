@@ -28,13 +28,34 @@ def _v6_definition_active() -> bool:
 V6_ACTIVE = _v6_definition_active()
 
 
+def materialize_v6_policy(root: Path, state: dict) -> tuple[dict, dict]:
+    import argparse
+    import hashlib
+    from check_knowledge_targets import status_preview
+    from knowledge_bootstrap import canonical_bytes, fragment
+
+    status = {}
+    status_preview(root, argparse.Namespace(policy_snapshot=None), status)
+    value = status["policy_snapshot"]
+    ref = f".agents/orchestration/runtime/{state['workflow_id']}-evidence/knowledge-policy.json"
+    raw = canonical_bytes(value)
+    path = root / ref
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(raw)
+    pointer = {"ref": ref, "sha256": hashlib.sha256(raw).hexdigest()}
+    state["execution"]["project_knowledge"] = fragment(pointer)
+    return value, pointer
+
+
 class RuntimeSchemaFixtureMixin:
     """Fixture and validator helpers shared by the runtime-state schema test classes."""
 
     def make_fixture(self) -> Path:
-        temp_dir = tempfile.TemporaryDirectory()
-        self.addCleanup(temp_dir.cleanup)
-        root = Path(temp_dir.name)
+        from test_check_knowledge_targets import Workspace
+
+        root = Workspace(self, index=False).root
+        with (root / ".git/info/exclude").open("a", encoding="utf-8") as handle:
+            handle.write("\n.agents/orchestration/runtime/\n")
         source = REPO_ROOT / ".agents" / "orchestration"
         target = root / ".agents" / "orchestration"
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -97,6 +118,8 @@ class RuntimeStateSchemaTests(RuntimeSchemaFixtureMixin, unittest.TestCase):
         state = self.load_template(root, workflow)
         state["workflow_id"] = f"fixture-{workflow}"
         state["metadata"]["updated_at"] = "2026-09-29T10:00:00+07:00"
+        if workflow != "wf_code_review":
+            materialize_v6_policy(root, state)
         path = self.persist_state(root, workflow, state)
         return state, path
 
@@ -447,24 +470,26 @@ class PreImplementTestingSchemaTests(RuntimeSchemaFixtureMixin, unittest.TestCas
 
     # VP-001: workflow_definition_version and testing.pre_implementation parity.
 
-    def test_vp001_all_templates_have_workflow_definition_version_5(self) -> None:
-        """VP-013: each template declares workflow_definition_version: 5 and each header schema_version: 5."""
+    def test_vp001_all_templates_have_current_workflow_definition_version(self) -> None:
+        """All templates and state-model headers declare the current definition."""
+        from workflow_definition import CURRENT_DEFINITION_VERSION
         root = self.make_fixture()
         for workflow in self.WORKFLOWS:
             with self.subTest(workflow=workflow):
                 template = self.load_template(root, workflow)
                 self.assertEqual(
                     template.get("workflow_definition_version"),
-                    5,
-                    f"{workflow}: template must have workflow_definition_version: 5",
+                    CURRENT_DEFINITION_VERSION,
+                    f"{workflow}: template must use the current definition version",
                 )
                 state_model = (
                     root / ".agents" / "orchestration" / workflow / "state-model.md"
                 ).read_text(encoding="utf-8")
-                self.assertIn("`schema_version: 5`", state_model.splitlines()[2], f"{workflow}: header must be schema_version: 5")
+                self.assertIn(f"`schema_version: {CURRENT_DEFINITION_VERSION}`", state_model.splitlines()[2])
 
-    def test_preparation_schema_and_all_workflow_v4_migration(self) -> None:
-        """VP-013: version 5 is global; preparation topology is limited to three workflows."""
+    def test_preparation_schema_and_workflow_topology(self) -> None:
+        """Preparation topology is limited to three workflows."""
+        from workflow_definition import CURRENT_DEFINITION_VERSION
         root = self.make_fixture()
         code_review_states = {
             "REVIEW_INTAKE", "CLARIFICATION_REQUIRED", "DIFF_REVIEW", "EVIDENCE_VERIFICATION",
@@ -474,7 +499,7 @@ class PreImplementTestingSchemaTests(RuntimeSchemaFixtureMixin, unittest.TestCas
         for workflow in self.WORKFLOWS:
             with self.subTest(workflow=workflow):
                 template = self.load_template(root, workflow)
-                self.assertEqual(template.get("workflow_definition_version"), 5)
+                self.assertEqual(template.get("workflow_definition_version"), CURRENT_DEFINITION_VERSION)
                 state_model = (
                     root / ".agents" / "orchestration" / workflow / "state-model.md"
                 ).read_text(encoding="utf-8")
@@ -628,62 +653,6 @@ class PreImplementTestingSchemaTests(RuntimeSchemaFixtureMixin, unittest.TestCas
                 path = self.persist_state(root, state, f"fixture-version-{version}")
                 self.assert_fails(root, "workflow_definition_version", path.relative_to(root))
 
-    def test_vp009d_migrated_record_validates_and_preserves_fields(self) -> None:
-        """VP-009(d): migrated record (version 5, legacy_not_run, null pre slots) must pass.
-
-        Per the user amendment: assert that the migrated fixture record validates, preserves
-        approval/history/artifacts, carries testing.pre_implementation.status: legacy_not_run
-        with the three pre artifact slots null. Migration procedure is NOT re-implemented here.
-        """
-        root = self.make_fixture()
-        state = self._base_state()
-        # Simulate post-migration state: currently at IMPLEMENTATION after PLAN_REVIEW approved.
-        state["workflow_definition_version"] = 5
-        state["current_state"] = "IMPLEMENTATION"
-        state["active_agent"] = "implementer"
-        state["previous_state"] = "PLAN_REVIEW"
-        state["approval"]["status"] = "approved"
-        state["approval"]["approved_scope"] = [".agents/orchestration/ORCHESTRATOR.md"]
-        state["approval"]["approved_verification_scope"] = [".agents/tests/test_contract_validators.py"]
-        state["history"] = [
-            {
-                "sequence": 1,
-                "from_state": "REQUIREMENT_ANALYSIS",
-                "event": "requirements_ready",
-                "guard": "goal_scope_and_acceptance_criteria_sufficient",
-                "to_state": "CODEBASE_EXPLORATION",
-                "at": "2026-10-10T00:01:00Z",
-            },
-            {
-                "sequence": 2,
-                "from_state": "CODEBASE_EXPLORATION",
-                "event": "design_not_required",
-                "guard": "implementation_surfaces_identified",
-                "to_state": "PLANNING",
-                "at": "2026-10-10T00:02:00Z",
-            },
-        ]
-        # Legacy marker: testing.pre_implementation.status = legacy_not_run.
-        state["testing"]["pre_implementation"] = {
-            "status": "legacy_not_run",
-            "source_state": None,
-        }
-        # The three pre artifact slots must be null.
-        state["artifacts"]["pre_test_execution_plan"] = None
-        state["artifacts"]["base_spec_test_manifest"] = None
-        state["artifacts"]["pre_test_report"] = None
-        path = self.persist_state(root, state, "fixture-migrated")
-        # Validate and assert key fields are as expected.
-        self.assert_passes(root, path.relative_to(root))
-        self.assertEqual(state["workflow_definition_version"], 5)
-        self.assertEqual(
-            state["testing"]["pre_implementation"]["status"], "legacy_not_run"
-        )
-        self.assertIsNone(state["artifacts"]["pre_test_execution_plan"])
-        self.assertIsNone(state["artifacts"]["base_spec_test_manifest"])
-        self.assertIsNone(state["artifacts"]["pre_test_report"])
-        self.assertEqual(state["approval"]["status"], "approved")
-        self.assertEqual(len(state["history"]), 2)
 
     def test_vp009e_legacy_not_run_with_non_null_pre_report_is_invalid(self) -> None:
         """VP-009(e): legacy_not_run + non-null pre_test_report must fail."""
@@ -708,40 +677,39 @@ class PreImplementTestingSchemaTests(RuntimeSchemaFixtureMixin, unittest.TestCas
             path.relative_to(root),
         )
 
-    # CR-004 / VP-009: a migrated record (v4) re-entering PRE through a current route.
 
-    def _migrated_pre_entry_state(self, status: str, source_state: str | None) -> dict:
-        """Migrated v4 record sitting in PRE_IMPLEMENT_TESTING after the orchestrator recorded
-        the pre_test_execution_plan ahead of dispatch (remediation re-entry)."""
-        state = self._base_state()
-        state["workflow_definition_version"] = 5
-        state["current_state"] = "PRE_IMPLEMENT_TESTING"
-        state["active_agent"] = "tester"
-        state["previous_state"] = "CODE_REVIEW"
-        state["testing"]["pre_implementation"] = {"status": status, "source_state": source_state}
-        state["artifacts"]["pre_test_execution_plan"] = (
-            ".agents/orchestration/runtime/fixture-pre-test-execution.json"
-        )
-        state["artifacts"]["base_spec_test_manifest"] = None
-        state["artifacts"]["pre_test_report"] = None
-        return state
-
-    def test_cr004_migrated_record_reentering_pre_with_not_started_and_plan_validates(self) -> None:
-        """CR-004: status not_started + source_state remediation + non-null pre_test_execution_plan is valid."""
-        root = self.make_fixture()
-        state = self._migrated_pre_entry_state("not_started", "remediation")
-        path = self.persist_state(root, state, "fixture-migrated-pre-reentry")
-        self.assert_passes(root, path.relative_to(root))
+    def test_cr004_record_reentering_pre_with_not_started_and_plan_validates(self) -> None:
+        """CR-004: a live v6 PRE record with status not_started, the v6-fresh
+        implementation source and a real orchestrator-recorded pre_test_execution_plan
+        validates end to end (real checked intent, no migration claim)."""
+        from test_check_knowledge_targets import WORKFLOW_ID
+        from test_knowledge_candidate_integration import core_lifecycle_captures, remove_git_dir
+        root = Path(tempfile.mkdtemp(prefix="cr004-pre-"))
+        self.addCleanup(remove_git_dir, root)
+        shutil.copytree(core_lifecycle_captures()["pre_open_pre_implement_testing"], root, dirs_exist_ok=True)
+        state_ref = f".agents/orchestration/runtime/{WORKFLOW_ID}.json"
+        state = json.loads((root / state_ref).read_text(encoding="utf-8"))
+        self.assertEqual(state["testing"]["pre_implementation"],
+                         {"status": "not_started", "source_state": "implementation"})
+        self.assertTrue(state["artifacts"]["pre_test_execution_plan"])
+        self.assert_passes(root, root / state_ref)
 
     def test_cr004_legacy_not_run_with_non_null_pre_plan_is_rejected(self) -> None:
-        """CR-004: the same record left at legacy_not_run with a non-null pre slot is invalid."""
-        root = self.make_fixture()
-        state = self._migrated_pre_entry_state("legacy_not_run", None)
-        path = self.persist_state(root, state, "fixture-migrated-pre-reentry-legacy")
+        """CR-004: the same live record left at legacy_not_run with a non-null pre
+        slot is invalid for exactly the legacy-not-run reason, not a stale version."""
+        from test_check_knowledge_targets import WORKFLOW_ID
+        from test_knowledge_candidate_integration import core_lifecycle_captures, remove_git_dir
+        root = Path(tempfile.mkdtemp(prefix="cr004-pre-legacy-"))
+        self.addCleanup(remove_git_dir, root)
+        shutil.copytree(core_lifecycle_captures()["pre_open_pre_implement_testing"], root, dirs_exist_ok=True)
+        state_ref = f".agents/orchestration/runtime/{WORKFLOW_ID}.json"
+        state = json.loads((root / state_ref).read_text(encoding="utf-8"))
+        state["testing"]["pre_implementation"] = {"status": "legacy_not_run", "source_state": None}
+        (root / state_ref).write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
         self.assert_fails(
             root,
             "$.artifacts.pre_test_execution_plan: testing.pre_implementation.status 'legacy_not_run'",
-            path.relative_to(root),
+            root / state_ref,
         )
 
 
@@ -864,7 +832,6 @@ class ModelStateValidationTests(RuntimeSchemaFixtureMixin, unittest.TestCase):
                           self.validator._schema_cache), saved, "validator globals are restored")
 
 
-@unittest.skipUnless(V6_ACTIVE, "core v6 evidence is covered when the v6 definition is active; v5 is compatibility only")
 class FullValidatorKnowledgeEvidenceTests(RuntimeSchemaFixtureMixin, unittest.TestCase):
     """VP-017 (REQ-016): the full default entry and CLI reject missing or corrupt policy/binding evidence on a
     canonical v6 runtime state. Each rejection must reach its intended cause, not an unrelated setup error."""
@@ -877,10 +844,8 @@ class FullValidatorKnowledgeEvidenceTests(RuntimeSchemaFixtureMixin, unittest.Te
         if scripts not in sys.path:
             sys.path.insert(0, scripts)
         from test_check_knowledge_targets import Workspace
-        from check_knowledge_targets import status_preview
         from knowledge_bootstrap import canonical_bytes, fragment
         from knowledge_lifecycle import BINDING
-        import argparse
         import hashlib
 
         self.canonical_bytes, self.BINDING, self.fragment, self.hashlib = canonical_bytes, BINDING, fragment, hashlib
@@ -895,16 +860,11 @@ class FullValidatorKnowledgeEvidenceTests(RuntimeSchemaFixtureMixin, unittest.Te
         (self.root / GATE).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO_ROOT / GATE, self.root / GATE)
         self.ws.write(".agents/project-knowledge.json", '{"mode":"disabled"}')
-        status = {}
-        status_preview(self.root, argparse.Namespace(policy_snapshot=None), status)
-        self.policy_value = status["policy_snapshot"]
         self.state_ref = f".agents/orchestration/runtime/{self.WORKFLOW_ID}.json"
-        self.policy = self.save(f".agents/orchestration/runtime/{self.WORKFLOW_ID}-evidence/knowledge-policy.json",
-                                self.policy_value)
         self.template = self.load_template(self.root, "wf_feature_development")
         self.template.update(workflow_id=self.WORKFLOW_ID)
         self.template["metadata"]["updated_at"] = "2026-09-29T10:00:00+07:00"
-        self.template["execution"]["project_knowledge"] = fragment(self.policy)
+        self.policy_value, self.policy = materialize_v6_policy(self.root, self.template)
         self.write_state(self.template)
         self.save(BINDING, {"contract": "knowledge-core-session-binding/v1", "workflow_id": self.WORKFLOW_ID,
                             "state_ref": self.state_ref, "workspace": str(self.root.resolve()),

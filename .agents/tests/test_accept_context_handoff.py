@@ -53,9 +53,12 @@ class AcceptHandoffFixture(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         # Real runtime validator workspace, shared by the shape-compatibility checks (read-only afterwards).
-        tmp = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(tmp.cleanup)
-        cls.validator_root = Path(tmp.name)
+        from test_check_knowledge_targets import Workspace
+        case = unittest.TestCase()
+        cls.addClassCleanup(case.doCleanups)
+        cls.validator_root = Workspace(case, index=False).root
+        with (cls.validator_root / ".git/info/exclude").open("a", encoding="utf-8") as handle:
+            handle.write("\n.agents/orchestration/runtime/\n")
         target = cls.validator_root / ".agents" / "orchestration"
         target.parent.mkdir(parents=True)
         shutil.copytree(ORCHESTRATION, target, ignore=shutil.ignore_patterns("runtime"))
@@ -180,6 +183,8 @@ class AcceptHandoffFixture(unittest.TestCase):
         state["workflow_id"] = record["workflow_id"]
         state["metadata"]["updated_at"] = "2026-11-16T10:00:00+07:00"
         state["metadata"]["raw_context"]["agent_outputs"] = [record]
+        from test_runtime_state_schema import materialize_v6_policy
+        materialize_v6_policy(self.validator_root, state)
         runtime = self.validator_root / ".agents/orchestration/runtime"
         path = runtime / f"{record['workflow_id']}.json"
         path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")

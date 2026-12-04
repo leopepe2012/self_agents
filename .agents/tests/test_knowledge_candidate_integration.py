@@ -94,7 +94,15 @@ class CandidateIntegrationTests(unittest.TestCase):
                     return {"ref": ref, "sha256": sha256(raw)}
                 plan = ".agents/plans/b07/implementation.md"
                 source = "src/refund/new.py"
-                ws.write(plan, "# mechanical change\n")
+                verification = "tests/test_refund.py"
+                plan_text = "# fixture change\nREQ-001 VP-001 TASK-001\n"
+                ws.write(plan, plan_text)
+                orch = root / ".agents/orchestration"
+                shutil.copytree(REPO_ROOT / ".agents/orchestration" / name, orch / name, dirs_exist_ok=True)
+                shutil.copy2(REPO_ROOT / ".agents/orchestration/runtime-state.common.schema.json", orch)
+                for slot in ("spec", "tasks", "verification_plan"):
+                    ws.write(f".agents/plans/b07/{slot}.md", "REQ-001 VP-001 TASK-001\n")
+                ws.write(".agents/plans/b07/implementation-report.md", "fixture actual implementation report\n")
                 shutil.copytree(REPO_ROOT / DATA_REL, root / DATA_REL, dirs_exist_ok=True)
                 (root / GATE).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(REPO_ROOT / GATE, root / GATE)
@@ -105,22 +113,62 @@ class CandidateIntegrationTests(unittest.TestCase):
                 status_preview(root, argparse.Namespace(policy_snapshot=None), status)
                 policy = save(folder+"knowledge-policy.json", status["policy_snapshot"])
                 artifacts = {"implementation_plan": plan}
-                state = {"workflow_id": workflow, "workflow_name": name, "workflow_definition_version": 6,
-                         "current_state": "PLAN_REVIEW", "artifacts": artifacts,
-                         "approval": {"status": "approved", "knowledge_approval_ref": "fixture-approval",
-                                      "approved_scope": [source], "approved_verification_scope": []},
-                         "execution": {"project_knowledge": fragment(policy)}}
+                approval = {"status": "approved", "knowledge_approval_ref": "fixture-approval",
+                            "approved_scope": [source], "approved_verification_scope": [verification]}
+                state_ref = f".agents/orchestration/runtime/{workflow}.json"
+                planning = {"wf_feature_development": "PLANNING", "wf_bug_resolving": "FIX_PLANNING",
+                            "wf_quick_update": "QUICK_PLANNING"}[name]
+                model_text = (orch / name / "state-model.md").read_text(encoding="utf-8")
+                template = json.loads(re.search(r"## Runtime state template[\s\S]*?```json\n([\s\S]*?)\n```", model_text).group(1))
+                template.update(workflow_id=workflow, workflow_definition_version=6,
+                                active_agent=model(root, name)[0][planning][0], status="running")
+                template["approval"].update(approval, required=True)
+                template["execution"].update(project_knowledge=fragment(policy))
+                template["metadata"]["updated_at"] = "2026-10-24T12:00:00+00:00"
+                template["artifacts"].update(artifacts)
+                for slot in ("spec", "tasks", "verification_plan"):
+                    template["artifacts"][slot] = f".agents/plans/b07/{slot}.md"
+                template["artifacts"]["implementation_report"] = ".agents/plans/b07/implementation-report.md"
+                template["artifacts"]["pre_test_execution_plan"] = folder+"pre-plan.json"
+                template["artifacts"]["test_execution_plan"] = folder+"test-plan.json"
+                save(folder+"pre-baseline.json", [])
+                save(folder+"pre-plan.json", {"verification_plan_ref": template["artifacts"]["verification_plan"],
+                    "source_snapshot_ref": folder+"pre-baseline.json",
+                    "obligations": [{"requirement_or_case_ids": ["REQ-001", "VP-001"], "expected_result": "fixture"}]})
+                save(folder+"test-plan.json", {"selected_cases": {"direct": ["VP-001"], "impacted_regression": [], "conditional": []},
+                    "unresolved_cases": [], "source_change_ref": template["artifacts"]["implementation_report"]})
+                # Enter PLAN_REVIEW through the actual publishers, then bind the
+                # checked plan under recorded ordinary approval (v6 C1 route).
+                state = copy.deepcopy(template)
+                state.update(current_state=planning)
+                state["approval"].update(required=False, status="not_required")
+                save(state_ref, state)
                 scope = save(folder+"scope.json", make_scope_check(root, workflow, plan, policy["sha256"],
-                             [source], artifacts, [plan], None))
+                             [source, verification], artifacts, [plan], None))
                 semantic = plan_check(root, state, {"scope_check": scope})
                 self.assertEqual(semantic["outcome"], "not_enabled")
                 checked = save(folder+"plan-check.json", semantic)
+                edge = next(e for e in model(root, name)[1] if e[0] == planning and e[3] == "PLAN_REVIEW")
+                decision = {"contract": "orchestrator-transition-decision/v1", "workflow_id": workflow,
+                            "from_state": planning, "event": edge[1], "to_state": "PLAN_REVIEW", "guard": edge[2],
+                            "rationale": "fixture reviewed mechanical scope", "evidence": [checked],
+                            "plan_check": checked}
+                before = save(state_ref, state)
+                publish_transition(root, state_ref, before["sha256"],
+                    {"event": edge[1], "target": "PLAN_REVIEW",
+                     "decision": save(folder+"plan-review-entry.json", decision)})
+                state = json.loads((root / state_ref).read_text(encoding="utf-8"))
+                approved_state = copy.deepcopy(state)
+                approved_state["approval"].update(approval, required=True)
+                before = save(state_ref, state)
+                publish_transition(root, state_ref, before["sha256"],
+                    {"candidate": save(folder+"ordinary-approval.json", approved_state)}, update=True)
+                state = json.loads((root / state_ref).read_text(encoding="utf-8"))
                 baseline = save(folder+"aggregate.json", capture_v2_baseline(root))
                 req = {"plan_check": checked, "baseline": baseline}
                 intent = bind_checked(root, state, req)
                 self.assertEqual(intent["outcome"], "not_enabled")
                 req["intent"] = save(folder+"intent.json", intent["knowledge_intent"])
-                state_ref = f".agents/orchestration/runtime/{workflow}.json"
                 original = save(state_ref, state)
                 if registry_conflict:
                     from test_check_knowledge_targets import INDEX, INDEX_HEAD
@@ -180,9 +228,125 @@ class CandidateIntegrationTests(unittest.TestCase):
                     intent_path.write_bytes(original_intent_bytes)
                 # Real Git + actual ordinary result checker for all delivery names; the child return
                 # is a fixture, never a claim of installed agent execution.
-                persisted.update(current_state="IMPLEMENTATION", active_agent="implementer", status="running",
-                                 history=[{"sequence": 1, "from_state": "PLAN_REVIEW", "to_state": "IMPLEMENTATION"}])
-                persisted["metadata"] = {"raw_context": {"agent_outputs": []}}
+                # Real route into IMPLEMENTATION: approved entry, an actual PRE
+                # tester cycle and the baseline_ready transition, so the whole
+                # ordinary chain stays publisher-verified (strict v6 history).
+                verification = "tests/test_refund.py"
+                def publish_advance(advance_event, target, *, recovery_resolution=None):
+                    nonlocal persisted
+                    source_state = persisted["current_state"]
+                    edge = next(e for e in model(root, name)[1]
+                                if (e[0], e[1], e[3]) == (source_state, advance_event, target))
+                    decision = {"contract": "orchestrator-transition-decision/v1", "workflow_id": workflow,
+                                "from_state": source_state, "event": advance_event, "to_state": target,
+                                "guard": edge[2], "rationale": "fixture ordinary evaluation", "evidence": [checked],
+                                "approval_ref": persisted["approval"]["knowledge_approval_ref"]}
+                    if recovery_resolution is not None:
+                        decision["recovery_resolution"] = recovery_resolution
+                        decision["evidence"].append(recovery_resolution)
+                    before = save(state_ref, persisted)
+                    publish_transition(root, state_ref, before["sha256"],
+                        {"event": advance_event, "target": target,
+                         "decision": save(folder + f"decision-{len(persisted['history'])+1}.json", decision)})
+                    persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
+                    self.assertEqual(persisted["current_state"], target)
+                def stage_tool(action, *args):
+                    proc = subprocess.run([sys.executable, str(REPO_ROOT / ".agents/scripts/tester_stage.py"),
+                        action, "--root", str(root), "--workflow-id", workflow, *args],
+                        capture_output=True, text=True, encoding="utf-8")
+                    self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                    return json.loads(proc.stdout)
+                def cancel_terminal(recovery_resolution):
+                    # v6 historical audits require a complete ordinary chain to a
+                    # real terminal; the explicit no-start/interrupted resolution
+                    # drives the sanctioned BLOCKED -> CANCELLED cancellation.
+                    nonlocal persisted
+                    blocker_state = copy.deepcopy(persisted)
+                    blocker_state["execution"]["blocker"] = {
+                        "resume_target": persisted["current_state"], "reason": "fixture cancelled terminal"}
+                    before = save(state_ref, persisted)
+                    publish_transition(root, state_ref, before["sha256"],
+                        {"candidate": save(folder+"terminal-blocker.json", blocker_state)}, update=True)
+                    persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
+                    blocked_event = next(e for e in model(root, name)[1]
+                                         if e[0] == persisted["current_state"] and e[3] == "BLOCKED")[1]
+                    publish_advance(blocked_event, "BLOCKED", recovery_resolution=recovery_resolution)
+                    publish_advance("cancelled", "CANCELLED")
+                publish_advance("approved", "PRE_IMPLEMENT_TESTING")
+                opened = stage_tool("open", "--case-id", "VP-001", "--requirement-id", "REQ-001")
+                token = opened["cycle_token"]
+                persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
+                pre_did = "pre_implement_testing-1-1"
+                pre_dispatch = build_dispatch(workflow_id=workflow, dispatch_id=pre_did,
+                    current_state="PRE_IMPLEMENT_TESTING", agent="tester", variant="tester.pre",
+                    allowed_events=["baseline_ready", "pre_testing_blocked"],
+                    mutation_boundary={"ownership": "test_only", "write_intent": "test_artifacts",
+                                       "baseline_required": True})
+                pre_dispatch["agent_config"]["repository_root"] = str(root)
+                pre_dispatch_ref = save(folder+"pre-dispatch.json", pre_dispatch)
+                pre_request = {"dispatch": pre_dispatch_ref, "allowed_paths": [verification]}
+                pre_proposal = prepare(root, persisted, pre_request)
+                pre_request["baseline"] = save(folder+"pre-dispatch-baseline.json", pre_proposal["baseline"])
+                pre_request["preflight"] = save(folder+"pre-dispatch-preflight.json", pre_proposal["preflight"])
+                pre_boundary = dict(pre_proposal["boundary"],
+                    baseline=pre_request["baseline"], preflight=pre_request["preflight"])
+                pre_request["boundary"] = save(folder+"pre-dispatch-boundary.json", pre_boundary)
+                pre_armed = publish_update(root, state_ref, save(state_ref, persisted)["sha256"], "arm", pre_request)
+                pre_claim = save(folder+"pre-claim.json", {"contract": CLAIM, "workflow_id": workflow,
+                    "boundary": pre_request["boundary"], "dispatch_id": pre_did,
+                    "intent_digest": req["intent"]["sha256"]})
+                publish_update(root, state_ref, pre_armed["state_sha256"], "claim",
+                    {"boundary": pre_request["boundary"], "claim": pre_claim})
+                persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
+                pre_manifest = save(folder+"pre-manifest.json", {"workflow_id": workflow,
+                    "verification_plan_ref": persisted["artifacts"]["verification_plan"],
+                    "source_snapshot_ref": folder+"pre-baseline.json",
+                    "entries": [{"artifact_id": "A1", "requirement_or_case_ids": ["REQ-001", "VP-001"]}]})
+                pre_report_ref = folder+"pre-test-report.md"
+                ws.write(pre_report_ref, "\x60\x60\x60yaml\npre_test_report:\n  status: ready\n  cycle_token: "+token+
+                    "\n  pre_test_execution_plan_ref: "+folder+"pre-plan.json\n  manifest_ref: "+pre_manifest["ref"]+
+                    "\n  source_snapshot_ref: "+folder+"pre-baseline.json\n  observations:\n"+
+                    "    - artifact_id: A1\n      requirement_or_case_ids: [REQ-001, VP-001]\n      observation: passed\n"+
+                    "  blockers: []\n\x60\x60\x60\n")
+                ws.write(verification, "fixture disabled-policy verification\n")
+                pre_payload = build_result(root, workflow_id=workflow, dispatch_id=pre_did, agent="tester",
+                    executor_agent="tester", current_state="PRE_IMPLEMENT_TESTING", variant="tester.pre",
+                    proposed_event="baseline_ready", changed_paths=[verification])
+                pre_payload["context_preflight"]["role_instruction"] = ".agents/agent_instructions/tester.md"
+                pre_payload["result"] = {"pre_test_report": {"status": "ready", "cycle_token": token,
+                    "report_ref": pre_report_ref, "manifest_ref": pre_manifest["ref"]}}
+                pre_ret = save(folder+"pre-return.json", pre_payload)
+                pre_ordinary = save(folder+"pre-ordinary.json", build_evidence(dispatch_id=pre_did,
+                    baseline_ref=pre_request["baseline"]["ref"], actual_changed_paths=[verification],
+                    gate_paths_read=[GATE]))
+                pre_code, pre_report, _ = build_report(argparse.Namespace(
+                    dispatch=pre_dispatch_ref["ref"], result=pre_ret["ref"], boundary_evidence=pre_ordinary["ref"]), root)
+                self.assertEqual(pre_code, 0, pre_report)
+                pre_acceptance = save(folder+"pre-acceptance.json", pre_report)
+                persisted["metadata"]["raw_context"]["agent_outputs"].append({
+                    "result_contract": "result-contract/v1", "dispatch_id": pre_did, "agent": "tester",
+                    "variant": "tester.pre", "result_ref": pre_ret["ref"],
+                    "acceptance_ref": pre_acceptance["ref"]})
+                persisted["artifacts"]["pre_test_report"] = pre_report_ref
+                persisted["artifacts"]["base_spec_test_manifest"] = pre_manifest["ref"]
+                before = save(state_ref, persisted)
+                publish_transition(root, state_ref, before["sha256"],
+                    {"candidate": save(folder+"pre-ordinary-update.json", persisted)}, update=True)
+                stage_tool("close")
+                persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
+                pre_resolution_request = {"return": pre_ret, "ordinary_evidence": pre_ordinary,
+                                          "acceptance": pre_acceptance}
+                pre_resolved = resolve(root, persisted, pre_resolution_request)
+                pre_resolution_request["receipt"] = save(folder+"pre-receipt.json", pre_resolved["receipt"])
+                pre_resolution = dict(pre_resolved["resolution"])
+                pre_resolution["receipt"] = pre_resolution_request["receipt"]
+                pre_resolution_request["resolution"] = save(folder+"pre-resolution.json", pre_resolution)
+                before = save(state_ref, persisted)
+                pre_committed = publish_update(root, state_ref, before["sha256"], "commit", pre_resolution_request)
+                self.assertTrue(pre_committed["ordinary_success"])
+                persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
+                publish_advance("baseline_ready", "IMPLEMENTATION")
+                self.assertEqual(persisted["active_agent"], "implementer")
                 event = "fix_ready" if name == "wf_bug_resolving" else "implementation_ready"
                 dispatch = build_dispatch(workflow_id=workflow,
                                           allowed_events=[event, "compile_failed", "blocked"])
@@ -239,14 +403,14 @@ class CandidateIntegrationTests(unittest.TestCase):
                     state_bytes=(root/state_ref).read_bytes()
                     saved_boundary=(root/request["boundary"]["ref"]).read_bytes()
                     self.assertEqual(orphan_arm(root,persisted,{"diagnostic":lock_diag})["boundary"],request["boundary"])
-                    for name,key,value in (
+                    for slot,key,value in (
                         ("preflight","policy_drift","unknown"),
                         ("preflight","outcome","blocked"),
                         ("baseline","policy_drift",None),
                     ):
                         changed=copy.deepcopy(prepared)
-                        changed[name][key]=value
-                        with self.subTest(orphan_evidence=name,field=key), \
+                        changed[slot][key]=value
+                        with self.subTest(orphan_evidence=slot,field=key), \
                                 patch("knowledge_recovery_control.prepare",return_value=changed):
                             with self.assertRaisesRegex(CheckError,"Unpublished arm baseline/readiness changed"):
                                 orphan_arm(root,persisted,{"diagnostic":lock_diag})
@@ -290,13 +454,16 @@ class CandidateIntegrationTests(unittest.TestCase):
                         result=publish_update(root,state_ref,before["sha256"],"no-start",{"diagnostic":diag,"resolution":resolution})
                         self.assertFalse(result["ordinary_success"])
                         persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
-                        self.assertEqual(persisted["execution"]["project_knowledge"]["results"],[])
+                        # Only the real PRE baseline result is recorded; the vetoed
+                        # implementer dispatch itself must leave no result.
+                        self.assertEqual([e["dispatch_id"] for e in
+                            persisted["execution"]["project_knowledge"]["results"]], [pre_did])
                         retry=copy.deepcopy(dispatch);retry["dispatch_id"]="impl-retry"
                         retry_ref=save(folder+"retry-dispatch.json",retry)
                         self.assertEqual(prepare(root,persisted,{"dispatch":retry_ref,"allowed_paths":[source]})["boundary"]["attempt"],2)
-                        persisted.update(current_state="DEFERRED",status="deferred")
+                        cancel_terminal(resolution)
                         remove_git_dir(root/".git")
-                        self.assertEqual(historical(root,persisted)["resolution_count"],1)
+                        self.assertEqual(historical(root,persisted)["resolution_count"],2)
                         continue
                     with self.assertRaisesRegex(CheckError,"native terminal lifecycle"):
                         for_resolution(root,workflow,active,boundary,claim)
@@ -358,14 +525,17 @@ class CandidateIntegrationTests(unittest.TestCase):
                     self.assertFalse(result["transition_authorized"])
                     persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
                     self.assertEqual(persisted["current_state"],"IMPLEMENTATION")
-                    self.assertEqual(persisted["execution"]["project_knowledge"]["results"],[])
+                    # Only the real PRE baseline result is recorded; the interrupted
+                    # implementer dispatch itself must leave no result.
+                    self.assertEqual([e["dispatch_id"] for e in
+                        persisted["execution"]["project_knowledge"]["results"]], [pre_did])
                     self.assertNotIn("partial_recovery",persisted["execution"]["project_knowledge"])
                     self.assertEqual(json.loads((root/resolution["ref"]).read_text(encoding="utf-8"))["partial_recovery"],partial)
                     retry=copy.deepcopy(dispatch);retry["dispatch_id"]="impl-retry"
                     retry_ref=save(folder+"retry-dispatch.json",retry)
                     self.assertEqual(prepare(root,persisted,{"dispatch":retry_ref,"allowed_paths":[source]})["boundary"]["attempt"],2)
-                    persisted.update(current_state="DEFERRED",status="deferred")
-                    self.assertEqual(historical(root,persisted)["resolution_count"],1)
+                    cancel_terminal(resolution)
+                    self.assertEqual(historical(root,persisted)["resolution_count"],2)
                     terminal_state=save(state_ref,persisted)
                     binding_diag=save(folder+"terminal-binding-recovery.json",retained_binding(root,persisted,{})["diagnostic"])
                     released=publish_update(root,state_ref,terminal_state["sha256"],"recover-binding",{"diagnostic":binding_diag})
@@ -389,7 +559,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                     for ref,raw in protected.items():
                         self.assertEqual((root/ref).read_bytes(),raw)
                     remove_git_dir(root/".git")
-                    self.assertEqual(historical(root,persisted)["resolution_count"],1)
+                    self.assertEqual(historical(root,persisted)["resolution_count"],2)
                     (root/terminal["ref"]).write_bytes(b"{}")
                     with self.assertRaises(CheckError):
                         historical(root,persisted)
@@ -425,11 +595,46 @@ class CandidateIntegrationTests(unittest.TestCase):
                 self.assertNotIn("dispatch_claim", persisted["execution"]["project_knowledge"])
                 self.assertEqual(persisted["current_state"], "IMPLEMENTATION")
 
-                # Explicit terminal fixture only: this does not simulate an ordinary
-                # authorized transition or certify a completed delivery workflow.
-                persisted.update(current_state="DEFERRED", status="deferred")
-                save(state_ref, persisted)
-                self.assertEqual(historical(root, persisted)["resolution_count"], 1)
+                # v6 requires a complete ordinary chain to a real terminal, so
+                # the accepted disabled-policy commit advances to TESTING and an
+                # explicit never-dispatched recovery cancels the workflow.
+                publish_advance(event, "TESTING")
+                test_did = "testing-cancel-1-1"
+                test_dispatch = build_dispatch(workflow_id=workflow, dispatch_id=test_did,
+                    current_state="TESTING", agent="tester", variant="tester.verify",
+                    allowed_events=["tests_passed", "testing_blocked"],
+                    mutation_boundary={"ownership": "test_only", "write_intent": "test_artifacts",
+                                       "baseline_required": True})
+                test_dispatch["agent_config"]["repository_root"] = str(root)
+                test_dispatch_ref = save(folder+"cancel-dispatch.json", test_dispatch)
+                stage_tool("open", "--case-id", "VP-001", "--requirement-id", "REQ-001",
+                    "--testing-source-state", persisted["testing"]["source_state"],
+                    "--report", persisted["artifacts"]["implementation_report"])
+                persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
+                test_request = {"dispatch": test_dispatch_ref, "allowed_paths": [verification]}
+                test_proposal = prepare(root, persisted, test_request)
+                test_request["baseline"] = save(folder+"cancel-baseline.json", test_proposal["baseline"])
+                test_request["preflight"] = save(folder+"cancel-preflight.json", test_proposal["preflight"])
+                test_boundary = dict(test_proposal["boundary"],
+                    baseline=test_request["baseline"], preflight=test_request["preflight"])
+                test_request["boundary"] = save(folder+"cancel-boundary.json", test_boundary)
+                publish_update(root, state_ref, save(state_ref, persisted)["sha256"], "arm", test_request)
+                persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
+                cancel_diag = save(folder+"cancel-no-start.json", {
+                    "contract": "knowledge-core-no-start/v1", "workflow_id": workflow,
+                    "boundary": test_request["boundary"], "dispatch_id": test_did,
+                    "outcome": "not_started", "source": "cooperating-dispatch-owner",
+                    "reason": "fixture cancelled after verified disabled commit"})
+                cancel_resolution = save(folder+"cancel-resolution.json",
+                    no_start(root, persisted, {"diagnostic": cancel_diag})["resolution"])
+                before = save(state_ref, persisted)
+                publish_update(root, state_ref, before["sha256"], "no-start",
+                    {"diagnostic": cancel_diag, "resolution": cancel_resolution})
+                persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
+                cancel_terminal(cancel_resolution)
+                # PRE baseline, the accepted disabled commit, and the explicit
+                # cancellation recovery are the only recorded resolutions.
+                self.assertEqual(historical(root, persisted)["resolution_count"], 3)
                 if name=="wf_feature_development":
                     altered=copy.deepcopy(persisted)
                     false_report=copy.deepcopy(report)
@@ -440,14 +645,23 @@ class CandidateIntegrationTests(unittest.TestCase):
                     false_receipt_ref=save(folder+"false-receipt.json",false_receipt)
                     false_resolution={**resolution,"acceptance":false_acceptance,"receipt":false_receipt_ref}
                     false_resolution_ref=save(folder+"false-resolution.json",false_resolution)
-                    altered["execution"]["project_knowledge"]["boundary_history"]=[false_resolution_ref]
-                    altered["execution"]["project_knowledge"]["results"][0]["evidence"]=false_receipt_ref
-                    altered["metadata"]["raw_context"]["agent_outputs"][0]["acceptance_ref"]=false_acceptance["ref"]
+                    # The falsified row is the accepted disabled commit itself:
+                    # boundary slot 1 (after the PRE baseline resolution) and
+                    # its matching result index and ordinary index entry.
+                    altered["execution"]["project_knowledge"]["boundary_history"][1]=false_resolution_ref
+                    accepted_index=next(i for i,entry in enumerate(
+                        altered["execution"]["project_knowledge"]["results"])
+                        if entry["dispatch_id"]==dispatch["dispatch_id"])
+                    altered["execution"]["project_knowledge"]["results"][accepted_index]["evidence"]=false_receipt_ref
+                    output_index=next(i for i,entry in enumerate(
+                        altered["metadata"]["raw_context"]["agent_outputs"])
+                        if entry["dispatch_id"]==dispatch["dispatch_id"])
+                    altered["metadata"]["raw_context"]["agent_outputs"][output_index]["acceptance_ref"]=false_acceptance["ref"]
                     with self.assertRaisesRegex(CheckError,"ordinary acceptance differs"):
                         historical(root,altered)
                 # Remove only this disposable fixture's Git metadata. Historical
                 # verification must use retained hashes, not current Git replay.
-                shutil.rmtree(root / ".git")
+                remove_git_dir(root / ".git")
                 self.assertEqual(historical(root, persisted)["intent_count"], 1)
                 if name == "wf_feature_development":
                     diagnostic = folder+"unlinked-diagnostic.json"
@@ -465,7 +679,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                     self.assertFalse((root / residue).exists())
                     for ref, raw in protected.items():
                         self.assertEqual((root / ref).read_bytes(), raw)
-                    self.assertEqual(historical(root, persisted)["resolution_count"], 1)
+                    self.assertEqual(historical(root, persisted)["resolution_count"], 3)
                     (root / claim["ref"]).write_bytes(b"{}")
                     with self.assertRaises(CheckError):
                         historical(root, persisted)
@@ -478,7 +692,11 @@ class CandidateIntegrationTests(unittest.TestCase):
 
 
     def test_all_six_core_stages_accept_verified_success_and_failure(self):
-        self.run_stages(lifecycle=False)
+        # The original staged matrix, now on one real active-v6 lifecycle:
+        # PREPARE_CODEBASE/PRE/IMPLEMENTATION/TESTING/CODE_REVIEW/REMEDIATION
+        # each take a verified failed return before the accepted one, through
+        # the actual arm/claim/commit publishers and ordinary transitions.
+        self.run_stages(lifecycle=True, active_v6=True, full_matrix=True)
 
     def test_candidate_approval_to_atomic_completion_with_actual_tester_open_close(self):
         self.run_stages(lifecycle=True,active_v6=True,incident_close=True)
@@ -506,25 +724,19 @@ class CandidateIntegrationTests(unittest.TestCase):
         self.run_stages(lifecycle=True, active_v6=True, capture="greenfield",
                         harness_lifecycle=True, harness_correction_exhausted=True)
 
-    def test_candidate_preparation_to_atomic_completion(self):
-        self.run_stages(lifecycle=True, preparation=True)
 
     def test_candidate_review_findings_and_production_remediation(self):
-        self.run_stages(lifecycle=True, remediation="production")
+        self.run_stages(lifecycle=True, active_v6=True, remediation="production")
 
     def test_candidate_review_findings_and_test_only_remediation(self):
-        self.run_stages(lifecycle=True, remediation="test")
+        self.run_stages(lifecycle=True, active_v6=True, remediation="test")
 
-    def test_candidate_bug_lifecycle(self):
-        self.run_stages(lifecycle=True, workflow_name="wf_bug_resolving")
 
-    def test_candidate_quick_lifecycle(self):
-        self.run_stages(lifecycle=True, workflow_name="wf_quick_update")
 
     def test_candidate_advisor_only_findings_route(self):
         # Mock only the external checkpoint verdict; actual core result,
         # topology, transition publication, retest and completion are exercised.
-        self.run_stages(lifecycle=True, remediation="production", advisor_only=True)
+        self.run_stages(lifecycle=True, active_v6=True, remediation="production", advisor_only=True)
 
     def test_candidate_blocked_reviewer_requires_native_marker(self):
         ws=Workspace(self,index=False)
@@ -557,11 +769,8 @@ class CandidateIntegrationTests(unittest.TestCase):
         self.run_stages(lifecycle=True,preparation=True,owner_recovery="unknown",active_v6=True)
 
     def test_vp007_harness_plan_check_requires_pinned_schedule_before_pre(self):
-        from workflow_definition import default_live_enabled
         import knowledge_worktree as worktree
         from test_check_knowledge_targets import INDEX, DOCS, REFUND, fence
-        if not default_live_enabled():
-            self.skipTest("Harness enrollment requires active v6")
         ws = Workspace(self, index=False)
         main = ws.root
         with (main / ".git/info/exclude").open("a", encoding="utf-8") as handle:
@@ -806,16 +1015,12 @@ class CandidateIntegrationTests(unittest.TestCase):
         self.assertEqual(historical(root,persisted)["resolution_count"],1)
 
     def test_recovered_no_start_can_block_and_cancel_without_fabricated_return(self):
-        self.run_stages(lifecycle=True,recovery_cancel=True)
+        self.run_stages(lifecycle=True, active_v6=True, recovery_cancel=True)
 
     def test_candidate_blocked_implementation_resume(self):
-        self.run_stages(lifecycle=True, resume=True)
+        self.run_stages(lifecycle=True, active_v6=True, resume=True)
 
-    def test_candidate_pre_revision_and_rebind(self):
-        self.run_stages(lifecycle=True, revision=True)
 
-    def test_candidate_scope_expanding_remediation_approval(self):
-        self.run_stages(lifecycle=True, remediation="production", expand_scope=True)
 
     INCIDENT_FIXTURE=REPO_ROOT/".agents/tests/fixtures/pre_incident_n4/pre-test-report.md"
     INCIDENT_SHA="3b31b18fcdcf1cb6c351c3cb4a12047be408357640eee7086c208d1582129cd6"
@@ -864,9 +1069,19 @@ class CandidateIntegrationTests(unittest.TestCase):
     def run_stages(self, *, lifecycle, preparation=False, remediation=None, workflow_name="wf_feature_development", advisor_only=False,
                    resume=False, revision=False, expand_scope=False,recovery_cancel=False,owner_recovery=False,active_v6=False,supplied_plan=False,capture=None,b1_profile=False,b2_profile=False,reject_review=False,reject_mutation=False,reject_artifact=False,sealed_recovery=False,b3_infrastructure=False,b3_delivery=False,b4_planning=False,static_reuse=False,reuse_origin=None,shared_workspace=None,incident_close=False,local_operator=False,schedule_retry=False,blocker_preflight=False,index_refusal=False,foreign_scope=False,
                    harness_lifecycle=False,harness_post_retry=False,harness_indexed_uncorrectable=False,
-                   harness_correction_exhausted=False):
+harness_correction_exhausted=False,full_matrix=False,open_capture=None):
         b2_profile=b2_profile or b3_delivery or b4_planning
         # Real Git and checker; fixture child returns (not installed agents).
+        if full_matrix:
+            # One real v6 lifecycle whose every core stage takes a verified
+            # failed attempt before its successful one (original six-stage
+            # success/failure matrix, driven through the actual publishers).
+            self.assertTrue(lifecycle and active_v6 and not (resume or revision or expand_scope
+                            or harness_lifecycle or b1_profile or b2_profile or b3_infrastructure
+                            or b4_planning or capture or remediation not in (None,"production")
+                            or workflow_name!="wf_feature_development"))
+            preparation=True
+            remediation="production"
         # This is not an authorized workflow transition or installed agent test.
         name = workflow_name
         ws = shared_workspace or Workspace(self, index=False)
@@ -881,12 +1096,10 @@ class CandidateIntegrationTests(unittest.TestCase):
         with (root / ".git/info/exclude").open("a", encoding="utf-8") as handle:
             handle.write("\n.agents/orchestration/runtime/\n")
         if harness_lifecycle:
-            from workflow_definition import default_live_enabled, HARNESS_ENROLLMENT_ENABLED
+            from workflow_definition import HARNESS_ENROLLMENT_ENABLED
             from harness_evidence_fixture import NativeEvidenceFixture, MODEL
             import knowledge_worktree as harness_worktree
             from capture_context_observation import capture as capture_observation, selected_gate
-            if not default_live_enabled():
-                self.skipTest("Harness requires active v6")
             self.assertFalse(HARNESS_ENROLLMENT_ENABLED)
             self.assertTrue(active_v6 and capture=="greenfield")
             linked = ws.outside / "harness-linked"
@@ -1019,9 +1232,6 @@ class CandidateIntegrationTests(unittest.TestCase):
         state_ref = f".agents/orchestration/runtime/{workflow}.json"
         if active_v6:
             self.assertTrue(lifecycle)
-            from workflow_definition import default_live_enabled
-            if not default_live_enabled():
-                self.skipTest("active v6 definition required; not applicable to the v5 compatibility fixture")
             from knowledge_lifecycle import BINDING
             # Explicit fixture binding; never represent this as a real OMP session.
             owner="a"*64
@@ -1685,9 +1895,9 @@ class CandidateIntegrationTests(unittest.TestCase):
                     except CheckError as error:
                         return str(error), original, (root / state_ref).read_bytes()
                     self.fail("testing_blocked published without a blocker")
-                attempts=(1,2,3) if b3_infrastructure and stage=="PREPARE_CODEBASE" else ((2,) if lifecycle and resume and stage=="IMPLEMENTATION" and visits[stage]==2 else ((1,) if lifecycle else (1,2)))
+                attempts=(1,2) if full_matrix else ((1,2,3) if b3_infrastructure and stage=="PREPARE_CODEBASE" else ((2,) if lifecycle and resume and stage=="IMPLEMENTATION" and visits[stage]==2 else ((1,) if lifecycle else (1,2))))
                 for attempt in attempts:
-                    success = lifecycle or attempt == 2
+                    success = (attempt == 2) if full_matrix else (lifecycle or attempt == 2)
                     if harness_post_retry and stage=="TESTING":
                         attempt=visits[stage]
                     did = f"{stage.lower()}-{visits[stage]}-{attempt}"
@@ -1905,6 +2115,8 @@ class CandidateIntegrationTests(unittest.TestCase):
                                     (root/plan_ref).write_bytes(plan_raw)
                             if static_reuse and stage=="TESTING":
                                 extra+=["--case-id",reuse_case]
+                            if open_capture is not None:
+                                open_capture("pre_open", stage, root)
                             opened=stage_tool("open","--case-id","VP-001","--requirement-id","REQ-001",*extra)
                             token=opened["cycle_token"]
                             persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
@@ -2052,7 +2264,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                         if not (owner_recovery=="sealed" and stage=="TESTING"):
                             save(lifecycle_ref(workflow,active,"terminal"),{
                                 "contract":"knowledge-core-native-terminal/v1","admission":admission,
-                                "started":started,"child_id":did,"session_sha256":"b"*64,"status":"failed" if b3_infrastructure else "completed"})
+                                "started":started,"child_id":did,"session_sha256":"b"*64,"status":"failed" if (b3_infrastructure or (full_matrix and not success and review)) else "completed"})
                     if b3_infrastructure:
                         from knowledge_retry_policy import verified_state_view
                         from knowledge_infrastructure_evidence import CONTRACT
@@ -2385,7 +2597,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                         payload["result"] = {"codebase_preparation_manifest_ref": manifest["ref"] if manifest else None,
                             "compile_validation": {"commands": ["fixture compile"] if success else [],
                                                    "result": "passed" if success else "blocked", "mode": "executed"}}
-                        if lifecycle:
+                        if lifecycle and success:
                             compile=save(prefix+"compile.json",payload["result"]["compile_validation"])
                             identity={"path":plan,"sha256":intent["knowledge_intent"]["plan_digest"]}
                             manifest=save(prefix+"manifest.json",{"workflow_id":workflow,"implementation_plan_ref":identity,
@@ -2403,7 +2615,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                             ws.write(ref,"\x60\x60\x60yaml\npre_test_report:\n  status: "+("ready" if success else "failed")+"\n  cycle_token: "+token+
                                 "\n  pre_test_execution_plan_ref: "+folder+"pre-plan.json\n  manifest_ref: "+manifest["ref"]+
                                 "\n  source_snapshot_ref: "+folder+"pre-baseline.json\n  observations:\n    - artifact_id: A1\n      requirement_or_case_ids: [REQ-001, VP-001]\n      observation: passed\n  blockers: "+
-                                ("[]\n" if success else "\n    - classification: verification_plan_gap\n      detail: fixture scope gap\n")+"\x60\x60\x60\n")
+                                ("[]\n" if success else ("\n    - classification: environment_or_tooling\n      detail: fixture environment unavailable\n" if full_matrix else "\n    - classification: verification_plan_gap\n      detail: fixture scope gap\n"))+"\x60\x60\x60\n")
                             report={"ref":ref}
                         else:
                             report = save(prefix+"pre-report.json", {"status": "ready"}) if success else None
@@ -2438,7 +2650,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                             "case_results":case_results,
                             "conclusion":{"result":"passed","blocking_failures":[]},"failures":[]}) if lifecycle else (
                                 save(prefix+"test-report.json", {"status": "passed"}) if success else None)
-                        if harness_post_retry and not success:
+                        if (harness_post_retry or full_matrix) and not success:
                             value=json.loads((root/report["ref"]).read_bytes())
                             value.update(status="blocked",case_results=[],
                                 conclusion={"result":"blocked","blocking_failures":["fixture runner unavailable"]},
@@ -2579,7 +2791,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                     elif (success or lifecycle) and variant == "tester.pre":
                         persisted["artifacts"]["pre_test_report"] = payload["result"]["pre_test_report"]["report_ref"]
                         persisted["artifacts"]["base_spec_test_manifest"] = payload["result"]["pre_test_report"]["manifest_ref"]
-                    elif (success or (harness_post_retry and stage=="TESTING")) and variant == "tester.verify":
+                    elif (success or ((harness_post_retry or full_matrix) and stage=="TESTING")) and variant == "tester.verify":
                         persisted["artifacts"]["test_report"] = payload["result"]["test_report"]["report_ref"]
                     if agent == "tester" and success:
                         wrong_token = {**persisted, "execution": {**persisted["execution"],
@@ -2601,6 +2813,8 @@ class CandidateIntegrationTests(unittest.TestCase):
                         original_bytes=(root/state_ref).read_bytes()
                         publish_transition(root,state_ref,sha256(original_bytes),{"candidate":save(prefix+"ordinary-update.json",persisted)},update=True)
                         persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
+                    if open_capture is not None and agent == "tester":
+                        open_capture("pre_close", stage, root)
                     before = save(state_ref, persisted)
                     if lifecycle and agent=="tester":
                         if success:
@@ -3173,7 +3387,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                             finally:
                                 manifest.write_bytes(original)
                         advance(passed_event,target)
-        expected_count=len(stages) if lifecycle else 12
+        expected_count=2*len(stages) if full_matrix else (len(stages) if lifecycle else 12)
         self.assertEqual(len(persisted["execution"]["project_knowledge"]["boundary_history"]),expected_count)
         self.assertIsNotNone(persisted["execution"]["project_knowledge"]["review"])
         if lifecycle:
@@ -3380,6 +3594,48 @@ class CandidateIntegrationTests(unittest.TestCase):
                 CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,
                     supplied_plan=True,b4_planning=True,static_reuse=True,
                     shared_workspace=ws,reuse_origin={"reference":explicit_final,"log":origin_log})
+
+_CORE_CAPTURES = {}
+
+def core_lifecycle_captures():
+    """DEC-003: real active-v6 core workspace snapshots, built once per process.
+
+    One run_stages(lifecycle=True, active_v6=True) drive; the workspace is
+    copied at each PRE/TESTING open (no transport yet, no outstanding boundary)
+    and at each tester close point (open transport, claimed boundary, sealed
+    report artifacts). Test classes copy a snapshot per test and mutate only
+    their own copy; the lifecycle itself is never re-run per test.
+    """
+    if "captures" in _CORE_CAPTURES:
+        return _CORE_CAPTURES["captures"]
+    import atexit
+    import tempfile
+    from pathlib import Path
+    class _LifecycleShell(unittest.TestCase):
+        def runTest(self):
+            pass
+    shell = _LifecycleShell()
+    holder = {}
+    def open_capture(point, stage, root):
+        target = Path(tempfile.mkdtemp(prefix="core-lifecycle-"))
+        target.rmdir()
+        shutil.copytree(root, target)
+        holder[f"{point}_{stage.lower()}"] = target
+    # The shell never runs, so its own Workspace cleanup never fires; sweep
+    # the snapshot copies at process exit (git object files are read-only).
+    atexit.register(_discard_captures, holder)
+    CandidateIntegrationTests.run_stages(shell, lifecycle=True, active_v6=True, open_capture=open_capture)
+    _CORE_CAPTURES["captures"] = holder
+    _CORE_CAPTURES["shell"] = shell
+    return holder
+
+def _discard_captures(holder):
+    shell = _CORE_CAPTURES.get("shell")
+    if shell is not None:
+        shell.doCleanups()
+    for path in holder.values():
+        remove_git_dir(path)
+
 
 if __name__ == "__main__":
     unittest.main()

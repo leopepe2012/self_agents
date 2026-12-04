@@ -17,6 +17,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS_DIR = REPO_ROOT / ".agents" / "scripts"
+sys.path.insert(0, str(SCRIPTS_DIR))
 
 FIXTURE_PATHS = (
     ".agents/agent_instructions",
@@ -614,7 +615,13 @@ class ContractValidatorTests(unittest.TestCase):
         for marker, diagnostic in cases:
             with self.subTest(marker=marker):
                 root = self.make_fixture()
-                self.replace_once(root / path, marker, "")
+                target = root / path
+                if marker == "freshness_policy":
+                    text = target.read_text(encoding="utf-8")
+                    self.assertIn(marker, text)
+                    target.write_text(text.replace(marker, ""), encoding="utf-8")
+                else:
+                    self.replace_once(target, marker, "")
                 self.assert_validator_fails(
                     "validate_workflow_contracts.py",
                     root,
@@ -799,15 +806,20 @@ class ContractValidatorTests(unittest.TestCase):
         )
 
     def test_workflow_validator_rejects_schema_version_other_than_definition_version(self) -> None:
-        """State-model schema_version must equal the workflow definition version (5), not merely be >= 5."""
+        """State-model schema_version must equal the current workflow definition version."""
+        from workflow_definition import CURRENT_DEFINITION_VERSION
         for workflow in ("wf_feature_development", "wf_bug_resolving", "wf_quick_update"):
             with self.subTest(workflow=workflow):
                 root = self.make_fixture()
-                self.mutate_state_model(root, workflow, r"`schema_version: 5`", "`schema_version: 4`")
+                current = CURRENT_DEFINITION_VERSION
+                path = root / ".agents" / "orchestration" / workflow / "state-model.md"
+                anchor = f"`schema_version: {current}`"
+                self.assertEqual(path.read_text(encoding="utf-8").count(anchor), 1)
+                self.mutate_state_model(root, workflow, re.escape(anchor), f"`schema_version: {current - 1}`")
                 self.assert_validator_fails(
                     "validate_workflow_contracts.py",
                     root,
-                    "schema_version must equal workflow definition version 5, got 4",
+                    f"schema_version must equal workflow definition version {current}, got {current - 1}",
                 )
 
     # VP-002..VP-004 (CR-001): each negative fixture mutates one state-model row and is pinned to
@@ -1271,7 +1283,6 @@ class ContractValidatorTests(unittest.TestCase):
         (".agents/agent_instructions/implementer.md", ("knowledge_targets", "project-knowledge")),
         (".agents/orchestration/contracts/RUNTIME_CONTRACT.md", (
             "knowledge_declaration_valid", "knowledge_targets_reconciled", "check_knowledge_targets.py complete")),
-        (".agents/orchestration/ORCHESTRATOR.md", ("check_knowledge_targets.py",)),
         (".agents/agent_instructions/code_reviewer.md", ("no_knowledge_rationale",)),
         (".agents/agent_instructions/policies/CONCISE_DOCUMENTATION.md", ("docs/domain/index.md",)),
         (".agents/skills/self/project-knowledge/SKILL.md", ("| Capability | Doc | Sources |",)),
@@ -1331,11 +1342,12 @@ class ContractValidatorTests(unittest.TestCase):
         self.assertEqual(len(descriptions), 1)
         self.assertTrue(descriptions[0].strip("\"'>|- "), "description must not be blank")
 
-    def test_vp014_testing_contract_documents_version_5_migration_without_micro_tier_exemption(self) -> None:
-        """VP-014: migration text names version 5 and definition_migrated; the micro-tier section has no knowledge exemption."""
+    def test_vp014_testing_contract_documents_current_version_without_micro_tier_exemption(self) -> None:
+        """Migration text retains historical v5 wording; the micro-tier section has no knowledge exemption."""
+        from workflow_definition import CURRENT_DEFINITION_VERSION
         text = (REPO_ROOT / ".agents/orchestration/contracts/TESTING_CONTRACT.md").read_text(encoding="utf-8")
         migration = self.markdown_section(text, "### Definition-version resume and migration")
-        for literal in ("current version is `5`", "workflow_definition_version: 5", "definition_migrated"):
+        for literal in (f"current version is `{CURRENT_DEFINITION_VERSION}`", "workflow_definition_version: 5", "definition_migrated"):
             with self.subTest(section="migration", literal=literal):
                 self.assertIn(literal, migration)
         self.assertNotIn("workflow_definition_version: 4", text)
@@ -1393,8 +1405,12 @@ class ContextHubProcedureContractTests(unittest.TestCase):
                       for path in orchestration.glob(pattern) if "context-gaps" in path.read_text(encoding="utf-8")]
         self.assertEqual(referenced, [], "no runtime state definition may reference the measurement log")
         # Behavioral: the validator's verdict is identical with an absent, valid-looking or malformed measurement log.
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+        from test_check_knowledge_targets import Workspace
+        from test_runtime_state_schema import materialize_v6_policy
+        with tempfile.TemporaryDirectory():
+            root = Workspace(self, index=False).root
+            with (root / ".git/info/exclude").open("a", encoding="utf-8") as handle:
+                handle.write("\n.agents/orchestration/runtime/\n")
             shutil.copytree(orchestration, root / ".agents" / "orchestration", ignore=shutil.ignore_patterns("runtime"))
             runtime = root / ".agents" / "orchestration" / "runtime"
             runtime.mkdir()
@@ -1402,11 +1418,13 @@ class ContextHubProcedureContractTests(unittest.TestCase):
             state = json.loads(re.search(r"## Runtime state template[\s\S]*?```json\n([\s\S]*?)\n```", template).group(1))
             state["workflow_id"] = "wf_gap_log_fixture"
             state["metadata"]["updated_at"] = "2026-11-16T10:00:00+07:00"
+            materialize_v6_policy(root, state)
             good = runtime / "wf_gap_log_fixture.json"
             good.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
             bad_state = json.loads(json.dumps(state))
             bad_state["current_state"] = "NOT_A_REAL_STATE"
             bad_state["workflow_id"] = "wf_gap_log_bad"
+            materialize_v6_policy(root, bad_state)
             bad = runtime / "wf_gap_log_bad.json"
             bad.write_text(json.dumps(bad_state, indent=2) + "\n", encoding="utf-8")
 
@@ -1422,7 +1440,7 @@ class ContextHubProcedureContractTests(unittest.TestCase):
             self.assertNotEqual(baseline[bad.name][0], 0, "fixture must exercise a failing verdict too")
             for wf in ("wf_gap_log_fixture", "wf_gap_log_bad"):
                 log_dir = runtime / f"{wf}-evidence"
-                log_dir.mkdir()
+                log_dir.mkdir(exist_ok=True)
                 (log_dir / "context-gaps.jsonl").write_bytes(b'{"dispatch": "d1", "type": "a", "quote": "q"}\n\xff not json {{{\n')
             for path in (good, bad):
                 with self.subTest(state=path.name):
@@ -1534,6 +1552,8 @@ class HubWorkspace:
         state["workflow_id"] = self.WORKFLOW
         state["metadata"]["updated_at"] = "2026-11-16T10:00:00+07:00"
         state["metadata"]["additional_context"]["notes"] = [HUB_NOTE]
+        from test_runtime_state_schema import materialize_v6_policy
+        materialize_v6_policy(self.validator_root, state)
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
         self.write_state(state)
         self.initial_state = self.state_path.read_bytes()
@@ -1664,9 +1684,12 @@ class ContextHubPhase2ContractTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        tmp = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(tmp.cleanup)
-        cls.validator_root = Path(tmp.name)
+        from test_check_knowledge_targets import Workspace
+        case = unittest.TestCase()
+        cls.addClassCleanup(case.doCleanups)
+        cls.validator_root = Workspace(case, index=False).root
+        with (cls.validator_root / ".git/info/exclude").open("a", encoding="utf-8") as handle:
+            handle.write("\n.agents/orchestration/runtime/\n")
         target = cls.validator_root / ".agents" / "orchestration"
         target.parent.mkdir(parents=True)
         shutil.copytree(ORCHESTRATION_DIR, target, ignore=shutil.ignore_patterns("runtime"))
@@ -2220,19 +2243,23 @@ class ContextHubPhase2ContractTests(unittest.TestCase):
         with self.subTest(case="a shell comment hides the rest of its line in a literal scalar"):
             self.assertEqual(enrolled("    run: |", f'      python -m unittest discover -s .agents/tests # -p "{name}" -v'), [])
 
-    # ---- CI-shard contract: default-activation runs as one fail-fast:false matrix job via unittest_shard.py ----
-    # shortcut: matrix shard list is read only as a one-line flow sequence (`shard: [1, 2, 3, 4]`), upgrade with a YAML parser.
-    def ci_shard_gaps(self, text: str) -> list[str]:
-        gaps = []
-        runners = [(block, tokens) for block in self.ci_step_blocks(text) for tokens in self.ci_block_commands(block)
-                   if any(Path(token).name == "unittest_shard.py" for token in tokens)]
-        if len(runners) != 1:
-            return [f"expected one unittest_shard.py step, found {len(runners)}"]
-        block, tokens = runners[0]
+    # ---- CI-shard contract: default-activation and candidate-integration each run as one fail-fast:false matrix job ----
+    # shortcut: matrix shard lists are read only as one-line flow sequences (`shard: [1, 2, 3]`), upgrade with a YAML parser.
+    SHARD_JOBS = {"default-activation": None, "candidate-integration": "test_knowledge_candidate_integration.py"}
+
+    def ci_runner_pattern(self, tokens: list[str]) -> str | None:
+        return (re.search(r"--pattern (\S+)(?:\s|$)", " ".join(tokens)) or [None, None])[1]
+
+    def ci_shard_job_gaps(self, text: str, runner: tuple, expected_pattern: str | None) -> list[str]:
+        """Gaps of one unittest_shard.py step against its matrix job; expected_pattern None means the default pattern."""
+        block, tokens = runner
         command = " ".join(tokens)  # the tokenizer splits `${{ matrix.shard }}` on spaces
-        count = (re.search(r"--of (\d+)(?:\s|$)", command) or [None, None])[1]
+        if self.ci_runner_pattern(tokens) != expected_pattern:
+            return [f"expected --pattern {expected_pattern}"]
+        gaps = []
         if not re.search(r"--shard \$\{\{ matrix\.shard \}\}(?:\s|$)", command):
             gaps.append("--shard must be ${{ matrix.shard }}")
+        count = (re.search(r"--of (\d+)(?:\s|$)", command) or [None, None])[1]
         if count is None:
             return gaps + ["--of N missing"]
         lines = text.splitlines()
@@ -2246,6 +2273,20 @@ class ContextHubPhase2ContractTests(unittest.TestCase):
             gaps.append("matrix shard list must equal [1..N]")
         if not re.search(r"^\s*fail-fast:\s*false\s*(?:#.*)?$", job, re.M):
             gaps.append("fail-fast: false missing")
+        return gaps
+
+    def ci_shard_gaps(self, text: str) -> list[str]:
+        runners = [(block, tokens) for block in self.ci_step_blocks(text) for tokens in self.ci_block_commands(block)
+                   if any(Path(token).name == "unittest_shard.py" for token in tokens)]
+        gaps = []
+        for job, expected_pattern in self.SHARD_JOBS.items():
+            mine = [runner for runner in runners if self.ci_runner_pattern(runner[1]) == expected_pattern]
+            if len(mine) != 1:
+                gaps.append(f"expected one {job} unittest_shard.py step, found {len(mine)}")
+                continue
+            gaps += self.ci_shard_job_gaps(text, mine[0], expected_pattern)
+        if len(runners) != len(self.SHARD_JOBS):
+            gaps.append(f"expected exactly {len(self.SHARD_JOBS)} unittest_shard.py steps, found {len(runners)}")
         steps = self.ci_discover_steps(text)
         if "test_knowledge_default_activation.py" in steps:
             gaps.append("whole-file default-activation step still runs")
@@ -2258,10 +2299,21 @@ class ContextHubPhase2ContractTests(unittest.TestCase):
     def test_vp008_ci_runs_default_activation_as_a_fail_fast_false_shard_matrix(self) -> None:
         text = self.CI_WORKFLOW.read_text(encoding="utf-8")
         self.assertEqual(self.ci_shard_gaps(text), [])
-        for label, old, new in (("a shard value removed", "[1, 2, 3, 4]", "[1, 2, 3]"),
-                                ("--of changed to 3", "--of 4", "--of 3"),
-                                ("fail-fast removed", "fail-fast: false", "")):
-            with self.subTest(mutation=label):
+        mutations = (
+            ("default-activation", "a shard value removed", "shard: [1, 2, 3, 4]", "shard: [1, 2, 3]"),
+            ("default-activation", "--of changed to 3", "--of 4", "--of 3"),
+            ("default-activation", "fail-fast removed",
+             "  default-activation:\n    runs-on: ubuntu-latest\n    strategy:\n      fail-fast: false",
+             "  default-activation:\n    runs-on: ubuntu-latest\n    strategy:"),
+            ("candidate-integration", "a shard value removed", "shard: [1, 2, 3]", "shard: [1, 2]"),
+            ("candidate-integration", "--of changed to 4", "--of 3", "--of 4"),
+            ("candidate-integration", "--pattern removed", "--pattern test_knowledge_candidate_integration.py", ""),
+            ("candidate-integration", "fail-fast removed",
+             "  candidate-integration:\n    runs-on: ubuntu-latest\n    strategy:\n      fail-fast: false",
+             "  candidate-integration:\n    runs-on: ubuntu-latest\n    strategy:"),
+        )
+        for job, label, old, new in mutations:
+            with self.subTest(job=job, mutation=label):
                 self.assertNotEqual(self.ci_shard_gaps(self.swap(text, old, new)), [])
 
     # ---- VP-010 / VP-011 / VP-012 / VP-018 (CHG-020): meaning-level anchors for the clauses marked "auto" ----------
@@ -2828,7 +2880,7 @@ class ContextHubPhase2ContractTests(unittest.TestCase):
     def test_vp015_a_prompt_edit_reruns_selection_so_no_row_is_duplicated(self) -> None:
         ws = HubWorkspace(self, self.validator_root)
         for token in ("e1", "e2"):
-            ws.owner_intake(token, "plain_text", ws.handoff_text(token).encode("utf-8"))
+            self.assertTrue(ws.owner_intake(token, "plain_text", ws.handoff_text(token).encode("utf-8"))["published"])
         first_prompt = mandatory_prompt()
         _, first = ws.compose(first_prompt)
         self.assertEqual(first.stdout.decode("utf-8"), ws.row("e1") + ws.row("e2"))
@@ -2844,7 +2896,7 @@ class ContextHubPhase2ContractTests(unittest.TestCase):
 
     def test_vp015_selector_exit_two_keeps_the_mandatory_only_dispatch_with_one_fallback_and_no_redispatch(self) -> None:
         ws = HubWorkspace(self, self.validator_root)
-        ws.owner_intake("e1", "plain_text", ws.handoff_text("e1").encode("utf-8"))
+        self.assertTrue(ws.owner_intake("e1", "plain_text", ws.handoff_text("e1").encode("utf-8"))["published"])
         prompt = mandatory_prompt()
         composed, result = ws.compose(prompt, runtime=ws.root / "no-such-state.json")
         self.assertEqual(result.returncode, 2, result.stderr.decode("utf-8", "replace"))

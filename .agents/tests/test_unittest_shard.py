@@ -20,10 +20,9 @@ def flatten(suite):
             yield item.id()
 
 
-def discovered_ids():
+def discovered_ids(pattern="test_knowledge_default_activation.py"):
     suite = unittest.TestLoader().discover(
-        str(REPO_ROOT / ".agents/tests"), pattern="test_knowledge_default_activation.py",
-        top_level_dir=str(REPO_ROOT / ".agents/tests"))
+        str(REPO_ROOT / ".agents/tests"), pattern=pattern, top_level_dir=str(REPO_ROOT / ".agents/tests"))
     return list(flatten(suite))
 
 
@@ -83,6 +82,28 @@ class DefaultActivationShardTests(ScaffoldAwareCase):
         self.assertEqual(len(listed), len(set(listed)), "an ID is listed by two shards")
         self.assertEqual(set(listed), set(discovered_ids()))
 
+
+class PatternShardTests(ScaffoldAwareCase):
+    CANDIDATE = "test_knowledge_candidate_integration.py"
+
+    def shard_ids(self, *args):
+        run = subprocess.run([sys.executable, str(SCRIPT), *args, "--list"], cwd=REPO_ROOT,
+                             capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr[-500:])
+        return [line.strip() for line in run.stdout.splitlines() if line.strip()]
+
+    def test_pattern_shards_cover_candidate_discovery_exactly_once(self):
+        listed = [test_id for k in range(1, 4)
+                  for test_id in self.shard_ids("--pattern", self.CANDIDATE, "--shard", str(k), "--of", "3")]
+        self.assertEqual(len(listed), len(set(listed)), "an ID is listed by two shards")
+        self.assertEqual(set(listed), set(discovered_ids(self.CANDIDATE)))
+
+    def test_default_pattern_listing_is_unchanged_by_the_explicit_flag(self):
+        for k in range(1, 5):
+            with self.subTest(shard=k):
+                self.assertEqual(self.shard_ids("--shard", str(k), "--of", "4"),
+                                 self.shard_ids("--pattern", "test_knowledge_default_activation.py",
+                                                 "--shard", str(k), "--of", "4"))
 
 if __name__ == "__main__":
     unittest.main()

@@ -79,9 +79,7 @@ class BootstrapTests(unittest.TestCase):
 
     def test_pinned_profile_fresh_bootstrap_and_no_downgrade(self):
         from unittest.mock import patch
-        from workflow_definition import B1_CONTRACT_PROFILE, default_live_enabled
-        if not default_live_enabled():
-            self.skipTest("B1 writer is not available in the staged v5 fixture")
+        from workflow_definition import B1_CONTRACT_PROFILE
         with patch("workflow_definition.B1_PROFILE_WRITER_ENABLED",True):
             proposal=publish(self.root,self.ref,self.digest())
         self.assertEqual(proposal["project_knowledge"]["contract_profile"],B1_CONTRACT_PROFILE)
@@ -357,13 +355,6 @@ publish(Path(sys.argv[2]), ".agents/orchestration/runtime/w1.json", sys.argv[3])
         self.assertNotIn("worktree_identity", knowledge)
         self.assertFalse((linked / ".agents/orchestration/runtime/.knowledge-core-worktree-occupant.json").exists())
 
-    @unittest.skipIf(default_live_enabled(), "Pinned-v5 compatibility fixture only")
-    def test_vp024_v5_switch_does_not_enroll_harness(self):
-        linked = self.linked_worktree("linked-a")
-        knowledge = self.bootstrap_in(linked, "w1")["project_knowledge"]
-        self.assertNotIn("contract_profile", knowledge)
-        self.assertNotIn("worktree_identity", knowledge)
-        self.assertFalse((linked / ".agents/orchestration/runtime/.knowledge-core-worktree-occupant.json").exists())
 
     def test_vp024_harness_enrollment_with_a_b_switch_is_a_configuration_error(self):
         from unittest.mock import patch
