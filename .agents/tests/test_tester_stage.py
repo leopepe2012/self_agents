@@ -560,6 +560,90 @@ class OpenTests(CoreStageFixture):
         self.assertEqual(state["execution"]["stage_clock"]["slo_minutes"], 30)
         self.assertEqual(state["execution"]["dispatch_return"]["cycle_token"], output["cycle_token"])
 
+    def micro(self, change=None):
+        """Real PRE fixture claiming tier micro; ``change(plan, projection)`` may perturb state/plan/projection."""
+        self.snapshot("pre_open_pre_implement_testing")
+        verification = self.root / self.state["artifacts"]["verification_plan"]
+        plan = json.loads(self.plan_path().read_text(encoding="utf-8"))
+        plan.update(tier="micro", tier_rationale="one file, one reused check",
+                    obligations=[StageFixture.obligation(f"PRE-O-00{n}") for n in range(1, 3)])
+        projection = {"source": {"path": self.state["artifacts"]["verification_plan"],
+                                 "sha256": hashlib.sha256(verification.read_bytes()).hexdigest()},
+                      "verification_plan": {"cases": [{"id": "VP-001", "risk_tags": []}]}}
+        if change:
+            change(plan, projection)
+        self.write_state()
+        self.plan_path().write_text(json.dumps(plan), encoding="utf-8")
+        if projection is not None:
+            (self.evidence / "verification-plan.normalized.json").write_text(json.dumps(projection), encoding="utf-8")
+
+    # knowledge_runtime.inspect refuses every core/native v6 state ("Default v6 requires core adapter phases"),
+    # so a micro claim on the real fixture can never be eligible; the baseline is exactly this one reason.
+    BASE = "knowledge_scope_unverified"
+
+    def test_vp008_micro_claim_on_the_core_fixture_has_only_the_unverified_knowledge_reason(self):
+        self.micro()
+        self.assert_refused(1, pre=True)
+        result, output = self.open_pre()
+        self.assertEqual(output["pre_tier"], {"tier": "micro", "eligible": False, "reasons": [self.BASE]})
+
+    def test_vp008_each_micro_violation_is_refused_with_exactly_its_reasons(self):
+        def scope(*entries):
+            return lambda plan, projection: self.state["approval"].update(approved_scope=list(entries))
+
+        def obligations(count):
+            return lambda plan, projection: plan.update(
+                obligations=[StageFixture.obligation(f"PRE-O-00{n}") for n in range(1, count + 1)])
+
+        def create(plan, projection):
+            plan["obligations"][0]["artifact_action"] = "create"
+
+        def risk(plan, projection):
+            projection["verification_plan"]["cases"][0]["risk_tags"] = ["security-boundary"]
+
+        def preparation(plan, projection):
+            (self.root / "plan").mkdir(exist_ok=True)
+            (self.root / "plan/prep.json").write_text("{}\n", encoding="utf-8")
+            self.state["artifacts"]["codebase_preparation_manifest"] = "plan/prep.json"
+
+        def stale(plan, projection):
+            projection["source"]["sha256"] = "0" * 64
+
+        def other(plan, projection):
+            projection["source"]["path"] = "plan/other.md"
+
+        def uncovered(plan, projection):
+            plan["obligations"] = [StageFixture.obligation("PRE-O-001", ids=("REQ-001",))]
+
+        base = [self.BASE]
+        # A changed approved_scope is rejected earlier (exit 2) by the checked-intent match, before any tier verdict;
+        # the scope-size/not-file reasons are covered by MicroTierReasonsTests.
+        for name, entries in (("three_scope_entries", ("src/refund/new.py", "src/a.py", "src/b.py")),
+                              ("directory_scope", ("src/refund/new.py", "src/"))):
+            with self.subTest(violation=name):
+                self.micro(scope(*entries))
+                output = self.assert_refused(2, pre=True, fragment="Checked plan, approval, scope and intent disagree")
+                self.assertFalse(self.envelope_path.exists())
+        for name, change, reasons in (
+                ("five_obligations", obligations(5), base + ["obligation_count"]),
+                ("create_action", create, base + ["artifact_action_create"]),
+                ("risk_tag", risk, base + ["risk_tags_present"]),
+                ("preparation", preparation, base + ["preparation_present"]),
+                ("no_rationale", lambda plan, projection: plan.pop("tier_rationale"), base + ["missing_tier_rationale"]),
+                ("zero_obligations", obligations(0), base + ["zero_obligation"]),
+                ("no_projection", lambda plan, projection: projection.clear(), base + ["risk_tags_unverifiable"]),
+                ("stale_projection", stale, base + ["risk_tags_unverifiable"]),
+                ("other_source_path", other, base + ["risk_tags_unverifiable"]),
+                ("obligation_without_case", lambda plan, projection: plan.update(obligations=[
+                    StageFixture.obligation("PRE-O-001", ids=("REQ-001",))]), base + ["risk_tags_unverifiable"])):
+            with self.subTest(violation=name):
+                self.micro(change)
+                self.assert_refused(1, pre=True)
+                result, output = self.open_pre()
+                self.assertEqual((output["pre_tier"]["tier"], output["pre_tier"]["eligible"]), ("micro", False))
+                self.assertCountEqual(output["pre_tier"]["reasons"], reasons)
+                self.assertFalse(self.envelope_path.exists())
+
     def test_pre_open_refuses_testing_only_arguments(self):
         for extra in (("--report", self.state["artifacts"]["implementation_report"]),
                       ("--testing-source-state", "IMPLEMENTATION")):
@@ -670,7 +754,19 @@ class TelemetryTests(CoreStageFixture):
         self.assertEqual(record["usage"], {**dict.fromkeys(USAGE_KEYS), "source": "unavailable"})
         self.assertIsNone(record["interruptions"]["reported"])
 
+    def close_delivered(self, *extra):
+        result, output = self.run_stage("close", *extra)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(output["delivered"])
+
     def test_interruption_flags(self):
+        self.close_delivered("--interruption", "quota=3", "--interruption", "tool")
+        self.assertEqual(self.lines()[-1]["interruptions"]["reported"],
+                         [{"kind": "quota", "minutes": 3}, {"kind": "tool", "minutes": None}])
+        self.snapshot()
+        self.close_delivered("--no-interruptions")
+        self.assertEqual(self.lines()[-1]["interruptions"]["reported"], [])
+        self.snapshot()
         # A conflicting interruption declaration is refused before any write.
         before = self.path.read_bytes()
         result, _ = self.run_stage("close", "--no-interruptions", "--interruption", "quota")

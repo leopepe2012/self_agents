@@ -98,12 +98,12 @@ class PatternShardTests(ScaffoldAwareCase):
         self.assertEqual(len(listed), len(set(listed)), "an ID is listed by two shards")
         self.assertEqual(set(listed), set(discovered_ids(self.CANDIDATE)))
 
-    def test_default_pattern_listing_is_unchanged_by_the_explicit_flag(self):
+    def test_default_pattern_listing_is_the_default_activation_partition(self):
+        expected = shard.partition(discovered_ids(), 4, shard.WEIGHTS)
         for k in range(1, 5):
             with self.subTest(shard=k):
-                self.assertEqual(self.shard_ids("--shard", str(k), "--of", "4"),
-                                 self.shard_ids("--pattern", "test_knowledge_default_activation.py",
-                                                 "--shard", str(k), "--of", "4"))
+                self.assertEqual(self.shard_ids("--shard", str(k), "--of", "4"), expected[k - 1])
+
 
 if __name__ == "__main__":
     unittest.main()
