@@ -283,9 +283,8 @@ def proposal(root, state, request, *, audit=None):
         if not reviewed or reviewed not in decision["evidence"]:
             reject("Entering PLAN_REVIEW requires the successful preapproval plan check")
         receipt=pointer(root,workflow,reviewed)
-        actual=plan_check(root,state,{"scope_check":receipt["scope_check"],
-                     "propose_opt_in_bootstrap":receipt["opt_in_proposal"],
-                     "supersede_rationale":receipt["superseded_rationales"]})
+        from knowledge_plan_contract import plan_request
+        actual=plan_check(root,state,plan_request(receipt),retained_receipt=receipt)
         if (receipt!=actual or receipt.get("findings")!=[] or receipt.get("outcome") not in PASS
                 or receipt.get("plan_ref")!=state["artifacts"].get("implementation_plan")):
             reject("Preapproval plan check differs from current reviewed plan")
@@ -533,9 +532,8 @@ def ordinary_update(root,state,request):
 def verify_remediation_plan(root,state,ref):
     from knowledge_activation import plan_check
     receipt=pointer(root,state["workflow_id"],ref)
-    actual=plan_check(root,state,{"scope_check":receipt["scope_check"],
-                   "propose_opt_in_bootstrap":receipt["opt_in_proposal"],
-                   "supersede_rationale":receipt["superseded_rationales"]})
+    from knowledge_plan_contract import plan_request
+    actual=plan_check(root,state,plan_request(receipt),retained_receipt=receipt)
     if (receipt!=actual or receipt.get("findings")!=[] or receipt.get("outcome") not in PASS
             or receipt.get("plan_ref")!=state["artifacts"].get("implementation_plan")):
         reject("Presented remediation plan check differs from current plan")

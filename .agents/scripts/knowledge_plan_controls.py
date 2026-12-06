@@ -3,7 +3,7 @@
 The existing CAS publisher pins a pre-write declaration. The cooperating
 native hook correlates planner admission/start/terminal; registration and
 binding retain exact evidence. This is not an OS sandbox or user approval.
-The B4 profile remains staged; legacy scope semantics are unchanged.
+The B4 profile remains staged; versioned readers retain original evidence.
 """
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from check_knowledge_targets import (
 )
 
 DECLARATION = "knowledge-plan-controls-declaration/v1"
+CONTENT_DECLARATION = "knowledge-plan-controls-declaration/v2"
 REGISTRATION = "knowledge-plan-controls-registration/v1"
 SNAPSHOT = "knowledge-plan-controls-snapshot/v1"
 PLANNER_SLOTS = (*CONTROL_SLOTS, "verification_plan")
@@ -67,6 +68,33 @@ def identity(root,path):
     index=tracked_index_entry(root,path) if tracked_exact(root,path) else None
     return {"entry":entry,"index_entry":index}
 
+def index_digest(root,controls=()):
+    """Index changes are excluded only for exact predeclared controls."""
+    excluded=set(controls)
+    entries=git(root,"ls-files","--stage","-z").stdout.split(b"\0")
+    return digest_bytes(b"\0".join(entry for entry in entries if entry and
+                        entry.partition(b"\t")[2].decode("utf-8","surrogateescape") not in excluded)+b"\0")
+
+
+def declaration_index_digest(root,decl):
+    return (index_digest(root,decl["control_paths"]) if decl["contract"]==CONTENT_DECLARATION
+            else digest_bytes(git(root,"ls-files","--stage","-z").stdout))
+
+
+def same_frontier(root,decl):
+    """V1 windows retain full-index provenance; V2 checks control content."""
+    from check_knowledge_targets import baseline_matches
+    from knowledge_core import pointer
+    content=decl["contract"]==CONTENT_DECLARATION
+    pins={p:{"kind":"worktree_plan","entry":v["entry"],"index_entry":None}
+          for p,v in decl["before"].items() if content and p in decl["control_paths"] and v["entry"] is not None}
+    baseline=pointer(root,decl["workflow_id"],decl["baseline"])
+    return (baseline_matches(root,baseline,pins) and
+            declaration_index_digest(root,decl)==decl.get("index_digest") and
+            all(identity(root,p)["entry"]==v["entry"] if content and p in decl["control_paths"]
+                else identity(root,p)==v for p,v in decl["before"].items()))
+
+
 
 def planner_slots(root,artifacts,paths):
     if not isinstance(artifacts,dict) or not isinstance(paths,(list,tuple,set)):
@@ -79,7 +107,7 @@ def planner_slots(root,artifacts,paths):
                      if slot not in PLANNER_SLOTS and isinstance(p,str)
                      and not (slot in ("quick_execution_brief","quick_fix_brief","fix_plan","remediation_plan")
                               and p==slots["implementation_plan"]))
-    if any(p.casefold() in forbidden for p in slots.values()):
+    if any(p.casefold() in forbidden for slot,p in slots.items() if slot!="verification_plan"):
         reject("Planning slot overlaps delivery or nonplanning artifact")
     return slots
 
@@ -87,7 +115,7 @@ def planner_slots(root,artifacts,paths):
 def declare(root,state,paths,controls,baseline,*,previous=None):
     """Read-only pre-write declaration from actual planner state.
 
-    Initial untracked controls must be absent, not pre-existing files.
+    Pre-existing control bytes prove declaration-time possession, not authorship.
     Already bound controls may be edited only from their verified identity.
     The caller must publish this declaration before admitting the planner;
     retaining a retrospective declaration is not supported.
@@ -96,7 +124,6 @@ def declare(root,state,paths,controls,baseline,*,previous=None):
     valid_workflow_id(workflow)
     if state.get("current_state") not in PLANNING_STATES or state.get("active_agent")!="planner":
         reject("Declaration requires actual planner stage and role")
-    strict_v6_git_boundary(root)
     from knowledge_core import pointer
     if pointer(root,workflow,baseline)!=capture_v2_baseline(root):
         reject("Declaration baseline must match pre-write workspace")
@@ -108,23 +135,22 @@ def declare(root,state,paths,controls,baseline,*,previous=None):
             len({p.casefold() for p in controls})!=len(controls)
             or not set(controls).issubset(eligible)):
         reject("Controls must be distinct exact eligible planning slots")
+    strict_v6_git_boundary(root,declared_controls=controls)
     old=previous or {}
     before={p:identity(root,p) for p in slots.values()}
     for path in controls:
         item=before[path]
         if path in old:
             verify_control(root,path,old[path])
-        elif item["index_entry"] is None and item["entry"] is not None:
-            reject("Pre-existing untracked artifact cannot be retroactively registered",path)
         elif item["index_entry"] is not None and item["entry"] is None:
             reject("Tracked planning artifact is missing",path)
-    return {"contract":DECLARATION,"workflow_id":workflow,
+    return {"contract":CONTENT_DECLARATION,"workflow_id":workflow,
             "owner":"planner","state":state["current_state"],
             "entry_sequence":len(state.get("history",[])),
             "history_digest":canonical_digest(state.get("history",[])),
             "slots":slots,"control_paths":sorted(controls),
             "baseline":baseline,"before":before,
-            "index_digest":digest_bytes(git(root,"ls-files","--stage","-z").stdout)}
+            "index_digest":index_digest(root,controls)}
 
 
 def register(root,state,decl,paths):
@@ -135,13 +161,12 @@ def register(root,state,decl,paths):
     and correlated planner return. No scope exemption is published here.
     """
     workflow=state["workflow_id"]
-    if (decl.get("contract")!=DECLARATION or decl.get("workflow_id")!=workflow
+    if (decl.get("contract") not in (DECLARATION,CONTENT_DECLARATION) or decl.get("workflow_id")!=workflow
             or decl.get("owner")!="planner" or decl.get("state") not in PLANNING_STATES
             or type(decl.get("entry_sequence")) is not int
             or not 0<=decl["entry_sequence"]<=len(state.get("history",[]))
             or decl.get("history_digest")!=canonical_digest(state.get("history",[])[:decl["entry_sequence"]])):
         reject("Declaration does not match retained planning history")
-    strict_v6_git_boundary(root)
     slots=planner_slots(root,state["artifacts"],paths)
     if slots!=decl["slots"] or set(decl["before"])!=set(slots.values()):
         reject("Planning slots changed after predeclaration")
@@ -149,11 +174,12 @@ def register(root,state,decl,paths):
     if (not isinstance(controls,list) or not controls or controls!=sorted(set(controls))
             or not set(controls).issubset({slots[s] for s in CONTROL_SLOTS if s in slots})):
         reject("Invalid exact declared control membership")
+    strict_v6_git_boundary(root,declared_controls=controls if decl["contract"]==CONTENT_DECLARATION else ())
     from knowledge_core import pointer
     baseline=pointer(root,workflow,decl["baseline"])
     if capture_v2_baseline(root)["head"]!=baseline["head"]:
         reject("HEAD changed during planner mutation window")
-    if decl.get("index_digest")!=digest_bytes(git(root,"ls-files","--stage","-z").stdout):
+    if decl.get("index_digest")!=declaration_index_digest(root,decl):
         reject("Planner window changed Git index/tracking identity")
     if changed_paths_v2(root,decl["baseline"]["ref"])-set(slots.values()):
         reject("Planner delta contains a nonplanning path; reconcile before registration")
@@ -161,13 +187,15 @@ def register(root,state,decl,paths):
     for path in slots.values():
         current=identity(root,path)
         before=decl["before"][path]
-        if current["index_entry"]!=before["index_entry"]:
+        if decl["contract"]==DECLARATION and current["index_entry"]!=before["index_entry"]:
             reject("Planning index/tracking identity changed",path)
         if current["entry"] is None:
             reject("Declared planning artifact was deleted or not materialized",path)
         if path in controls:
-            result[path]={"kind":"tracked_plan" if current["index_entry"] is not None else "untracked_plan",
-                          "owner":"planner",**current}
+            result[path]=({"kind":"worktree_plan","owner":"planner","entry":current["entry"],"index_entry":None}
+                          if decl["contract"]==CONTENT_DECLARATION else
+                          {"kind":"tracked_plan" if current["index_entry"] is not None else "untracked_plan",
+                           "owner":"planner",**current})
     return {"contract":REGISTRATION,"workflow_id":workflow,
             "declaration_digest":canonical_digest(decl),"controls":result}
 
@@ -181,8 +209,8 @@ def validate_control(control):
             or set(entry)!={"sha256","mode"} or not isinstance(entry["sha256"],str)
             or not re.fullmatch(r"[0-9a-f]{64}",entry["sha256"])
             or type(entry["mode"]) is not int or not 0<=entry["mode"]<=0o7777
-            or control["kind"] not in ("tracked_plan","untracked_plan")
-            or (control["kind"]=="untracked_plan" and index is not None)
+            or control["kind"] not in ("tracked_plan","untracked_plan","worktree_plan")
+            or (control["kind"] in ("untracked_plan","worktree_plan") and index is not None)
             or (control["kind"]=="tracked_plan" and (not isinstance(index,str)
                 or not re.fullmatch(r"100(?:644|755) (?:[0-9a-f]{40}|[0-9a-f]{64}) 0",index)))):
         reject("Invalid H6 content, owner or index identity")
@@ -190,15 +218,17 @@ def validate_control(control):
 
 def verify_control(root,path,control):
     validate_control(control)
-    if identity(root,path)!={k:control[k] for k in ("entry","index_entry")}:
-        reject("Plan control content, mode or tracking changed",path)
+    path_identity(root,path)
+    if (baseline_entry(root,path)!=control["entry"]
+            or git(root,"check-ignore","-q","--",path,allowed=(0,1)).returncode==0):
+        reject("Plan control content or mode changed",path)
 
 
 def content_only(before,after):
     """Mechanical part of S03, never a semantic/approval decision."""
     validate_control(before)
     validate_control(after)
-    return (all(before[k]==after[k] for k in ("kind","owner","index_entry"))
+    return (before["owner"]==after["owner"]
             and before["entry"]["mode"]==after["entry"]["mode"])
 
 
@@ -398,7 +428,7 @@ def read_registration(root,workflow,ref,*,historical=False):
     decl=window.get("declaration",{})
     supplied=window.get("contract")==SUPPLIED_WINDOW
     if (window.get("contract") not in (WINDOW,SUPPLIED_WINDOW) or window.get("workflow_id")!=workflow
-            or decl.get("contract")!=DECLARATION or decl.get("workflow_id")!=workflow
+            or decl.get("contract") not in (DECLARATION,CONTENT_DECLARATION) or decl.get("workflow_id")!=workflow
             or decl.get("owner")!="planner" or decl.get("state") not in (SUPPLIED_STATES if supplied else PLANNING_STATES)
             or not isinstance(decl.get("slots"),dict) or not isinstance(decl.get("control_paths"),list)):
         reject("Invalid retained planner window")
@@ -424,17 +454,20 @@ def read_registration(root,workflow,ref,*,historical=False):
             or not isinstance(decl.get("before"),dict) or set(decl["before"])!=set(slots.values())
             or decl["control_paths"]!=sorted(set(decl["control_paths"]))
             or slots["implementation_plan"] not in registration["controls"]
-            or any(path.casefold() in {p.casefold() for p in window["planned_paths"]} for path in slots.values())):
+            or any(path.casefold() in {p.casefold() for p in window["planned_paths"]}
+                   for slot,path in slots.items() if slot!="verification_plan" or decl["contract"]==DECLARATION)):
         reject("Invalid retained planning slot membership")
     for path in slots.values():
         validate_path_name(path)
     for path,control in registration["controls"].items():
         validate_control(control)
         before=decl["before"][path]
-        if before["index_entry"]!=control["index_entry"]:
+        if decl["contract"]==DECLARATION and before["index_entry"]!=control["index_entry"]:
             reject("Registration changed index identity",path)
-        if supplied and (control["kind"]!="tracked_plan" or before!={key:control[key] for key in ("entry","index_entry")}):
-            reject("Supplied no-write control differs from reviewed tracked bytes",path)
+        if supplied and (before["entry"]!=control["entry"] or
+                decl["contract"]==DECLARATION and (control["kind"]!="tracked_plan"
+                    or before["index_entry"]!=control["index_entry"])):
+            reject("Supplied no-write control differs from declared bytes",path)
     return record,window
 
 
@@ -498,9 +531,10 @@ def registration_history(root,state,*,historical=False):
         for path,control in controls.items():
             before=decl["before"][path]
             if path in prior_controls:
-                if before!={key:prior_controls[path][key] for key in ("entry","index_entry")}:
+                if (before["entry"]!=prior_controls[path]["entry"] or decl["contract"]==DECLARATION
+                        and before["index_entry"]!=prior_controls[path]["index_entry"]):
                     reject("Pre-write control differs from previous registration",path)
-            elif control["kind"]=="untracked_plan" and before["entry"] is not None:
+            elif decl["contract"]==DECLARATION and control["kind"]=="untracked_plan" and before["entry"] is not None:
                 reject("Retrospective untracked control registration",path)
         previous=ref
         prior_controls=controls
@@ -529,8 +563,9 @@ def snapshot_for_binding(root,state,request):
     scope=pointer(root,workflow,plan["scope_check"])
     intent=pointer(root,workflow,request["intent"])
     registration=record["registration"]
+    revision_path=plan.get("verification_revision",{}).get("path")
     expected={path:control for path,control in scope["controls"].items()
-              if control["kind"]!="ignored_runtime"}
+              if control["kind"]!="ignored_runtime" and path!=revision_path}
     if (scope.get("registration")!=reg_ref or expected!=registration["controls"]
             or expected.get(intent["plan_ref"],{}).get("entry",{}).get("sha256")!=intent["plan_digest"]):
         reject("Binding scope differs from registered plan bytes")
@@ -566,7 +601,12 @@ def verify_bound_snapshot(root,state,ref,intent,scope,*,intent_ref,previous,hist
     if registrations is not None and registrations.get(value["registration"]["sha256"])!=registration:
         reject("Bound registration is outside retained planner history")
     controls={path:pair["control"] for path,pair in value["artifacts"].items()}
-    expected={path:control for path,control in scope["controls"].items() if control["kind"]!="ignored_runtime"}
+    revision_path=None
+    if scope.get("verification_revision"):
+        from knowledge_plan_contract import read_verification_revision
+        revision_path=read_verification_revision(root,workflow,scope["verification_revision"],historical=historical)["path"]
+    expected={path:control for path,control in scope["controls"].items()
+              if control["kind"]!="ignored_runtime" and path!=revision_path}
     prior_ref=intent.get("previous_intent_ref")
     prior_hash=intent.get("previous_intent_digest")
     if (prior_ref is None)!=(prior_hash is None) or window.get("previous_intent")!=(
@@ -652,7 +692,7 @@ def verify_supplied_review(root,workflow,window,*,historical=False):
 
 
 def publish_supplied(root,state,request):
-    """First-intent, tracked-clean supplied plan only; no invented planner dispatch."""
+    """First-intent no-write review pins supplied bytes, never past authorship."""
     from copy import deepcopy
     from knowledge_core import pointer
     from knowledge_provenance import store
@@ -667,7 +707,6 @@ def publish_supplied(root,state,request):
         reject("Invalid supplied review identity")
     if did in recovery_history(root,state):
         reject("Recovered planner dispatch identity cannot be reused")
-    strict_v6_git_boundary(root)
     baseline=request["baseline"]
     if pointer(root,workflow,baseline)!=capture_v2_baseline(root):
         reject("Supplied review baseline differs from current workspace")
@@ -678,17 +717,15 @@ def publish_supplied(root,state,request):
             or len({path.casefold() for path in controls})!=len(controls)
             or not set(controls).issubset({slots[s] for s in CONTROL_SLOTS if s in slots})):
         reject("Supplied review requires exact eligible controls")
+    strict_v6_git_boundary(root,declared_controls=controls)
     before={path:identity(root,path) for path in slots.values()}
     result={}
     for path in controls:
         item=before[path]
-        if item["entry"] is None or item["index_entry"] is None:
-            reject("Supplied no-write control must be tracked, not retrospectively untracked",path)
-        if (git(root,"diff","--quiet","--cached","HEAD","--",":(literal)"+path,allowed=(0,1)).returncode!=0
-                or git(root,"diff","--quiet","--",":(literal)"+path,allowed=(0,1)).returncode!=0):
-            reject("Supplied no-write control must match tracked HEAD bytes and index",path)
-        result[path]={"kind":"tracked_plan","owner":"planner",**item}
-    decl={"contract":DECLARATION,"workflow_id":workflow,"owner":"planner","state":state["current_state"],
+        if item["entry"] is None:
+            reject("Supplied no-write control must exist at declaration",path)
+        result[path]={"kind":"worktree_plan","owner":"planner","entry":item["entry"],"index_entry":None}
+    decl={"contract":CONTENT_DECLARATION,"workflow_id":workflow,"owner":"planner","state":state["current_state"],
           "entry_sequence":len(state.get("history",[])),"history_digest":canonical_digest(state.get("history",[])),
           "slots":slots,"control_paths":sorted(controls),"baseline":baseline,"before":before}
     window={"contract":SUPPLIED_WINDOW,"workflow_id":workflow,"dispatch_id":did,"native_owner":owner,
@@ -768,11 +805,9 @@ def verify_prewrite(root,state,window):
     workflow=state["workflow_id"]
     require_parent_idle(root,workflow)
     decl=window["declaration"]
-    strict_v6_git_boundary(root)
+    strict_v6_git_boundary(root,declared_controls=decl["control_paths"] if decl["contract"]==CONTENT_DECLARATION else ())
     slots=planner_slots(root,state["artifacts"],window["planned_paths"])
-    if (slots!=decl["slots"] or capture_v2_baseline(root)!=pointer(root,workflow,decl["baseline"])
-            or digest_bytes(git(root,"ls-files","--stage","-z").stdout)!=decl["index_digest"]
-            or {path:identity(root,path) for path in slots.values()}!=decl["before"]):
+    if slots!=decl["slots"] or not same_frontier(root,decl):
         reject("Planner pre-write frontier changed after declaration")
     return True
 
@@ -851,11 +886,8 @@ def publish_recovery(root,state,request):
         verify_cessation(root,workflow,k,proof,observation)
     elif proof:
         verify_cessation(root,workflow,k,proof,observation)
-    strict_v6_git_boundary(root)
-    baseline=pointer(root,workflow,decl["baseline"])
-    if (capture_v2_baseline(root)!=baseline or
-            digest_bytes(git(root,"ls-files","--stage","-z").stdout)!=decl["index_digest"] or
-            any(identity(root,path)!=before for path,before in decl["before"].items())):
+    strict_v6_git_boundary(root,declared_controls=decl["control_paths"] if decl["contract"]==CONTENT_DECLARATION else ())
+    if not same_frontier(root,decl):
         reject("Restore exact pre-write workspace, index and planning slots before recovery")
     # Only the exact planner parent marker may be retired after positive
     # terminal/cessation evidence. Never clear a delegated writer reservation.

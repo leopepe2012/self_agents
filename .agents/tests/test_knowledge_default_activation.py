@@ -237,7 +237,7 @@ class DefaultActivationTests(unittest.TestCase):
                     self.save(ws,ref,state)
                     self.cli(root,"validate_runtime_state.py","--state",ref,ok=False)
         # Historical reads do not depend on current Git.
-        shutil.rmtree(root/".git")
+        integration.remove_git_dir(root/".git")
         legacy["execution"].pop("project_knowledge",None)
         self.save(ws,ref,legacy)
         self.cli(root,"validate_runtime_state.py","--state",ref)
@@ -260,7 +260,7 @@ class DefaultActivationTests(unittest.TestCase):
         agent,approval_required,_=model(root,name)[0]["CANCELLED"]
         state.update(current_state="CANCELLED",active_agent=agent,status="cancelled")
         state["approval"]["required"]=approval_required
-        shutil.rmtree(root/".git")
+        integration.remove_git_dir(root/".git")
         self.save(ws,ref,state)
         self.cli(root,"validate_runtime_state.py","--state",ref)
         self.cli(root,"knowledge_runtime.py","--state",ref,"--phase","verify")
@@ -389,5 +389,149 @@ class DefaultActivationTests(unittest.TestCase):
 
 
 
-if __name__=="__main__":
+    def test_kgf_successful_case_protection_filters_failed_pre_and_ambiguous_mapping(self):
+        """VP-012: only successfully demonstrated cases protect the canonical projection."""
+        import tempfile
+        from unittest.mock import patch
+        from check_knowledge_targets import CheckError, digest_bytes
+        from knowledge_plan_contract import protected_case_violations, successful_case_ids
+        workflow = "wf-demo-1"
+        folder = f".agents/orchestration/runtime/{workflow}-evidence/"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            values = {}
+
+            def write(name, value):
+                ref = folder + name
+                raw = value if isinstance(value, bytes) else canonical_bytes(value)
+                target = root / ref
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(raw)
+                pointer = {"ref": ref, "sha256": digest_bytes(raw)}
+                values[ref] = value
+                return pointer
+
+            acceptance = write("acceptance.json", {"schema": {"outcome": "valid"},
+                                                   "dispatch_boundary": {"outcome": "verified"}})
+            acceptance_two = write("acceptance-two.json", {"schema": {"outcome": "valid"},
+                                                           "dispatch_boundary": {"outcome": "verified"}})
+            acceptance_three = write("acceptance-three.json", {
+                "schema": {"outcome": "valid"},
+                "dispatch_boundary": {"outcome": "verified"}})
+            report_ref = folder + "report.md"
+            manifest_ref = folder + "manifest.json"
+            report_two = folder + "report-two.md"
+            manifest_two = folder + "manifest-two.json"
+            report_three = folder + "report-three.md"
+            manifest_three = folder + "manifest-three.json"
+            receipt = write("receipt.json", {
+                "tester_delivery": {"ref": report_ref, "sha256": "a" * 64},
+                "stage_dependencies": {"manifest": {"ref": manifest_ref, "sha256": "b" * 64}}})
+            receipt_two = write("receipt-two.json", {
+                "tester_delivery": {"ref": report_two, "sha256": "c" * 64},
+                "stage_dependencies": {"manifest": {"ref": manifest_two, "sha256": "d" * 64}}})
+            receipt_three = write("receipt-three.json", {
+                "tester_delivery": {"ref": report_three, "sha256": "1" * 64},
+                "stage_dependencies": {"manifest": {"ref": manifest_three, "sha256": "2" * 64}}})
+            report = ("```yaml\npre_test_report:\n  observations:\n"
+                      "    - artifact_id: PRE-O-001\n"
+                      "      requirement_or_case_ids: [VP-001]\n"
+                      "      observation: passed\n```\n").encode("utf-8")
+            report_failed = ("```yaml\npre_test_report:\n  observations:\n"
+                             "    - artifact_id: PRE-O-001\n"
+                             "      requirement_or_case_ids: [VP-001]\n"
+                             "      observation: passed\n"
+                             "    - artifact_id: PRE-O-018\n"
+                             "      requirement_or_case_ids: [VP-018]\n"
+                             "      observation: failed\n```\n").encode("utf-8")
+            report_later_failure = ("```yaml\npre_test_report:\n  observations:\n"
+                                    "    - artifact_id: PRE-O-001\n"
+                                    "      requirement_or_case_ids: [VP-001]\n"
+                                    "      observation: expected_red\n```\n").encode("utf-8")
+            manifest = {"entries": [{"artifact_id": "PRE-O-001",
+                                     "requirement_or_case_ids": ["VP-001"]}]}
+            manifest_failed = {"entries": [
+                {"artifact_id": "PRE-O-001", "requirement_or_case_ids": ["VP-001"]},
+                {"artifact_id": "PRE-O-018", "requirement_or_case_ids": ["VP-018"]}]}
+            manifest_later = {"entries": [{"artifact_id": "PRE-O-001",
+                                           "requirement_or_case_ids": ["VP-001"]}]}
+            report_snapshot = folder + "report-snapshot.md"
+            manifest_snapshot = folder + "manifest-snapshot.json"
+            report_two_snapshot = folder + "report-two-snapshot.md"
+            manifest_two_snapshot = folder + "manifest-two-snapshot.json"
+            report_three_snapshot = folder + "report-three-snapshot.md"
+            manifest_three_snapshot = folder + "manifest-three-snapshot.json"
+            values.update({report_snapshot: report, manifest_snapshot: manifest,
+                           report_two_snapshot: report_failed,
+                           manifest_two_snapshot: manifest_failed,
+                           report_three_snapshot: report_later_failure,
+                           manifest_three_snapshot: manifest_later})
+            snapshots = {report_ref: {"ref": report_snapshot, "sha256": "1" * 64},
+                         manifest_ref: {"ref": manifest_snapshot, "sha256": "2" * 64},
+                         report_two: {"ref": report_two_snapshot, "sha256": "3" * 64},
+                         manifest_two: {"ref": manifest_two_snapshot, "sha256": "4" * 64},
+                         report_three: {"ref": report_three_snapshot, "sha256": "5" * 64},
+                         manifest_three: {"ref": manifest_three_snapshot, "sha256": "6" * 64}}
+            records = [
+                ({"dispatch_id": "pre-1", "role": "tester",
+                  "state": "PRE_IMPLEMENT_TESTING"},
+                 {"outcome": "accepted", "receipt": receipt, "acceptance": acceptance,
+                  "return": {"ref": folder + "return.json", "sha256": "e" * 64}}),
+                ({"dispatch_id": "pre-2", "role": "tester",
+                  "state": "PRE_IMPLEMENT_TESTING"},
+                 {"outcome": "failed", "receipt": receipt_two, "acceptance": acceptance_two,
+                  "return": {"ref": folder + "return-two.json", "sha256": "f" * 64}}),
+                ({"dispatch_id": "pre-3", "role": "tester",
+                  "state": "PRE_IMPLEMENT_TESTING"},
+                 {"outcome": "failed", "receipt": receipt_three, "acceptance": acceptance_three,
+                  "return": {"ref": folder + "return-three.json", "sha256": "7" * 64}}),
+            ]
+            state = {"workflow_id": workflow, "execution": {"project_knowledge": {}},
+                     "metadata": {"raw_context": {"agent_outputs": [
+                         {"dispatch_id": "pre-1", "result_ref": folder + "return.json",
+                          "acceptance_ref": acceptance["ref"]},
+                         {"dispatch_id": "pre-2", "result_ref": folder + "return-two.json",
+                          "acceptance_ref": acceptance_two["ref"]},
+                         {"dispatch_id": "pre-3", "result_ref": folder + "return-three.json",
+                          "acceptance_ref": acceptance_three["ref"]}]}}}
+
+            def pointer_value(_root, _workflow, value, *, json=True, historical=False):
+                self.assertIn(value["ref"], values, "unexpected pointer")
+                return values[value["ref"]]
+
+            before = {"VP-001": {"id": "VP-001", "objective": "a"},
+                      "VP-018": {"id": "VP-018", "objective": "b"}}
+            mapping = [{"pre_obligation_id": "PRE-O-001",
+                        "requirement_or_case_ids": ["VP-001"]},
+                       {"pre_obligation_id": "PRE-O-018",
+                        "requirement_or_case_ids": ["VP-018"]}]
+            with patch("knowledge_core.closed", return_value=records), \
+                    patch("knowledge_core.pointer", side_effect=pointer_value), \
+                    patch("knowledge_artifact_history.verify", return_value=snapshots), \
+                    patch("knowledge_result_lineage.committed_evidence_map", return_value={}), \
+                    patch("knowledge_result_lineage.retained_evidence_pointer",
+                          side_effect=lambda pointer, _inputs: pointer):
+                self.assertEqual(successful_case_ids(root, state, before, mapping), {"VP-001"})
+                changed = copy.deepcopy(before)
+                changed["VP-001"]["objective"] = "changed"
+                self.assertEqual(protected_case_violations(
+                    root, state, (before, mapping), (changed, mapping)), ["VP-001"])
+                revisable = copy.deepcopy(before)
+                revisable["VP-018"]["objective"] = "changed"
+                self.assertEqual(protected_case_violations(
+                    root, state, (before, mapping), (revisable, mapping)), [])
+                expanded = copy.deepcopy(before)
+                expanded["VP-020"] = {"id": "VP-020", "objective": "new"}
+                self.assertEqual(protected_case_violations(
+                    root, state, (before, mapping), (expanded, mapping)), [])
+                remapped = copy.deepcopy(mapping)
+                remapped[0]["requirement_or_case_ids"] = ["VP-001", "VP-018"]
+                self.assertEqual(protected_case_violations(
+                    root, state, (before, mapping), (before, remapped)), ["VP-001"])
+                values[manifest_snapshot]["entries"][0]["requirement_or_case_ids"] = ["VP-999"]
+                with self.assertRaisesRegex(CheckError, "Unresolvable accepted-success VP mapping"):
+                    successful_case_ids(root, state, before, mapping)
+
+
+if __name__ == "__main__":
     unittest.main()

@@ -1,12 +1,28 @@
 """H6 exact planning control primitives in a real temporary Git workspace."""
 import copy
 import json
+import os
+import shutil
+import stat
 import sys
 import unittest
 
 import test_knowledge_scope as scope
-from check_knowledge_targets import CheckError, capture_v2_baseline
-from knowledge_plan_controls import declare, register, verify_control, content_only, snapshot, verify_snapshot
+from check_knowledge_targets import CheckError, canonical_digest, capture_v2_baseline
+from knowledge_plan_controls import (
+    declare, register, verify_control, content_only, identity, publish_supplied, snapshot, verify_snapshot,
+)
+
+
+def remove_git_dir(root):
+    """Windows Git objects are read-only; clear the bit before removing .git."""
+    def clear(function, path):
+        os.chmod(path, stat.S_IWRITE)
+        function(path)
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(root / ".git", onexc=lambda function, path, exc: clear(function, path))
+    else:
+        shutil.rmtree(root / ".git", onerror=lambda function, path, exc: clear(function, path))
 
 
 class PlanControlTests(unittest.TestCase):
@@ -27,13 +43,20 @@ class PlanControlTests(unittest.TestCase):
         base=self.evidence("planner-baseline",capture_v2_baseline(self.root))
         return declare(self.root,state,[self.source],[plan],base)
 
+    def kgf_accept(self,description,fn,*args,**kwargs):
+        """Run approved accepting behavior; an unexpected refusal is a failed assertion."""
+        try:
+            return fn(*args,**kwargs)
+        except CheckError as exc:
+            self.fail(f"{description} was refused: {exc}")
+
     def test_h6_predeclared_control_snapshot_and_revision(self):
         state,plan=self.new_state()
         first=self.declaration(state,plan)
         self.ws.write(plan,"# first approved plan\n")
         registered=register(self.root,state,first,[self.source])
         control=registered["controls"][plan]
-        self.assertEqual(control["kind"],"untracked_plan")
+        self.assertEqual(control["kind"],"worktree_plan")
         self.assertIsNone(control["index_entry"])
         verify_control(self.root,plan,control)
         intent=self.evidence("intent-h6",{"approval_ref":"approved-fixture","control_paths":[plan]})
@@ -52,13 +75,16 @@ class PlanControlTests(unittest.TestCase):
             verify_snapshot(self.root,self.workflow,receipt,historical=True)
 
     def test_h6_no_retroactive_control_or_scope_expansion(self):
+        # Historical name: A-3 now permits declaration-time adoption of a
+        # pre-existing untracked control, pinning its bytes before admission.
+        # It still proves possession only and cannot legitimize scope expansion.
         state,plan=self.new_state()
         self.ws.write(plan,"# already present")
-        with self.assertRaisesRegex(CheckError,"retroactively"):
-            self.declaration(state,plan)
-        (self.root/plan).unlink()
-        first=self.declaration(state,plan)
-        self.ws.write(plan,"# planned")
+        first=self.kgf_accept("pre-existing control declaration", self.declaration, state, plan)
+        before=first["before"][plan]
+        self.assertEqual(before["entry"]["sha256"], scope.sha256((self.root/plan).read_bytes()))
+        self.assertIsNone(before["index_entry"])
+        self.assertNotIn("author", first)
         self.ws.write(self.source,"unapproved production mutation")
         with self.assertRaisesRegex(CheckError,"nonplanning"):
             register(self.root,state,first,[self.source])
@@ -80,8 +106,10 @@ class PlanControlTests(unittest.TestCase):
         self.ws.commit("tracked replacement")
         with self.assertRaisesRegex(CheckError,"HEAD changed|tracking"):
             register(self.root,state,first,[self.source])
-        with self.assertRaises(CheckError):
-            verify_control(self.root,plan,registered["controls"][plan])
+        # Content identity ignores index membership: unchanged worktree bytes
+        # still verify after a control-only commit.
+        self.kgf_accept("control verification after control-only commit",
+                        verify_control, self.root, plan, registered["controls"][plan])
         (self.root/plan).unlink()
         with self.assertRaises(CheckError):
             verify_control(self.root,plan,registered["controls"][plan])
@@ -97,6 +125,69 @@ class PlanControlTests(unittest.TestCase):
         with self.assertRaises(CheckError):
             declare(self.root,state,[plan],[plan],base)
 
+
+    def test_kgf_supplied_review_accepts_content_stable_untracked_control(self):
+        """VP-004: supplied no-write review registers untracked or staged pinned controls."""
+        from unittest.mock import patch
+        state,plan=self.new_state()
+        state["execution"]={"project_knowledge":{}}
+        self.ws.write(plan,"# supplied plan\n")
+        baseline=self.evidence("supplied-baseline", capture_v2_baseline(self.root))
+
+        def register(review_id):
+            review={"contract":"knowledge-plan-supplied-review/v1","workflow_id":self.workflow,
+                    "dispatch_id":review_id,"state":"PLANNING",
+                    "history_digest":canonical_digest(state.get("history",[])),
+                    "planned_paths":[self.source],"baseline":baseline,
+                    "controls":{plan:identity(self.root,plan)},
+                    "no_write":True,"rationale":"fixture reviewed a content-stable supplied plan"}
+            review_ref=self.evidence("supplied-review-"+review_id,review)
+            request={"dispatch_id":review_id,"planned_paths":[self.source],
+                     "control_paths":[plan],"baseline":baseline,"review":review_ref}
+            with patch("knowledge_plan_controls.require_window_context",
+                       return_value=({"policy":{"ref":".agents/project-knowledge.json","sha256":"a"*64}},
+                                     "fixture-owner")):
+                return self.kgf_accept(f"supplied no-write registration {review_id}", publish_supplied,
+                                       self.root,state,request)
+
+        from knowledge_core import pointer
+        untracked=register("supplied-1")
+        self.assertEqual(untracked["outcome"],"supplied_plan_registered")
+        registered=pointer(self.root,self.workflow,untracked["registration"])
+        control=registered["registration"]["controls"][plan]
+        self.assertEqual(control["kind"],"worktree_plan")
+        self.assertIsNone(control["index_entry"])
+        self.assertEqual(control["entry"]["sha256"], scope.sha256((self.root/plan).read_bytes()))
+        # Staged content-stable identity still registers through the real strict boundary.
+        self.git("add","--",plan)
+        staged=register("supplied-2")
+        self.assertEqual(staged["outcome"],"supplied_plan_registered")
+        staged_record=pointer(self.root,self.workflow,staged["registration"])
+        staged_control=staged_record["registration"]["controls"][plan]
+        self.assertEqual(staged_control["kind"],"worktree_plan")
+        self.assertIsNone(staged_control["index_entry"])
+        self.assertEqual(staged_control["entry"]["sha256"], scope.sha256((self.root/plan).read_bytes()))
+        self.ws.write(plan,"# changed during no-write review\n")
+        with self.assertRaises(CheckError):
+            verify_control(self.root,plan,staged_control)
+
+    def test_kgf_declaration_window_ignores_control_only_index_drift(self):
+        """VP-005: only control-only index drift is harmless inside a declared window."""
+        state,plan=self.new_state()
+        first=self.kgf_accept("declaration", self.declaration, state, plan)
+        self.ws.write(plan,"# planned\n")
+        registered=self.kgf_accept("initial registration", register, self.root, state, first, [self.source])
+        self.assertEqual(registered["controls"][plan]["kind"],"worktree_plan")
+        self.assertIsNone(registered["controls"][plan]["index_entry"])
+        self.git("add","--",plan)
+        again=self.kgf_accept("control-only index drift registration", register,
+                              self.root, state, first, [self.source])
+        self.assertEqual(again["controls"][plan]["kind"],"worktree_plan")
+        self.assertIsNone(again["controls"][plan]["index_entry"])
+        self.ws.write(self.source,"unplanned production bytes")
+        self.git("add","--",self.source)
+        with self.assertRaises(CheckError):
+            register(self.root,state,first,[self.source])
 
     def test_b4_cas_window_scope_and_approved_snapshot(self):
         # Exercise the actual state lock and publisher, with a synthetic
@@ -148,7 +239,7 @@ class PlanControlTests(unittest.TestCase):
             scope_ptr=self.evidence("checked-"+str(len(st["execution"]["project_knowledge"].get("plan_control_snapshots",[]))),checked)
             self.assertEqual(read_scope_check(self.root,self.workflow,scope_ptr["ref"],scope_ptr["sha256"]),checked)
             verify_scope_controls(self.root,checked)
-            self.assertEqual(checked["controls"][plan]["kind"],"untracked_plan")
+            self.assertEqual(checked["controls"][plan]["kind"],"worktree_plan")
             intent={key:checked[key] for key in ("plan_ref","plan_digest","planned_paths","staging_ref","staging_digest","staging_schedule")}
             intent.update(workflow_id=self.workflow,control_paths=[plan],approval_ref="approved-fixture",
                           scope_check_ref=scope_ptr["ref"],scope_check_digest=scope_ptr["sha256"],
@@ -204,8 +295,12 @@ class PlanControlTests(unittest.TestCase):
             finish(window,"planner-1")
             publish("register-plan-controls",{"window":window})
             st=load()
-            with self.assertRaises(CheckError):
-                make_scope_check(self.root,self.workflow,plan,policy["sha256"],[self.source],st["artifacts"],[plan],None)
+            # An exact eligible worktree control is content-admissible before
+            # binding; the old tracking refusal no longer applies (REQ-001).
+            unbound=self.kgf_accept("registered untracked control scope", make_scope_check,
+                                    self.root,self.workflow,plan,policy["sha256"],[self.source],
+                                    st["artifacts"],[plan],None)
+            self.assertEqual(unbound["controls"][plan]["kind"],"worktree_plan")
             first,old_scope,old_snapshot,old_intent=bind_fixture(st)
             # A revision must retain and verify the old bound plan before writing.
             request={**request,"dispatch_id":"planner-2","baseline":self.evidence("revision-baseline",capture_v2_baseline(self.root))}
@@ -219,8 +314,7 @@ class PlanControlTests(unittest.TestCase):
             self.assertEqual(len(registration_history(self.root,st)),2)
             self.assertNotEqual(first,second)
             # Historical verification follows immutable receipt bytes, not current plan.
-            import shutil
-            shutil.rmtree(self.root/".git")
+            remove_git_dir(self.root)
             verify_bound_snapshot(self.root,st,old_snapshot,old_intent,old_scope,intent_ref=first,previous=None,historical=True)
             verify_bound_snapshot(self.root,st,new_snapshot,new_intent,new_scope,intent_ref=second,previous=old_snapshot,historical=True)
             old=pointer(self.root,self.workflow,old_snapshot,historical=True)
@@ -309,8 +403,7 @@ class PlanControlTests(unittest.TestCase):
             self.assertTrue((self.root/recovered["retired_parent"]["ref"]).is_file())
             with self.assertRaisesRegex(CheckError,"cannot be reused"):
                 publish("declare-plan-controls",req)
-            import shutil
-            shutil.rmtree(self.root/".git")
+            remove_git_dir(self.root)
             self.assertIn("failed-planner",recovery_history(self.root,current,historical=True))
 
 
@@ -359,9 +452,8 @@ class PlanControlTests(unittest.TestCase):
                 publish("recover-plan-controls",{**req,"cessation":wrong})
             proof=sign("correct-cessation",statement)
             self.assertEqual(publish("recover-plan-controls",{**req,"cessation":proof})["outcome"],"planner_window_recovered")
-            current=json.loads((self.root/state_ref).read_text())
-            import shutil
-            shutil.rmtree(self.root/".git")
+            current=json.loads((self.root/state_ref).read_text(encoding="utf-8"))
+            remove_git_dir(self.root)
             self.assertIn("unknown-planner",recovery_history(self.root,current,historical=True))
             (self.root/proof["ref"]).write_text("{}")
             with self.assertRaises(CheckError):

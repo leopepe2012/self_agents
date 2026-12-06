@@ -74,13 +74,15 @@ def no_start(root, state, request):
     outputs = state.get("metadata", {}).get("raw_context", {}).get("agent_outputs")
     if not isinstance(outputs, list) or any(isinstance(e, dict) and e.get("dispatch_id") == boundary["dispatch_id"] for e in outputs):
         reject("Ordinary return exists or result index is unavailable")
-    strict_v6_git_boundary(root)
+    from knowledge_core import trusted_controls
+    controls=trusted_controls(root,intent)
+    strict_v6_git_boundary(root,controls)
     if key == "outstanding_boundary":
         pointer(root, workflow, boundary["baseline"])
-        if changed_paths_v2(root, boundary["baseline"]["ref"]):
+        if changed_paths_v2(root, boundary["baseline"]["ref"],controls=controls):
             reject("Workspace differs from original no-start baseline")
     else:
-        if boundary["cycle"] != state["execution"]["review_cycle"] or not same_reconciliation(reconcile(root, workflow, k, intent, "review"), pointer(root, workflow, boundary["readiness"])):
+        if boundary["cycle"] != state["execution"]["review_cycle"] or not same_reconciliation(reconcile(root, workflow, k, intent, "review",state=state), pointer(root, workflow, boundary["readiness"])):
             reject("Reviewer readiness changed")
     resolution = {"contract": RESOLUTION, "workflow_id": workflow,
                   "dispatch_id": boundary["dispatch_id"], "boundary": active,
@@ -222,8 +224,10 @@ def recovery_status(root,state):
     if b["contract"]==MUTATION:
         pointer(root,workflow,b["baseline"])
         try:
-            strict_v6_git_boundary(root)
-            result["unreconciled_paths"]=sorted(changed_paths_v2(root,b["baseline"]["ref"]))
+            from knowledge_core import controls_for_state
+            controls=controls_for_state(root,state)
+            strict_v6_git_boundary(root,controls)
+            result["unreconciled_paths"]=sorted(changed_paths_v2(root,b["baseline"]["ref"],controls=controls))
         except (CheckError,OSError) as exc:
             result["unreconciled_paths"]=None
             result["delta_error"]=str(exc)
@@ -369,13 +373,15 @@ def partial_mutation(root,state,request):
     outputs=state.get("metadata",{}).get("raw_context",{}).get("agent_outputs")
     if not isinstance(outputs,list) or any(isinstance(e,dict) and e.get("dispatch_id")==b["dispatch_id"] for e in outputs):
         reject("Indexed ordinary return requires ordinary reconciliation")
-    strict_v6_git_boundary(root)
+    from knowledge_core import controls_for_state
+    controls=controls_for_state(root,state)
+    strict_v6_git_boundary(root,controls)
     from check_knowledge_targets import capture_v2_baseline
-    observed=capture_v2_baseline(root)
+    observed=capture_v2_baseline(root,controls=controls,frontier=b["baseline"])
     before=pointer(root,workflow,b["baseline"])
     if observed["head"]!=before["head"]:
         reject("Partial mutation capture requires unchanged Git HEAD")
-    changed=sorted(changed_paths_v2(root,b["baseline"]["ref"]))
+    changed=sorted(changed_paths_v2(root,b["baseline"]["ref"],controls=controls))
     delta=sorted(path for path in set(before["entries"])|set(observed["entries"])
                  if path not in before["entries"] or path not in observed["entries"]
                  or before["entries"][path]!=observed["entries"][path])
@@ -432,13 +438,15 @@ def interrupted(root,state,request):
     outputs=state.get("metadata",{}).get("raw_context",{}).get("agent_outputs")
     if not isinstance(outputs,list) or any(isinstance(x,dict) and x.get("dispatch_id")==b["dispatch_id"] for x in outputs):
         reject("Indexed ordinary return requires ordinary reconciliation")
-    strict_v6_git_boundary(root)
+    from knowledge_core import trusted_controls
+    controls=trusted_controls(root,intent)
+    strict_v6_git_boundary(root,controls)
     if b["contract"]==MUTATION:
         pointer(root,workflow,b["baseline"])
-        if changed_paths_v2(root,b["baseline"]["ref"]):
+        if changed_paths_v2(root,b["baseline"]["ref"],controls=controls):
             reject("Interrupted mutation has unresolved workspace delta")
     elif b["contract"]==REVIEW:
-        if b["cycle"]!=state["execution"]["review_cycle"] or not same_reconciliation(reconcile(root,workflow,k,intent,"review"),pointer(root,workflow,b["readiness"])):
+        if b["cycle"]!=state["execution"]["review_cycle"] or not same_reconciliation(reconcile(root,workflow,k,intent,"review",state=state),pointer(root,workflow,b["readiness"])):
             reject("Interrupted reviewer readiness changed")
         # Existing advisor native failure requires its own recovery, do not
         # bypass or consume an unresolved checkpoint.
@@ -451,15 +459,15 @@ def interrupted(root,state,request):
                 "native_lifecycle":status["native_lifecycle"]}
     partial=k.get("partial_recovery")
     if partial:
-        from check_knowledge_targets import capture_v2_baseline
-        if b["contract"]!=MUTATION or capture_v2_baseline(root)!=pointer(root,workflow,b["baseline"]):
+        from check_knowledge_targets import baseline_matches
+        if b["contract"]!=MUTATION or not baseline_matches(root,pointer(root,workflow,b["baseline"]),controls):
             reject("Recorded partial mutation requires exact original baseline restoration")
         validate_partial(root,workflow,b,{"boundary":active,"claim":claim,
                          "native_lifecycle":status["native_lifecycle"]},partial)
         diagnostic["partial_recovery"]=partial
     if revision:
-        from check_knowledge_targets import capture_v2_baseline
-        if capture_v2_baseline(root)!=pointer(root,workflow,b["baseline"]):
+        from check_knowledge_targets import baseline_matches
+        if not baseline_matches(root,pointer(root,workflow,b["baseline"]),controls):
             reject("Sealed delivery recovery requires exact original baseline restoration")
         diagnostic.update(delivery_revision=revision,return_unavailable_reason=reason,
                           restored_baseline=b["baseline"])
@@ -582,13 +590,21 @@ def historical_stage(root,state,intent,boundary,resolution,previous):
         if not previous or boundary.get("latest_result_sha256")!=previous["sha256"]:
             reject("Historical reviewer does not reference latest result")
     prior_sha=(previous or {}).get("sha256")
+    k=state["execution"]["project_knowledge"]
+    frontier=next(i for i,p in enumerate(k.get("boundary_history",[]))
+                  if pointer(root,workflow,p,historical=True)["boundary"]==resolution["boundary"])
+    from knowledge_staging_schedule import effective_schedule
+    intent_ref=read(boundary["intent_provenance"])["intent"]
+    schedule,head=effective_schedule(root,state,intent,intent_ref=intent_ref,
+                                    frontier=frontier,entry_sequence=entry,historical=True)
     def receipt_identity(value,expected_phase,outcomes):
         if (value.get("reconcile_contract")!=RECONCILE_CONTRACT
                 or value.get("runtime_gate")!="knowledge-runtime-gate/v1"
                 or value.get("phase")!=expected_phase or value.get("workflow_id")!=workflow
                 or value.get("intent_digest")!=boundary["intent_digest"]
                 or value.get("enabled")!=intent["enabled"] or value.get("findings")!=[]
-                or value.get("staging_schedule")!=intent["staging_schedule"]
+                or value.get("staging_schedule")!=(schedule if value.get("staging_amendment") else intent["staging_schedule"])
+                or value.get("staging_amendment")!=head
                 or value.get("latest_result_sha256")!=prior_sha
                 or value.get("outcome") not in outcomes
                 or value.get("transition_authorized") is not False):
@@ -650,7 +666,7 @@ def historical_stage(root,state,intent,boundary,resolution,previous):
         receipt_identity(receipt,"result",PASS|{"pending"})
         if receipt.get("dispatch_id")!=boundary["dispatch_id"]:
             reject("Historical result receipt dispatch differs")
-        schedule=intent["staging_schedule"] or {}
+        schedule=schedule or {}
         if receipt["outcome"]=="pending" and (stage=="TESTING" or boundary["dispatch_id"] not in schedule.get("before_writer_dispatch_ids",[])):
             reject("Historical pending result violates approved schedule")
         if not set(receipt.get("changed_paths",[]))<=set(intent["planned_paths"]):
@@ -772,7 +788,10 @@ def historical(root, state):
                                   "history":state["history"][:entry]},digest)!=boundary["slot_id"]):
                 profile = "harness" if harness_profile(k) else "B3"
                 reject("Historical " + profile + " allocation differs from derived logical slot")
-        schedule=intents[digest].get("staging_schedule") or {}
+        from knowledge_staging_schedule import effective_schedule
+        schedule,_=effective_schedule(root,state,intents[digest],intent_ref=intent_refs[digest],
+                                      frontier=len(seen),entry_sequence=entry,historical=True)
+        schedule=schedule or {}
         if schedule:
             writer=schedule["writer_dispatch_id"]
             earlier=schedule["before_writer_dispatch_ids"]

@@ -157,6 +157,8 @@ def main(argv: list[str] | None = None) -> int:
 
     witness=args.evidence_case_id is not None or args.cycle_token is not None
     before=None
+    controls=None
+    frontier=None
     if witness:
         if not all(isinstance(v,str) and v.strip() and v==v.strip() for v in (args.evidence_case_id,args.cycle_token)):
             print("refused: evidence case and cycle token must be provided together",file=sys.stderr)
@@ -165,7 +167,20 @@ def main(argv: list[str] | None = None) -> int:
         from check_knowledge_targets import CheckError,valid_workflow_id
         try:
             valid_workflow_id(workflow_id)
-            before=static_snapshot(root)
+            from check_knowledge_targets import optional_regular_path,evidence_bytes,strict_json
+            state_ref=f".agents/orchestration/runtime/{workflow_id}.json"
+            if optional_regular_path(root,state_ref) is not None:
+                state=strict_json(evidence_bytes(root,state_ref),state_ref,"static_witness_invalid")
+                if state.get("workflow_id")!=workflow_id:
+                    raise CheckError("static_witness_invalid","Execution witness workflow differs from canonical runtime")
+                from knowledge_core import context,trusted_controls,pointer
+                k,intent,_=context(root,state)
+                if state["execution"].get("dispatch_return",{}).get("cycle_token")!=args.cycle_token:
+                    raise CheckError("static_witness_invalid","Execution witness cycle differs from verified workflow")
+                controls=trusted_controls(root,intent)
+                if k.get("outstanding_boundary"):
+                    frontier=pointer(root,workflow_id,k["outstanding_boundary"]).get("baseline")
+            before=static_snapshot(root,controls,frontier=frontier)
         except (CheckError,OSError,ValueError) as exc:
             print(f"refused: {exc}",file=sys.stderr)
             return 2
@@ -254,7 +269,7 @@ def main(argv: list[str] | None = None) -> int:
         from knowledge_reuse_freshness import static_snapshot,witness_ref
         from check_knowledge_targets import CheckError,ignored_runtime_ref,digest_bytes
         try:
-            after=static_snapshot(root)
+            after=static_snapshot(root,controls,frontier=frontier)
             if before!=after or fingerprint!=before["fingerprint"]:
                 raise CheckError("static_witness_invalid","Static execution inputs changed")
             if process.returncode==0:

@@ -10,7 +10,14 @@ Bind approved capability obligations to the registry snapshot actually pinned at
 - A mismatch returns exit 1 and `registry_conflict`, with `expected_registry_digest`, `expected_registry_status`, `observed_registry_digest`, `observed_registry_status`, the exact `policy_snapshot` ref/digest, `path: docs/domain/index.md` and `recovery: successor_reapproval`.
 - The failure writes no intent and never rewrites, re-pins or deletes the policy snapshot. The runtime adapter preserves the exact conflict fields and exposes `operation_outcome.action: successor_reapproval`, `retry_safe: false` and `successor_requires_explicit_approval: true`; diagnostics do not authorize a new workflow or establish prior publication status.
 - For pinned harness plans, enabled v2 capability targets require an approved staging schedule. `activation-plan` reports `staging_schedule_required` when the targets are nonempty and scope-plan supplied no staging ref.
-- Before harness arm, a pending preflight outside IMPLEMENTATION/REMEDIATION must name the designated writer or a reserved earlier dispatch; otherwise it refuses `pending_schedule_missing`. Existing scope checks read the exact staging schedule, D03 prepare/claim/history guards enforce ordering and retry eligibility, and review/complete refuse unresolved obligations. No schedule or profile gate is relaxed. Unprofiled behavior is unchanged.
+- With any bound schedule, every profile refuses pending unscheduled PRE admission outside IMPLEMENTATION/REMEDIATION before baseline capture; `pending_schedule_missing` names the dispatch and reservation/amendment recovery. Existing no-schedule semantics remain, including harness refusal. Effective schedule replay and ordering live in core admission; final TESTING/review/completion never accept pending.
+- New exact controls pin `worktree_plan` SHA-256/mode with null index metadata, regardless of tracking or partial staging. Only declared/pinned safe controls may be staged. Old control and receipt shapes retain their serialized metadata; current verification checks content, not today's index. New declarations filter only exact control paths from index provenance; HEAD and non-control index drift still refuse.
+- Pre-existing untracked controls prove declaration-time possession, not authorship. Supplied no-write review keeps those bytes/mode. Protected paths, exact slot ownership, case/symlink/ignore checks and ignored-runtime exception remain.
+- VP control exemption requires the exact authoritative verification-plan path, a deterministic visible diff and separate exact user revision approval, followed by ordinary new plan approval. Drafts are `verification_revision_approval_required`, not successful receipts. Bind rechecks presented bytes/mode; unrelated prior deltas remain unapproved.
+- New receipts retain versioned original verification bytes/mode for every profile. Old workflows need provable retained original identity before using revision; edited bytes never establish the original.
+- The revision pins before/after normalized JSON projections (`source` path/SHA, full `cases` and `verification_mapping`). The guard reuses the existing projection loader to bind exact original/proposed source bytes and compare canonical objects. **The orchestrator/planner producing projections owns their faithfulness to Markdown; source hash binding is not proof of semantic equivalence.** No YAML/Markdown parser is added.
+- Successful executed or legitimate successfully reused case evidence in an indexed, resolved, accepted-lineage report protects its full case and associated mapping projection, including individual successes in mixed reports. Failed/expected-red PRE, not-executed, provisional or unresolved evidence does not. Later failures never erase protection. Any protected-case semantic edit/removal, including strengthening, refuses by VP ID; add a new case. Unresolvable accepted-success mappings fail closed.
+- Failed/malformed/draft plan receipts refuse before required-field lookup in PLAN_REVIEW, remediation and bind. Successful receipts still recompute exactly. Unreconciled paths are sorted; opaque snapshots disclose unavailable detail rather than guessed paths.
 
 ## Reasons and decisions
 
@@ -20,12 +27,16 @@ A newly appearing registry changes the approval input, even if the resulting row
 
 Do not retry by changing the snapshot or treating a conflict as permission to register content. A diagnostic is not approval, a transition authorization or a no-start receipt.
 
+Content-stable stage/unstage is not a scope change, but a control byte/mode edit outside its declared window is. Existing declaration-v1 windows keep full-index provenance rather than acquiring a fabricated filtered baseline. Nonignored plan history requires a relative planning-folder link, even when uncommitted; ignored plans require the whole workflow-ID token.
+
 ## Entry points
 
 - `.agents/scripts/check_knowledge_targets.py`: `bind_intent`, structured finding serialization.
 - `.agents/scripts/knowledge_activation.py`: `plan_check` and binding publication.
 - `.agents/scripts/knowledge_core.py`: pending admission preflight.
 - `.agents/tests/test_check_knowledge_targets.py`: initial-bind conflict assertions.
+- `.agents/scripts/knowledge_plan_controls.py`: content identity, declarations, supplied no-write registration and retained snapshots.
+- `.agents/scripts/knowledge_plan_contract.py`: successful receipt validation, retained verification identity, approved diff and evidence-bearing projection protection.
 
 ## Not yet surveyed
 
@@ -34,3 +45,4 @@ Unrelated registry revisions, capability migrations and general knowledge captur
 ## Change history
 
 - Added actionable immutable-pin conflict diagnostics and harness schedule prerequisites: [approved implementation plan](../../../.agents/plans/2026-12-01-harness-runtime-blockers/implementation-plan.md).
+- Added content controls and separate VP diff/projection approval with successful-case evidence protection: [approved plan](../../../.agents/plans/2026-12-06-knowledge-guard-fixes/implementation-plan.md). Projection-input addition was separately user-approved for this workflow.

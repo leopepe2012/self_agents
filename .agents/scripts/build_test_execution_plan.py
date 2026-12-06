@@ -98,7 +98,7 @@ def load_object(
     return value, data
 
 
-def load_projection(root: Path, plan_path: Path) -> tuple[str, list[dict[str, Any]], list[Any], str, str]:
+def load_projection(root: Path, plan_path: Path, *, source_bytes: bytes | None = None) -> tuple[str, list[dict[str, Any]], list[Any], str, str]:
     # A projection that cannot be parsed is unreadable (refusal), not malformed content.
     projection, data = load_object(plan_path, "--plan", 2, 2)
     source = projection.get("source")
@@ -120,9 +120,10 @@ def load_projection(root: Path, plan_path: Path) -> tuple[str, list[dict[str, An
     if not is_workspace_path(source_path):
         raise BuilderError(2, f"source.path {source_path!r}: unsafe workspace path")
     target = root / source_path
-    if not target.is_file() or not target.resolve().is_relative_to(root):
+    if source_bytes is None and (not target.is_file() or not target.resolve().is_relative_to(root)):
         raise BuilderError(2, f"source.path {source_path!r}: approved plan file not found in the workspace")
-    if sha256_of(target) != source["sha256"]:
+    actual_sha=hashlib.sha256(source_bytes).hexdigest() if source_bytes is not None else sha256_of(target)
+    if actual_sha != source["sha256"]:
         raise BuilderError(2, f"source.sha256 does not match {source_path}; rebuild the projection from the approved plan")
     mapping = plan.get("verification_mapping")
     return source_path, cases, mapping if isinstance(mapping, list) else [], hashlib.sha256(data).hexdigest(), source["sha256"]
@@ -370,10 +371,10 @@ def build(args: argparse.Namespace, root: Path) -> dict[str, Any]:
             identity=source.get("identity") or {}
             if identity.get("mutation_delta"):
                 from check_knowledge_targets import capture_v2_baseline,canonical_digest,strict_v6_git_boundary
-                strict_v6_git_boundary(root)
+                strict_v6_git_boundary(root,source.get("controls"))
                 report=identity["source_report"]
                 evidence_bytes(root,report["ref"],report["sha256"])
-                if canonical_digest(capture_v2_baseline(root))!=identity["mutation_delta"]["post_workspace_digest"]:
+                if canonical_digest(capture_v2_baseline(root,controls=source.get("controls"),frontier=source["baseline"]))!=identity["mutation_delta"]["post_workspace_digest"]:
                     raise ImpactError("Source workspace drifted before draft publication")
     except (CheckError,ImpactError,OSError,ValueError) as exc:
         raise BuilderError(2,f"Draft source changed or is unsafe: {exc}") from exc

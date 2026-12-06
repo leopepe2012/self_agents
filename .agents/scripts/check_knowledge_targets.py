@@ -511,16 +511,52 @@ def baseline_entry(root: Path, path: str) -> dict | None:
     return {"sha256": digest, "mode": stat.S_IMODE(target.lstat().st_mode)}
 
 
-def capture_v2_baseline(root: Path) -> dict:
+def normalize_control_frontier(snapshot: dict, controls: dict | None, frontier: dict | None = None) -> dict:
+    """Keep the pinned sparse membership when comparing an existing digest.
+
+    Legacy digest-only pins cannot be upgraded by adding clean controls. Their
+    immutable dispatch baseline supplies membership; bytes/mode remain pinned.
+    """
+    if not controls:
+        return snapshot
+    entries=dict(snapshot["entries"])
+    for path,control in controls.items():
+        if control["kind"]=="ignored_runtime":
+            continue
+        if path in entries and entries[path]!=control["entry"]:
+            scope_error("Snapshot control content or mode differs from approved identity",path)
+        if frontier is None or path in frontier["entries"]:
+            entries[path]=control["entry"]
+        else:
+            entries.pop(path,None)
+    return {**snapshot,"entries":entries}
+
+
+def capture_v2_baseline(root: Path, *, controls: dict | None = None, frontier: dict | None = None) -> dict:
     require_git_root(root)
     head = git(root, "rev-parse", "--verify", "HEAD^{commit}").stdout.decode("ascii").strip()
     entries = {path: baseline_entry(root, path) for path in sorted(strict_candidates(root, head))}
+    if controls:
+        verify_scope_controls(root,{"controls":controls})
     if git(root, "rev-parse", "--verify", "HEAD^{commit}").stdout.decode("ascii").strip() != head:
         raise CheckError("baseline_unusable", "HEAD changed during capture")
-    return {"contract": BASELINE_V2, "head": head, "entries": entries}
+    if frontier is not None and "entries" not in frontier:
+        frontier=evidence_json(root,frontier["ref"],frontier["sha256"])
+    return normalize_control_frontier({"contract": BASELINE_V2, "head": head, "entries": entries},controls,frontier)
 
 
-def changed_paths_v2(root: Path, ref: str) -> set[str]:
+def baseline_matches(root: Path, baseline: dict, controls: dict | None = None) -> bool:
+    """Only verified content-stable controls may move across a sparse frontier."""
+    current=capture_v2_baseline(root,controls=controls)
+    if controls:
+        baseline={**baseline,"entries":dict(baseline["entries"])}
+        for path,item in controls.items():
+            if item["kind"]!="ignored_runtime" and path not in baseline["entries"]:
+                baseline["entries"][path]=item["entry"]
+    return current==baseline
+
+
+def changed_paths_v2(root: Path, ref: str, *, controls: dict | None = None) -> set[str]:
     raw = evidence_bytes(root, ref)
     data = strict_json(raw, ref, "baseline_unusable")
     if (not isinstance(data, dict) or set(data) != {"contract", "head", "entries"}
@@ -535,6 +571,8 @@ def changed_paths_v2(root: Path, ref: str) -> set[str]:
                  or not isinstance(entry["sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", entry["sha256"])
                  or type(entry["mode"]) is not int or not 0 <= entry["mode"] <= 0o7777))):
             raise CheckError("baseline_unusable", "Invalid v2 baseline entry", path)
+    if controls:
+        verify_scope_controls(root,{"controls":controls})
     require_git_root(root)
     head = git(root, "rev-parse", "--verify", "--end-of-options", data["head"] + "^{commit}",
                code="baseline_unusable").stdout.decode("ascii").strip()
@@ -543,6 +581,9 @@ def changed_paths_v2(root: Path, ref: str) -> set[str]:
     for path in candidates | entries.keys():
         actual = baseline_entry(root, path)
         if path not in entries or actual != entries[path]:
+            if (controls and path in controls and path not in entries
+                    and actual == controls[path].get("entry")):
+                continue
             changed.add(path)
     return changed
 
@@ -1289,7 +1330,7 @@ def strict_scope_paths(root: Path, values: list[str]) -> set[str]:
     return paths
 
 
-def strict_v6_git_boundary(root: Path) -> None:
+def strict_v6_git_boundary(root: Path, controls: dict | None = None, *, declared_controls=()) -> None:
     """Fail closed where the existing byte/mode baseline cannot prove index delta.
 
     Keep the original v2 baseline format; no index normalization or submodule
@@ -1303,6 +1344,15 @@ def strict_v6_git_boundary(root: Path) -> None:
         scope_error("Gitlink/submodule index evidence is unsupported for strict scope")
     staged = set(git_paths(git(root, "diff", "--cached", "--name-only", "--no-renames",
                                 "--no-ext-diff", "--no-textconv", "-z", head, "--").stdout))
+    if controls:
+        verify_scope_controls(root,{"controls":controls})
+        staged-={path for path,item in controls.items() if item["kind"]!="ignored_runtime"}
+    for path in declared_controls:
+        from knowledge_plan_controls import path_identity
+        path_identity(root,path)
+        if git(root,"check-ignore","-q","--",path,allowed=(0,1)).returncode==0:
+            scope_error("Declared planning control must not be ignored",path)
+        staged.discard(path)
     if staged:
         scope_error("Staged changes cannot be proven by the existing worktree baseline; "
                     "use a verified unstaged workspace or resolve staging explicitly", sorted(staged)[0])
@@ -1430,11 +1480,11 @@ def ignored_runtime_ref(root: Path, workflow: str, ref: str) -> None:
 
 
 def scope_controls(root: Path, workflow: str, paths: set[str], artifacts: dict,
-                   refs: list[str], *, registration=None) -> dict:
+                   refs: list[str], *, registration=None, verification=None) -> dict:
     """Only exact authoritative planning slots or canonical ignored runtime files.
 
     No exemption for a sibling Markdown file just because it is near the plan.
-    The approved plan check pins current content and mode for tracked controls.
+    The approved plan check pins current content and mode for eligible controls.
     """
     if len(set(refs)) != len(refs) or len({r.casefold() for r in refs}) != len(refs):
         scope_error("Duplicate or case-alias control references")
@@ -1450,6 +1500,13 @@ def scope_controls(root: Path, workflow: str, paths: set[str], artifacts: dict,
         from knowledge_plan_controls import read_registration
         record,_=read_registration(root,workflow,registration)
         registered=record["registration"]["controls"]
+    revision_path=verification["path"] if verification else None
+    if revision_path:
+        if revision_path!=artifacts.get("verification_plan") or revision_path not in refs:
+            scope_error("Verification revision must target the exact authoritative verification-plan control")
+        eligible.add(revision_path)
+        planned.discard(revision_path.casefold())
+        forbidden.discard(revision_path.casefold())
     for ref in sorted(refs):
         workspace_path(root, ref, "Control artifact")
         folded = ref.casefold()
@@ -1460,23 +1517,24 @@ def scope_controls(root: Path, workflow: str, paths: set[str], artifacts: dict,
             ignored_runtime_ref(root, workflow, ref)
             controls[ref] = {"kind": "ignored_runtime", "entry": None, "index_entry": None}
             continue
-        if registered is not None:
+        if registered is not None and ref!=revision_path:
             from knowledge_plan_controls import verify_control
             if ref not in eligible or ref not in registered:
                 scope_error("Expected exact predeclared planner control",ref)
             verify_control(root,ref,registered[ref])
             controls[ref]=registered[ref]
             continue
-        if (ref not in eligible or not ref.endswith(".md")
-                or (folded.startswith(".agents/") and not folded.startswith(".agents/plans/"))
-                or not tracked_exact(root, ref)):
-            scope_error("Expected exact eligible tracked planning artifact", ref)
+        from knowledge_plan_controls import path_identity
+        if ref not in eligible:
+            scope_error("Expected exact eligible planning artifact",ref)
+        path_identity(root,ref)
+        if git(root,"check-ignore","-q","--",ref,allowed=(0,1)).returncode==0:
+            scope_error("Planning control must not be ignored",ref)
         entry = baseline_entry(root, ref)
         if entry is None:
-            scope_error("Tracked control is missing", ref)
-        controls[ref] = {"kind": "tracked_plan", "entry": entry,
-                         "index_entry": tracked_index_entry(root, ref)}
-    if registered is not None and {p for p,v in controls.items() if v["kind"]!="ignored_runtime"}!=set(registered):
+            scope_error("Planning control is missing", ref)
+        controls[ref] = {"kind": "worktree_plan", "entry": entry, "index_entry": None}
+    if registered is not None and {p for p,v in controls.items() if v["kind"]!="ignored_runtime" and p!=revision_path}!=set(registered):
         scope_error("Checked scope must preserve exact registered control membership")
     return controls
 
@@ -1497,20 +1555,36 @@ def schedule_identity(root: Path, workflow: str, ref: str | None) -> dict:
 
 def make_scope_check(root: Path, workflow: str, plan: str, policy_digest: str,
                      paths: list[str], artifacts: dict, controls: list[str],
-                     staging: str | None, *, registration=None) -> dict:
+                     staging: str | None, *, registration=None, retained_controls=None,
+                     verification_revision=None,revision_state=None) -> dict:
     valid_workflow_id(workflow)
     require_git_root(root)
-    # Verify a usable Git boundary even when knowledge capture is disabled.
-    strict_v6_git_boundary(root)
     approved = strict_scope_paths(root, paths)
+    verification=None
+    if verification_revision:
+        from knowledge_plan_contract import verification_revision_details
+        if revision_state is None:
+            scope_error("Verification revision requires authoritative runtime context")
+        verification=verification_revision_details(root,revision_state,verification_revision)
+    pinned=scope_controls(root,workflow,approved,artifacts,controls,registration=registration,verification=verification)
+    if retained_controls is not None:
+        if set(pinned)!=set(retained_controls):
+            scope_error("Retained control membership differs")
+        verify_scope_controls(root,{"controls":retained_controls})
+        if any(pinned[p]["entry"]!=retained_controls[p]["entry"] for p in pinned):
+            scope_error("Retained control content differs")
+        # Index metadata remains historical evidence, never recomputed from today's index.
+        pinned=retained_controls
+    strict_v6_git_boundary(root,pinned)
     if artifacts.get("implementation_plan") != plan:
         scope_error("Plan differs from authoritative runtime artifact", plan)
     return {"contract": SCOPE_CHECK_V2 if registration is not None else SCOPE_CHECK,
             **({"registration":registration} if registration is not None else {}),
+            **({"verification_revision":verification["evidence"]} if verification else {}),
             "workflow_id": workflow, "plan_ref": plan,
             "plan_digest": digest_bytes(evidence_bytes(root, plan)), "policy_digest": sha_arg(policy_digest),
             "planned_paths": sorted(approved), "scope_digest": canonical_digest(sorted(approved)),
-            "controls": scope_controls(root, workflow, approved, artifacts, controls, registration=registration),
+            "controls": pinned,
             **schedule_identity(root, workflow, staging)}
 
 
@@ -1520,7 +1594,8 @@ def read_scope_check(root: Path, workflow: str, ref: str, digest: str) -> dict:
         scope_error("Scope check must be canonical workflow JSON evidence", ref)
     value = evidence_json(root, ref, digest)
     typed=value.get("contract")==SCOPE_CHECK_V2
-    if (set(value) != (SCOPE_FIELDS|{"registration"} if typed else SCOPE_FIELDS)
+    if (set(value) != ((SCOPE_FIELDS|{"registration"} if typed else SCOPE_FIELDS) |
+                      ({"verification_revision"} if "verification_revision" in value else set()))
             or value["contract"] not in (SCOPE_CHECK,SCOPE_CHECK_V2)
             or value["workflow_id"] != workflow or not isinstance(value["controls"], dict)
             or not isinstance(value["planned_paths"], list)
@@ -1537,35 +1612,46 @@ def read_scope_check(root: Path, workflow: str, ref: str, digest: str) -> dict:
         scope_error("Approved staging evidence changed", ref)
     folded = {p.casefold() for p in paths}
     seen = set()
+    revision_path=None
+    if "verification_revision" in value:
+        from knowledge_plan_contract import read_verification_revision
+        revision=read_verification_revision(root,workflow,value["verification_revision"])
+        revision_path=revision["path"]
+        control=value["controls"].get(revision_path)
+        if (not isinstance(control,dict) or control.get("kind")!="worktree_plan"
+                or control.get("entry")!={"sha256":revision["proposed"]["sha256"],"mode":revision["mode"]}):
+            scope_error("Verification revision control differs from exact approved bytes/mode",revision_path)
     registered=None
     if typed:
         from knowledge_plan_controls import read_registration
         record,_=read_registration(root,workflow,value["registration"])
         registered=record["registration"]["controls"]
-        if {p:v for p,v in value["controls"].items() if isinstance(v,dict) and v.get("kind")!="ignored_runtime"}!=registered:
+        if {p:v for p,v in value["controls"].items() if isinstance(v,dict) and v.get("kind")!="ignored_runtime" and p!=revision_path}!=registered:
             scope_error("Checked controls differ from retained registration",ref)
     for path, control in value["controls"].items():
         workspace_path(root, path, "Checked control")
         key = path.casefold()
-        if (key in seen or key in folded or key.startswith(DOMAIN) or key == POLICY_PATH.casefold()
+        if (key in seen or key in folded and path!=revision_path or key.startswith(DOMAIN) or key == POLICY_PATH.casefold()
                 or key.split("/")[0] == ".git" or not isinstance(control, dict)
-                or set(control) != ({"kind","entry","index_entry","owner"} if typed and control.get("kind")!="ignored_runtime"
+                or set(control) != ({"kind","entry","index_entry","owner"} if typed and control.get("kind")!="ignored_runtime" and path!=revision_path
                                     else {"kind","entry","index_entry"})):
             scope_error("Invalid checked control", path)
         seen.add(key)
         if control["kind"] == "ignored_runtime" and control["entry"] is None and control["index_entry"] is None:
             ignored_runtime_ref(root, workflow, path)
-        elif typed and control["kind"] in ("tracked_plan","untracked_plan"):
+        elif typed and path!=revision_path and control["kind"] in ("tracked_plan","untracked_plan","worktree_plan"):
             from knowledge_plan_controls import validate_control
             validate_control(control)
             if not path.endswith(".md") or key.startswith(RUNTIME_PREFIX):
                 scope_error("Invalid typed planning control",path)
-        elif control["kind"] == "tracked_plan":
+        elif control["kind"] in ("tracked_plan","worktree_plan"):
             entry = control["entry"]
             if (not path.endswith(".md") or key.startswith(RUNTIME_PREFIX)
                     or (key.startswith(".agents/") and not key.startswith(".agents/plans/"))
-                    or not isinstance(control["index_entry"], str)
-                    or not re.fullmatch(r"100(?:644|755) (?:[0-9a-f]{40}|[0-9a-f]{64}) 0", control["index_entry"])
+                    or (control["kind"]=="worktree_plan" and control["index_entry"] is not None)
+                    or (control["kind"]=="tracked_plan" and
+                        (not isinstance(control["index_entry"],str) or
+                         not re.fullmatch(r"100(?:644|755) (?:[0-9a-f]{40}|[0-9a-f]{64}) 0",control["index_entry"])))
                     or not isinstance(entry, dict) or set(entry) != {"sha256", "mode"}
                     or not isinstance(entry["sha256"], str)
                     or not re.fullmatch(r"[0-9a-f]{64}", entry["sha256"])
@@ -1578,13 +1664,15 @@ def read_scope_check(root: Path, workflow: str, ref: str, digest: str) -> dict:
 
 def verify_scope_controls(root: Path, checked: dict) -> None:
     for path, control in checked["controls"].items():
-        if checked.get("contract")==SCOPE_CHECK_V2 and control["kind"] in ("tracked_plan","untracked_plan"):
+        if "owner" in control and control["kind"] in ("tracked_plan","untracked_plan","worktree_plan"):
             from knowledge_plan_controls import verify_control
             verify_control(root,path,control)
-        elif control["kind"] == "tracked_plan":
-            if (not tracked_exact(root, path) or baseline_entry(root, path) != control["entry"]
-                    or tracked_index_entry(root, path) != control["index_entry"]):
-                scope_error("Approved tracked control content, mode or tracking changed", path)
+        elif control["kind"] in ("tracked_plan","worktree_plan"):
+            from knowledge_plan_controls import path_identity
+            path_identity(root,path)
+            if (baseline_entry(root,path)!=control["entry"] or
+                    git(root,"check-ignore","-q","--",path,allowed=(0,1)).returncode==0):
+                scope_error("Approved control content or mode changed",path)
 
 
 def scope_matches_intent(root: Path, receipt: dict, *, current: bool = False) -> dict | None:
@@ -1782,9 +1870,9 @@ def revision_preserves(old: dict, new: dict, after: dict[str, Row], superseded: 
 
 
 def direct_plan_content_only(old_check, scope_check):
-    """Only raw bytes of the same tracked authoritative plan may differ.
+    """Only raw bytes of the same authoritative plan may differ.
 
-    Scope, schedule, control membership, ownership, index and mode stay exact.
+    Scope, schedule, control membership, ownership and mode stay exact.
     This predicate alone is not ordinary revision authorization.
     """
     identity_fields = ("planned_paths", "staging_ref", "staging_digest", "staging_schedule",
@@ -1802,14 +1890,13 @@ def direct_plan_content_only(old_check, scope_check):
         return False
     if old_check.get("contract")==SCOPE_CHECK_V2:
         from knowledge_plan_controls import content_only
-        if before.get("kind") not in ("tracked_plan","untracked_plan") or after.get("kind") not in ("tracked_plan","untracked_plan"):
+        if before.get("kind") not in ("tracked_plan","untracked_plan","worktree_plan") or after.get("kind") not in ("tracked_plan","untracked_plan","worktree_plan"):
             return False
         if not content_only(before,after):
             return False
-    elif before["kind"] != "tracked_plan" or after["kind"] != "tracked_plan":
+    elif before["kind"] not in ("tracked_plan","worktree_plan") or after["kind"] not in ("tracked_plan","worktree_plan"):
         return False
-    return (before["index_entry"] == after["index_entry"]
-            and before["entry"]["mode"] == after["entry"]["mode"]
+    return (before["entry"]["mode"] == after["entry"]["mode"]
             and before["entry"]["sha256"] == old_check["plan_digest"]
             and after["entry"]["sha256"] == scope_check["plan_digest"])
 
@@ -1830,7 +1917,6 @@ def bind_intent(root: Path, args: argparse.Namespace, output: dict, *, direct_re
         scope_error("Scope check reference and SHA-256 required together")
     scope_check = None
     if scope_ref:
-        strict_v6_git_boundary(root)
         scope_check = read_scope_check(root, args.workflow_id, scope_ref, scope_digest)
         if (scope_check["plan_ref"] != args.implementation_plan
                 or scope_check["plan_digest"] != digest_bytes(plan_bytes)
@@ -1840,10 +1926,11 @@ def bind_intent(root: Path, args: argparse.Namespace, output: dict, *, direct_re
                 or set(scope_check["controls"]) != set(args.control_path)):
             scope_error("Intent arguments differ from checked scope, policy, plan or staging")
         verify_scope_controls(root, scope_check)
+        strict_v6_git_boundary(root,scope_check["controls"])
         controls = set(scope_check["controls"])
     else:
         controls = control_paths(root, args.workflow_id, args.implementation_plan, paths, args.control_path)
-    all_delta = changed_paths_v2(root, args.baseline)
+    all_delta = changed_paths_v2(root,args.baseline,controls=scope_check["controls"] if scope_check else None)
     delta = all_delta - controls
     prior = None
     previous = None
@@ -1873,16 +1960,38 @@ def bind_intent(root: Path, args: argparse.Namespace, output: dict, *, direct_re
                 or not set(prior["control_paths"]).issubset(controls)):
             raise CheckError("revision_conflict", "Revision must preserve original baseline, policy, plan path and scope", exit_code=1)
         old_delta = all_delta - set(prior["control_paths"])
+        revised=None
+        if scope_check and scope_check.get("verification_revision"):
+            from knowledge_plan_contract import read_verification_revision
+            revised=read_verification_revision(root,args.workflow_id,scope_check["verification_revision"])
+            old_delta.discard(revised["path"])
         if old_delta - set(prior["planned_paths"]):
-            raise CheckError("revision_unreconciled_delta", "Unapproved prior mutation cannot be legitimized by revision", exit_code=1)
+            raise CheckError("revision_unreconciled_delta",
+                             "Unapproved prior mutation cannot be legitimized by revision: "+
+                             ", ".join(sorted(old_delta-set(prior["planned_paths"]))),exit_code=1)
         if previous_ref:
             previous = accepted_result(root, previous_ref, previous_digest, args.workflow_id, args.previous_intent_sha256)
             for doc, digest in prior["accuracy_docs"].items():
                 if digest_bytes(evidence_bytes(root, doc)) != digest:
                     raise CheckError("accuracy_doc_changed", "Accuracy evidence changed before revision approval", doc, exit_code=1)
             raw_registry = output["registry_digest"] if prior["enabled"] else None
-            if previous.get("snapshot_digest") != review_snapshot(root, old_delta, raw_registry, prior["accuracy_docs"]):
-                raise CheckError("revision_unreconciled_delta", "Current delta differs from last accepted result", exit_code=1)
+            snapshot_paths=old_delta
+            overrides=None
+            if revised:
+                snapshot_paths=set(previous.get("changed_paths",[]))
+                if old_delta!=snapshot_paths-{revised["path"]}:
+                    raise CheckError("revision_unreconciled_delta",
+                                     "Current delta differs from last accepted result: "+
+                                     ", ".join(sorted(old_delta.symmetric_difference(snapshot_paths-{revised["path"]}))),exit_code=1)
+                prior_plan=evidence_json(root,revised["prior_plan_check"]["ref"],revised["prior_plan_check"]["sha256"])
+                original_identity=prior_plan.get("verification_revision_identity")
+                original_mode=(original_identity["mode"] if original_identity else
+                               strict_json(baseline,args.baseline,"baseline_unusable")["entries"][revised["path"]]["mode"])
+                overrides={revised["path"]:{"sha256":revised["original"]["sha256"],"mode":original_mode}}
+            if previous.get("snapshot_digest") != review_snapshot(root, snapshot_paths, raw_registry, prior["accuracy_docs"],overrides=overrides):
+                raise CheckError("revision_unreconciled_delta",
+                                 "Current delta differs from last accepted result; path detail unavailable from opaque snapshot digest",
+                                 exit_code=1)
         elif old_delta or prior["previous_result_ref"]:
             raise CheckError("evidence_unusable", "Revision with prior mutation requires last accepted result")
     elif delta:
@@ -1977,9 +2086,12 @@ def bind_intent(root: Path, args: argparse.Namespace, output: dict, *, direct_re
     output.update(knowledge_intent=receipt, enabled=enabled, outcome="passed" if enabled else "not_enabled")
 
 
-def review_snapshot(root: Path, changed: set[str], raw_registry: str | None, accuracy: dict) -> str:
+def review_snapshot(root: Path, changed: set[str], raw_registry: str | None, accuracy: dict, *, overrides=None) -> str:
     files = {}
     for path in sorted(changed):
+        if overrides and path in overrides:
+            files[path]=overrides[path]
+            continue
         data = read_optional_bytes(root, path)
         files[path] = None if data is None else {
             "sha256": digest_bytes(data), "mode": stat.S_IMODE((root / path).lstat().st_mode)}
@@ -2020,9 +2132,32 @@ def compare_previous_result(root: Path, args: argparse.Namespace, output: dict) 
 def reconcile_intent(root: Path, args: argparse.Namespace, output: dict, *, observe_policy_drift: bool = True) -> None:
     valid_workflow_id(args.workflow_id)
     receipt = getattr(args, "loaded_intent", None) or load_intent(root, args.intent, args.intent_sha256, args.workflow_id)
+    schedule,amendment_head=getattr(args,"verified_schedule",(receipt["staging_schedule"],None))
+    state_ref=getattr(args,"schedule_state",None)
+    state_sha=getattr(args,"schedule_state_sha256",None)
+    if bool(state_ref)!=bool(state_sha):
+        raise CheckError("evidence_unusable","Schedule state and SHA-256 required together")
+    if state_ref:
+        if state_ref!=f"{RUNTIME_PREFIX}{args.workflow_id}.json":
+            scope_error("Schedule state must be canonical runtime")
+        ignored_runtime_ref(root,args.workflow_id,state_ref)
+        state=evidence_json(root,state_ref,state_sha)
+        from knowledge_core import context,pointer
+        k,bound,workflow=context(root,state)
+        if k["intent"]!={"ref":args.intent,"sha256":args.intent_sha256} or bound!=receipt:
+            scope_error("Schedule state differs from bound intent")
+        from knowledge_staging_schedule import effective_schedule
+        schedule,amendment_head=effective_schedule(root,state,receipt)
+        if args.phase=="result":
+            boundary=pointer(root,workflow,k["outstanding_boundary"])
+            if (boundary["dispatch_id"]!=args.dispatch_id or boundary["state"]=="TESTING" and args.allow_pending
+                    or boundary["baseline"]!={"ref":args.dispatch_baseline,"sha256":args.dispatch_baseline_sha256}):
+                scope_error("Schedule state differs from actual armed dispatch baseline")
     output.update(reconcile_contract=RECONCILE_CONTRACT, phase=args.phase, workflow_id=args.workflow_id,
                   intent_digest=args.intent_sha256, enabled=receipt["enabled"], pending=[], snapshot_digest=None,
-                  dispatch_id=getattr(args, "dispatch_id", None), staging_schedule=receipt["staging_schedule"])
+                  dispatch_id=getattr(args, "dispatch_id", None), staging_schedule=schedule)
+    if amendment_head is not None:
+        output["staging_amendment"]=amendment_head
     plan = receipt["plan_ref"]
     plan_data = evidence_bytes(root, plan, receipt["plan_digest"])
     evidence_bytes(root, receipt["baseline_ref"], receipt["baseline_digest"])
@@ -2042,8 +2177,8 @@ def reconcile_intent(root: Path, args: argparse.Namespace, output: dict, *, obse
     if args.allow_pending:
         if not receipt["staging_ref"]:
             raise CheckError("evidence_unusable", "Pending requires approved staging evidence")
-        schedule = read_staging_schedule(root, receipt["staging_ref"], receipt["staging_digest"])
-        if schedule != receipt["staging_schedule"] or getattr(args, "dispatch_id", None) not in schedule["before_writer_dispatch_ids"]:
+        read_staging_schedule(root, receipt["staging_ref"], receipt["staging_digest"])
+        if not schedule or getattr(args, "dispatch_id", None) not in schedule["before_writer_dispatch_ids"]:
             raise CheckError("staging_deadline_reached", "Dispatch is not approved to leave knowledge pending", exit_code=1)
     snapshot = receipt["policy_snapshot"]
     # Bound core enforcement consumes the immutable approved policy; the
@@ -2057,15 +2192,16 @@ def reconcile_intent(root: Path, args: argparse.Namespace, output: dict, *, obse
     paths = set(receipt["planned_paths"])
     checked = scope_matches_intent(root, receipt, current=True)
     if checked is not None:
-        strict_v6_git_boundary(root)
+        strict_v6_git_boundary(root,checked["controls"])
         controls = set(args.control_path or receipt["control_paths"])
     else:
         controls = control_paths(root, args.workflow_id, plan, paths, args.control_path or receipt["control_paths"])
     if controls != set(receipt["control_paths"]):
         raise CheckError("evidence_unusable", "Control artifact scope differs from approved intent")
-    aggregate = changed_paths_v2(root, receipt["baseline_ref"]) - controls
+    trusted=checked["controls"] if checked else None
+    aggregate = changed_paths_v2(root, receipt["baseline_ref"],controls=trusted) - controls
     dispatch = (aggregate if args.dispatch_baseline == receipt["baseline_ref"] else
-                changed_paths_v2(root, args.dispatch_baseline) - controls) if args.phase == "result" else set()
+                changed_paths_v2(root, args.dispatch_baseline,controls=trusted) - controls) if args.phase == "result" else set()
     delta = aggregate | dispatch
     output["changed_paths"] = sorted(delta)
     for path in sorted(delta - paths):
@@ -2203,6 +2339,8 @@ def arguments(argv: list[str]) -> argparse.Namespace:
                 command.add_argument("--previous-result-sha256", type=sha_arg)
                 command.add_argument("--review-receipt")
                 command.add_argument("--review-receipt-sha256", type=sha_arg)
+                command.add_argument("--schedule-state")
+                command.add_argument("--schedule-state-sha256", type=sha_arg)
             continue
         if mode in ("status", "prospective"):
             command.add_argument("--contract", choices=("v2",), required=True)

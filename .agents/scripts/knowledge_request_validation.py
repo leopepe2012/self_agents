@@ -26,6 +26,7 @@ def validate_request(operation,request):
         "reject-return":{"raw_return":"EvidencePointer","ordinary_evidence":"EvidencePointer","checker":"EvidencePointer",
                          "correction_unavailable_reason":"nonblank string","diagnostic":"EvidencePointer","resolution":"EvidencePointer"},
         "extend-retry-budget":{"extension":"EvidencePointer"},
+        "amend-staging-schedule":{"amendment":"EvidencePointer"},
         "declare-plan-controls":{"dispatch_id":"nonblank string","planned_paths":"path list",
                                  "control_paths":"path list","baseline":"EvidencePointer"},
         "register-plan-controls":{"window":"EvidencePointer"},
@@ -97,6 +98,10 @@ def validate_request(operation,request):
         fields={**fields,"infrastructure_evidence":"EvidencePointer"}
     if operation in ("interrupted","core-interrupted") and "return_unavailable_reason" in request:
         fields={**fields,"return_unavailable_reason":"nonblank string"}
+    if operation=="amend-staging-schedule" and set(request)-{"amendment"}:
+        reject("request_field_invalid","request","amendment only","remove_extra_schedule_fields")
+    if operation=="activation-plan" and "verification_revision" in request:
+        fields={**fields,"verification_revision":"EvidencePointer"}
     for field,expected in fields.items():
         hint="generate_completion_receipt" if field=="completion" else "supply_required_request_field"
         if field not in request:
@@ -114,7 +119,7 @@ def validate_request(operation,request):
             reject("request_field_invalid",field,expected,hint)
 
 BUILD_OPERATIONS=frozenset(("transition-publish","ordinary-publish","activation-plan",
-                            "activation-intent","core-prepare","core-review-prepare"))
+                            "activation-intent","core-prepare","core-review-prepare","amend-staging-schedule"))
 
 
 def build_request(root,state,operation,source):

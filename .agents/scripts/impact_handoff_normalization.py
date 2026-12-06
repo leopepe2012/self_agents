@@ -80,11 +80,13 @@ def committed_delta(root,workflow,boundary,resolution,receipt,*,historical=False
 def capture_mutation_delta(root,state,boundary,actual):
     """Pure proposal captured again during the existing resolution CAS."""
     from check_knowledge_targets import capture_v2_baseline,strict_v6_git_boundary
-    strict_v6_git_boundary(root)
+    from knowledge_core import controls_for_state
+    controls=controls_for_state(root,state)
+    strict_v6_git_boundary(root,controls)
     baseline=boundary["baseline"]
     evidence_bytes(root,baseline["ref"],baseline["sha256"])
-    post=canonical_digest(capture_v2_baseline(root))
-    if changed_paths_v2(root,baseline["ref"])!=set(actual):
+    post=canonical_digest(capture_v2_baseline(root,controls=controls,frontier=baseline))
+    if changed_paths_v2(root,baseline["ref"],controls=controls)!=set(actual):
         raise ImpactError("Mutation delta changed during settlement")
     source_report=None
     ref=state["artifacts"].get("implementation_report")
@@ -92,7 +94,7 @@ def capture_mutation_delta(root,state,boundary,actual):
         target=path_identity(root,ref)
         if target is not None:
             source_report={"ref":ref,"sha256":digest_bytes(evidence_bytes(root,ref))}
-    if canonical_digest(capture_v2_baseline(root))!=post:
+    if canonical_digest(capture_v2_baseline(root,controls=controls,frontier=baseline))!=post:
         raise ImpactError("Workspace changed during mutation settlement")
     return {"contract":DELTA_CONTRACT,"baseline":baseline,"changed_paths":sorted(actual),
             "post_workspace_digest":post,"source_report":source_report}
@@ -140,7 +142,9 @@ def authoritative_source(root, state_ref, state_sha256, source_state, source_ref
                     "dispatch_claim","partial_recovery"))):
             raise ImpactError("Expected settled current TESTING source and canonical runtime state")
         worktree.require_parent_idle(root,workflow)
-        strict_v6_git_boundary(root)
+        from knowledge_core import trusted_controls
+        controls=trusted_controls(root,intent)
+        strict_v6_git_boundary(root,controls)
         records=closed(root,workflow,k)
         if not records:
             raise ImpactError("No committed source dispatch")
@@ -201,7 +205,7 @@ def authoritative_source(root, state_ref, state_sha256, source_state, source_ref
         if pin is not None:
             if pin["source_report"] is None:
                 return unknown("SOURCE_REPORT_NOT_PINNED_AT_SETTLEMENT")
-            if pin["source_report"]!=report_pointer or canonical_digest(capture_v2_baseline(root))!=pin["post_workspace_digest"]:
+            if pin["source_report"]!=report_pointer or canonical_digest(capture_v2_baseline(root,controls=controls,frontier=boundary["baseline"]))!=pin["post_workspace_digest"]:
                 raise ImpactError("Current source report or workspace bytes drifted after settlement")
         if adapter=="settled_tester_mutation" and receipt.get("stage_dependencies",{}).get("source_change_ref")!=report_pointer:
             raise ImpactError("Settled tester source differs from pinned execution-plan source")
@@ -214,6 +218,7 @@ def authoritative_source(root, state_ref, state_sha256, source_state, source_ref
                 "mutation_lineage":lineage,"source_gap":("UNPINNED_POST_MUTATION_SNAPSHOT" if pin is None else
                     "FAILED_CURRENT_MUTATION" if resolution["outcome"]!="accepted" else None),
                 "verification_plan":verification,
+                "controls":controls,
                 "state":{"ref":state_ref,"sha256":state_sha256}}
     except (CheckError,OSError,ValueError,KeyError,TypeError,AttributeError) as exc:
         raise ImpactError(f"Authoritative source unavailable: {exc}") from exc
@@ -264,7 +269,7 @@ def normalize(root, handoff, cli_paths, *, baseline_ref=None, baseline_sha256=No
             raise ImpactError("Invalid delta baseline digest")
         try:
             raw=evidence_bytes(root,baseline_ref,baseline_sha256)
-            actual=changed_paths_v2(root,baseline_ref)
+            actual=changed_paths_v2(root,baseline_ref,controls=source.get("controls") if source else None)
             if digest_bytes(evidence_bytes(root,baseline_ref))!=digest_bytes(raw):
                 raise ImpactError("Delta baseline changed during normalization")
             actual=exact_paths(actual)
@@ -391,10 +396,10 @@ def normalize(root, handoff, cli_paths, *, baseline_ref=None, baseline_sha256=No
         effective=min((effective,prior_effective),key=rank.__getitem__)
     if source and source.get("identity") and source["identity"].get("mutation_delta"):
         from check_knowledge_targets import capture_v2_baseline,strict_v6_git_boundary
-        strict_v6_git_boundary(root)
+        strict_v6_git_boundary(root,source.get("controls"))
         identity=source["identity"]
         report=identity["source_report"]
-        if (canonical_digest(capture_v2_baseline(root))!=identity["mutation_delta"]["post_workspace_digest"]
+        if (canonical_digest(capture_v2_baseline(root,controls=source.get("controls"),frontier=source["baseline"]))!=identity["mutation_delta"]["post_workspace_digest"]
                 or digest_bytes(evidence_bytes(root,report["ref"]))!=report["sha256"]):
             raise ImpactError("Source workspace or report drifted during normalization")
     return {"changed_paths":sorted(actual),"declared_changed_paths":sorted(declared),

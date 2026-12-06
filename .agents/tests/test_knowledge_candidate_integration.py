@@ -53,9 +53,13 @@ class CandidateIntegrationTests(unittest.TestCase):
             with self.subTest(key=key):
                 bad=copy.deepcopy(revised);bad[key]=value
                 self.assertFalse(direct_plan_content_only(base,bad))
-        for key,value in (("kind","ignored_runtime"),("index_entry","100644 "+"e"*40+" 0")):
+        for key,value in (("kind","ignored_runtime"),):
             bad=copy.deepcopy(revised);bad["controls"][plan][key]=value
             self.assertFalse(direct_plan_content_only(base,bad))
+        # Index membership is not content identity (DEC-001): a record that
+        # differs only in index_entry is not a content-only refusal by itself.
+        bad=copy.deepcopy(revised);bad["controls"][plan]["index_entry"]="100644 "+"e"*40+" 0"
+        self.assertTrue(direct_plan_content_only(base,bad))
         bad=copy.deepcopy(revised);bad["controls"][plan]["entry"]["mode"]=0o755
         self.assertFalse(direct_plan_content_only(base,bad))
         bad=copy.deepcopy(revised);bad["controls"]["another.md"]=copy.deepcopy(bad["controls"][plan])
@@ -787,10 +791,12 @@ class CandidateIntegrationTests(unittest.TestCase):
             ws.write(ref, raw.decode("utf-8"))
             return {"ref": ref, "sha256": sha256(raw)}
         plan = ".agents/plans/b07/implementation.md"
+        verification_plan = ".agents/plans/b07/verification.md"
         source = "src/refund/new.py"
         verification = "tests/test_refund.py"
         doc = DOCS[REFUND]
         planned = [source, verification, INDEX, doc]
+        ws.write(verification_plan, "# Verification plan\n\nVP-001 fixture acceptance.\n")
         ws.write(plan, "# fixture change\nREQ-001 VP-001 TASK-001\n" + fence(
             "knowledge_bootstrap: true\nknowledge_targets:\n"
             f"  - capability: {REFUND}\n    doc: {doc}\n"
@@ -807,7 +813,8 @@ class CandidateIntegrationTests(unittest.TestCase):
         worktree.enroll(root, workflow, identity)
         state = {"workflow_id": workflow, "workflow_name": "wf_feature_development",
                  "workflow_definition_version": 6, "current_state": "PLAN_REVIEW",
-                 "artifacts": {"implementation_plan": plan},
+                 "artifacts": {"implementation_plan": plan,
+                               "verification_plan": verification_plan},
                  "approval": {"status": "approved", "knowledge_approval_ref": "fixture-approval",
                               "approved_scope": [source, INDEX, doc], "approved_verification_scope": [verification]},
                  "execution": {"project_knowledge": fragment(policy, profile="knowledge-core/harness-v1", worktree_identity=identity)}}
@@ -1396,7 +1403,7 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None):
             self.assertEqual((root/pinned["snapshot"]["ref"]).read_bytes(),verification_bytes)
             verification_path.write_bytes(verification_bytes+b"\npost-approval edit\n")
             try:
-                with self.assertRaisesRegex(CheckError,"verification plan differs"):
+                with self.assertRaisesRegex(CheckError,"verification plan differs|Approved verification bytes or mode changed"):
                     context(root,persisted)
             finally:
                 verification_path.write_bytes(verification_bytes)
@@ -2218,7 +2225,7 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None):
                         reserved=attempt_of("pre_implement_testing-1-2")
                         self.assertEqual(reserved["attempt"],2)
                         self.assertNotIn("retry_reservation",reserved)
-                        with self.assertRaisesRegex(CheckError,"Scheduled retry requires reserved earlier ID or explicit reapproval"):
+                        with self.assertRaisesRegex(CheckError,"Scheduled retry requires reserved earlier ID or explicit reapproval|has no reservation; reserve PRE retries"):
                             attempt_of("pre_implement_testing-unreserved-retry")
                         return
                     if recovery_cancel and stage=="IMPLEMENTATION":

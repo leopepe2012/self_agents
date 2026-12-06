@@ -61,13 +61,23 @@ class ScopeEvidenceTests(unittest.TestCase):
         ref = self.folder + "scope.json"
         return ref, self.save(ref, checked)
 
+    def kgf_accept(self, description, fn, *args, **kwargs):
+        """Run approved accepting behavior; an unexpected refusal is a failed assertion."""
+        try:
+            return fn(*args, **kwargs)
+        except CheckError as exc:
+            self.fail(f"{description} was refused: {exc}")
+
     def test_exact_controls_and_schedule(self):
-        checked = self.check(controls=[self.plan, self.spec])
+        checked = self.kgf_accept("committed control scope", self.check, controls=[self.plan, self.spec])
         ref, digest = self.pin(checked)
         self.assertEqual(read_scope_check(self.root, self.workflow, ref, digest), checked)
-        verify_scope_controls(self.root, checked)
+        self.kgf_accept("committed control verification", verify_scope_controls, self.root, checked)
         self.assertEqual(checked["staging_schedule"]["before_writer_dispatch_ids"], ["prep", "pre"])
-        self.assertEqual(checked["controls"][self.plan]["kind"], "tracked_plan")
+        control = checked["controls"][self.plan]
+        self.assertEqual(control["kind"], "worktree_plan")
+        self.assertIsNone(control["index_entry"])
+        self.assertEqual(control["entry"]["sha256"], sha256((self.root / self.plan).read_bytes()))
 
     def test_no_blanket_or_protected_exemptions(self):
         sibling = ".agents/plans/b02/unrelated.md"
@@ -412,20 +422,102 @@ class ScopeEvidenceTests(unittest.TestCase):
         self.run_cli(SCRIPT, *reconcile, success=False)
 
     def test_index_only_control_change_blocks(self):
-        checked = self.check()
+        # Historical name: index membership alone no longer blocks. Only a
+        # worktree identity change does (REQ-001, DEC-001).
+        checked = self.kgf_accept("index-only control scope", self.check)
         self.ws.write(self.plan, "# staged replacement\n")
         self.git("add", "--", self.plan)
         self.ws.write(self.plan, "# initial\n")
-        with self.assertRaises(CheckError):
+        self.kgf_accept("index-only control verification", verify_scope_controls, self.root, checked)
+        self.kgf_accept("index-only control recheck", self.check)
+        self.ws.write(self.plan, "# changed worktree bytes\n")
+        with self.assertRaises(CheckError) as caught:
             verify_scope_controls(self.root, checked)
-        with self.assertRaises(CheckError):
-            self.check()
+        self.assertEqual(caught.exception.path, self.plan)
+
+    def test_kgf_untracked_control_content_identity_and_later_mutation(self):
+        """VP-001: identical worktree bytes/mode are accepted regardless of tracking."""
+        plan = ".agents/plans/b02/untracked-control.md"
+        self.ws.write(plan, "# draft control\n")
+        artifacts = dict(self.artifacts, implementation_plan=plan)
+        checked = self.kgf_accept("untracked control scope", make_scope_check, self.root, self.workflow,
+                                  plan, "a" * 64, [self.source], artifacts, [plan], self.schedule)
+        control = checked["controls"][plan]
+        self.assertEqual(control["kind"], "worktree_plan")
+        self.assertIsNone(control["index_entry"])
+        self.assertEqual(control["entry"]["sha256"], sha256((self.root / plan).read_bytes()))
+        self.assertIsInstance(control["entry"]["mode"], int)
+        ref, digest = self.pin(checked)
+        self.assertEqual(self.kgf_accept("untracked control read", read_scope_check, self.root,
+                                         self.workflow, ref, digest), checked)
+        self.kgf_accept("untracked control verification", verify_scope_controls, self.root, checked)
+        # Index membership alone is not identity.
+        self.git("add", "--", plan)
+        self.kgf_accept("staged control verification", verify_scope_controls, self.root, checked)
+        self.git("reset", "-q", "HEAD", "--", plan)
+        self.kgf_accept("unstaged control verification", verify_scope_controls, self.root, checked)
+        # A later worktree change is refused and names the control path.
+        self.ws.write(plan, "# changed content\n")
+        with self.assertRaises(CheckError) as caught:
+            verify_scope_controls(self.root, checked)
+        self.assertEqual(caught.exception.path, plan)
+
+    def test_kgf_unsafe_untracked_controls_refused(self):
+        """VP-002: content identity never widens exact-path eligibility."""
+        sibling = ".agents/plans/b02/unrelated.md"
+        directory = ".agents/plans/b02/dir-control.md"
+        non_markdown = ".agents/plans/b02/control.json"
+        outside_plans = ".agents/scripts/local-control.md"
+        for ref in (sibling, non_markdown, outside_plans):
+            self.ws.write(ref, "# candidate\n")
+        (self.root / directory).mkdir(parents=True)
+        protected = "docs/domain/index.md"
+        self.ws.write(protected, "# index\n")
+        candidates = (sibling, directory, non_markdown, outside_plans, protected,
+                      self.spec.upper())
+        for ref in candidates:
+            with self.subTest(ref=ref), self.assertRaises(CheckError) as caught:
+                self.check(controls=[ref])
+            self.assertEqual(caught.exception.code, "scope_evidence_invalid")
+        link = ".agents/plans/b02/linked-control.md"
+        try:
+            os.symlink(self.plan, self.root / link)
+        except (OSError, NotImplementedError):
+            # Unprivileged Windows cannot create file symlinks; the remaining
+            # matrix still proves the safety boundary.
+            pass
+        else:
+            with self.assertRaises(CheckError):
+                self.check(controls=[link])
+        # The canonical ignored-runtime exception keeps its unchanged shape.
+        runtime_ref = self.folder + "diagnostic.json"
+        self.save(runtime_ref, {})
+        self.assertEqual(self.check(controls=[runtime_ref])["controls"][runtime_ref]["kind"],
+                         "ignored_runtime")
+
+    def test_kgf_staged_control_only_sparse_delta(self):
+        """VP-003/VP-018: control index drift invents no downstream delta."""
+        baseline_ref = self.folder + "kgf-baseline.json"
+        self.save(baseline_ref, capture_v2_baseline(self.root))
+        self.ws.write(self.plan, "# index-only replacement\n")
+        self.git("add", "--", self.plan)
+        self.ws.write(self.plan, "# initial\n")
+        self.assertEqual(changed_paths_v2(self.root, baseline_ref), set())
+        self.ws.write(self.plan, "# real unauthorized change\n")
+        self.assertIn(self.plan, changed_paths_v2(self.root, baseline_ref))
 
     def test_staged_only_and_unborn_repository_block(self):
         self.ws.write(self.plan, "# staged change\n")
         self.git("add", "--", self.plan)
-        with self.assertRaises(CheckError):
+        self.ws.write(self.plan, "# initial\n")
+        checked = self.kgf_accept("staged control scope", self.check)
+        self.kgf_accept("staged control verification", verify_scope_controls, self.root, checked)
+        self.ws.write(self.source, "delivery\n")
+        self.git("add", "--", self.source)
+        with self.assertRaises(CheckError) as caught:
             self.check()
+        self.assertEqual(caught.exception.path, self.source)
+        self.git("reset", "-q", "HEAD", "--", self.source)
         # A Git worktree with no commit cannot supply a baseline.
         from tempfile import TemporaryDirectory
         with TemporaryDirectory() as temp:

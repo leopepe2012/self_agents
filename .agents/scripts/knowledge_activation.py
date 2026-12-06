@@ -42,7 +42,7 @@ def candidate(root, state):
     return k, state["workflow_id"]
 
 
-def plan_check(root, state, request):
+def plan_check(root, state, request, *, retained_receipt=None):
     """Combine exact scope evidence with actual semantic preview before approval."""
     from knowledge_request_validation import validate_request
     validate_request("activation-plan",request)
@@ -51,6 +51,14 @@ def plan_check(root, state, request):
         reject("Plan check requires planning, supplied-plan review or approval state")
     if k.get("outstanding_boundary") or k.get("expected_review") or k.get("dispatch_claim") or k.get("plan_control_window"):
         reject("Resolve outstanding boundary before planning")
+    revision=None
+    if request.get("verification_revision"):
+        from knowledge_plan_contract import verification_revision_details
+        draft=pointer(root,workflow,request["verification_revision"]).get("approval") is None
+        revision=verification_revision_details(root,state,request["verification_revision"],draft=draft)
+        if draft:
+            return {"outcome":"verification_revision_approval_required","findings":[],
+                    "verification_revision":revision,"transition_authorized":False}
     scope_pointer = request["scope_check"]
     pointer(root, workflow, scope_pointer)
     checked = read_scope_check(root, workflow, scope_pointer["ref"], scope_pointer["sha256"])
@@ -58,7 +66,8 @@ def plan_check(root, state, request):
     registration=current_registration(root,state)
     actual = make_scope_check(root, workflow, checked["plan_ref"], k["policy"]["sha256"],
                               checked["planned_paths"], state["artifacts"], list(checked["controls"]),
-                              checked["staging_ref"],registration=registration)
+                              checked["staging_ref"],registration=registration,retained_controls=checked["controls"],
+                              verification_revision=request.get("verification_revision"),revision_state=state)
     if actual != checked:
         reject("Scope check differs from current plan, policy, controls or schedule")
     from knowledge_stage_evidence import parse_preparation_declaration
@@ -131,6 +140,11 @@ def plan_check(root, state, request):
                   opt_in_proposal=opt_in, superseded_rationales=sorted(set(superseded)))
     if verification is not None:
         output["verification_plan"]=verification
+    if retained_receipt is None or "verification_revision_identity" in retained_receipt:
+        from knowledge_plan_contract import revision_identity
+        output["verification_revision_identity"]=revision_identity(root,state)
+    if revision is not None:
+        output["verification_revision"]=revision
     if preparation is not None:
         output["preparation"]=preparation
         from knowledge_plan_contract import verify_plan_contract
@@ -230,9 +244,8 @@ def bind_checked(root, state, request):
                 or approval["remediation_approval_ref"]!=approval.get("knowledge_approval_ref")):
             reject("Remediation binding requires the exact presented plan check and recorded remediation approval")
     plan = pointer(root, workflow, plan_ptr)
-    if plan != plan_check(root, state, {"scope_check": plan["scope_check"],
-                "propose_opt_in_bootstrap": plan["opt_in_proposal"],
-                "supersede_rationale": plan["superseded_rationales"]}):
+    from knowledge_plan_contract import plan_request
+    if plan != plan_check(root, state, plan_request(plan),retained_receipt=plan):
         reject("Semantic plan receipt is stale or inconsistent")
     if plan["findings"] or plan["outcome"] not in {"passed", "not_enabled", "enabled_no_capture_required"}:
         reject("Semantic plan has not passed")
@@ -261,13 +274,25 @@ def bind_checked(root, state, request):
             reject("Direct revision must retain the prior approval without supersession")
         authorize_direct_revision(root,state,request,old,checked)
         direct_revision = True
+    if previous and plan.get("verification_revision") and (direct_revision or approval_ref==old["approval_ref"]):
+        reject("Verification revision requires separate new ordinary plan approval")
+    if previous:
+        from knowledge_staging_schedule import effective_schedule,validate_schedule
+        effective,amendment_head=effective_schedule(root,state,old)
+        if amendment_head is not None:
+            validate_schedule(checked["staging_schedule"])
+            old_ids=effective["before_writer_dispatch_ids"]
+            if (checked["staging_schedule"]["writer_dispatch_id"]!=effective["writer_dispatch_id"]
+                    or [did for did in checked["staging_schedule"]["before_writer_dispatch_ids"] if did in old_ids]!=old_ids):
+                reject("New approved intent must retain effective staging reservations")
     if previous and not direct_revision and approval_ref==old["approval_ref"] and plan["contract"]=="knowledge-plan-check/v4":
         prior=pointer(root,workflow,k["plan_check"])
         if prior.get("verification_plan")!=plan["verification_plan"]:
             reject("Same approval cannot silently revise verification plan")
     last, _ = latest(root, workflow, k) if previous else (None, None)
-    strict_v6_git_boundary(root)
-    if not previous and baseline_value != capture_v2_baseline(root):
+    from check_knowledge_targets import baseline_matches
+    strict_v6_git_boundary(root,checked["controls"])
+    if not previous and not baseline_matches(root,baseline_value,checked["controls"]):
         reject("Initial aggregate baseline differs from current capture")
     if previous:
         closed(root, workflow, k)
@@ -300,6 +325,16 @@ def bind_fragment(root, state, request):
                                       "entry_sequence":len(state["history"])}
     from workflow_definition import b4_profile
     plan_snapshot=None
+    plan=pointer(root,workflow,request["plan_check"])
+    if plan.get("verification_revision_identity"):
+        from knowledge_artifact_history import retain_bytes
+        from knowledge_plan_contract import revision_identity,retained_revision_identity
+        if revision_identity(root,state)!=plan["verification_revision_identity"]:
+            reject("Verification revision identity changed before binding")
+        identity=plan["verification_revision_identity"]
+        if retain_bytes(root,workflow,evidence_bytes(root,identity["original"]["ref"],identity["original"]["sha256"]))!=identity["snapshot"]:
+            reject("Verification revision snapshot retention differs")
+        retained_revision_identity(root,workflow,plan)
     if b4_profile(k):
         from knowledge_plan_contract import verify_bound_verification
         verify_bound_verification(root,state,pointer(root,workflow,request["plan_check"]),retain=True)
@@ -379,9 +414,11 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
         from knowledge_delivery_revision import redeliver
         from knowledge_return_rejection import commit as reject_return
         from knowledge_retry_extension import publish_extension
+        from knowledge_staging_schedule import proposal as amend_schedule
         from knowledge_plan_controls import publish_declaration,publish_registration,publish_supplied,publish_recovery
         from knowledge_return_correction import arm as correction_arm, claim as correction_claim, commit as correction_commit, commit_uncorrectable
         operations = {
+            "amend-staging-schedule": amend_schedule,
             "correction-arm": correction_arm,
             "correction-claim": correction_claim,
             "correction-commit": correction_commit,

@@ -95,6 +95,40 @@ class ContractValidatorTests(unittest.TestCase):
         self.assertEqual(count, 1, f"state section {state} not found in {path}")
         path.write_text(updated, encoding="utf-8")
 
+    def test_kgf_normative_contract_and_checklist_semantics(self) -> None:
+        """VP-016: normative contracts and knowledge docs carry the approved guard semantics."""
+        runtime = (REPO_ROOT / ".agents/orchestration/contracts/RUNTIME_CONTRACT.md").read_text(encoding="utf-8")
+        runtime_requirements = (
+            (r"(?i)worktree_plan|worktree content identity", "content control identity"),
+            (r"(?i)staged[^\n]{0,100}control|control[^\n]{0,100}staged", "staged control policy"),
+            (r"amend-staging-schedule", "schedule amendment operation"),
+            (r"(?i)verification[-_ ]revision", "verification-plan revision evidence"),
+            (r"(?i)evidence[- ]bearing", "evidence-bearing case protection"),
+            (r"(?i)profile[- ]independent|every (?:scheduled |dispatched )?profile|all profiles",
+             "universal scheduled pending guard"),
+        )
+        for pattern, label in runtime_requirements:
+            with self.subTest(contract="RUNTIME_CONTRACT.md", requirement=label):
+                self.assertRegex(runtime, pattern, label)
+        orchestrator = (REPO_ROOT / ".agents/orchestration/ORCHESTRATOR.md").read_text(encoding="utf-8")
+        with self.subTest(contract="ORCHESTRATOR.md", requirement="reserved PRE retries"):
+            self.assertRegex(orchestrator,
+                             r"(?i)\breserved?\b[^\n]{0,160}(?:PRE|pre[-_ ]test)|(?:PRE|pre[-_ ]test)[^\n]{0,160}\breserved?\b",
+                             "checklist reserves PRE retries before approval")
+        with self.subTest(contract="ORCHESTRATOR.md", requirement="pre-index reconciliation"):
+            self.assertRegex(orchestrator,
+                             r"(?i)reconcil[^\n]{0,200}index|index[^\n]{0,200}reconcil",
+                             "checklist runs result reconciliation before indexing")
+        for relative in ("docs/domain/harness/core-admission.md",
+                         "docs/domain/harness/knowledge-intent-binding.md"):
+            with self.subTest(document=relative):
+                text = (REPO_ROOT / relative).read_text(encoding="utf-8")
+                self.assertIn("2026-12-06-knowledge-guard-fixes", text)
+        for script in ("validate_workflow_contracts.py", "validate_runtime_state.py"):
+            with self.subTest(validator=script):
+                result = self.run_validator(script, REPO_ROOT)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_testing_efficiency_validator_mutations(self) -> None:
         """VP-013: each new structural or marker violation is rejected."""
         markers = {

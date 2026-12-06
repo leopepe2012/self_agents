@@ -533,13 +533,15 @@ def observe(root,state,request,*,_locked=False):
         outputs=state.get("metadata",{}).get("raw_context",{}).get("agent_outputs")
         if not isinstance(outputs,list) or any(isinstance(x,dict) and x.get("dispatch_id")==b["dispatch_id"] for x in outputs):
             reject("indexed_return_requires_ordinary_reconciliation: Indexed ordinary return requires ordinary reconciliation")
-        strict_v6_git_boundary(root)
+        from knowledge_core import trusted_controls
+        controls=trusted_controls(root,intent)
+        strict_v6_git_boundary(root,controls)
         if b["contract"]==MUTATION:
-            snapshot=capture_v2_baseline(root)
+            snapshot=capture_v2_baseline(root,controls=controls,frontier=b["baseline"])
             if snapshot["head"]!=pointer(root,workflow,b["baseline"])["head"]:
                 reject("Original Git HEAD changed")
         elif b["contract"]==REVIEW:
-            if b["cycle"]!=state["execution"]["review_cycle"] or not same_reconciliation(reconcile(root,workflow,k,intent,"review"),pointer(root,workflow,b["readiness"])):
+            if b["cycle"]!=state["execution"]["review_cycle"] or not same_reconciliation(reconcile(root,workflow,k,intent,"review",state=state),pointer(root,workflow,b["readiness"])):
                 reject("Original review readiness changed")
         else:
             reject("Unknown boundary type")

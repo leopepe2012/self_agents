@@ -581,6 +581,61 @@ class CheckKnowledgeTargetsTests(unittest.TestCase):
                 else:
                     self.assert_run(run, 1, pairs={("history_reference_missing", COUPON)})
 
+    def test_kgf_completion_link_matrix_uses_actual_git_ignore(self) -> None:
+        """VP-006: the DEC-007 link rule follows real check-ignore, not index state."""
+        update = declaration([Target(COUPON, "update")])
+
+        def scenario(variant, plan_setup, history: str) -> Run:
+            ws = Workspace(self, **variant)
+            ws.declare(update)
+            plan_setup(ws)
+            baseline = ws.capture("B0")
+            ws.touch(SRC_A)
+            ws.edit_doc(COUPON, ref=history)
+            return ws.run("complete", baseline=baseline, workflow_id=WORKFLOW_ID)
+
+        def untracked(ws: Workspace) -> None:
+            git(ws.root, "rm", "--cached", "-q", "--", PLAN)
+
+        def staged(ws: Workspace) -> None:
+            ws.touch(PLAN, "\n# staged plan edit\n")
+            git(ws.root, "add", "--", PLAN)
+
+        cases = (
+            ("untracked nonignored plan needs a link", {}, untracked, LINK_REF + "\n", 0),
+            ("staged nonignored plan needs a link", {}, staged, LINK_REF + "\n", 0),
+            ("committed nonignored plan needs a link", {}, lambda ws: None, LINK_REF + "\n", 0),
+            ("nonignored plan rejects a bare workflow token", {}, untracked,
+             f"Changed in {WORKFLOW_ID}.\n", 1),
+        )
+        for label, variant, setup, history, code in cases:
+            with self.subTest(case=label):
+                self.assert_run(scenario(variant, setup, history), code)
+        ignored = Workspace(self, ignore_plans=True)
+        ignored.declare(update)
+        git(ignored.root, "add", "-f", "--", PLAN)
+        ignored.commit("tracked plan matching ignore pattern")
+        baseline = ignored.capture("B0")
+        ignored.touch(SRC_A)
+        ignored.write(DOCS[COUPON], "# Coupon\n\nCoupon rules.\n\n" + LINK_REF + "\n")
+        # Git check-ignore reports the tracked path as nonignored: index
+        # membership wins over the pattern, so the link rule applies.
+        self.assert_run(ignored.run("complete", baseline=baseline, workflow_id=WORKFLOW_ID), 0)
+        ignored.write(DOCS[COUPON], "# Coupon\n\nCoupon rules.\n\n" + f"Changed in {WORKFLOW_ID}.\n")
+        self.assert_run(ignored.run("complete", baseline=baseline, workflow_id=WORKFLOW_ID), 1,
+                        codes={"history_reference_missing"})
+        untracked_ignored = Workspace(self, ignore_plans=True)
+        untracked_ignored.declare(update)
+        baseline = untracked_ignored.capture("B0")
+        untracked_ignored.touch(SRC_A)
+        untracked_ignored.write(DOCS[COUPON], "# Coupon\n\nCoupon rules.\n\n" + f"Changed in {WORKFLOW_ID}.\n")
+        self.assert_run(untracked_ignored.run("complete", baseline=baseline,
+                                              workflow_id=WORKFLOW_ID), 0)
+        untracked_ignored.write(DOCS[COUPON], "# Coupon\n\nCoupon rules.\n\n" + LINK_REF + "\n")
+        self.assert_run(untracked_ignored.run("complete", baseline=baseline,
+                                              workflow_id=WORKFLOW_ID), 1,
+                        codes={"history_reference_missing"})
+
     def test_vp008_aggregate_across_dispatches(self) -> None:
         """VP-008 (REQ-008, SC-11): complete judges the aggregate since B0; result judges one dispatch since B1."""
 
@@ -1498,6 +1553,143 @@ class KnowledgeV2EnforcementTests(unittest.TestCase):
         self.assertIn("revision_unreconciled_delta", self.codes(self.bind(
             "--previous-intent", self.intent, "--previous-intent-sha256", self.intent_digest,
             "--previous-result", prior, "--previous-result-sha256", digest, code=1)))
+
+    def test_kgf_revision_delta_reports_all_sorted_paths(self) -> None:
+        """VP-015: the first refusal lists every sorted exact offending path."""
+        self.pin()
+        self.write_feature()
+        prior = ".baselines/accepted.json"
+        digest = self.save(prior, self.result())
+        self.ws.touch(SRC_A)
+        self.ws.touch(SRC_MISC)
+        data = self.bind(
+            "--previous-intent", self.intent, "--previous-intent-sha256", self.intent_digest,
+            "--previous-result", prior, "--previous-result-sha256", digest, code=1)
+        finding = next(item for item in data["findings"] if item["code"] == "revision_unreconciled_delta")
+        detail = finding["detail"]
+        paths = sorted([SRC_A, SRC_MISC])
+        for path in paths:
+            self.assertIn(path, detail)
+        self.assertEqual([detail.index(path) for path in paths],
+                         sorted(detail.index(path) for path in paths))
+
+    def test_kgf_snapshot_difference_reports_identifiable_or_unavailable_detail(self) -> None:
+        """VP-015: snapshot-only disagreement names paths or says detail is unavailable."""
+        self.pin()
+        self.write_feature()
+        prior = ".baselines/accepted.json"
+        digest = self.save(prior, self.result())
+        self.ws.touch(self.source)
+        data = self.bind(
+            "--previous-intent", self.intent, "--previous-intent-sha256", self.intent_digest,
+            "--previous-result", prior, "--previous-result-sha256", digest, code=1)
+        finding = next(item for item in data["findings"] if item["code"] == "revision_unreconciled_delta")
+        detail = finding["detail"].lower()
+        self.assertTrue(self.source in detail or "unavailable" in detail or "path detail" in detail)
+
+    def test_kgf_raw_reconcile_accepts_verified_schedule_state(self) -> None:
+        """VP-010: a lone schedule-state input is a structured refusal, never argparse."""
+        self.pin()
+        self.save(".baselines/schedule-state.json", {"contract": "knowledge-runtime-state/v1"})
+        completed = subprocess.run(
+            [sys.executable, str(SCRIPT), "reconcile", "--contract", "v2",
+             "--workflow-id", WORKFLOW_ID, "--phase", "result",
+             "--intent", self.intent, "--intent-sha256", self.intent_digest,
+             "--control-path", PLAN, "--schedule-state", ".baselines/schedule-state.json",
+             "--root", str(self.root)],
+            cwd=self.root, capture_output=True, text=True, encoding="utf-8")
+        output = completed.stdout + completed.stderr
+        self.assertNotIn("unrecognized arguments", output,
+                         "reconcile must parse --schedule-state")
+        self.assertNotIn("invalid choice", output)
+        try:
+            data = json.loads(completed.stdout)
+        except ValueError:
+            self.fail(f"reconcile --schedule-state was rejected before execution: {completed.stderr.strip()}")
+        self.assertNotEqual(data.get("outcome"), "passed")
+        self.assertTrue(data.get("findings"), "a lone schedule-state input must refuse")
+
+    def test_kgf_effective_schedule_chain_applies_only_after_its_frontier(self) -> None:
+        """VP-009/VP-010: exact approval and chronology gate the effective schedule."""
+        sys.path.insert(0, str(SCRIPT.parent))
+        from knowledge_staging_schedule import APPROVAL, CONTRACT, effective_schedule, read_chain
+        from check_knowledge_targets import CheckError, canonical_digest
+
+        workflow = WORKFLOW_ID
+        folder = f".agents/orchestration/runtime/{workflow}-evidence/"
+
+        def write(name: str, value: object) -> dict:
+            ref = folder + name
+            self.ws.write(ref, json.dumps(value, sort_keys=True))
+            return {"ref": ref, "sha256": sha256((self.root / ref).read_bytes())}
+
+        prior = {"writer_dispatch_id": "W", "before_writer_dispatch_ids": ["P1"]}
+        amended = {"writer_dispatch_id": "W", "before_writer_dispatch_ids": ["P1", "T2"]}
+        intent_value = {"contract": "knowledge-intent/v2", "workflow_id": workflow,
+                        "staging_schedule": prior}
+        intent = write("kgf-intent.json", intent_value)
+        provenance = write("kgf-provenance.json", {"intent": intent,
+                                                   "native_owner": "a" * 64})
+        boundary = write("kgf-boundary.json", {"dispatch_id": "P1", "entry_sequence": 0})
+        resolution = write("kgf-resolution.json", {"boundary": boundary})
+
+        def amendment(name: str, *, count: int = 1, sequence: int = 0,
+                      history=(), boundary_prefix=None, prior_digest=None,
+                      approval_ref: str = "user-approval:amend-1",
+                      previous=None, new_schedule=None) -> dict:
+            body = {"contract": CONTRACT, "workflow_id": workflow, "intent": intent,
+                    "prior_schedule_digest": prior_digest or canonical_digest(prior),
+                    "new_schedule": new_schedule or amended,
+                    "previous_amendment": previous, "after_boundary_count": count,
+                    "boundary_prefix_digest": canonical_digest(
+                        boundary_prefix if boundary_prefix is not None else [resolution][:count]),
+                    "entry_sequence": sequence,
+                    "history_digest": canonical_digest(list(history)),
+                    "owner": {"native_owner": "a" * 64}, "reason": "fixture amendment"}
+            approval = write(name + "-approval.json", {"contract": APPROVAL,
+                                                       "confirmed": True,
+                                                       "approval_ref": approval_ref,
+                                                       "amendment": body})
+            return write(name + ".json", {**body, "approval": approval})
+
+        record = amendment("kgf-amendment")
+        knowledge = {"intent": intent, "boundary_history": [resolution],
+                     "intent_provenance": [provenance], "staging_amendments": [record]}
+        state = {"workflow_id": workflow, "history": [],
+                 "execution": {"project_knowledge": knowledge}}
+        self.assertEqual([ref for ref, _ in read_chain(self.root, state, historical=True)],
+                         [record])
+        self.assertEqual(effective_schedule(self.root, state, intent_value, frontier=0,
+                                            historical=True), (prior, None))
+        self.assertEqual(effective_schedule(self.root, state, intent_value, frontier=1,
+                                            historical=True), (amended, record))
+        unamended = {"workflow_id": workflow, "history": [],
+                     "execution": {"project_knowledge": {**knowledge,
+                                                         "staging_amendments": []}}}
+        self.assertEqual(read_chain(self.root, unamended, historical=True), [])
+        self.assertEqual(effective_schedule(self.root, unamended, intent_value, historical=True),
+                         (prior, None))
+
+        def refused(candidate: dict, pattern: str, state_value=state) -> None:
+            with self.assertRaisesRegex(CheckError, pattern):
+                read_chain(self.root, {**state_value,
+                                       "execution": {"project_knowledge": {
+                                           **state_value["execution"]["project_knowledge"],
+                                           "staging_amendments": [candidate]}}}, historical=True)
+
+        refused(amendment("kgf-wrong-approval", approval_ref="plan-approval"),
+                "Exact user approval")
+        refused(amendment("kgf-wrong-prior", prior_digest=canonical_digest(amended)),
+                "prior schedule")
+        history = [{"sequence": 1, "from_state": "PLANNING", "to_state": "PLAN_REVIEW"}]
+        past = {"workflow_id": workflow, "history": history,
+                "execution": {"project_knowledge": {**knowledge,
+                                                    "staging_amendments": []}}}
+        refused(amendment("kgf-past-boundary", count=0, sequence=1, history=history),
+                "cannot authorize a boundary in the past", past)
+        refused({"ref": folder + "missing.json", "sha256": "0" * 64},
+                "Missing evidence or SHA-256 mismatch")
+
 
     def test_staging_rejects_writer_and_unknown_dispatch(self) -> None:
         stage = ".baselines/staging.json"

@@ -143,6 +143,26 @@ def verify(root,state,intents,intent_refs,ordered,records):
         scope=pointer(root,workflow,plan["scope_check"],historical=True)
         verify_plan_contract(k,plan,scope)
         verify_retained_verification(root,plan,historical=True)
+        if plan.get("verification_revision"):
+            if prior is None or approval.get("knowledge_approval_ref")==prior["approval"].get("knowledge_approval_ref"):
+                reject("Historical verification revision requires new ordinary approval")
+            from knowledge_plan_contract import verify_revision_history
+            prior_plan=pointer(root,workflow,prior["plan_check"],historical=True)
+            if plan["verification_revision"]["evidence"]!=scope.get("verification_revision"):
+                reject("Historical verification revision scope differs")
+            verify_revision_history(root,state,plan,prior_plan,prior["intent"],entry)
+        if i:
+            from knowledge_staging_schedule import effective_schedule,validate_schedule
+            previous_intent=intents[ordered[i-1]]
+            count=sum(b.get("entry_sequence",0)<entry for b,e in records)
+            effective,amendment_head=effective_schedule(root,state,previous_intent,intent_ref=intent_refs[ordered[i-1]],
+                                                       frontier=count,entry_sequence=entry,historical=True)
+            if amendment_head is not None:
+                schedule=validate_schedule(intent.get("staging_schedule"))
+                ids=effective["before_writer_dispatch_ids"]
+                if (schedule["writer_dispatch_id"]!=effective["writer_dispatch_id"]
+                        or [did for did in schedule["before_writer_dispatch_ids"] if did in ids]!=ids):
+                    reject("Historical new intent discarded effective staging reservations")
         if typed:
             if value.get("plan_snapshot")!=snapshots[i]:
                 reject("Historical provenance differs from approved snapshot")

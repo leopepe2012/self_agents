@@ -198,6 +198,66 @@ class ReuseCycleTests(RunCachedCheckTestCase):
 
 
 class RefusalTests(RunCachedCheckTestCase):
+    def test_kgf_staged_control_without_verified_scope_stays_strict(self) -> None:
+        """VP-018: a standalone cached witness cannot invent a staged-control exemption."""
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
+        subprocess.run(["git", "config", "user.email", "fixture@example.invalid"], cwd=self.root, check=True)
+        subprocess.run(["git", "config", "user.name", "Fixture"], cwd=self.root, check=True)
+        (self.root / ".gitignore").write_text(".agents/orchestration/runtime/\n__pycache__/\n*.pyc\n", encoding="utf-8")
+        control = self.root / ".agents" / "plans" / "kgf" / "implementation.md"
+        control.parent.mkdir(parents=True, exist_ok=True)
+        control.write_text("# approved plan\n", encoding="utf-8")
+        subprocess.run(["git", "add", "-A"], cwd=self.root, check=True)
+        subprocess.run(["git", "commit", "-qm", "fixture"], cwd=self.root, check=True)
+        control.write_text("# index-only replacement\n", encoding="utf-8")
+        subprocess.run(["git", "add", "--", str(control)], cwd=self.root, check=True)
+        control.write_text("# approved plan\n", encoding="utf-8")
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--root", str(self.root), "--workflow-id", "wf-cache",
+             "--command", CMD_RT, "--json", "--evidence-case-id", "VP-018", "--cycle-token", "kgf-strict"],
+            capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("Staged changes", result.stderr)
+        self.assertFalse(any((self.evidence / "cached-checks").glob("executed-*.json")))
+        # A verified exact control is content-identity exempt: index-only
+        # membership is not a workspace mutation, but real bytes changes refuse.
+        sys.path.insert(0, str(SCRIPTS_DIR))
+        from check_knowledge_targets import CheckError, make_scope_check
+        from knowledge_reuse_freshness import static_snapshot
+        control_rel = control.relative_to(self.root).as_posix()
+        checked = make_scope_check(self.root, "wf-cache", control_rel, "a" * 64,
+                                   ["src/a.py"], {"implementation_plan": control_rel},
+                                   [control_rel], None)
+        controls = checked["controls"]
+        self.assertEqual(controls[control_rel]["kind"], "worktree_plan")
+        before = static_snapshot(self.root, controls)
+        self.assertEqual(static_snapshot(self.root, controls), before)
+        subprocess.run(["git", "reset", "-q", "HEAD", "--", str(control)],
+                       cwd=self.root, check=True)
+        unstaged = static_snapshot(self.root, controls)
+        subprocess.run(["git", "add", "--", str(control)], cwd=self.root, check=True)
+        self.assertEqual(static_snapshot(self.root, controls), unstaged)
+        state_ref = ".agents/orchestration/runtime/wf-cache.json"
+        state_path = self.root / state_ref
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        state_path.write_text(json.dumps({
+            "workflow_id": "wf-cache",
+            "execution": {"dispatch_return": {"cycle_token": "kgf-verified"},
+                          "project_knowledge": {}}}), encoding="utf-8")
+        module = load_module()
+        from unittest.mock import patch
+        with patch("knowledge_core.context", return_value=({}, {}, "wf-cache")), \
+                patch("knowledge_core.trusted_controls", return_value=controls):
+            code = module.main(["--root", str(self.root), "--workflow-id", "wf-cache",
+                                "--command", CMD_RT, "--json",
+                                "--evidence-case-id", "VP-018",
+                                "--cycle-token", "kgf-verified"])
+        self.assertEqual(code, 0)
+        self.assertTrue(any((self.evidence / "cached-checks").glob("executed-*.json")))
+        control.write_text("# real control content change\n", encoding="utf-8")
+        with self.assertRaises(CheckError):
+            static_snapshot(self.root, controls)
+
     def test_non_allowlisted_command_refused(self) -> None:
         result = self.run_check("python .agents/scripts/run_scoped_tests.py --help")
         self.assertEqual(result.returncode, 2)

@@ -63,11 +63,11 @@ def strict_static_fingerprint(root):
     return digest.hexdigest(),len(files)
 
 
-def static_snapshot(root):
-    strict_v6_git_boundary(root)
-    workspace=canonical_digest(capture_v2_baseline(root))
+def static_snapshot(root,controls=None,*,frontier=None):
+    strict_v6_git_boundary(root,controls)
+    workspace=canonical_digest(capture_v2_baseline(root,controls=controls,frontier=frontier))
     fingerprint,count=strict_static_fingerprint(root)
-    if (canonical_digest(capture_v2_baseline(root))!=workspace
+    if (canonical_digest(capture_v2_baseline(root,controls=controls,frontier=frontier))!=workspace
             or strict_static_fingerprint(root)!=(fingerprint,count)):
         reject("Workspace changed during input capture")
     return {"workspace_digest":workspace,"fingerprint":fingerprint,"fingerprint_files":count}
@@ -78,7 +78,7 @@ def witness_ref(workflow,cycle,case,command):
     return f".agents/orchestration/runtime/{workflow}-evidence/cached-checks/executed-{digest}.json"
 
 
-def no_change_lineage(root,workflow,records,workspace):
+def no_change_lineage(root,workflow,records,workspace,*,controls=None,frontier=None):
     """Full ordered relevant lineage; exact whole-worktree policy, not net delta."""
     from knowledge_core import MUTATION,pointer
     from impact_handoff_normalization import committed_delta,ImpactError
@@ -92,8 +92,13 @@ def no_change_lineage(root,workflow,records,workspace):
         except ImpactError as exc:
             reject(str(exc))
         pin=value["pin"] if value else None
-        if (not pin or value["changed_paths"] or pin["post_workspace_digest"]!=workspace
-                or canonical_digest(pointer(root,workflow,b["baseline"],historical=True))!=workspace):
+        from check_knowledge_targets import normalize_control_frontier
+        baseline=pointer(root,workflow,b["baseline"],historical=True)
+        # Prove the retained zero-delta pin in its own wire shape before
+        # comparing control membership at the origin witness's frontier.
+        if (not pin or value["changed_paths"]
+                or pin["post_workspace_digest"]!=canonical_digest(baseline)
+                or canonical_digest(normalize_control_frontier(baseline,controls,frontier))!=workspace):
             reject("Intervening mutation or incomplete snapshot lineage")
 
 
@@ -225,7 +230,11 @@ def _validate(root,state,plan,decision):
             or w["cycle_token"]!=revision["cycle_token"] or w["case_id"]!=case or w["command"]!=command
             or w["status"]!="executed" or type(w["exit_code"]) is not int or w["exit_code"]!=0):
         reject("Original static witness identity or result differs")
-    snapshot=static_snapshot(root)
+    from knowledge_core import controls_for_state
+    from check_knowledge_targets import normalize_control_frontier
+    controls=controls_for_state(root,state)
+    frontier=pointer(root,origin_workflow,b["baseline"],historical=True)
+    snapshot=static_snapshot(root,controls,frontier=frontier)
     workspace=snapshot["workspace_digest"]
     if w["snapshot"]!=snapshot or revision["workspace_digest"]!=workspace:
         reject("Original input snapshot differs from current workspace")
@@ -245,9 +254,9 @@ def _validate(root,state,plan,decision):
                       revision["dependencies"]["source_change_ref"],b["intent_digest"],
                       entry_limit=b["entry_sequence"],historical=True)
     index=next(i for i,(ob,oe) in enumerate(origins) if ob["dispatch_id"]==b["dispatch_id"])
-    no_change_lineage(root,origin_workflow,origins[index:],workspace)
+    no_change_lineage(root,origin_workflow,origins[index:],workspace,controls=controls,frontier=frontier)
     if origin_workflow!=workflow:
-        no_change_lineage(root,workflow,records,workspace)
+        no_change_lineage(root,workflow,records,workspace,controls=controls,frontier=frontier)
     # Current source is bound to the actual production entry, not a caller
     # supplied delta or a previous workflow's current alias.
     report_ref=plan.get("source_change_ref")
@@ -262,8 +271,9 @@ def _validate(root,state,plan,decision):
     if active:
         ab=pointer(root,workflow,active)
         if (ab["role"]!="tester" or ab["state"]!="TESTING"
-                or canonical_digest(pointer(root,workflow,ab["baseline"]))!=workspace):
+                or canonical_digest(normalize_control_frontier(
+                    pointer(root,workflow,ab["baseline"]),controls,frontier))!=workspace):
             reject("Active mutation differs from reuse input snapshot")
-    if static_snapshot(root)!=snapshot:
+    if static_snapshot(root,controls,frontier=frontier)!=snapshot:
         reject("Workspace changed during reuse validation")
     return {"report":source["pointer"],"origin":lp,"inputs":[source["pointer"],wp,lp]}

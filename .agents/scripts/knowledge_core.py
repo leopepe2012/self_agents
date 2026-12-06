@@ -87,6 +87,9 @@ def context(root, state):
     plan = pointer(root, workflow, k["plan_check"])
     from knowledge_plan_contract import verify_live_plan
     verify_live_plan(root,k,plan,checked)
+    verification=plan.get("verification_revision_identity")
+    if verification and verification["original"]["ref"]!=state["artifacts"].get("verification_plan"):
+        reject("Approved verification identity differs from authoritative artifact")
     approval = state["approval"]
     paths = approved_scope(state)
     if (approval.get("status") not in ("approved", "granted")
@@ -109,6 +112,9 @@ def context(root, state):
     if b3_profile(k):
         from knowledge_retry_policy import verified_state_view
         verified_state_view(root, state)
+    if "staging_amendments" in k:
+        from knowledge_staging_schedule import read_chain
+        read_chain(root,state)
     return k, intent, workflow
 
 
@@ -445,13 +451,45 @@ def same_reconciliation(current, retained):
             == {key: value for key, value in retained.items() if key != "policy_drift"})
 
 
-def reconcile(root, workflow, k, intent, phase, *, boundary=None, pending=False, review=None):
+def require_pending_reservation(k,schedule,preflight,did,stage):
+    # A ready gate can still carry pending capture obligations.
+    if ((schedule or harness_profile(k)) and (preflight.get("pending") or preflight.get("outcome")=="pending")
+            and did not in ([schedule["writer_dispatch_id"],*schedule["before_writer_dispatch_ids"]] if schedule else [])
+            and stage not in ("IMPLEMENTATION","REMEDIATION")):
+        raise CheckError("pending_schedule_missing",
+                         f"Pending preflight dispatch {did} has no reservation; reserve PRE retries before approval or publish an approved staging-schedule amendment")
+
+
+def trusted_controls(root,intent):
+    checked=scope_matches_intent(root,intent,current=True)
+    return checked["controls"] if checked else None
+
+
+def controls_for_state(root,state):
+    k=state.get("execution",{}).get("project_knowledge",{})
+    if not k.get("intent"):
+        return None
+    return trusted_controls(root,pointer(root,state["workflow_id"],k["intent"]))
+
+
+def controls_for_boundary(root,workflow,boundary):
+    provenance=pointer(root,workflow,boundary["intent_provenance"])
+    return trusted_controls(root,pointer(root,workflow,provenance["intent"]))
+
+
+
+def reconcile(root, workflow, k, intent, phase, *, boundary=None, pending=False, review=None,state=None):
     last, _ = latest(root, workflow, k)
     base = boundary["baseline"] if boundary else {}
     output = {"outcome": "passed", "findings": [], "transition_authorized": False}
-    strict_v6_git_boundary(root)
+    from knowledge_staging_schedule import effective_schedule
+    if k.get("staging_amendments") and state is None:
+        reject("Amended reconciliation requires verified runtime context")
+    schedule,head=effective_schedule(root,state,intent) if state else (intent.get("staging_schedule"),None)
+    strict_v6_git_boundary(root,trusted_controls(root,intent))
     reconcile_intent(root, argparse.Namespace(
         workflow_id=workflow, intent=k["intent"]["ref"], intent_sha256=k["intent"]["sha256"],
+        verified_schedule=(schedule,head),
         loaded_intent=intent, phase=phase, control_path=[], dispatch_baseline=base.get("ref"),
         dispatch_baseline_sha256=base.get("sha256"), allow_pending=pending,
         dispatch_id=boundary["dispatch_id"] if boundary else None,
@@ -610,7 +648,11 @@ def prepare(root, state, request, *, review=False):
             reject("Logical stage slot correction budget exhausted")
     if request.get("slot_id", slot) != slot or type(request.get("attempt", attempt)) is not int or request.get("attempt", attempt) != attempt:
         reject("Caller cannot substitute the derived slot or attempt")
-    schedule = intent.get("staging_schedule")
+    from knowledge_staging_schedule import effective_schedule
+    schedule,_ = effective_schedule(root,state,intent)
+    if not review:
+        preflight=reconcile(root,workflow,k,intent,"preflight",state=state)
+        require_pending_reservation(k,schedule,preflight,did,state["current_state"])
     allocation = {"dispatch_id": did, "attempt": attempt, "state": state["current_state"],
                   "role": role, "intent_digest": k["intent"]["sha256"]}
     check_retry_predecessor(k, allocation, prior)
@@ -644,7 +686,7 @@ def prepare(root, state, request, *, review=False):
         if not any(b["state"] == "TESTING" and e["outcome"] == "accepted"
                    and e.get("receipt") == last for b, e in records):
             reject("Latest result must be a successful final testing dispatch")
-        readiness = reconcile(root, workflow, k, intent, "review")
+        readiness = reconcile(root, workflow, k, intent, "review",state=state)
         cycle = state["execution"]["review_cycle"]
         if type(cycle) is not int or cycle < 0:
             reject("Invalid existing review cycle")
@@ -671,16 +713,9 @@ def prepare(root, state, request, *, review=False):
                 old.get("tester_cycle_token")==token for old,_ in records):
             reject("B3 tester allocation requires a unique opened cycle token")
         common["tester_cycle_token"]=token
-    preflight = reconcile(root, workflow, k, intent, "preflight")
-    # Preflight's ready outcome means the gate could be evaluated, not
-    # that all capture obligations are fulfilled. Reconciliation reports
-    # unfulfilled obligations in the pending list even when outcome=ready.
-    if (harness_profile(k) and (preflight.get("pending") or preflight.get("outcome") == "pending")
-            and did not in ([schedule["writer_dispatch_id"]] + schedule["before_writer_dispatch_ids"] if schedule else [])
-            and state["current_state"] not in ("IMPLEMENTATION", "REMEDIATION")):
-        raise CheckError("pending_schedule_missing", "Pending preflight requires a scheduled writer deadline before arming")
-    strict_v6_git_boundary(root)
-    baseline = capture_v2_baseline(root)
+    controls=trusted_controls(root,intent)
+    strict_v6_git_boundary(root,controls)
+    baseline = capture_v2_baseline(root,controls=controls)
     return {"boundary": {**common, "contract": MUTATION, "ownership": ownership,
                          "approval_ref": intent["approval_ref"], "scope_digest": canonical_digest(sorted(intent["planned_paths"])),
                          "allowed_paths": sorted(scope), "staging_slot": did if schedule and did in (
@@ -691,17 +726,23 @@ def prepare(root, state, request, *, review=False):
 def arm(root, state, request, *, review=False):
     # Recompute pre-dispatch evidence before accepting pointers; no caller-selected baseline.
     proposal = prepare(root, state, request, review=review)
-    k, _, workflow = context(root, state)
+    k, intent, workflow = context(root, state)
     candidate = dict(proposal["boundary"])
     for name in (("readiness",) if review else ("preflight", "baseline")):
         retained = pointer(root, workflow, request[name])
-        matches = (retained == proposal[name] if name == "baseline"
-                   else same_reconciliation(proposal[name], retained))
+        if name=="baseline":
+            from check_knowledge_targets import baseline_matches
+            matches=baseline_matches(root,retained,trusted_controls(root,intent))
+        else:
+            matches=same_reconciliation(proposal[name],retained)
         if not matches:
             reject("Pre-dispatch evidence differs from current capture: " + name)
         candidate[name] = request[name]
-    if pointer(root, workflow, request["boundary"]) != candidate:
-        reject("Boundary pointer differs from prepared dispatch")
+    retained=pointer(root,workflow,request["boundary"])
+    if retained != candidate:
+        keys=sorted(key for key in set(retained)|set(candidate)
+                    if key not in retained or key not in candidate or retained[key]!=candidate[key])
+        reject("Boundary pointer differs from prepared dispatch; differing keys: "+", ".join(keys))
     updated = copy.deepcopy(k)
     updated["expected_review" if review else "outstanding_boundary"] = request["boundary"]
     updated["review"] = updated["completion"] = None
@@ -748,8 +789,12 @@ def claim_dispatch(root, state, request):
     if k.get("recovery_authority") and boundary.get("owner_epoch") != len(k.get("owner_transfers", [])):
         reject("Claim differs from current owner epoch")
     prior = [(b, e) for b, e in records if b["slot_id"] == boundary["slot_id"]]
+    from knowledge_staging_schedule import effective_schedule
+    schedule,_ = effective_schedule(root,state,intent)
+    if key=="outstanding_boundary":
+        preflight=reconcile(root,workflow,k,intent,"preflight",state=state)
+        require_pending_reservation(k,schedule,preflight,boundary["dispatch_id"],state["current_state"])
     check_retry_predecessor(k, boundary, prior)
-    schedule = intent.get("staging_schedule")
     check_dispatch_schedule(k, schedule, boundary, records, prior)
     if key == "outstanding_boundary":
         scheduled = bool(schedule and boundary["dispatch_id"] in
@@ -758,18 +803,19 @@ def claim_dispatch(root, state, request):
             reject("Claim differs from approved staging reservation")
     if boundary["role"] == "tester" and b3_profile(k) and boundary.get("tester_cycle_token") != state["execution"].get("dispatch_return", {}).get("cycle_token"):
         reject("Claim differs from reserved tester cycle")
-    strict_v6_git_boundary(root)
+    controls=trusted_controls(root,intent)
+    strict_v6_git_boundary(root,controls)
     if key == "outstanding_boundary":
         if "tester_plan" in boundary:
             from knowledge_stage_evidence import tester_plan
             if tester_plan(root, state) != boundary["tester_plan"]:
                 reject("Tester plan changed after arm")
-        if (capture_v2_baseline(root) != pointer(root, workflow, boundary["baseline"])
-                or not same_reconciliation(reconcile(root, workflow, k, intent, "preflight"),
-                                           pointer(root, workflow, boundary["preflight"]))):
+        from check_knowledge_targets import baseline_matches
+        if (not baseline_matches(root,pointer(root,workflow,boundary["baseline"]),controls)
+                or not same_reconciliation(preflight,pointer(root,workflow,boundary["preflight"]))):
             reject("Armed mutation evidence is no longer current")
     elif (state["execution"]["review_cycle"] != boundary["cycle"]
-          or not same_reconciliation(reconcile(root, workflow, k, intent, "review"),
+          or not same_reconciliation(reconcile(root, workflow, k, intent, "review",state=state),
                                       pointer(root, workflow, boundary["readiness"]))):
         reject("Armed reviewer readiness is no longer current")
     value = {"contract": CLAIM, "workflow_id": workflow, "boundary": ref,
@@ -998,7 +1044,7 @@ def _resolve(root, state, request, *, review=False):
         if boundary["cycle"] != state["execution"]["review_cycle"]:
             reject("Review cycle changed")
         readiness = pointer(root, workflow, boundary["readiness"])
-        current = reconcile(root, workflow, k, intent, "review")
+        current = reconcile(root, workflow, k, intent, "review",state=state)
         if not same_reconciliation(current, readiness) or current["snapshot_digest"] != boundary["snapshot_digest"]:
             reject("Review snapshot or latest result changed")
         if payload.get("proposed_event") == "blocked" and not (
@@ -1028,14 +1074,17 @@ def _resolve(root, state, request, *, review=False):
     pointer(root, workflow, boundary["preflight"])
     if ordinary.get("baseline_ref") != boundary["baseline"]["ref"]:
         reject("Ordinary baseline differs from pinned core boundary")
-    strict_v6_git_boundary(root)
-    actual = changed_paths_v2(root, boundary["baseline"]["ref"])
+    controls=trusted_controls(root,intent)
+    strict_v6_git_boundary(root,controls)
+    actual = changed_paths_v2(root, boundary["baseline"]["ref"],controls=controls)
     if actual - set(boundary["allowed_paths"]) or set(ordinary.get("actual_changed_paths", [])) != actual:
         reject("Actual dispatch delta differs from ordinary evidence or role scope: " + ", ".join(sorted(actual - set(boundary["allowed_paths"]) | actual.symmetric_difference(set(ordinary.get("actual_changed_paths", []))))))
-    schedule = intent.get("staging_schedule") or {}
+    from knowledge_staging_schedule import effective_schedule
+    schedule,_ = effective_schedule(root,state,intent)
+    schedule=schedule or {}
     pending = (boundary["dispatch_id"] in schedule.get("before_writer_dispatch_ids", [])
                and boundary["state"] != "TESTING")
-    receipt = reconcile(root, workflow, k, intent, "result", boundary=boundary, pending=pending)
+    receipt = reconcile(root, workflow, k, intent, "result", boundary=boundary, pending=pending,state=state)
     receipt.update(boundary=active, ordinary_return=request["return"], ordinary_evidence=request["ordinary_evidence"],
                    ordinary_acceptance=request["acceptance"], ordinary_success=success, dispatch_claim=claim)
     from workflow_definition import b4_profile
@@ -1118,7 +1167,7 @@ def complete(root, state):
             or final_resolution.get("review_report") != {"ref":review["report_ref"],"sha256":review["report_sha256"]}):
         reject("Current accepted review differs from committed completed cycle/report")
     evidence_bytes(root, review["report_ref"], review["report_sha256"])
-    output = reconcile(root, workflow, k, intent, "complete", review=review["evidence"])
+    output = reconcile(root, workflow, k, intent, "complete", review=review["evidence"],state=state)
     output.update(review_boundary=review["boundary"], review_cycle=review["cycle"],
                   review_report_sha256=review["report_sha256"])
     return output

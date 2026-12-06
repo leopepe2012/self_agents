@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from harness_evidence_fixture import NativeEvidenceFixture, PREFIX, STATE_REF, WORKFLOW, OWNER, SCRIPTS
 from workflow_definition import default_live_enabled
-from check_knowledge_targets import CheckError, digest_bytes
+from check_knowledge_targets import CheckError, canonical_digest, digest_bytes
 from knowledge_core import logical_slot, pointer
 from knowledge_activation import publish_update
 from knowledge_recovery import admission_refusal, verify_admission_refusal
@@ -265,6 +265,113 @@ class HarnessAdmissionTests(NativeEvidenceFixture):
         self.assert_code("pending_schedule_missing", self.prepare, "unreserved-P")
         self.preflight = {"outcome": "ready", "pending": []}
         self.assertIsNone(self.prepare("unreserved-P")["boundary"]["staging_slot"])
+
+    def test_kgf_scheduled_pending_refused_for_every_profile_before_baseline(self):
+        """VP-007: the universal scheduled pending guard precedes baseline capture."""
+        self.change_phase("PRE_IMPLEMENT_TESTING", "tester")
+        self.preflight = {"outcome": "ready", "pending": [{"code": "target_doc_pending"}]}
+        profiled = self.state()
+        unprofiled = copy.deepcopy(profiled)
+        self.knowledge(unprofiled).pop("contract_profile")
+        self.knowledge(unprofiled).pop("worktree_identity")
+        request = self.request("unreserved-P")
+        request["boundary"] = self.store("fixture-placeholder-boundary", {})
+        for label, candidate in (("profiled", profiled), ("unprofiled", unprofiled)):
+            with self.subTest(profile=label):
+                self.persist(candidate)
+                before = (self.root / STATE_REF).read_bytes()
+                with patch("knowledge_core.capture_v2_baseline") as capture:
+                    self.assert_code("pending_schedule_missing", core.prepare,
+                                     self.root, candidate, request)
+                    capture.assert_not_called()
+                try:
+                    publish_update(self.root, STATE_REF, digest_bytes(before), "arm", request)
+                except CheckError as exc:
+                    self.assertEqual(exc.code, "pending_schedule_missing", str(exc))
+                except Exception as exc:
+                    self.fail(f"arm raised {type(exc).__name__} instead of pending_schedule_missing: {exc}")
+                else:
+                    self.fail("arm did not refuse the unscheduled pending retry")
+                self.assertEqual((self.root / STATE_REF).read_bytes(), before)
+                self.assertIsNone(self.knowledge(candidate).get("outstanding_boundary"))
+
+    def test_kgf_amended_schedule_prepares_added_pre_retry(self):
+        """VP-008: a verified amendment admits the added PRE ID without intent rebind."""
+        from knowledge_staging_schedule import APPROVAL, CONTRACT
+        self.change_phase("PRE_IMPLEMENT_TESTING", "tester")
+        self.preflight = {"outcome": "ready", "pending": [{"code": "target_doc_pending"}]}
+        state = self.state()
+        knowledge = self.knowledge(state)
+        original_schedule = copy.deepcopy(self.intent["staging_schedule"])
+        self.intent.update(contract="knowledge-intent/v2", workflow_id=WORKFLOW)
+        amended = {"writer_dispatch_id": original_schedule["writer_dispatch_id"],
+                   "before_writer_dispatch_ids": [
+                       *original_schedule["before_writer_dispatch_ids"], "P2"]}
+        intent = self.store("fixture-intent-amended", self.intent)
+        provenance = self.store("fixture-provenance-amended",
+                                {"intent": intent, "native_owner": OWNER})
+        body = {"contract": CONTRACT, "workflow_id": WORKFLOW, "intent": intent,
+                "prior_schedule_digest": canonical_digest(original_schedule),
+                "new_schedule": amended, "previous_amendment": None,
+                "after_boundary_count": 0,
+                "boundary_prefix_digest": canonical_digest([]),
+                "entry_sequence": len(state.get("history", [])),
+                "history_digest": canonical_digest(state.get("history", [])),
+                "owner": {"native_owner": OWNER},
+                "reason": "fixture approved amendment"}
+        approval = self.store("fixture-amendment-approval",
+                              {"contract": APPROVAL, "confirmed": True,
+                               "approval_ref": "user-approval:fixture-amendment",
+                               "amendment": body})
+        amendment = self.store("fixture-amendment", {**body, "approval": approval})
+        before = (self.root / STATE_REF).read_bytes()
+        self.assert_code("pending_schedule_missing", self.prepare, "P2")
+        self.assertEqual((self.root / STATE_REF).read_bytes(), before)
+        knowledge["intent"] = intent
+        knowledge["intent_provenance"] = [provenance]
+        knowledge["staging_amendments"] = [amendment]
+        self.persist(state)
+        request = self.request("P2")
+        proposal = self.prepare("P2")
+        self.assertEqual(proposal["boundary"]["staging_slot"], "P2")
+        for field in ("baseline", "preflight"):
+            request[field] = self.store("fixture-amended-" + field, proposal[field])
+        boundary = dict(proposal["boundary"])
+        boundary["baseline"] = request["baseline"]
+        boundary["preflight"] = request["preflight"]
+        request["boundary"] = self.store("fixture-amended-boundary", boundary)
+        result = publish_update(self.root, STATE_REF,
+                                digest_bytes((self.root / STATE_REF).read_bytes()), "arm", request)
+        self.assertEqual(result["outcome"], "armed")
+        self.assertEqual(self.knowledge()["outstanding_boundary"], request["boundary"])
+        self.assertEqual(self.intent["staging_schedule"], original_schedule)
+        self.assertEqual(self.state()["approval"], state["approval"])
+
+    def test_kgf_arm_mismatch_reports_only_sorted_top_level_keys(self):
+        """VP-014: the arm refusal names keys, never values."""
+        proposal = self.prepare("P")
+        request = self.request("P")
+        for name in ("baseline", "preflight"):
+            request[name] = self.store("fixture-" + name, proposal[name])
+        candidate = dict(proposal["boundary"], baseline=request["baseline"],
+                         preflight=request["preflight"])
+        tampered = copy.deepcopy(candidate)
+        tampered.pop("state")
+        tampered["zzz_sentinel"] = "SENTINEL-VALUE"
+        tampered["baseline"] = {**tampered["baseline"], "sentinel": "SENTINEL-VALUE"}
+        request["boundary"] = self.store("fixture-tampered-boundary", tampered)
+        before = (self.root / STATE_REF).read_bytes()
+        with self.assertRaises(CheckError) as caught:
+            core.arm(self.root, self.state(), request)
+        message = str(caught.exception)
+        keys = ("baseline", "state", "zzz_sentinel")
+        for key in keys:
+            self.assertIn(key, message)
+        positions = [message.index(key) for key in keys]
+        self.assertEqual(positions, sorted(positions))
+        self.assertNotIn("SENTINEL-VALUE", message)
+        self.assertEqual((self.root / STATE_REF).read_bytes(), before)
+        self.assertIsNone(self.knowledge().get("outstanding_boundary"))
 
     def test_vp004_refusal_after_open_can_publish_blocked_and_resume_without_charging(self):
         self.record("W", "accepted", phase="IMPLEMENTATION", role="implementer", current_slot=False)

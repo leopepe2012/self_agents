@@ -274,17 +274,20 @@ def proposal(root,state,request):
         reject("Record why evidence-preserving correction is unavailable")
     raw,category,code=checked_rejection(root,workflow,b,request["raw_return"],
                                 request["ordinary_evidence"],request["checker"])
-    strict_v6_git_boundary(root)
+    from knowledge_core import trusted_controls
+    from check_knowledge_targets import baseline_matches
+    controls=trusted_controls(root,intent)
+    strict_v6_git_boundary(root,controls)
     if b["contract"]==MUTATION:
         baseline=pointer(root,workflow,b["baseline"])
-        if changed_paths_v2(root,b["baseline"]["ref"]) or capture_v2_baseline(root)!=baseline:
+        if changed_paths_v2(root,b["baseline"]["ref"],controls=controls) or not baseline_matches(root,baseline,controls):
             reject("Rejected mutation has unresolved workspace delta; retain lease")
         reconciliation={"kind":"exact_original_baseline","baseline":b["baseline"],
                         "snapshot_digest":canonical_digest(baseline)}
     elif b["contract"]==REVIEW:
         if state["execution"].get("advisor_reconciliation",{}).get("mode") in ("checkpoint","enforce"):
             reject("Rejected enrolled reviewer requires independent advisor reconciliation")
-        if b["cycle"]!=state["execution"]["review_cycle"] or not same_reconciliation(reconcile(root,workflow,k,intent,"review"),pointer(root,workflow,b["readiness"])):
+        if b["cycle"]!=state["execution"]["review_cycle"] or not same_reconciliation(reconcile(root,workflow,k,intent,"review",state=state),pointer(root,workflow,b["readiness"])):
             reject("Rejected reviewer readiness changed")
         reconciliation={"kind":"exact_review_readiness","readiness":b["readiness"]}
     else:

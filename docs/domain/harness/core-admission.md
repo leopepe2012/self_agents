@@ -19,6 +19,12 @@ Keep bounded core work progressing or return an honest BLOCKED outcome without f
 - Corrected ordinary flow resumes the same parent claim, slot, attempt and cycle, carrying correction lineage. Exhaustion or certain ineligibility can resolve `uncorrectable_return` only through the original stage BLOCKED edge. No result indexing or B2 delivery revision is added.
 - Runtime-evidence Git membership is reused only inside an explicit bounded pass: `check_knowledge_targets.evidence_membership_pass()` opens a context-local pass keyed by resolved root and workflow; nested entries share it and the outermost exit discards it. The first membership query for a key primes the pass with one `git ls-files` under the runtime prefix and one batched `git check-ignore --stdin`; a ref absent at priming gets one live `check-ignore -q`, memoized for the rest of the pass. Outside a pass every `ignored_runtime_ref` call stays live. Inside a pass, membership is the state Git reported at the pass's first query for that key; the filesystem check (`optional_regular_path`) and `closed()` content/lineage verification are never cached. Inline binding/control-file checks in `knowledge_lifecycle.current_binding` and `knowledge_recovery_control.control_ref` stay live per call.
 
+- Every profile with a bound schedule refuses unscheduled pending PRE dispatches before baseline capture at prepare/arm and again at claim. Reserve retry IDs before approval; IMPLEMENTATION/REMEDIATION and existing no-schedule semantics remain. Reservations never increase slot/attempt limits.
+- Separately approved `amend-staging-schedule` appends immutable evidence pointers under CAS without rebinding intent or changing original schedule/approval/baseline bytes. It may add only unused future PRE IDs in order before the unchanged writer. Any writer allocation, even failed/no-start, closes this lane; active work must settle first.
+- Shared effective-schedule replay verifies exact approval, previous amendment, prior schedule and boundary/history prefixes at each frontier. Later amendments cannot authorize earlier boundaries. New intents retain amended reservations; old receipts without amendment heads retain original-schedule meaning.
+- Staged exact pinned controls are admitted by worktree content/mode, not index membership. Shared baseline/delta, recovery, source-impact and cached-witness consumers receive only verified scope context; standalone no-context checks stay strict.
+- Existing digest-only workspace pins keep the sparse control membership from their immutable dispatch/correction baseline. Delivery, correction, impact and witness readers use that frontier rather than adding clean controls to old hashes. Zero-delta reuse validates the original pin before normalized comparison; no retained receipt is rewritten.
+
 ## Reasons and decisions
 
 Identity and occupant prevent cooperating sessions from sharing a mutable checkout; CAS and immutable observations prevent an admission error from being mistaken for proof that execution never began. Charged correction permits serialization repair without manufacturing new execution evidence. See DEC-001–007 and DEC-013 in the approved plan.
@@ -29,6 +35,10 @@ Never delete a foreign occupant or restore/edit failed correction bytes as orche
 
 Never cache `optional_regular_path` liveness or `closed()` integrity in the membership pass, and never widen the pass to process lifetime or across an operation that stages, commits or edits ignore rules. The pass only batches Git membership; check order, error codes and messages stay contractual, and the next pass must re-query.
 
+Raw read-only result reconciliation runs with the actual armed baseline before indexing; only eligible earlier scheduled IDs outside TESTING may leave pending. Amendments additionally require paired canonical schedule-state ref/hash. Result validation, tester close, indexing, core resolution and commit still follow; pre-index success is not acceptance. See the [orchestrator checklist](../../../.agents/orchestration/ORCHESTRATOR.md#operating-loop).
+
+Install compatible readers and writers together. Restart OMP only at an orchestrator-controlled settled frontier; do not infer installed acceptance from compile/unit checks. After new record publication, rollback needs compatible readers through drain/release or quarantine, preserving evidence.
+
 ## Entry points
 
 - `workflow_definition.py`: raw profile validation, capability selection and enrollment switch.
@@ -37,6 +47,7 @@ Never cache `optional_regular_path` liveness or `closed()` integrity in the memb
 - `knowledge-core-task-guard.mjs`: lazy identity, isolation, correction admission and native replay.
 - `knowledge_return_correction.py`, `tester_stage.py`: correction lifecycle and close barrier.
 - `check_knowledge_targets.py`: `evidence_membership_pass` and `ignored_runtime_ref` own the bounded membership rule; its pass scopes are entered by `runtime_state_publication.observe_state_commit`, `knowledge_candidate_validation.candidate_errors` and `knowledge_core.closed`.
+- `knowledge_staging_schedule.py`: exact-approved proposal, append-only chain and effective schedule; `knowledge_request_validation.py` and `knowledge_activation.py` route the preflight/CAS operation.
 
 All scripts above live under `.agents/scripts/`. The normative operational rules are in [RUNTIME_CONTRACT](../../../.agents/orchestration/contracts/RUNTIME_CONTRACT.md).
 
@@ -46,6 +57,7 @@ Installed acceptance, process restarts and release activation are separate TASK-
 
 ## Change history
 
+- Added universal pending reservation guards, append-only approved PRE amendments, content-stable staged controls and pre-index reconciliation: [approved plan](../../../.agents/plans/2026-12-06-knowledge-guard-fixes/implementation-plan.md).
 - Added pass-scoped runtime-evidence membership batching while preserving admission decisions and inline live checks: [approved implementation plan](../../../.agents/plans/2026-12-03-ci-git-query-batching/implementation-plan.md).
 
 - Added harness admission, linked-worktree isolation, observation-bound refusal and bounded correction: [approved implementation plan](../../../.agents/plans/2026-12-01-harness-runtime-blockers/implementation-plan.md).

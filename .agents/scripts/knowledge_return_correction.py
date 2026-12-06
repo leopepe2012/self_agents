@@ -48,7 +48,8 @@ def parent(root, state, *, outstanding=False):
     if lifecycle["status"] != "completed":
         reject("correction_uncertain", "Parent native terminal must be completed; retain boundary for interrupted/partial recovery")
     pointer(root, workflow, boundary["baseline"])
-    delta = changed_paths_v2(root, boundary["baseline"]["ref"])
+    from knowledge_core import trusted_controls
+    delta = changed_paths_v2(root, boundary["baseline"]["ref"],controls=trusted_controls(root,intent))
     if delta - set(boundary["allowed_paths"]):
         reject("correction_uncertain", "Parent delta outside allowed paths: " + ", ".join(sorted(delta - set(boundary["allowed_paths"]))))
     return k, intent, workflow, active, boundary, claim, lifecycle, delta
@@ -209,7 +210,7 @@ def retain_preseal_failure(root, state, report, raw, expected_state_sha256):
     from workflow_definition import b2_profile
     from check_knowledge_targets import strict_v6_git_boundary
     import knowledge_worktree as worktree
-    k, _, workflow = context(root, state)
+    k, intent, workflow = context(root, state)
     state_ref = f".agents/orchestration/runtime/{workflow}.json"
     evidence_bytes(root, state_ref, expected_state_sha256)
     block = state["execution"]["dispatch_return"]
@@ -236,9 +237,11 @@ def retain_preseal_failure(root, state, report, raw, expected_state_sha256):
     lifecycle = for_resolution(root, workflow, active, boundary, claim)
     if not lifecycle or lifecycle.get("status") != "completed":
         reject("correction_uncertain", "Positive completed parent lifecycle required for preseal recovery")
-    strict_v6_git_boundary(root)
+    from knowledge_core import trusted_controls
+    controls=trusted_controls(root,intent)
+    strict_v6_git_boundary(root,controls)
     pointer(root, workflow, boundary["baseline"])
-    if changed_paths_v2(root, boundary["baseline"]["ref"]) - set(boundary["allowed_paths"]):
+    if changed_paths_v2(root, boundary["baseline"]["ref"],controls=controls) - set(boundary["allowed_paths"]):
         reject("correction_uncertain", "PRE delta outside parent scope")
     plan_ref = tester_plan(root, state)
     if plan_ref != boundary.get("tester_plan"):
@@ -402,7 +405,7 @@ def retained_attempt_drift(root, workflow, lineage, first, repairs, evidence):
     return all(retained.get(ref) == evidence[ref] for ref in drifted)
 
 
-def prepare(root, state, request, *, eligibility_only=False):
+def prepare(root, state, request, *, eligibility_only=False, baseline_frontier=None):
     k, _, workflow, active, boundary, claim, lifecycle, delta = parent(root, state)
     lineage = k.get("correction_lineage", {}).get(boundary["dispatch_id"], [])
     if len(lineage) >= HARNESS_CORRECTION_LIMIT:
@@ -501,7 +504,8 @@ def prepare(root, state, request, *, eligibility_only=False):
         reject("correction_not_needed", "Original artifact has no canonical grammar or serialization refusal")
     if eligibility_only:
         return {"eligible": True}
-    baseline = capture_v2_baseline(root)
+    from knowledge_core import controls_for_state
+    baseline = capture_v2_baseline(root,controls=controls_for_state(root,state),frontier=baseline_frontier)
     baseline_pointer = store(root, workflow, "correction-baseline", baseline)
     dispatch_ref = request.get("dispatch")
     if dispatch_ref is None:
@@ -547,7 +551,7 @@ def arm(root, state, request):
     lineage = k.get("correction_lineage", {}).get(value["parent_dispatch_id"], [])
     if any(row["boundary"] == request["boundary"] for row in lineage):
         return {"outcome": "correction_already_armed", "project_knowledge": k}
-    expected = prepare(root, state, value["request"])["boundary"]
+    expected = prepare(root, state, value["request"],baseline_frontier=value["baseline"])["boundary"]
     # Baselines are content-addressed by their pointer bytes, not proposal names.
     if pointer(root, workflow, value["baseline"]) != pointer(root, workflow, expected["baseline"]):
         reject("correction_baseline_mismatch", "Correction proposal workspace changed; retain bytes")
@@ -569,7 +573,9 @@ def claim(root, state, request):
     boundary = pointer(root, workflow, active)
     if boundary["kind"] in ("pre", "final"):
         verify_tester_correction_inputs(root, state, pointer(root, workflow, boundary["parent_boundary"]), boundary)
-    if capture_v2_baseline(root) != pointer(root, workflow, boundary["baseline"]):
+    from knowledge_core import controls_for_state
+    from check_knowledge_targets import baseline_matches
+    if not baseline_matches(root,pointer(root,workflow,boundary["baseline"]),controls_for_state(root,state)):
         reject("correction_baseline_mismatch", "Workspace changed before correction claim")
     if any(digest_bytes(evidence_bytes(root, ref)) != digest for ref, digest in boundary["artifact_baseline"].items()):
         reject("correction_baseline_mismatch", "Canonical artifact changed before correction claim")
@@ -641,9 +647,11 @@ def resolve(root, state, request):
                                         child_editable=set(boundary["allowed_paths"]))
     claim_ref = k.get("correction_claim")
     chain = inspect_lifecycle(root, workflow, active, boundary, claim_ref, owner=boundary.get("native_owner"))
-    current = capture_v2_baseline(root)
+    from knowledge_core import controls_for_state
+    controls=controls_for_state(root,state)
+    current = capture_v2_baseline(root,controls=controls,frontier=boundary["baseline"])
     baseline = pointer(root, workflow, boundary["baseline"])
-    delta = changed_paths_v2(root, boundary["baseline"]["ref"])
+    delta = changed_paths_v2(root, boundary["baseline"]["ref"],controls=controls)
     if delta - set(boundary["allowed_paths"]) or canonical_digest(remaining(current, boundary["allowed_paths"])) != boundary["remaining_workspace_digest"]:
         reject("correction_baseline_mismatch", "Correction delta or remaining workspace changed; retain boundary and use parent interrupted/partial recovery")
     no_start = chain["status"] == "vetoed" or (chain["status"] == "unclaimed" and not claim_ref)

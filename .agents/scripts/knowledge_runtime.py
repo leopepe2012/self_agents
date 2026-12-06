@@ -434,16 +434,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--state", required=True)
     parser.add_argument("--core-request")
     parser.add_argument("--expected-state-sha256", type=sha_arg)
-    parser.add_argument("--publish-operation", choices=("correction-arm", "correction-claim", "correction-commit", "uncorrectable", "recover-occupant", "recover-plan-controls", "register-supplied-plan", "declare-plan-controls", "register-plan-controls", "extend-retry-budget", "index-result", "redeliver", "reject-return", "bind", "arm", "commit", "review-arm", "review-commit", "no-start", "interrupted", "record-partial", "recover-parent", "recover-writer", "recover-lease", "recover-lock", "recover-binding", "recover-orphan-arm", "enroll-recovery-authority", "recover-owner", "recover-owner-cleanup", "claim", "complete"))
+    parser.add_argument("--publish-operation", choices=("amend-staging-schedule", "correction-arm", "correction-claim", "correction-commit", "uncorrectable", "recover-occupant", "recover-plan-controls", "register-supplied-plan", "declare-plan-controls", "register-plan-controls", "extend-retry-budget", "index-result", "redeliver", "reject-return", "bind", "arm", "commit", "review-arm", "review-commit", "no-start", "interrupted", "record-partial", "recover-parent", "recover-writer", "recover-lease", "recover-lock", "recover-binding", "recover-orphan-arm", "enroll-recovery-authority", "recover-owner", "recover-owner-cleanup", "claim", "complete"))
     parser.add_argument("--phase", choices=("bootstrap", "bootstrap-publish", "scope-plan", "plan", "preflight", "result", "review", "complete", "verify", "native-enrollment-check",
                                          "core-correction-prepare", "core-correction-resolve", "core-uncorrectable", "core-admission-refusal", "core-recover-occupant", "core-prepare", "core-arm", "core-resolve", "core-commit",
                                          "core-review-prepare", "core-review-arm", "core-review-resolve",
                                          "core-review-commit", "core-complete", "core-no-start", "core-recovery-status", "core-interrupted", "core-record-partial", "core-recover-parent", "core-recover-writer", "core-recover-lock", "core-recover-binding", "core-recover-orphan-arm", "core-observe-owner-recovery", "core-history", "core-reject-return", "core-request-build", "core-request-preflight", "activation-plan", "activation-intent", "activation-publish", "transition-publish", "ordinary-publish"), required=True)
-    parser.add_argument("--preflight-operation",choices=("transition-publish","ordinary-publish","activation-plan","activation-intent","core-prepare","core-review-prepare"))
+    parser.add_argument("--preflight-operation",choices=("transition-publish","ordinary-publish","activation-plan","activation-intent","core-prepare","core-review-prepare","amend-staging-schedule"))
     parser.add_argument("--implementation-plan")
     parser.add_argument("--planned-path", action="append", default=[])
     parser.add_argument("--control-path", action="append", default=[])
     parser.add_argument("--staging-ref")
+    parser.add_argument("--verification-revision")
     parser.add_argument("--propose-opt-in-bootstrap", action="store_true")
     parser.add_argument("--supersede-rationale", action="append", type=sha_arg, default=[])
     parser.add_argument("--dispatch-id")
@@ -487,7 +488,7 @@ def main(argv: list[str] | None = None) -> int:
             journal(root,state)
         if kind == "core" and args.phase == "activation-publish" and state.get("current_state") in TERMINAL and args.publish_operation not in ("recover-lock","recover-binding","recover-occupant"):
             refuse("Historical state is read-only except exact control cleanup")
-        if args.phase != "scope-plan" and (args.control_path or args.staging_ref):
+        if args.phase != "scope-plan" and (args.control_path or args.staging_ref or args.verification_revision):
             refuse("Scope arguments apply only to staged scope-plan")
         if (args.phase.startswith(("activation-", "core-")) and any((args.implementation_plan,
                 args.planned_path, args.propose_opt_in_bootstrap, args.supersede_rationale,
@@ -537,6 +538,9 @@ def main(argv: list[str] | None = None) -> int:
                 from knowledge_activation import plan_check, bind_checked
                 preview=(plan_check if operation=="activation-plan" else bind_checked)(root,state,request)
                 output.update(outcome=preview["outcome"],findings=preview["findings"])
+            elif operation=="amend-staging-schedule":
+                from knowledge_staging_schedule import proposal
+                output.update(proposal(root,state,request))
             else:
                 from knowledge_core import prepare
                 prepare(root,state,request,review=operation=="core-review-prepare")
@@ -663,9 +667,15 @@ def main(argv: list[str] | None = None) -> int:
             if k.get("contract_profile")=="knowledge-core/b4-v1":
                 require_profile_writer(k)
             registration=current_registration(root,state)
+            verification_revision=None
+            if args.verification_revision:
+                ignored_runtime_ref(root,workflow,args.verification_revision)
+                verification_revision={"ref":args.verification_revision,
+                                       "sha256":digest_bytes(evidence_bytes(root,args.verification_revision))}
             output.update(scope_check=make_scope_check(root, workflow, args.implementation_plan,
                           k["policy"]["sha256"], args.planned_path, obj(state.get("artifacts"), "Artifacts"),
-                          args.control_path, args.staging_ref,registration=registration), outcome="scope_checked")
+                          args.control_path, args.staging_ref,registration=registration,
+                          verification_revision=verification_revision,revision_state=state), outcome="scope_checked")
         elif args.phase in ("bootstrap", "bootstrap-publish"):
             if any((args.implementation_plan, args.planned_path, args.propose_opt_in_bootstrap,
                     args.supersede_rationale, args.dispatch_id, args.dispatch_baseline,

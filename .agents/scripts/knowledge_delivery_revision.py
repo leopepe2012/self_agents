@@ -154,11 +154,13 @@ def current_revision(root,state,active,boundary,*,historical=False):
 
 def workspace_identity(root,workflow,boundary):
     from knowledge_core import pointer
-    strict_v6_git_boundary(root)
+    from knowledge_core import controls_for_boundary
+    controls=controls_for_boundary(root,workflow,boundary)
+    strict_v6_git_boundary(root,controls)
     pointer(root,workflow,boundary["baseline"])
-    if not changed_paths_v2(root,boundary["baseline"]["ref"])<=set(boundary["allowed_paths"]):
+    if not changed_paths_v2(root,boundary["baseline"]["ref"],controls=controls)<=set(boundary["allowed_paths"]):
         reject("Delivery revision has out-of-scope workspace delta")
-    return canonical_digest(capture_v2_baseline(root))
+    return canonical_digest(capture_v2_baseline(root,controls=controls,frontier=boundary["baseline"]))
 
 
 def make_record(root,state,report,raw,dependencies,*,previous=None,reason=None,prior_candidate=None):
