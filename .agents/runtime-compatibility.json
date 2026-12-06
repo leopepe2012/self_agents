@@ -111,7 +111,7 @@
         "source": "Production OMP provider probe delivered the compact bootstrap pointer to a confirmed implementer child before its first action.",
         "evidence": {
           "runtime_version": "omp/18.11.3",
-          "source": ".agents/plans/2026-10-18-implementer-bootstrap/evidence/omp-production-probe.json",
+          "source": ".agents/evidence/runtime-compatibility/implementer-bootstrap/evidence/omp-production-probe.json",
           "trace": "invocation.trace: production config registered project-gate-bootstrap; child_receipt confirms read_original gate read before first action"
         }
       }
