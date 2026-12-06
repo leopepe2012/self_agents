@@ -8,20 +8,24 @@ import copy
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 from pathlib import Path
 
 from test_check_knowledge_targets import Workspace, REPO_ROOT, WORKFLOW_ID, sha256
 sys.path.insert(0, str(REPO_ROOT / ".agents/scripts"))
-from check_knowledge_targets import capture_v2_baseline, make_scope_check, status_preview, direct_plan_content_only
+from check_knowledge_targets import (capture_v2_baseline, make_scope_check, status_preview,
+    direct_plan_content_only, canonical_digest, RECONCILE_CONTRACT)
 from knowledge_bootstrap import canonical_bytes, fragment
 from knowledge_activation import plan_check, bind_checked, publish_update
-from knowledge_core import context, prepare, resolve, CLAIM, complete, completed_blocked_review
+from knowledge_core import (context, prepare, resolve, CLAIM, complete, completed_blocked_review,
+    logical_slot, MUTATION, RESOLUTION)
 from knowledge_transition import model, publish as publish_transition
 from check_result_contract import build_report
 from test_check_result_contract import build_dispatch, build_result, build_evidence, DATA_REL, GATE
-from knowledge_recovery import historical, recovery_status, interrupted, retained_parent, retained_writer, no_start, partial_mutation, admission_refusal
+from knowledge_recovery import (historical, recovery_status, interrupted, retained_parent,
+    retained_writer, no_start, partial_mutation, admission_refusal, historical_stage)
 from knowledge_lifecycle import lifecycle_ref, current_binding, for_resolution
 from knowledge_recovery_control import retained_lock, orphan_arm, retained_binding, recover_binding
 from runtime_state_publication import state_lock
@@ -694,6 +698,150 @@ class CandidateIntegrationTests(unittest.TestCase):
                     self.assertEqual(refused.returncode, 2, refused.stderr)
                     self.assertTrue((root / residue).exists())
 
+    def historical_stage_fixture(self):
+        """Retained PRE history that passes every upstream historical_stage check.
+
+        Evidence pointers stay inside a disposable workflow evidence directory
+        so the real historical readers, not mocks, drive the two lookup paths.
+        """
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        workflow = WORKFLOW_ID
+        folder = f".agents/orchestration/runtime/{workflow}-evidence/"
+
+        def save(name, value):
+            raw = canonical_bytes(value)
+            ref = folder + name
+            target = root / ref
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(raw)
+            return {"ref": ref, "sha256": sha256(raw)}
+
+        source = "src/refund/new.py"
+        verification = "tests/test_refund.py"
+        approval = {"status": "approved", "knowledge_approval_ref": "fixture-approval",
+                    "approved_scope": [source], "approved_verification_scope": [verification]}
+        schedule = {"writer_dispatch_id": "writer-1",
+                    "before_writer_dispatch_ids": ["pre-1"]}
+        intent = {"approval_ref": "fixture-approval",
+                  "planned_paths": [source, verification],
+                  "enabled": False, "staging_schedule": schedule}
+        intent_ref = save("intent.json", intent)
+        dispatch = {"result_contract": "result-contract/v1", "invocation_kind": "workflow",
+                    "workflow_id": workflow, "current_state": "PRE_IMPLEMENT_TESTING",
+                    "agent": "tester", "dispatch_id": "pre-1", "variant": "tester.pre",
+                    "allowed_events": ["baseline_ready", "pre_testing_blocked"],
+                    "mutation_boundary": {"ownership": "test_only",
+                                          "write_intent": "test_artifacts",
+                                          "baseline_required": True}}
+        history = [{"sequence": 1, "from_state": "PLAN_REVIEW",
+                    "to_state": "PRE_IMPLEMENT_TESTING"}]
+        state = {"workflow_id": workflow, "workflow_name": "wf_quick_update",
+                 "current_state": "PRE_IMPLEMENT_TESTING",
+                 "active_agent": "tester", "history": history, "approval": approval}
+        boundary = {
+            "workflow_id": workflow, "contract": MUTATION,
+            "state": "PRE_IMPLEMENT_TESTING", "role": "tester",
+            "dispatch_id": "pre-1", "intent_digest": intent_ref["sha256"],
+            "slot_id": logical_slot(state, intent_ref["sha256"]),
+            "entry_sequence": len(history), "approval_snapshot": approval,
+            "dispatch": save("dispatch.json", dispatch),
+            "baseline": save("baseline.json", {}),
+            "preflight": save("preflight.json", {
+                "reconcile_contract": RECONCILE_CONTRACT,
+                "runtime_gate": "knowledge-runtime-gate/v1", "phase": "preflight",
+                "workflow_id": workflow, "intent_digest": intent_ref["sha256"],
+                "enabled": False, "findings": [], "staging_schedule": schedule,
+                "staging_amendment": None, "latest_result_sha256": None,
+                "outcome": "ready", "transition_authorized": False,
+                "pending": [{"code": "target_doc_pending"}]}),
+            "intent_provenance": save("intent-provenance.json", {"intent": intent_ref}),
+            "allowed_paths": [verification], "approval_ref": intent["approval_ref"],
+            "scope_digest": canonical_digest(sorted(intent["planned_paths"])),
+            "ownership": "test_only"}
+        boundary_ref = save("boundary.json", boundary)
+        return_ref = save("return.json", {
+            "result_contract": "result-contract/v1", "variant": "tester.pre",
+            "invocation_kind": "workflow", "dispatch_id": "pre-1", "agent": "tester",
+            "executor_agent": "tester", "workflow_id": workflow,
+            "current_state": "PRE_IMPLEMENT_TESTING",
+            "proposed_event": "baseline_ready", "changed_paths": [], "gaps": [],
+            "result": {"pre_test_report": {
+                "status": "ready", "cycle_token": "pre-fixture",
+                "report_ref": folder + "pre-test-report.md",
+                "manifest_ref": folder + "base-spec-manifest.json"}}})
+        acceptance_ref = save("acceptance.json", {
+            "result_contract": "result-contract/v1", "dispatch_id": "pre-1",
+            "variant": "tester.pre", "schema": {"outcome": "valid", "errors": []},
+            "dispatch_boundary": {"outcome": "verified", "reasons": []},
+            "transition": {"outcome": "not_evaluated",
+                           "proposed_event": "baseline_ready",
+                           "in_allowed_events": True},
+            "transition_authorized": False})
+        diagnostic_ref = save("ordinary-evidence.json", {
+            "dispatch_id": "pre-1", "method": "baseline_comparison",
+            "baseline_ref": boundary["baseline"]["ref"],
+            "actual_changed_paths": [], "out_of_scope_paths": []})
+        receipt_ref = save("receipt.json", {
+            "reconcile_contract": RECONCILE_CONTRACT,
+            "runtime_gate": "knowledge-runtime-gate/v1", "phase": "result",
+            "workflow_id": workflow, "intent_digest": intent_ref["sha256"],
+            "enabled": False, "findings": [], "staging_schedule": schedule,
+            "staging_amendment": None, "latest_result_sha256": None,
+            "outcome": "pending", "transition_authorized": False,
+            "dispatch_id": "pre-1", "changed_paths": []})
+        resolution = {"contract": RESOLUTION, "workflow_id": workflow,
+                      "dispatch_id": "pre-1", "boundary": boundary_ref,
+                      "outcome": "accepted", "diagnostic": diagnostic_ref,
+                      "receipt": receipt_ref, "return": return_ref,
+                      "acceptance": acceptance_ref}
+        k = {"intent": intent_ref, "enabled": False, "staging_schedule": schedule,
+             "boundary_history": [save("resolution.json", resolution)], "results": []}
+        state["execution"] = {"project_knowledge": k}
+        state["metadata"] = {"raw_context": {"agent_outputs": [{
+            "result_contract": "result-contract/v1", "dispatch_id": "pre-1",
+            "agent": "tester", "variant": "tester.pre",
+            "result_ref": return_ref["ref"],
+            "acceptance_ref": acceptance_ref["ref"]}]}}
+        return {"root": root, "state": state, "intent": intent,
+                "boundary": boundary, "resolution": resolution,
+                "evidence": [boundary_ref, boundary["baseline"],
+                             boundary["preflight"], boundary["intent_provenance"],
+                             diagnostic_ref, receipt_ref, return_ref, acceptance_ref,
+                             k["boundary_history"][0]]}
+
+    def test_kgf_followup_historical_missing_intent_provenance_rejects(self):
+        """VP-001 AC-001: absent boundary provenance rejects before schedule replay."""
+        fixture = self.historical_stage_fixture()
+        boundary = copy.deepcopy(fixture["boundary"])
+        boundary.pop("intent_provenance")
+        with self.assertRaises(CheckError) as caught:
+            historical_stage(fixture["root"], fixture["state"], fixture["intent"],
+                             boundary, fixture["resolution"], None)
+        self.assertEqual(caught.exception.code, "core_recovery_invalid")
+        self.assertIn("provenance", str(caught.exception).lower())
+
+    def test_kgf_followup_historical_missing_resolution_boundary_rejects(self):
+        """VP-001 AC-002: absent matching boundary history rejects, not StopIteration."""
+        fixture = self.historical_stage_fixture()
+        state = copy.deepcopy(fixture["state"])
+        state["execution"]["project_knowledge"]["boundary_history"] = []
+        with self.assertRaises(CheckError) as caught:
+            historical_stage(fixture["root"], state, fixture["intent"],
+                             fixture["boundary"], fixture["resolution"], None)
+        self.assertEqual(caught.exception.code, "core_recovery_invalid")
+        self.assertIn("boundary_history", str(caught.exception))
+
+    def test_kgf_followup_historical_valid_frontier_zero_preserved(self):
+        """VP-003 AC-003: valid retained replay still accepts frontier zero unchanged."""
+        fixture = self.historical_stage_fixture()
+        protected = {ref["ref"]: (fixture["root"] / ref["ref"]).read_bytes()
+                     for ref in fixture["evidence"]}
+        historical_stage(fixture["root"], fixture["state"], fixture["intent"],
+                         fixture["boundary"], fixture["resolution"], None)
+        for ref, raw in protected.items():
+            self.assertEqual((fixture["root"] / ref).read_bytes(), raw)
 
     def test_all_six_core_stages_accept_verified_success_and_failure(self):
         # The original staged matrix, now on one real active-v6 lifecycle:

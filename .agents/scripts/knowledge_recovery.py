@@ -591,9 +591,13 @@ def historical_stage(root,state,intent,boundary,resolution,previous):
             reject("Historical reviewer does not reference latest result")
     prior_sha=(previous or {}).get("sha256")
     k=state["execution"]["project_knowledge"]
-    frontier=next(i for i,p in enumerate(k.get("boundary_history",[]))
-                  if pointer(root,workflow,p,historical=True)["boundary"]==resolution["boundary"])
+    frontier=next((i for i,p in enumerate(k.get("boundary_history",[]))
+                   if pointer(root,workflow,p,historical=True)["boundary"]==resolution["boundary"]),None)
+    if frontier is None:
+        reject("Historical boundary_history lacks the resolution boundary entry")
     from knowledge_staging_schedule import effective_schedule
+    if "intent_provenance" not in boundary:
+        reject("Historical boundary lacks intent_provenance")
     intent_ref=read(boundary["intent_provenance"])["intent"]
     schedule,head=effective_schedule(root,state,intent,intent_ref=intent_ref,
                                     frontier=frontier,entry_sequence=entry,historical=True)

@@ -3,19 +3,25 @@ The upstream approved intent, reconciled history and provenance checks are
 stubbed; real prepare/arm, slot calculation, Git evidence, refusal observation,
 topology, decision verification and CAS publication are exercised.
 """
+import argparse
 import copy
+import json
 import shutil
 import unittest
 from unittest.mock import patch
 
-from harness_evidence_fixture import NativeEvidenceFixture, PREFIX, STATE_REF, WORKFLOW, OWNER, SCRIPTS
+from harness_evidence_fixture import (NativeEvidenceFixture, PREFIX, STATE_REF, WORKFLOW,
+                                      OWNER, SCRIPTS, MODEL)
 from workflow_definition import default_live_enabled
 from check_knowledge_targets import CheckError, canonical_digest, digest_bytes
 from knowledge_core import logical_slot, pointer
+from knowledge_bootstrap import canonical_bytes
 from knowledge_activation import publish_update
 from knowledge_recovery import admission_refusal, verify_admission_refusal
 from knowledge_transition import build_decision, publish
 from runtime_state_publication import state_lock, lock_path
+from check_result_contract import build_report
+from test_check_result_contract import DATA_REL, build_dispatch, build_result, build_evidence
 import knowledge_core as core
 import knowledge_worktree as worktree
 
@@ -296,10 +302,17 @@ class HarnessAdmissionTests(NativeEvidenceFixture):
                 self.assertIsNone(self.knowledge(candidate).get("outstanding_boundary"))
 
     def test_kgf_amended_schedule_prepares_added_pre_retry(self):
-        """VP-008: a verified amendment admits the added PRE ID without intent rebind."""
+        """VP-008: a verified amendment admits and settles the added PRE ID.
+
+        Real amendment publication, prepare, arm, claim and commit are exercised,
+        and the real amended-schedule pending decision is asserted. The receipt
+        content itself remains supplied by this class fixture's reconcile stub.
+        """
         from knowledge_staging_schedule import APPROVAL, CONTRACT
         self.change_phase("PRE_IMPLEMENT_TESTING", "tester")
-        self.preflight = {"outcome": "ready", "pending": [{"code": "target_doc_pending"}]}
+        self.preflight = {"outcome": "pending",
+                          "pending": [{"code": "target_doc_pending"}],
+                          "findings": [], "transition_authorized": False}
         state = self.state()
         knowledge = self.knowledge(state)
         original_schedule = copy.deepcopy(self.intent["staging_schedule"])
@@ -325,14 +338,35 @@ class HarnessAdmissionTests(NativeEvidenceFixture):
                                "amendment": body})
         amendment = self.store("fixture-amendment", {**body, "approval": approval})
         before = (self.root / STATE_REF).read_bytes()
+        full_dispatch = build_dispatch(workflow_id=WORKFLOW, dispatch_id="P2",
+            current_state="PRE_IMPLEMENT_TESTING", agent="tester", variant="tester.pre",
+            allowed_events=["baseline_ready", "pre_testing_blocked"],
+            mutation_boundary={"ownership": "test_only", "write_intent": "test_artifacts",
+                               "baseline_required": True})
+        full_dispatch["agent_config"].update(model=MODEL, repository_root=str(self.root))
         self.assert_code("pending_schedule_missing", self.prepare, "P2")
         self.assertEqual((self.root / STATE_REF).read_bytes(), before)
         knowledge["intent"] = intent
         knowledge["intent_provenance"] = [provenance]
-        knowledge["staging_amendments"] = [amendment]
+        knowledge.pop("staging_amendments", None)
         self.persist(state)
-        request = self.request("P2")
-        proposal = self.prepare("P2")
+        with patch("knowledge_lifecycle.current_binding",
+                   return_value={"session_sha256": OWNER}):
+            published = publish_update(self.root, STATE_REF,
+                digest_bytes((self.root / STATE_REF).read_bytes()),
+                "amend-staging-schedule", {"amendment": amendment})
+        self.assertEqual(published["outcome"], "staging_schedule_amended")
+        self.assertEqual(published["publication_status"], "committed")
+        self.assertEqual(self.knowledge()["staging_amendments"], [amendment])
+        self.assertEqual((self.root / intent["ref"]).read_bytes(),
+                         canonical_bytes(self.intent))
+        # The adapter fixture needs the real result-contract registry/schemas
+        # to produce and verify the ordinary PRE acceptance below.
+        shutil.copytree(SCRIPTS.parents[1] / DATA_REL, self.root / DATA_REL,
+                        dirs_exist_ok=True)
+        dispatch_ref = self.store("fixture-amended-dispatch", full_dispatch)
+        request = {"dispatch": dispatch_ref, "allowed_paths": []}
+        proposal = core.prepare(self.root, self.state(), request)
         self.assertEqual(proposal["boundary"]["staging_slot"], "P2")
         for field in ("baseline", "preflight"):
             request[field] = self.store("fixture-amended-" + field, proposal[field])
@@ -344,6 +378,103 @@ class HarnessAdmissionTests(NativeEvidenceFixture):
                                 digest_bytes((self.root / STATE_REF).read_bytes()), "arm", request)
         self.assertEqual(result["outcome"], "armed")
         self.assertEqual(self.knowledge()["outstanding_boundary"], request["boundary"])
+        self.assertEqual(self.intent["staging_schedule"], original_schedule)
+        self.assertEqual(self.state()["approval"], state["approval"])
+
+        claim = self.claim_pointer(request["boundary"], boundary)
+        claim_request = {"boundary": request["boundary"], "claim": claim}
+        claimed = publish_update(self.root, STATE_REF,
+                                 digest_bytes((self.root / STATE_REF).read_bytes()),
+                                 "claim", claim_request)
+        self.assertEqual(claimed["outcome"], "claimed")
+        state = self.state()
+        token = state["execution"]["dispatch_return"]["cycle_token"]
+        report_ref = self.store("fixture-amended-pre-report", "fixture PRE report\n")
+        manifest_ref = self.store("fixture-amended-pre-manifest", "fixture PRE manifest\n")
+        state.setdefault("artifacts", {})["pre_test_report"] = report_ref["ref"]
+        state["artifacts"]["base_spec_test_manifest"] = manifest_ref["ref"]
+        self.persist(state)
+        returned = build_result(self.root, dispatch_id="P2", agent="tester",
+            executor_agent="tester", variant="tester.pre", workflow_id=WORKFLOW,
+            current_state="PRE_IMPLEMENT_TESTING", proposed_event="baseline_ready",
+            changed_paths=[], gaps=[],
+            context_preflight={"status": "complete", "repository_root": str(self.root),
+                "runtime": "omp", "resolved_model": MODEL,
+                "authoritative_gate": ".codex/AGENTS.md",
+                "bootstrap_gate_path": "not_injected",
+                "bootstrap_gate_sha256": "not_injected",
+                "role_instruction": ".agents/agent_instructions/tester.md",
+                "nested_instruction_paths": [], "skills_loaded": []},
+            result={"pre_test_report": {"status": "ready", "cycle_token": token,
+                "report_ref": report_ref["ref"],
+                "manifest_ref": manifest_ref["ref"]}})
+        return_ref = self.store("fixture-amended-return", returned)
+        ordinary = self.store("fixture-amended-ordinary", build_evidence(
+            dispatch_id="P2", baseline_ref=request["baseline"]["ref"],
+            actual_changed_paths=[], out_of_scope_paths=[]))
+        session = self.chain(request["boundary"], boundary, claim)
+        observation = self.capture(request["boundary"], session)
+        code, report, _ = build_report(argparse.Namespace(
+            dispatch=dispatch_ref["ref"], result=return_ref["ref"],
+            boundary_evidence=ordinary["ref"],
+            context_observation=observation["ref"]), self.root)
+        self.assertEqual(code, 0, report)
+        acceptance = self.store("fixture-amended-acceptance", report)
+        state = self.state()
+        state["metadata"]["raw_context"]["agent_outputs"].append({
+            "result_contract": "result-contract/v1", "dispatch_id": "P2",
+            "agent": "tester", "variant": "tester.pre",
+            "result_ref": return_ref["ref"], "acceptance_ref": acceptance["ref"]})
+        self.persist(state)
+        resolution_request = {"return": return_ref, "ordinary_evidence": ordinary,
+                              "acceptance": acceptance,
+                              "context_observation": observation}
+        reconciliations = []
+        def record_reconcile(root, workflow, k, intent, phase, *, boundary=None,
+                             pending=False, review=None, state=None):
+            # The existing class fixture still supplies the receipt; this spy
+            # proves the real _resolve schedule decides pending for P2.
+            reconciliations.append({"phase": phase, "pending": pending,
+                                    "dispatch_id": (boundary or {}).get("dispatch_id")})
+            return copy.deepcopy(self.preflight)
+        with patch("knowledge_core.reconcile", side_effect=record_reconcile):
+            proposed = core.resolve(self.root, self.state(), resolution_request)
+            self.assertEqual(proposed["receipt"]["outcome"], "pending")
+            self.assertEqual(proposed["receipt"]["pending"],
+                             [{"code": "target_doc_pending"}])
+            resolution_request["receipt"] = self.store("fixture-amended-receipt",
+                                                       proposed["receipt"])
+            resolution = {**proposed["resolution"],
+                          "receipt": resolution_request["receipt"]}
+            resolution_request["resolution"] = self.store("fixture-amended-resolution",
+                                                          resolution)
+            committed = publish_update(self.root, STATE_REF,
+                digest_bytes((self.root / STATE_REF).read_bytes()), "commit",
+                resolution_request)
+        result_reconciliations = [row for row in reconciliations
+                                  if row["phase"] == "result"]
+        self.assertEqual(len(result_reconciliations), 2)
+        self.assertTrue(all(row["pending"] for row in result_reconciliations))
+        self.assertTrue(all(row["dispatch_id"] == "P2"
+                            for row in result_reconciliations))
+        self.assertEqual(committed["outcome"], "resolved")
+        self.assertTrue(committed["ordinary_success"])
+        persisted = self.state()["execution"]["project_knowledge"]
+        self.assertIsNone(persisted.get("outstanding_boundary"))
+        self.assertNotIn("dispatch_claim", persisted)
+        self.assertEqual(len(persisted["boundary_history"]), 1)
+        self.assertEqual(len(persisted["results"]), 1)
+        receipt = json.loads((self.root / persisted["results"][0]["evidence"]["ref"]
+                              ).read_text(encoding="utf-8"))
+        self.assertEqual(receipt["outcome"], "pending")
+        self.assertEqual(receipt["pending"], [{"code": "target_doc_pending"}])
+        resolution = json.loads((self.root / persisted["boundary_history"][0]["ref"]
+                                 ).read_text(encoding="utf-8"))
+        self.assertEqual(resolution["dispatch_id"], "P2")
+        self.assertEqual(resolution["outcome"], "accepted")
+        self.assertEqual(resolution["receipt"], persisted["results"][0]["evidence"])
+        self.assertEqual(persisted["intent"], intent)
+        self.assertEqual(persisted["staging_amendments"], [amendment])
         self.assertEqual(self.intent["staging_schedule"], original_schedule)
         self.assertEqual(self.state()["approval"], state["approval"])
 
