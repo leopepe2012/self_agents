@@ -68,7 +68,7 @@ A2 (pure deletion of reading surface, no behavior change) → D (enables A3 meas
 
 ## Deferred from the testing-efficiency workflow (2026-11-10)
 
-Recorded by workflow `2026-11-10-testing-efficiency` (plan: `2026-11-10-testing-efficiency/`). All three are **not started**. No adapter, configuration, or contract behavior changed for them; each needs its own plan and approval.
+Recorded by workflow `2026-11-10-testing-efficiency` (historical [planning package](https://github.com/chiendao1808/self_agents/tree/2f5005e7c284fbcf47c20670faed5b0fb8ff5036/.agents/plans/2026-11-10-testing-efficiency)). All three are **not started**. No adapter, configuration, or contract behavior changed for them; each needs its own plan and approval.
 
 Related status: the same workflow delivers the Item C draft builder (`build_test_execution_plan.py`; validator batching was not included because `run_cached_check.py` already makes each validator a cache decision) and extends Item B's tier to PRE under its own eligibility rule; both are pending that workflow's final `TESTING`.
 
@@ -78,7 +78,7 @@ Related status: the same workflow delivers the Item C draft builder (`build_test
 
 ## Gated checkpoint — zero-obligation PRE and retest intake (2026-11-10)
 
-**Status: blocked on telemetry; nothing is activated.** Two gate-changing items from the same workflow are specified only (its implementation plan, "Deferred designs") and wait for a user decision:
+**Status: blocked on telemetry; nothing is activated.** Two gate-changing items from the same workflow are specified only (historical [implementation plan, "Deferred designs"](https://github.com/chiendao1808/self_agents/blob/2f5005e7c284fbcf47c20670faed5b0fb8ff5036/.agents/plans/2026-11-10-testing-efficiency/implementation-plan.md)) and wait for a user decision:
 
 - **REQ-008** — script-generated zero-obligation PRE without a tester dispatch.
 - **REQ-009** — reduced tester intake on retest cycles.
