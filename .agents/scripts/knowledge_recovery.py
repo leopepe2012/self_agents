@@ -480,7 +480,7 @@ def interrupted(root,state,request):
         candidate={"boundary":active,"claim":claim,"dispatch_id":b["dispatch_id"],
                    "outcome":"interrupted","return_disposition":"not_delivered",
                    "native_lifecycle":status["native_lifecycle"],"infrastructure_evidence":infrastructure}
-        verify(root,workflow,k,b,candidate,live=True)
+        verify(root,workflow,k,b,candidate,live=True,controls=controls)
         diagnostic["infrastructure_evidence"]=infrastructure
     if "diagnostic" not in request:
         return {"diagnostic":diagnostic,"transition_authorized":False}

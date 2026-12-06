@@ -347,14 +347,15 @@ class OpenTests(CoreStageFixture):
         self.assert_refused(1, report=False)
 
     def test_vp002_open_refuses_invalid_state_without_side_effects(self):
-        # On a real core state an approval fault surfaces through the candidate
-        # gate (refusal exit 2) before envelope validation; the other faults are
-        # envelope/plan-level validation failures (exit 1). Each refusal must
-        # name its intended diagnostic, not only a nonzero exit.
+        # On a real core state approval and verification-plan byte faults
+        # surface through the candidate gate (refusal exit 2) before envelope
+        # validation; the remaining faults are envelope/plan-level failures
+        # (exit 1). Each refusal must name its intended diagnostic, not only a
+        # nonzero exit.
         for fault, expected, fragment in (
                 ("approval", 2, "Checked plan, approval, scope and intent disagree"),
                 ("missing_spec", 1, "artifacts.spec: missing, symlinked or outside workspace"),
-                ("unknown_case", 1, "case ID VP-001: not present in verification_plan"),
+                ("unknown_case", 2, "Approved verification bytes or mode changed"),
                 ("wrong_state", 2, "current_state 'IMPLEMENTATION' is not a tester-owned state")):
             with self.subTest(fault=fault):
                 self.snapshot()

@@ -6,7 +6,7 @@ that task execution did not occur. This is an opt-in external assertion, not
 automatic native error classification. No private key is handled by the core.
 Local authority and operator cessation are never eligible.
 """
-from check_knowledge_targets import CheckError, capture_v2_baseline
+from check_knowledge_targets import CheckError, baseline_matches
 
 CONTRACT = "knowledge-core-infrastructure-failure/v1"
 CAUSES = frozenset(("provider_unavailable", "provider_rate_limited",
@@ -17,7 +17,7 @@ def reject(message):
     raise CheckError("core_infrastructure_evidence_invalid", message)
 
 
-def verify(root, workflow, k, boundary, resolution, *, historical=False, live=False):
+def verify(root, workflow, k, boundary, resolution, *, historical=False, live=False, controls=None):
     from knowledge_core import pointer, MUTATION
     from knowledge_owner_recovery import authority, verify_signature
     from knowledge_lifecycle import verify_retained
@@ -62,6 +62,6 @@ def verify(root, workflow, k, boundary, resolution, *, historical=False, live=Fa
             reject("Empty or duplicate infrastructure source evidence")
         seen.add(source["sha256"])
     baseline=pointer(root,workflow,boundary["baseline"],historical=historical)
-    if live and capture_v2_baseline(root)!=baseline:
+    if live and not baseline_matches(root,baseline,controls):
         reject("Infrastructure exemption requires exact unchanged workspace baseline")
     return statement
