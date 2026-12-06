@@ -374,7 +374,7 @@ OMP Jev runtime entrypoint:
 Impact-aware selector policy:
 
 ```text
-.agents/orchestration/TEST_SCOPE_SELECTOR.md
+.agents/orchestration/contracts/TEST_SCOPE_SELECTOR.md
 ```
 
 ## Troubleshooting
