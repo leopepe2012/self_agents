@@ -44,5 +44,5 @@ Unrelated registry revisions, capability migrations and general knowledge captur
 
 ## Change history
 
-- Added actionable immutable-pin conflict diagnostics and harness schedule prerequisites: [approved implementation plan](../../../.agents/plans/2026-12-01-harness-runtime-blockers/implementation-plan.md).
-- Added content controls and separate VP diff/projection approval with successful-case evidence protection: [approved plan](../../../.agents/plans/2026-12-06-knowledge-guard-fixes/implementation-plan.md). Projection-input addition was separately user-approved for this workflow.
+- Added actionable immutable-pin conflict diagnostics and harness schedule prerequisites: [approved implementation plan](https://github.com/chiendao1808/self_agents/blob/5f450355a524fa38ec27f15dbbf7fe57792ecd81/.agents/plans/2026-12-01-harness-runtime-blockers/implementation-plan.md).
+- Added content controls and separate VP diff/projection approval with successful-case evidence protection: [approved plan](https://github.com/chiendao1808/self_agents/blob/5f450355a524fa38ec27f15dbbf7fe57792ecd81/.agents/plans/2026-12-06-knowledge-guard-fixes/implementation-plan.md). Projection-input addition was separately user-approved for this workflow.

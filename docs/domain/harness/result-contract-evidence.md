@@ -40,6 +40,6 @@ Installed runtime acceptance and release are separately authorized. R0 strict ha
 
 ## Change history
 
-- Added model-epoch context observations and exact-path diagnostics: [approved implementation plan](../../../.agents/plans/2026-12-01-harness-runtime-blockers/implementation-plan.md).
+- Added model-epoch context observations and exact-path diagnostics: [approved implementation plan](https://github.com/chiendao1808/self_agents/blob/5f450355a524fa38ec27f15dbbf7fe57792ecd81/.agents/plans/2026-12-01-harness-runtime-blockers/implementation-plan.md).
 
 - Parent implementation decision: same-instance correction is limited to mutation boundaries. Review boundaries lack a pinned mutation baseline/allowed paths and refuse `correction_not_applicable_review_boundary`; existing review/rejected-return routes remain unchanged. No reviewer schema extension was approved.

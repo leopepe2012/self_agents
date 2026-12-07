@@ -57,9 +57,9 @@ Installed acceptance, process restarts and release activation are separate TASK-
 
 ## Change history
 
-- Added universal pending reservation guards, append-only approved PRE amendments, content-stable staged controls and pre-index reconciliation: [approved plan](../../../.agents/plans/2026-12-06-knowledge-guard-fixes/implementation-plan.md).
+- Added universal pending reservation guards, append-only approved PRE amendments, content-stable staged controls and pre-index reconciliation: [approved plan](https://github.com/chiendao1808/self_agents/blob/5f450355a524fa38ec27f15dbbf7fe57792ecd81/.agents/plans/2026-12-06-knowledge-guard-fixes/implementation-plan.md).
 - Added pass-scoped runtime-evidence membership batching while preserving admission decisions and inline live checks: [approved implementation plan](../../../.agents/plans/2026-12-03-ci-git-query-batching/implementation-plan.md).
 
-- Added harness admission, linked-worktree isolation, observation-bound refusal and bounded correction: [approved implementation plan](../../../.agents/plans/2026-12-01-harness-runtime-blockers/implementation-plan.md).
+- Added harness admission, linked-worktree isolation, observation-bound refusal and bounded correction: [approved implementation plan](https://github.com/chiendao1808/self_agents/blob/5f450355a524fa38ec27f15dbbf7fe57792ecd81/.agents/plans/2026-12-01-harness-runtime-blockers/implementation-plan.md).
 
 - Parent implementation decision: review boundaries are excluded from correction because they have no mutation baseline/allowed paths. The stable refusal is `correction_not_applicable_review_boundary`; existing review/rejected-return handling is unchanged.
