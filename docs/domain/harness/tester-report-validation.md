@@ -40,6 +40,6 @@ General YAML support, installed runner behavior and unrelated historical report 
 
 ## Change history
 
-- Added original-document field/line diagnostics: [approved remediation plan](../../../.agents/plans/2026-11-29-local-owner-recovery-r3/implementation-plan.md).
+- Added original-document field/line diagnostics: [approved remediation plan](https://github.com/chiendao1808/self_agents/blob/6ad38713aa0227d74fcfd3bbcfd22d4c380c5841/.agents/plans/2026-11-29-local-owner-recovery-r3/implementation-plan.md).
 
 - Added exact final refs, stated PRE readiness exceptions and the harness pre-delivery correction close barrier: [approved harness plan](https://github.com/chiendao1808/self_agents/blob/5f450355a524fa38ec27f15dbbf7fe57792ecd81/.agents/plans/2026-12-01-harness-runtime-blockers/implementation-plan.md).

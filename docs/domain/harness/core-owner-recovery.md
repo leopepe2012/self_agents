@@ -42,4 +42,4 @@ Installed operator-console acceptance, independent supervisor provisioning, othe
 
 ## Change history
 
-- Added local cooperative recovery and signed isolation: [approved remediation plan](../../../.agents/plans/2026-11-29-local-owner-recovery-r3/implementation-plan.md).
+- Added local cooperative recovery and signed isolation: [approved remediation plan](https://github.com/chiendao1808/self_agents/blob/6ad38713aa0227d74fcfd3bbcfd22d4c380c5841/.agents/plans/2026-11-29-local-owner-recovery-r3/implementation-plan.md).
