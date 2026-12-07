@@ -44,5 +44,7 @@ Unrelated registry revisions, capability migrations and general knowledge captur
 
 ## Change history
 
+- Cleanup traceability review: all indexed sources matched the last substantive document revision `1c28a4405e`; the only subsequent indexed-source edit in this cleanup is the historical-plan/verification-plan reference in the [test module docstring](https://github.com/chiendao1808/self_agents/blob/e0d62205064eead282021f21687238eab5b64b83/.agents/tests/test_check_knowledge_targets.py#L5-L9). No checker behavior, assertion, test coverage, or contract meaning changed. This is a scoped static review, not runtime acceptance.
+
 - Added actionable immutable-pin conflict diagnostics and harness schedule prerequisites: [approved implementation plan](https://github.com/chiendao1808/self_agents/blob/5f450355a524fa38ec27f15dbbf7fe57792ecd81/.agents/plans/2026-12-01-harness-runtime-blockers/implementation-plan.md).
 - Added content controls and separate VP diff/projection approval with successful-case evidence protection: [approved plan](https://github.com/chiendao1808/self_agents/blob/5f450355a524fa38ec27f15dbbf7fe57792ecd81/.agents/plans/2026-12-06-knowledge-guard-fixes/implementation-plan.md). Projection-input addition was separately user-approved for this workflow.
