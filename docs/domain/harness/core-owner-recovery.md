@@ -6,13 +6,17 @@ Recover an explicitly enrolled workflow owner without rebinding silently or rewr
 
 ## Business rules and invariants
 
-- Enroll once, immediately after original bind: empty history, intent, boundaries and outputs, free worktree, idle parent. Signed mode needs the original public-key pin; local mode forbids any pin and requires an immutable per-workflow user trust-choice pointer. Never retrofit existing workflows.
+- Enroll once, immediately after original bind: empty history, intent, boundaries and outputs, idle parent. Use the original per-workflow durable binding; current linked-worktree admission is governed by core admission, not a worktree-wide writer reservation. Signed mode needs the original public-key pin; local mode forbids any pin and requires an immutable per-workflow user trust-choice pointer. Never retrofit existing workflows.
 - `authority()` and signature verification stay signed-only for external retirement, B3 infrastructure exemption and B4 planner-window cessation. Shared lineage readers use `lineage_authority()`; mixed authority/record modes fail closed.
 - Local records always carry `assurance: local_operator_cooperative`, `independently_attested: false`. The declaration retains the exact observation, original/current workspace snapshot, stop/no-restart assertions, reason, operator identity, timestamps, transcript and optional evidence. The commit pins that declaration.
 - Only a state-CAS-published `owner_transfers` pointer grants authority. No-clobber records written before a failed CAS are non-authoritative orphans, retained without automatic cleanup. Publication after CAS is committed even if cleanup fails; ambiguous outcomes require durable-state reconciliation.
 - Transfer order forbids reusing retired identities. Retained original binding and pre-retirement state snapshots anchor history, claim, intent, previous transfers and boundary prefix. Boundary `owner_epoch` equals the applicable transfer count.
 - Claimed recovery records only interrupted, consuming an attempt (B2 not_delivered), never success/no-start/native terminal or transition authority. Indexed ordinary returns require ordinary reconciliation. Mutation baselines must be restored exactly after preserving any observed delta; reviewer readiness must be unchanged.
-- Cleanup removes only recorded markers/lease after CAS and is exactly replayable through recover-owner-cleanup. Retired main sessions and children lose cooperating ownership rights.
+- Cleanup removes only exact recorded markers (and a retained lease if present) after CAS. `recover-owner-cleanup` requires the latest committed retirement and the unchanged history/boundary frontier, with no outstanding boundary, expected review or claim. A historical committed transfer does not authorize cleanup of current controls. Retired main sessions and children lose cooperating ownership rights.
+
+- The normal `core-recovery-status` owner view verifies original binding, authority and transfer chain; it distinguishes unenrolled, signed and local modes and reports effective owner/epoch, retired owners and latest retirement for enrolled workflows. Availability is not cessation proof or permission to transfer; the diagnostic is not retry-safe. Planner-window recovery remains separate.
+- If publication outcome is ambiguous, `reconcile_retirement` verifies the exact state-published pointer against the retained chain and closed records. An absent pointer is not published; a committed pointer is not replayable. Cleanup eligibility is separate from publication status. The operator command may report committed with unknown cleanup state; if the workflow advanced, do not clean its current controls or roll back.
+- Historical owner audit verifies the actual authority and transfer bytes once per audit, checks each retained ordinary history prefix and boundary ordinal/epoch/owner, and never reuses this proof for live mutation. Native admission verifies the effective owner against the retained binding; a foreign/retired owner cannot reuse stale session selection. Worktree identity, current boundary owner/epoch, and unresolved correction/claim state are checked before transfer. Mutation recovery uses trusted controls at the original baseline frontier; review recovery requires equivalent retained reconciliation. See [core admission](./core-admission.md) for the shared guards.
 
 ## Reasons and decisions
 
@@ -29,7 +33,7 @@ The console command uses `/dev/tty` or `CONIN$`/`CONOUT$`; stdin, argv, environm
 
 ## Entry points
 
-- `.agents/scripts/knowledge_owner_recovery.py`: lineage_authority, authority, local_declaration, retirement, transfers, effective_owner, owner_for_boundary, enroll, observe, verify_abandoned, publish, cleanup.
+- `.agents/scripts/knowledge_owner_recovery.py`: lineage_authority, authority, local_declaration, retirement, transfers, effective_owner, owner_for_boundary, owner_status, reconcile_retirement, verify_historical_owner_epochs, enroll, observe, verify_abandoned, publish, cleanup.
 - `.agents/scripts/knowledge_operator_recovery.py`: main, Console, classify; status/recover/commit operator interface.
 - `.agents/scripts/knowledge-core-task-guard.mjs`: binding, bind, guardWrite, before; native admission and cooperative executor refusal.
 - `.agents/scripts/knowledge_core.py`: closed historical cessation validation and prepare owner_epoch.
@@ -39,6 +43,8 @@ The console command uses `/dev/tty` or `CONIN$`/`CONOUT$`; stdin, argv, environm
 ## Not yet surveyed
 
 Installed operator-console acceptance, independent supervisor provisioning, other projects' legacy archives, native-v6 adoption and advisor recovery are outside this change. Existing signed/B3/B4 behavior requires separate final regression evidence.
+
+Source-delta review at [`3d12569`](https://github.com/chiendao1808/self_agents/blob/3d12569c9918861fec68c4692475c36cda099a18/docs/domain/index.md): static review of changes to the indexed sources since the previous substantive document commit; no installed acceptance, test pass or release approval is inferred.
 
 ## Change history
 

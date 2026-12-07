@@ -15,6 +15,9 @@ Validate canonical fenced PRE Markdown and final JSON report evidence before tes
 - Final failure file/artifact/stack-trace refs are exact paths. C0/DEL identifies the field/index and `U+XXXX`; nonexistent `file:line[:column]` with an existing regular file prefix is refused. Cite locations in probable cause or log excerpt, never trim a ref.
 - Harness-only correction retains original snapshots and facts, limits writes to the canonical report/manifest artifacts, and keeps the original cycle token. Outstanding or held correction blocks close; settled correction must pass the same delivery validator. It never permits executing tests or inventing evidence.
 
+- Delivery sealing and correction eligibility share `tester_report_evidence_paths`. It collects PRE observation and non-null blocker evidence; final case evidence, origin evidence, failure stack-trace/file/artifact refs. The manifest is pinned separately; report dependency pointers are resolved in sorted order and rechecked before seal CAS. B4 retains its local-evidence checks except for accepted reuse paths.
+- Correction may classify original evidence as certainly unpinnable only when the exact required raw ref is non-POSIX or demonstrably absent. An unsafe/unreadable, reappeared or otherwise unproved ref stays uncertain; correction cannot fabricate a replacement. Mechanical normalization must preserve original facts and pass the existing delivery validator.
+
 ## Reasons and decisions
 
 Original incident reports used unsupported structures and produced generic parser errors. Retaining the same constrained format with precise field/document locations makes refusals actionable without introducing a YAML dependency or weakening preseal ordering.
@@ -29,7 +32,7 @@ The offset-aware fence iterator is additive: existing fenced_parts consumers ret
 
 ## Entry points
 
-- `.agents/scripts/knowledge_stage_evidence.py`: pre_projection, yaml_scalar, yaml_ids, verify_pre_report, verify_final_report, validate_tester_delivery.
+- `.agents/scripts/knowledge_stage_evidence.py`: pre_projection, yaml_scalar, yaml_ids, verify_pre_report, verify_final_report, tester_report_evidence_paths, validate_tester_delivery.
 - `.agents/scripts/check_knowledge_targets.py`: fenced_parts_with_offsets, fenced_parts, scalar, mapping_field, parse_fields.
 - `.agents/scripts/tester_stage.py`: close preseal consumer and outstanding-correction barrier.
 - `.agents/tests/test_pre_report_diagnostics.py` and `fixtures/pre_incident_n4/pre-test-report.md`: tester-owned diagnostics and original incident evidence.
@@ -37,6 +40,8 @@ The offset-aware fence iterator is additive: existing fenced_parts consumers ret
 ## Not yet surveyed
 
 General YAML support, installed runner behavior and unrelated historical report formats are outside this change. Final tester owns fresh close/no-publication, exact-ref and correction acceptance checks. Harness correction remains staged with enrollment off; installed acceptance and default activation are separate approvals.
+
+Source-delta review at [`3d12569`](https://github.com/chiendao1808/self_agents/blob/3d12569c9918861fec68c4692475c36cda099a18/docs/domain/index.md): static review of changes to the indexed sources since the previous substantive document commit; no installed acceptance, test pass or release approval is inferred.
 
 ## Change history
 

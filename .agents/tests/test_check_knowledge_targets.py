@@ -3,8 +3,10 @@
 `.agents/scripts/check_knowledge_targets.py`.
 
 Spec: the checker contract and decisions DEC-001 .. DEC-003, DEC-006, DEC-007, DEC-010 of
-`.agents/plans/2026-11-21-project-knowledge/implementation-plan.md`; expected results come from
-`verification-plan.md`, never from the script. Every case runs the real CLI against an isolated temporary Git
+the historical implementation plan:
+https://github.com/chiendao1808/self_agents/blob/6ad38713aa0227d74fcfd3bbcfd22d4c380c5841/.agents/plans/2026-11-21-project-knowledge/implementation-plan.md
+Expected results come from the historical verification plan, never from the script:
+https://github.com/chiendao1808/self_agents/blob/6ad38713aa0227d74fcfd3bbcfd22d4c380c5841/.agents/plans/2026-11-21-project-knowledge/verification-plan.md. Every case runs the real CLI against an isolated temporary Git
 repository built from one shared fixture; nothing is mocked and no live workflow state is read.
 
 A missing script is a failure, not a skip: a skip is not a pass and CI must not go green without the production

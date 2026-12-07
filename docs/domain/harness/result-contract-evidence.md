@@ -15,6 +15,10 @@ Distinguish a child's schema-valid context receipt from independent evidence tha
 - Harness core resolution and correction require independent `evidenced` context. Preflight cannot be corrected after the fact. A completed certain invalid-preflight return can resolve uncorrectable; unavailable transcript follows existing interruption rules or remains held.
 - Impact paths and CLI changed-file arguments are exact, never trimmed. C0/DEL yields `<field>[<index>]: control character U+XXXX`; existing absolute/traversal/symlink/case-alias checks remain.
 
+- Native observation distinguishes known instruction-discovery-only semicolon glob patterns from mixed task-source discovery. Duplicate same-model initialization before work without fallback is not a new epoch; an empty late response from the prior failed provider before the fallback's first task action does not prove work. Other actual-model mismatches remain unverified. Missing non-gate tool arguments count as work, not proof of a gate read.
+- Correction observation mirrors native path resolution without following symlinks: read/grep/glob/find/ls and write/edit only to the allowed canonical regular-or-absent in-worktree refs are accepted by the correction execution check; forbidden actions give `correction_execution_forbidden`. Successful gate ordering is still independently required.
+- Mutation-delta capture, authoritative source resolution and execution-plan build use trusted plan controls and the immutable baseline frontier when comparing workspace digests. Exact delta and digest checks remain mandatory. Projection loading may hash supplied retained verification source bytes instead of current disk bytes; the pinned source SHA still must match. No source hash proves semantic projection fidelity.
+
 ## Reasons and decisions
 
 Configured model and actual execution model can differ. The evidence must prove each epoch's gate ordering, not merely report a later successful read. DEC-008–009 define the exact boundary and DEC-013 separately restricts correction tool use.
@@ -37,6 +41,8 @@ Pass the digest-pinned observation pointer to core resolution/correction. Do not
 ## Not yet surveyed
 
 Installed runtime acceptance and release are separately authorized. R0 strict harness behavior is staged with enrollment off; old unprofiled workflows do not gain strict admission. Non-cooperating same-OS evidence tampering is outside the hook's security claim.
+
+Source-delta review at [`3d12569`](https://github.com/chiendao1808/self_agents/blob/3d12569c9918861fec68c4692475c36cda099a18/docs/domain/index.md): static review of changes to the indexed sources since the previous substantive document commit; no installed acceptance, test pass or release approval is inferred.
 
 ## Change history
 

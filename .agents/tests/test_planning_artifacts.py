@@ -106,9 +106,9 @@ class PlanningArtifactValidationTests(unittest.TestCase):
         self.assertNotEqual(module.validate(files, profile="new"), [])
 
     def test_historical_repository_package_remains_accepted(self) -> None:
-        historical = ROOT / ".agents" / "plans" / "2026-10-18-implementer-bootstrap"
-        if not historical.is_dir():
-            self.skipTest("historical fixture not present in this checkout")
+        # Original approved four-file input, retained byte-for-byte as test data.
+        # No dependency on the removed development package or network access.
+        historical = Path(__file__).parent / "fixtures" / "legacy_planning" / "implementer-bootstrap"
         files = {name: (historical / path).read_text(encoding="utf-8") for name, path in (
             ("spec", "spec.md"),
             ("implementation_plan", "implementation-plan.md"),
