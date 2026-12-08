@@ -25,6 +25,10 @@ Keep bounded core work progressing or return an honest BLOCKED outcome without f
 - Staged exact pinned controls are admitted by worktree content/mode, not index membership. Shared baseline/delta, recovery, source-impact and cached-witness consumers receive only verified scope context; standalone no-context checks stay strict.
 - Existing digest-only workspace pins keep the sparse control membership from their immutable dispatch/correction baseline. Delivery, correction, impact and witness readers use that frontier rather than adding clean controls to old hashes. Zero-delta reuse validates the original pin before normalized comparison; no retained receipt is rewritten.
 
+- Historical stage replay requires an exact matching resolution-boundary entry and retained `intent_provenance` before effective-schedule replay. Missing either fails closed with a specific refusal; a valid frontier at index zero is not missing. No prior evidence is rewritten.
+- B3 interrupted infrastructure evidence remains a signed-observer route, requires the B3 profile and no partial mutation or sealed delivery, and its live baseline comparison uses trusted controls with `baseline_matches` rather than an unscoped fresh capture. The exemption does not alter ordinary execution-charge rules.
+- Amended PRE reservation coverage now includes fixture exercise of actual amendment publication, prepare, arm, claim and commit and the real pending decision; the reconciliation receipt itself remains fixture-supplied. This is source/test coverage, not installed acceptance.
+
 ## Reasons and decisions
 
 Identity and occupant prevent cooperating sessions from sharing a mutable checkout; CAS and immutable observations prevent an admission error from being mistaken for proof that execution never began. Charged correction permits serialization repair without manufacturing new execution evidence. See DEC-001–007 and DEC-013 in the approved plan.
@@ -55,11 +59,13 @@ All scripts above live under `.agents/scripts/`. The normative operational rules
 
 Installed acceptance, process restarts and release activation are separate TASK-013/TASK-017 work. R0 code is staged, not an effective default fix. Same-path session rewrites retain identity. Downgrading below the harness reader is unsupported: switch off, drain and release every instance first; otherwise quarantine it and use a successor worktree.
 
+Source-delta review at [`3d12569`](https://github.com/chiendao1808/self_agents/blob/3d12569c9918861fec68c4692475c36cda099a18/docs/domain/index.md): static review of changes to the indexed sources since the previous substantive document commit; no installed acceptance, test pass or release approval is inferred.
+
 ## Change history
 
-- Added universal pending reservation guards, append-only approved PRE amendments, content-stable staged controls and pre-index reconciliation: [approved plan](../../../.agents/plans/2026-12-06-knowledge-guard-fixes/implementation-plan.md).
-- Added pass-scoped runtime-evidence membership batching while preserving admission decisions and inline live checks: [approved implementation plan](../../../.agents/plans/2026-12-03-ci-git-query-batching/implementation-plan.md).
+- Added universal pending reservation guards, append-only approved PRE amendments, content-stable staged controls and pre-index reconciliation: [approved plan](https://github.com/chiendao1808/self_agents/blob/5f450355a524fa38ec27f15dbbf7fe57792ecd81/.agents/plans/2026-12-06-knowledge-guard-fixes/implementation-plan.md).
+- Added pass-scoped runtime-evidence membership batching while preserving admission decisions and inline live checks: [approved implementation plan](https://github.com/chiendao1808/self_agents/blob/6ad38713aa0227d74fcfd3bbcfd22d4c380c5841/.agents/plans/2026-12-03-ci-git-query-batching/implementation-plan.md).
 
-- Added harness admission, linked-worktree isolation, observation-bound refusal and bounded correction: [approved implementation plan](../../../.agents/plans/2026-12-01-harness-runtime-blockers/implementation-plan.md).
+- Added harness admission, linked-worktree isolation, observation-bound refusal and bounded correction: [approved implementation plan](https://github.com/chiendao1808/self_agents/blob/5f450355a524fa38ec27f15dbbf7fe57792ecd81/.agents/plans/2026-12-01-harness-runtime-blockers/implementation-plan.md).
 
 - Parent implementation decision: review boundaries are excluded from correction because they have no mutation baseline/allowed paths. The stable refusal is `correction_not_applicable_review_boundary`; existing review/rejected-return handling is unchanged.

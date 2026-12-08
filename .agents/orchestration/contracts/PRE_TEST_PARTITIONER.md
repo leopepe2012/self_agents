@@ -2,7 +2,7 @@
 
 **Status (2026-10-24): dormant tooling.** Single-tester PRE is the only active
 path. Revive partitioned PRE only through the live pilot runbook at
-`.agents/plans/2026-10-19-pre-partition-live-pilot-runbook.md` with
+`docs/maintenance/testing/2026-10-19-pre-partition-live-pilot-runbook.md` with
 independently verified concurrent-workspace isolation and canonical
 aggregation evidence; nothing in this file waives that requirement. The
 partition scripts and tests remain in place as dormant tooling.
@@ -38,7 +38,7 @@ runtime probe => one tester in normal PRE**. Both guard modes always return
 `dispatch_authorized: false`; passing is audit evidence, **not permission**
 to activate production parallelism. Canonical aggregation and independently
 reviewed real OMP runtime evidence are required before production parallel
-PRE activation; consult the live pilot runbook under `.agents/plans/`.
+PRE activation; consult the live pilot runbook under `docs/maintenance/testing/`.
 Worker deltas are test-only partial artifacts; neither worker nor the pre/post
 guard may emit `baseline_ready`. The separate prepare/finalize integration
 gate lives in `validate_pre_partition_aggregation.py` (prepare/finalize modes)

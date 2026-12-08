@@ -39,7 +39,7 @@ class RuntimeCompatibilityAuditTests(unittest.TestCase):
                 shutil.copy2(source, target)
 
         # Keep the fixture valid when verified evidence moves from ignored runtime
-        # output to the versioned plan evidence directory.
+        # output to a versioned durable evidence directory.
         manifest = json.loads(
             (root / ".agents/runtime-compatibility.json").read_text(encoding="utf-8")
         )
@@ -159,7 +159,7 @@ class RuntimeCompatibilityAuditTests(unittest.TestCase):
         path = root / ".agents/runtime-compatibility.json"
         data = json.loads(path.read_text(encoding="utf-8"))
         evidence = data["runtimes"]["omp"]["project_gate_bootstrap"]["evidence"]
-        evidence["source"] = ".agents/plans/2026-10-18-implementer-bootstrap/evidence/missing-probe.json"
+        evidence["source"] = ".agents/evidence/runtime-compatibility/implementer-bootstrap/evidence/missing-probe.json"
         path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
         self.assert_fails(

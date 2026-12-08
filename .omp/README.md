@@ -65,7 +65,7 @@ The PRE partition dispatch/aggregation scripts validate **recorded evidence**, n
 OMP provider/session capabilities. Production PRE remains single-tester until a
 real two-sibling tester pilot has passed an independent runtime trace review
 and the orchestrator can enforce the gates. Follow the [live PRE pilot
-runbook](../.agents/plans/2026-10-19-pre-partition-live-pilot-runbook.md)
+runbook](../docs/maintenance/testing/2026-10-19-pre-partition-live-pilot-runbook.md)
 and run `.agents/scripts/validate_pre_partition_pilot.py --evidence <path>`
 only on locally collected live traces. CI fixtures do not certify concurrency.
 
