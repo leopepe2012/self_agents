@@ -468,11 +468,11 @@ def same_reconciliation(current, retained):
             == {key: value for key, value in retained.items() if key != "policy_drift"})
 
 
-def require_pending_reservation(k,schedule,preflight,did,stage):
+def require_pending_reservation(k,schedule,preflight,did,stage,*,boundary=None):
     # A ready gate can still carry pending capture obligations. The stage
     # policy is independent of profile enrollment, matching result deferral.
     from knowledge_staging_schedule import pending_reservation_issue
-    issue=pending_reservation_issue(schedule,preflight,did,stage)
+    issue=pending_reservation_issue(schedule,preflight,did,stage,boundary=boundary)
     if issue:
         raise CheckError("pending_schedule_missing",issue)
 
@@ -498,10 +498,10 @@ def dispatch_artifact_allocation(workflow,did,stage,role):
             "scratch_namespace":prefix+"dispatch-"+digest_bytes(did.encode("utf-8"))+"/"}
 
 
-def require_writer_scope(schedule,preflight,did,stage,scope):
+def require_writer_scope(schedule,preflight,did,stage,scope,*,boundary=None):
     """Non-deferred implementer must be able to settle every current obligation."""
     from knowledge_staging_schedule import writer_scope_issue
-    issue=writer_scope_issue(schedule,preflight,did,stage,scope)
+    issue=writer_scope_issue(schedule,preflight,did,stage,scope,boundary=boundary)
     if issue:
         raise CheckError("pending_writer_scope_incomplete",issue)
 
@@ -661,6 +661,10 @@ def check_dispatch_schedule(k, schedule, boundary, records, prior, *, historical
     """Shared approved-schedule guard. Does not allocate or authorize a spawn."""
     if not schedule:
         return
+    from knowledge_staging_schedule import unit_schedule, check_unit_frontier
+    if unit_schedule(schedule):
+        check_unit_frontier(schedule, boundary, records)
+        return
     writer, earlier = schedule["writer_dispatch_id"], schedule["before_writer_dispatch_ids"]
     did, role = boundary["dispatch_id"], boundary["role"]
     if did == writer and role != "implementer":
@@ -713,13 +717,13 @@ def prepare(root, state, request, *, review=False):
             reject("Logical stage slot correction budget exhausted")
     if request.get("slot_id", slot) != slot or type(request.get("attempt", attempt)) is not int or request.get("attempt", attempt) != attempt:
         reject("Caller cannot substitute the derived slot or attempt")
-    from knowledge_staging_schedule import effective_schedule
+    from knowledge_staging_schedule import effective_schedule, staging_slot, writer_accepted
     schedule,_ = effective_schedule(root,state,intent)
-    if not review:
-        preflight=reconcile(root,workflow,k,intent,"preflight",state=state)
-        require_pending_reservation(k,schedule,preflight,did,state["current_state"])
     allocation = {"dispatch_id": did, "attempt": attempt, "state": state["current_state"],
                   "role": role, "intent_digest": k["intent"]["sha256"], **unit_fields}
+    if not review:
+        preflight=reconcile(root,workflow,k,intent,"preflight",state=state)
+        require_pending_reservation(k,schedule,preflight,did,state["current_state"],boundary=allocation)
     check_retry_predecessor(k, allocation, prior)
     check_dispatch_schedule(k, schedule, allocation, records, prior)
     from knowledge_provenance import check_live
@@ -744,8 +748,7 @@ def prepare(root, state, request, *, review=False):
         last, value = latest(root, workflow, k)
         if not value or value["outcome"] not in PASS:
             reject("Current nonpending result required")
-        if schedule and not any(b["dispatch_id"] == schedule["writer_dispatch_id"] and e["outcome"] == "accepted"
-                                for b, e in records):
+        if schedule and not writer_accepted(schedule, records, allocation["intent_digest"]):
             reject("Successful designated writer required")
         # A verified failed test can legitimately route to implementation/remediation
         # under the ordinary state machine. Require the current final test success,
@@ -771,7 +774,7 @@ def prepare(root, state, request, *, review=False):
     allowed = set().union(*(set(approval.get(key, [])) for key in keys))
     if not isinstance(scope, list) or not all(isinstance(p, str) for p in scope) or len(set(scope)) != len(scope) or not set(scope) <= allowed:
         raise CheckError("scope_exceeds_approval", "Dispatch scope exceeds role-specific approved paths")
-    require_writer_scope(schedule,preflight,did,state["current_state"],scope)
+    require_writer_scope(schedule,preflight,did,state["current_state"],scope,boundary=allocation)
     if role == "tester" and state["execution"].get("stage_clock"):
         from knowledge_stage_evidence import tester_plan
         common["tester_plan"] = tester_plan(root, state)
@@ -786,8 +789,7 @@ def prepare(root, state, request, *, review=False):
     baseline = capture_v2_baseline(root,controls=controls)
     return {"boundary": {**common, "contract": MUTATION, "ownership": ownership,
                          "approval_ref": intent["approval_ref"], "scope_digest": canonical_digest(sorted(intent["planned_paths"])),
-                         "allowed_paths": sorted(scope), "staging_slot": did if schedule and did in (
-                             [schedule["writer_dispatch_id"]] + schedule["before_writer_dispatch_ids"]) else None},
+                         "allowed_paths": sorted(scope), "staging_slot": staging_slot(schedule, allocation)},
             "preflight": preflight, "baseline": baseline}
 
 
@@ -864,18 +866,16 @@ def claim_dispatch(root, state, request):
     if k.get("recovery_authority") and boundary.get("owner_epoch") != len(k.get("owner_transfers", [])):
         reject("Claim differs from current owner epoch")
     prior = [(b, e) for b, e in records if b["slot_id"] == boundary["slot_id"]]
-    from knowledge_staging_schedule import effective_schedule
+    from knowledge_staging_schedule import effective_schedule, staging_slot
     schedule,_ = effective_schedule(root,state,intent)
     if key=="outstanding_boundary":
         preflight=reconcile(root,workflow,k,intent,"preflight",state=state)
-        require_pending_reservation(k,schedule,preflight,boundary["dispatch_id"],state["current_state"])
-        require_writer_scope(schedule,preflight,boundary["dispatch_id"],state["current_state"],boundary["allowed_paths"])
+        require_pending_reservation(k,schedule,preflight,boundary["dispatch_id"],state["current_state"],boundary=boundary)
+        require_writer_scope(schedule,preflight,boundary["dispatch_id"],state["current_state"],boundary["allowed_paths"],boundary=boundary)
     check_retry_predecessor(k, boundary, prior)
     check_dispatch_schedule(k, schedule, boundary, records, prior)
     if key == "outstanding_boundary":
-        scheduled = bool(schedule and boundary["dispatch_id"] in
-                         [schedule["writer_dispatch_id"], *schedule["before_writer_dispatch_ids"]])
-        if boundary.get("staging_slot") != (boundary["dispatch_id"] if scheduled else None):
+        if boundary.get("staging_slot") != staging_slot(schedule, boundary):
             reject("Claim differs from approved staging reservation")
     if boundary["role"] == "tester" and b3_profile(k) and boundary.get("tester_cycle_token") != state["execution"].get("dispatch_return", {}).get("cycle_token"):
         reject("Claim differs from reserved tester cycle")
@@ -1162,11 +1162,9 @@ def _resolve(root, state, request, *, review=False):
     actual = changed_paths_v2(root, boundary["baseline"]["ref"],controls=controls)
     if actual - set(boundary["allowed_paths"]) or set(ordinary.get("actual_changed_paths", [])) != actual:
         reject("Actual dispatch delta differs from ordinary evidence or role scope: " + ", ".join(sorted(actual - set(boundary["allowed_paths"]) | actual.symmetric_difference(set(ordinary.get("actual_changed_paths", []))))))
-    from knowledge_staging_schedule import effective_schedule
+    from knowledge_staging_schedule import effective_schedule, deferral_allowed
     schedule,_ = effective_schedule(root,state,intent)
-    schedule=schedule or {}
-    pending = (boundary["dispatch_id"] in schedule.get("before_writer_dispatch_ids", [])
-               and boundary["state"] != "TESTING")
+    pending = deferral_allowed(schedule, boundary)
     receipt = reconcile(root, workflow, k, intent, "result", boundary=boundary, pending=pending,state=state)
     receipt.update(boundary=active, ordinary_return=request["return"], ordinary_evidence=request["ordinary_evidence"],
                    ordinary_acceptance=request["acceptance"], ordinary_success=success, dispatch_claim=claim)

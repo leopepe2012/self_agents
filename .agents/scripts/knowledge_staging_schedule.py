@@ -163,12 +163,101 @@ def revision_reservation_issue(schedule,pending,used_ids,*,before_writer_count):
     return None
 
 
-def pending_reservation_issue(schedule,preflight,did,stage):
+def dispatch_authority(schedule, boundary):
+    """Return (kind, identity) from checked boundary, not physical retry ID.
+
+    Legacy membership retains its original physical-ID semantics.
+    v2 callers must first verify the unit projection and derived slot.
+    This selector is not permission to spawn or accept debt.
+    """
+    if not schedule:
+        return None, None
+    did = boundary.get("dispatch_id")
+    if not unit_schedule(schedule):
+        if did == schedule["writer_dispatch_id"]:
+            return "writer", did
+        if did in schedule["before_writer_dispatch_ids"]:
+            return "earlier", did
+        return None, None
+    validate_unit_schedule(schedule)
+    uid = boundary.get("execution_unit_id")
+    stage, role = boundary.get("state"), boundary.get("role")
+    if stage == "IMPLEMENTATION":
+        from knowledge_execution_units import IDENTIFIER
+        if (not isinstance(uid, str) or not IDENTIFIER.fullmatch(uid)
+                or role != "implementer" or boundary.get("slot_version") != 2):
+            unit_schedule_error("Logical staging requires verified implementation unit identity")
+        if uid == schedule["writer_unit_id"]:
+            return "writer", "unit:" + uid
+        if uid in schedule["allowed_before_writer_units"]:
+            return "earlier", "unit:" + uid
+    elif uid is not None:
+        unit_schedule_error("Unexpected implementation unit identity outside IMPLEMENTATION")
+    elif stage in schedule["allowed_before_writer_checkpoints"]:
+        expected = "implementer" if stage == "PREPARE_CODEBASE" else "tester"
+        if role != expected:
+            unit_schedule_error("Logical checkpoint role differs from approved stage")
+        return "earlier", "checkpoint:" + stage
+    return None, None
+
+
+def staging_slot(schedule, boundary):
+    return dispatch_authority(schedule, boundary)[1]
+
+
+def deferral_allowed(schedule, boundary):
+    return (boundary.get("state") != "TESTING"
+            and dispatch_authority(schedule, boundary)[0] == "earlier")
+
+
+def writer_accepted(schedule, records, intent_digest=None):
+    if not schedule:
+        return False
+    return any(dispatch_authority(schedule, old)[0] == "writer"
+               and result.get("outcome") == "accepted"
+               and (not unit_schedule(schedule) or old.get("intent_digest") == intent_digest)
+               for old, result in records)
+
+
+def check_unit_frontier(schedule, boundary, records):
+    """Fresh-intent v2 order; a failed writer closes the earlier frontier.
+
+    Retry limits and predecessor checks remain in the existing slot guard.
+    Writer retries never have deferral authority. Records must be committed.
+    """
+    kind, identity = dispatch_authority(schedule, boundary)
+    digest = boundary.get("intent_digest")
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        unit_schedule_error("Logical staging requires exact intent identity")
+    if any(old.get("intent_digest") != digest for old, _ in records):
+        unit_schedule_error("Logical staging cannot cross intent revisions without retained lineage")
+    writer_seen = any(dispatch_authority(schedule, old)[0] == "writer" for old, _ in records)
+    if kind == "earlier" and writer_seen:
+        raise CheckError("earlier_after_writer_deadline", "Earlier logical checkpoint after writer attempt")
+    if kind == "earlier" and identity.startswith("checkpoint:"):
+        stage = boundary["state"]
+        for old, _ in records:
+            other = old.get("state")
+            if (other == "IMPLEMENTATION" or
+                    other in EARLY_CHECKPOINTS and EARLY_CHECKPOINTS.index(other) > EARLY_CHECKPOINTS.index(stage)):
+                raise CheckError("schedule_order_violation", "Earlier logical checkpoint is behind the stage frontier")
+    if (kind is None and boundary["state"] in
+            ("IMPLEMENTATION", "TESTING", "CODE_REVIEW", "REMEDIATION")
+            and not writer_accepted(schedule, records, digest)):
+        raise CheckError("staging_deadline_reached", "Successful designated writer required before later work")
+
+
+def pending_reservation_issue(schedule,preflight,did,stage,*,boundary=None):
     """Use actual preflight debt and the same deferral eligibility as result."""
     if not (preflight.get("pending") or preflight.get("outcome")=="pending"):
         return None
     if stage=="TESTING":
         return f"Pending preflight dispatch {did}: final TESTING cannot defer knowledge; reconcile the designated writer first"
+    if unit_schedule(schedule):
+        kind, _ = dispatch_authority(schedule, boundary or {"dispatch_id":did,"state":stage})
+        if kind not in ("writer","earlier"):
+            return f"Pending dispatch {did} lacks approved logical deferral or writer authority"
+        return None
     if stage in ("PREPARE_CODEBASE","PRE_IMPLEMENT_TESTING"):
         if not schedule or did not in schedule["before_writer_dispatch_ids"]:
             return (f"Pending preflight dispatch {did} has no reservation; "
@@ -178,7 +267,7 @@ def pending_reservation_issue(schedule,preflight,did,stage):
     return None
 
 
-def writer_scope_issue(schedule,preflight,did,stage,scope):
+def writer_scope_issue(schedule,preflight,did,stage,scope,*,boundary=None):
     if stage not in ("IMPLEMENTATION","REMEDIATION"):
         return None
     pending=preflight.get("pending",[])
@@ -188,8 +277,10 @@ def writer_scope_issue(schedule,preflight,did,stage,scope):
         return None
     # Earlier IDs may leave debt only under the existing approved schedule.
     # The designated writer and any non-deferred implementer must settle it.
-    if schedule and did in schedule["before_writer_dispatch_ids"]:
+    if deferral_allowed(schedule, boundary or {"dispatch_id":did,"state":stage}):
         return None
+    if unit_schedule(schedule) and dispatch_authority(schedule, boundary or {})[0] != "writer":
+        return "Pending obligations require the approved logical writer"
     paths=set()
     for obligation in pending:
         if (not isinstance(obligation,dict)

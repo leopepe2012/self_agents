@@ -2162,6 +2162,12 @@ def reconcile_intent(root: Path, args: argparse.Namespace, output: dict, *, obse
             if (boundary["dispatch_id"]!=args.dispatch_id or boundary["state"]=="TESTING" and args.allow_pending
                     or boundary["baseline"]!={"ref":args.dispatch_baseline,"sha256":args.dispatch_baseline_sha256}):
                 scope_error("Schedule state differs from actual armed dispatch baseline")
+    from knowledge_staging_schedule import unit_schedule
+    if unit_schedule(schedule):
+        # A loaded intent or verified-schedule argument may not bypass the
+        # activation hold while v2 debt/receipt lineage is not integrated.
+        raise CheckError("unit_staging_not_enabled",
+                         "Logical staging reconciliation requires verified debt and receipt integration")
     output.update(reconcile_contract=RECONCILE_CONTRACT, phase=args.phase, workflow_id=args.workflow_id,
                   intent_digest=args.intent_sha256, enabled=receipt["enabled"], pending=[], snapshot_digest=None,
                   dispatch_id=getattr(args, "dispatch_id", None), staging_schedule=schedule)

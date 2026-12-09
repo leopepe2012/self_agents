@@ -354,3 +354,13 @@ on unapproved earlier units. No physical retry IDs are reserved in this format.
 Candidate feasibility returns a diagnostic proof, not a passed plan or approval.
 **Activation and reconciliation refuse v2 until the live/retry/debt and historical
 adapters are integrated.** A valid candidate must not be used to authorize dispatch.
+
+The shared staging selector derives v2 authority from verified boundary unit or
+checkpoint identity, independent of physical dispatch attempts. Prepare, claim,
+result eligibility and historical review/order checks use the same selector.
+A writer attempt closes the earlier frontier even when unsuccessful; retry of
+the designated writer retains its identity but is never deferral-eligible.
+Later work requires an accepted writer. These checks are not sufficient for
+activation: pending-obligation receipt lineage, rollback/deadline reconciliation,
+aggregate unit success with authorized pending debt and complete replay still
+must be integrated. Low-level reconciliation also explicitly refuses v2.

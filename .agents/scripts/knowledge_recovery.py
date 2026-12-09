@@ -991,8 +991,8 @@ def historical_stage(root,state,intent,boundary,resolution,previous,*,prior_reco
             verify_completion(root,boundary,receipt,payload,changed,historical=True)
         elif "execution_unit_completion" in receipt:
             reject("Unexpected execution unit completion evidence")
-        schedule=schedule or {}
-        if receipt["outcome"]=="pending" and (stage=="TESTING" or boundary["dispatch_id"] not in schedule.get("before_writer_dispatch_ids",[])):
+        from knowledge_staging_schedule import deferral_allowed
+        if receipt["outcome"]=="pending" and not deferral_allowed(schedule, boundary):
             reject("Historical pending result violates approved schedule")
         if not set(receipt.get("changed_paths",[]))<=set(intent["planned_paths"]):
             reject("Historical aggregate mutation exceeds intent")
@@ -1117,18 +1117,14 @@ def historical(root, state):
                                   "history":state["history"][:entry]},digest)!=boundary["slot_id"]):
                 profile = "harness" if harness_profile(k) else "B3"
                 reject("Historical " + profile + " allocation differs from derived logical slot")
-        from knowledge_staging_schedule import effective_schedule
+        from knowledge_staging_schedule import effective_schedule, staging_slot, writer_accepted
         schedule,_=effective_schedule(root,state,intents[digest],intent_ref=intent_refs[digest],
                                       frontier=len(seen),entry_sequence=entry,historical=True)
-        schedule=schedule or {}
         if schedule:
-            writer=schedule["writer_dispatch_id"]
-            earlier=schedule["before_writer_dispatch_ids"]
-            did=boundary["dispatch_id"]
             check_dispatch_schedule(k, schedule, boundary, seen, prior, historical=True)
-            if boundary["contract"]==MUTATION and boundary.get("staging_slot")!=(did if did in [writer,*earlier] else None):
+            if boundary["contract"]==MUTATION and boundary.get("staging_slot")!=staging_slot(schedule, boundary):
                 reject("Historical staging slot differs from schedule")
-            if boundary["contract"]==REVIEW and not any(b["dispatch_id"]==writer and e["outcome"]=="accepted" for b,e in seen):
+            if boundary["contract"]==REVIEW and not writer_accepted(schedule, seen, digest):
                 reject("Historical review lacks successful designated writer")
         seen.append((boundary,resolution))
         prior.append((boundary,resolution))

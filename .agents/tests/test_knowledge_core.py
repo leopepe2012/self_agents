@@ -812,5 +812,94 @@ execution_units:
         self.assertEqual(validate_schedule(legacy), legacy)
 
 
+    def test_w04d_logical_frontier_uses_unit_not_physical_attempt(self):
+        from knowledge_staging_schedule import (UNIT_SCHEDULE_CONTRACT, UNIT_DEADLINE,
+            staging_slot, deferral_allowed, writer_accepted)
+        schedule={"contract":UNIT_SCHEDULE_CONTRACT,"writer_unit_id":"TASK-002",
+                  "allowed_before_writer_units":["TASK-001"],
+                  "allowed_before_writer_checkpoints":["PREPARE_CODEBASE","PRE_IMPLEMENT_TESTING"],
+                  "must_reconcile_by":UNIT_DEADLINE}
+        digest="a"*64
+        def unit(uid,did,attempt=1):
+            return {"dispatch_id":did,"execution_unit_id":uid,"state":"IMPLEMENTATION",
+                    "role":"implementer","slot_version":2,"attempt":attempt,"intent_digest":digest}
+        def checkpoint(stage,role,did,attempt=1):
+            return {"dispatch_id":did,"state":stage,"role":role,"attempt":attempt,"intent_digest":digest}
+        early=unit("TASK-001","try-1")
+        retry=unit("TASK-001","try-2",2)
+        writer=unit("TASK-002","try-3")
+        writer_retry=unit("TASK-002","try-4",2)
+        later=unit("TASK-003","TASK-001")
+        prep=checkpoint("PREPARE_CODEBASE","implementer","prep-1")
+        pre=checkpoint("PRE_IMPLEMENT_TESTING","tester","pre-1")
+        pre_retry=checkpoint("PRE_IMPLEMENT_TESTING","tester","pre-2",2)
+        post=checkpoint("TESTING","tester","TASK-001")
+        failed={"outcome":"failed"}
+        accepted={"outcome":"accepted"}
+        self.assertEqual(staging_slot(schedule,early),staging_slot(schedule,retry))
+        self.assertEqual(staging_slot(schedule,writer),staging_slot(schedule,writer_retry))
+        self.assertEqual(staging_slot(schedule,pre),staging_slot(schedule,pre_retry))
+        self.assertTrue(deferral_allowed(schedule,early))
+        self.assertTrue(deferral_allowed(schedule,retry))
+        self.assertTrue(deferral_allowed(schedule,pre_retry))
+        for boundary in (writer,writer_retry,later,post):
+            self.assertFalse(deferral_allowed(schedule,boundary))
+        for historical in (False,True):
+            core.check_dispatch_schedule({},schedule,retry,[(early,failed)],[(early,failed)],historical=historical)
+            core.check_dispatch_schedule({},schedule,pre_retry,[(prep,accepted),(pre,failed)],
+                                         [(pre,failed)],historical=historical)
+            records=[(early,accepted),(writer,failed)]
+            core.check_dispatch_schedule({},schedule,writer_retry,records,[(writer,failed)],historical=historical)
+            self.assertFalse(writer_accepted(schedule,records,digest))
+            for boundary in (retry,later,post,pre_retry):
+                with self.assertRaises(CheckError):
+                    core.check_dispatch_schedule({},schedule,boundary,records,[],historical=historical)
+            records.append((writer_retry,accepted))
+            self.assertTrue(writer_accepted(schedule,records,digest))
+            self.assertFalse(writer_accepted(schedule,records,"b"*64))
+            core.check_dispatch_schedule({},schedule,later,records,[],historical=historical)
+            core.check_dispatch_schedule({},schedule,post,records,[],historical=historical)
+            with self.assertRaises(CheckError):
+                core.check_dispatch_schedule({},schedule,early,records,[],historical=historical)
+            with self.assertRaises(CheckError):
+                core.check_dispatch_schedule({},schedule,prep,[(pre,failed)],[],historical=historical)
+            with self.assertRaises(CheckError):
+                core.check_dispatch_schedule({},schedule,{**writer_retry,"intent_digest":"b"*64},
+                                             records,[],historical=historical)
+        for bad in ({**early,"role":"tester"},{**early,"slot_version":1},
+                    {**post,"execution_unit_id":"TASK-001"},{**pre,"role":"implementer"}):
+            with self.assertRaises(CheckError):
+                staging_slot(schedule,bad)
+        debt={"outcome":"ready","pending":[{"code":"target_doc_pending","path":"doc.md"}]}
+        core.require_pending_reservation({},schedule,debt,retry["dispatch_id"],retry["state"],boundary=retry)
+        core.require_writer_scope(schedule,debt,retry["dispatch_id"],retry["state"],[],boundary=retry)
+        for boundary in (writer,writer_retry):
+            with self.assertRaises(CheckError):
+                core.require_writer_scope(schedule,debt,boundary["dispatch_id"],boundary["state"],[],boundary=boundary)
+            core.require_writer_scope(schedule,debt,boundary["dispatch_id"],boundary["state"],["doc.md"],boundary=boundary)
+        with self.assertRaises(CheckError):
+            core.require_pending_reservation({},schedule,debt,later["dispatch_id"],later["state"],boundary=later)
+        legacy={"writer_dispatch_id":"try-1","before_writer_dispatch_ids":["try-2"]}
+        self.assertEqual(staging_slot(legacy,early),"try-1")
+        self.assertFalse(deferral_allowed(legacy,early))
+        self.assertTrue(deferral_allowed(legacy,retry))
+
+    def test_w04d_low_level_reconciliation_keeps_activation_hold(self):
+        import argparse
+        from check_knowledge_targets import reconcile_intent
+        from knowledge_staging_schedule import UNIT_SCHEDULE_CONTRACT, UNIT_DEADLINE
+        schedule={"contract":UNIT_SCHEDULE_CONTRACT,"writer_unit_id":"TASK-002",
+                  "allowed_before_writer_units":[],
+                  "allowed_before_writer_checkpoints":["PRE_IMPLEMENT_TESTING"],
+                  "must_reconcile_by":UNIT_DEADLINE}
+        args=argparse.Namespace(workflow_id="fixture", loaded_intent={"staging_schedule":schedule},
+                                verified_schedule=(schedule,None))
+        output={}
+        with self.assertRaises(CheckError) as caught:
+            reconcile_intent(Path("."),args,output)
+        self.assertEqual(caught.exception.code,"unit_staging_not_enabled")
+        self.assertEqual(output,{})
+
+
 if __name__ == "__main__":
     unittest.main()
