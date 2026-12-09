@@ -21,6 +21,7 @@ sys.dont_write_bytecode = True
 
 DOMAIN = "docs/domain/"
 INDEX = DOMAIN + "index.md"
+UNIT_SCHEDULE_CONTRACT = "knowledge-staging-schedule/v2"
 TARGETS = "knowledge_targets"
 RATIONALES = "no_knowledge_rationale"
 UNMAPPED = "unmapped"
@@ -1539,6 +1540,11 @@ def scope_controls(root: Path, workflow: str, paths: set[str], artifacts: dict,
     return controls
 
 
+def unit_schedule(value):
+    """Pure format discriminator; the standalone checker needs no runtime import."""
+    return isinstance(value, dict) and value.get("contract") == UNIT_SCHEDULE_CONTRACT
+
+
 def schedule_identity(root: Path, workflow: str, ref: str | None) -> dict:
     if ref is None:
         return {"staging_ref": None, "staging_digest": None, "staging_schedule": None}
@@ -1547,7 +1553,6 @@ def schedule_identity(root: Path, workflow: str, ref: str | None) -> dict:
         scope_error("Schedule must be canonical workflow JSON evidence", ref)
     digest = digest_bytes(evidence_bytes(root, ref))
     schedule = read_staging_schedule(root, ref, digest, planning_only=True)
-    from knowledge_staging_schedule import unit_schedule
     if not unit_schedule(schedule):
         ids = [schedule["writer_dispatch_id"], *schedule["before_writer_dispatch_ids"]]
         if any(i != i.strip() or re.search(r"[\x00-\x1f\x7f]", i) for i in ids):
@@ -1818,13 +1823,13 @@ def pending_keys(items: list) -> set:
 def read_staging_schedule(root: Path, ref: str, digest: str | None = None, *, planning_only=False) -> dict:
     raw = evidence_bytes(root, ref, digest)
     value = strict_json(raw, ref, "staging_invalid")
-    from knowledge_staging_schedule import unit_schedule, validate_unit_schedule
     if unit_schedule(value):
-        validate_unit_schedule(value)
         if not planning_only:
             raise CheckError("unit_staging_not_enabled",
                              "Logical schedule v2 is planning-only until runtime and historical guards are integrated", ref)
-        return value
+        # Only the explicit planning reader needs the runtime validator.
+        from knowledge_staging_schedule import validate_unit_schedule
+        return validate_unit_schedule(value)
     if (not isinstance(value, dict) or set(value) != {"writer_dispatch_id", "before_writer_dispatch_ids"}
             or not isinstance(value["writer_dispatch_id"], str) or not value["writer_dispatch_id"].strip()
             or not isinstance(value["before_writer_dispatch_ids"], list)
@@ -2162,10 +2167,9 @@ def reconcile_intent(root: Path, args: argparse.Namespace, output: dict, *, obse
             if (boundary["dispatch_id"]!=args.dispatch_id or boundary["state"]=="TESTING" and args.allow_pending
                     or boundary["baseline"]!={"ref":args.dispatch_baseline,"sha256":args.dispatch_baseline_sha256}):
                 scope_error("Schedule state differs from actual armed dispatch baseline")
-    from knowledge_staging_schedule import unit_schedule
-    if unit_schedule(schedule):
-        # A loaded intent or verified-schedule argument may not bypass the
-        # activation hold while v2 debt/receipt lineage is not integrated.
+    if unit_schedule(receipt["staging_schedule"]) or unit_schedule(schedule):
+        # Neither a loaded intent nor an effective schedule override may
+        # bypass the hold while v2 debt/receipt lineage is not integrated.
         raise CheckError("unit_staging_not_enabled",
                          "Logical staging reconciliation requires verified debt and receipt integration")
     output.update(reconcile_contract=RECONCILE_CONTRACT, phase=args.phase, workflow_id=args.workflow_id,

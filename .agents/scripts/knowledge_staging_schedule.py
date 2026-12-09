@@ -2,7 +2,8 @@
 from copy import deepcopy
 import re
 
-from check_knowledge_targets import CheckError, canonical_digest
+from check_knowledge_targets import (CheckError, canonical_digest,
+                                     UNIT_SCHEDULE_CONTRACT, unit_schedule)
 
 CONTRACT="knowledge-staging-amendment/v1"
 APPROVAL="knowledge-staging-amendment-approval/v1"
@@ -15,15 +16,10 @@ def reject(message):
     raise CheckError("staging_amendment_invalid",message)
 
 
-UNIT_SCHEDULE_CONTRACT = "knowledge-staging-schedule/v2"
 UNIT_SCHEDULE_FIELDS = {"contract", "writer_unit_id", "allowed_before_writer_units",
                         "allowed_before_writer_checkpoints", "must_reconcile_by"}
 UNIT_DEADLINE = "IMPLEMENTATION_EXIT"
 EARLY_CHECKPOINTS = ("PREPARE_CODEBASE", "PRE_IMPLEMENT_TESTING")
-
-
-def unit_schedule(value):
-    return isinstance(value, dict) and value.get("contract") == UNIT_SCHEDULE_CONTRACT
 
 
 def unit_schedule_error(message):
