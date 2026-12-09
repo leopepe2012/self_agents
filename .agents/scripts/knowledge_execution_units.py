@@ -255,8 +255,86 @@ def verify_retained(root, plan, approval, *, historical=False):
     return value
 
 
+UNIT_REVISION_CONTRACT = "knowledge-pre-unit-revision/v1"
+
+
+def pre_unit_revision(root, workflow, previous_ref, previous_plan_ref, old_intent, old_plan,
+                      plan, scope, records, *, historical=False):
+    """Narrow existing PRE -> planning -> new approval route.
+
+    No implementation allocation may predate this revision. A genuinely
+    changed unit mapping is a new checked plan, not a retry or inherited
+    success. The old PRE receipt/history and original aggregate baseline
+    remain authoritative through the existing intent binder.
+    """
+    from knowledge_core import pointer
+    from knowledge_result_lineage import committed_pointer
+    from check_result_contract import extract_payload
+    if ("execution_unit_projection" not in old_plan or "execution_unit_projection" not in plan
+            or old_intent.get("staging_schedule") is not None or scope.get("staging_schedule") is not None
+            or plan.get("previous_intent_digest")!=previous_ref["sha256"]
+            or old_plan.get("plan_digest")!=old_intent.get("plan_digest")
+            or old_plan.get("workflow_id")!=workflow or plan.get("workflow_id")!=workflow
+            or plan.get("outcome") not in ("not_enabled","enabled_no_capture_required")
+            or old_plan.get("outcome") not in ("not_enabled","enabled_no_capture_required")
+            or not records or any(b.get("state") not in ("PREPARE_CODEBASE","PRE_IMPLEMENT_TESTING")
+                                  or b.get("execution_unit_id") for b,_ in records)):
+        raise CheckError("execution_unit_revision_unsupported",
+                         "Unit reapproval supports PRE revision before any implementation allocation, without staging debt")
+    boundary,resolution=records[-1]
+    if (boundary.get("state")!="PRE_IMPLEMENT_TESTING" or boundary.get("intent_digest")!=previous_ref["sha256"]
+            or resolution.get("outcome")!="failed" or not resolution.get("receipt") or not resolution.get("return")):
+        reject("Unit revision requires the latest reconciled PRE scope-change return")
+    previous_result=resolution["receipt"]
+    receipt=pointer(root,workflow,previous_result,historical=historical)
+    raw=pointer(root,workflow,committed_pointer(root,workflow,boundary,resolution,"return",historical=historical),
+                json=False,historical=historical)
+    payload,issues=extract_payload(raw.decode("utf-8-sig"))
+    if (issues or payload.get("proposed_event")!="spec_or_scope_change_required"
+            or payload.get("dispatch_id")!=boundary["dispatch_id"]
+            or receipt.get("intent_digest")!=previous_ref["sha256"]
+            or receipt.get("findings")!=[] or receipt.get("pending")!=[]
+            or receipt.get("outcome") not in ("not_enabled","enabled_no_capture_required")
+            or receipt.get("ordinary_success") is not False
+            or boundary.get("approval_snapshot",{}).get("knowledge_approval_ref")!=old_intent["approval_ref"]):
+        reject("Unit revision requires exact reconciled debt-free PRE evidence")
+    verify_retained(root,old_plan,boundary["approval_snapshot"],historical=historical)
+    return {"contract":UNIT_REVISION_CONTRACT,"previous_intent":previous_ref,
+            "previous_plan_check":previous_plan_ref,"previous_result":previous_result,
+            "prior_projection_digest":old_plan["execution_unit_projection"]["units_digest"],
+            "projection_digest":plan["execution_unit_projection"]["units_digest"],
+            "closed_count":len(records),"closed_digest":canonical_digest(records)}
+
+
+def verify_live_unit_revision(root,state,plan,intent,scope):
+    proof=plan.get("unit_revision")
+    if proof is None:
+        return
+    from knowledge_core import pointer,closed
+    k=state["execution"]["project_knowledge"]
+    workflow=state["workflow_id"]
+    previous_ref={"ref":intent["previous_intent_ref"],"sha256":intent["previous_intent_digest"]}
+    if (proof["previous_intent"]!=previous_ref
+            or proof["previous_result"]!={"ref":intent["previous_result_ref"],"sha256":intent["previous_result_digest"]}):
+        reject("Unit revision differs from bound intent predecessor")
+    previous=pointer(root,workflow,previous_ref)
+    prior_plan=pointer(root,workflow,proof["previous_plan_check"])
+    # Context during binding precedes capture of the new provenance. Locate
+    # the exact predecessor in the existing immutable provenance chain.
+    chain=[pointer(root,workflow,ref) for ref in k.get("intent_provenance",[])]
+    if not any(item.get("intent")==previous_ref and item.get("plan_check")==proof["previous_plan_check"]
+               for item in chain):
+        reject("Unit revision lacks exact predecessor plan provenance")
+    records=closed(root,workflow,k)
+    prefix=[(b,e) for b,e in records if b["intent_digest"]!=k["intent"]["sha256"]]
+    expected=pre_unit_revision(root,workflow,previous_ref,proof["previous_plan_check"],
+                               previous,prior_plan,plan,scope,prefix)
+    if proof!=expected or intent["approval_ref"]==previous["approval_ref"]:
+        reject("Unit revision requires retained predecessor and new explicit approval")
+
+
 def require_supported_execution(knowledge, plan, scope):
-    """Fresh sequential units; revisions and unverified profiles fail closed."""
+    """Fresh sequential units and narrow checked PRE reapproval; other lanes fail closed."""
     from knowledge_staging_schedule import unit_schedule
     schedule = scope.get("staging_schedule")
     if unit_schedule(schedule):
@@ -275,12 +353,20 @@ def require_supported_execution(knowledge, plan, scope):
     if "unit_staging_candidate" in plan:
         reject("Unexpected logical staging proof")
     if "execution_unit_projection" not in plan:
+        if "unit_revision" in plan:
+            reject("Unexpected unit revision without projection")
         return
+    proof=plan.get("unit_revision")
+    previous=plan.get("previous_intent_digest")
+    revision_ok=(isinstance(proof,dict) and proof.get("contract")==UNIT_REVISION_CONTRACT
+                 and isinstance(proof.get("previous_intent"),dict)
+                 and proof["previous_intent"].get("sha256")==previous
+                 and proof.get("projection_digest")==plan["execution_unit_projection"]["units_digest"])
     if ("contract_profile" in knowledge or plan.get("outcome") not in ("not_enabled","enabled_no_capture_required")
-            or plan.get("previous_intent_digest") is not None
+            or (previous is not None and not revision_ok) or (previous is None and proof is not None)
             or schedule is not None or plan.get("opt_in_proposal")):
         raise CheckError("execution_units_not_enabled",
-                         "Explicit units require fresh unprofiled intent without capture obligations or logical staging")
+                         "Explicit units require fresh or checked PRE reapproval without staging debt or unverified profile")
 
 
 def verify_staging_plan(plan, scope, raw):
@@ -374,7 +460,9 @@ def handover_checkpoint(root, plan, boundary, receipt, actual, *, historical=Fal
     baseline = pointer(root,workflow,boundary["baseline"],historical=historical)["entries"]
     before = {path: baseline.get(path) for path in paths}
     value = receipt.get("unit_handover")
-    after = value.get("after") if historical and isinstance(value,dict) else unit_snapshot(root,paths)
+    if historical and not isinstance(value,dict):
+        reject("Missing retained shared handover proof")
+    after = value.get("after") if historical else unit_snapshot(root,paths)
     if (not isinstance(after,dict) or set(after)!=set(paths)
             or any(not _file_identity(entry) for entry in [*before.values(), *after.values()])
             or any((before[path]!=after[path]) != (path in actual) for path in paths)):

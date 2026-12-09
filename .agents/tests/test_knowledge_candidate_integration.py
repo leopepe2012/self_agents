@@ -89,6 +89,9 @@ class CandidateIntegrationTests(unittest.TestCase):
     def test_w04_sequential_explicit_units(self):
         self.exercise_disabled_intent(multi_unit=True)
 
+    def test_w04b_pre_unit_mapping_revision_requires_reapproval(self):
+        self.run_stages(lifecycle=True,active_v6=True,revision=True,unit_revision=True)
+
     def test_w04c_ordered_handover_failed_successor_retry(self):
         self.exercise_disabled_intent(multi_unit=True,shared_handover=True)
 
@@ -1758,7 +1761,7 @@ class CandidateIntegrationTests(unittest.TestCase):
     def run_stages(self, *, lifecycle, preparation=False, remediation=None, workflow_name="wf_feature_development", advisor_only=False,
                    resume=False, revision=False, expand_scope=False,recovery_cancel=False,owner_recovery=False,active_v6=False,supplied_plan=False,capture=None,b1_profile=False,b2_profile=False,reject_review=False,reject_mutation=False,reject_artifact=False,sealed_recovery=False,b3_infrastructure=False,b3_delivery=False,b4_planning=False,static_reuse=False,reuse_origin=None,shared_workspace=None,incident_close=False,local_operator=False,schedule_retry=False,blocker_preflight=False,index_refusal=False,foreign_scope=False,
                    harness_lifecycle=False,harness_post_retry=False,harness_indexed_uncorrectable=False,
-harness_correction_exhausted=False,full_matrix=False,open_capture=None,implementation_refusal_stop=False,idle_cancel_stage=None,idle_operational_stage=None,revision_debt_probe=False,closure_unindexed=False,stop_fence=False,stop_claimed=False,stop_native_terminal=False,stop_indexed=False,stop_partial=False,logical_staging=False):
+harness_correction_exhausted=False,full_matrix=False,open_capture=None,implementation_refusal_stop=False,idle_cancel_stage=None,idle_operational_stage=None,revision_debt_probe=False,closure_unindexed=False,stop_fence=False,stop_claimed=False,stop_native_terminal=False,stop_indexed=False,stop_partial=False,logical_staging=False,unit_revision=False):
         b2_profile=b2_profile or b3_delivery or b4_planning
         # Real Git and checker; fixture child returns (not installed agents).
         if full_matrix:
@@ -1852,6 +1855,12 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                      f"    capture_class: mechanical\n    paths: [{source}, {verification}]\n    note: Mechanical fixture.\n")
                 semantic_outcome="enabled_no_capture_required"
             intent_outcome="passed"
+        if unit_revision:
+            self.assertTrue(revision and not capture)
+            plan_text+="\n```yaml\nexecution_units:\n"
+            plan_text+=("  - unit_id: TASK-001\n    state: IMPLEMENTATION\n    role: implementer\n"
+                        "    required: true\n    dependencies: []\n    change_ids: [CHG-001]\n"
+                        f"    paths: [{source}]\n```\n")
         if preparation:
             plan_text+="\n\x60\x60\x60yaml\npreparation_targets:\n  - surface_id: fixture-surface\n    path: "+source+"\n    kind: file\n    signature: fixture surface\n    task_ids: [TASK-001]\n    obligation_ids: [VP-001]\n\x60\x60\x60\n"
         if not b4_planning or supplied_plan:
@@ -2128,6 +2137,8 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                 "from_state":source_state,"event":event,"to_state":target,"guard":edge[2],
                 "rationale":"fixture ordinary evaluation","evidence":[checked],
                 "approval_ref":persisted["approval"].get("remediation_approval_ref") if source_state=="REMEDIATION_APPROVAL" else persisted["approval"].get("knowledge_approval_ref")}
+            if target=="PLAN_REVIEW":
+                decision_value["plan_check"]=checked
             if b2_profile and source_state in ("PREPARE_CODEBASE","PRE_IMPLEMENT_TESTING","IMPLEMENTATION","TESTING","REMEDIATION","CODE_REVIEW") and recovery_resolution is None:
                 refs=persisted["execution"]["project_knowledge"]["boundary_history"]
                 if refs:
@@ -2287,7 +2298,10 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
             if b4_planning:
                 persisted,registration=register_b4_plan(persisted,plan_text+"\n# Revised fixture plan\n","planner-revision",paths)
             else:
-                ws.write(plan,plan_text+"\n# Revised fixture plan\n")
+                revised_text=plan_text+"\n# Revised fixture plan\n"
+                if unit_revision:
+                    revised_text=revised_text.replace("unit_id: TASK-001","unit_id: TASK-002")
+                ws.write(plan,revised_text)
             scope=save(folder+"revised-scope.json",make_scope_check(root,workflow,plan,policy["sha256"],
                 paths,persisted["artifacts"],[plan],None,registration=registration))
             semantic=plan_check(root,persisted,{"scope_check":scope})
@@ -2314,7 +2328,21 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                 substitute=save(folder+"substitute-remediation-check.json",semantic)
                 with self.assertRaisesRegex(CheckError,"exact presented plan check"):
                     bind_checked(root,persisted,{**req,"plan_check":substitute})
-            if not expanded:
+            if unit_revision:
+                self.assertIn("unit_revision",semantic)
+                proof=semantic["unit_revision"]
+                self.assertEqual(proof["previous_intent"],previous)
+                self.assertNotEqual(proof["prior_projection_digest"],proof["projection_digest"])
+                advance("plan_ready","PLAN_REVIEW")
+                stale_approval=copy.deepcopy(persisted)
+                stale_approval["approval"].update(status="approved",required=True)
+                with self.assertRaisesRegex(CheckError,"new explicit approval"):
+                    bind_checked(root,stale_approval,req)
+                approved=copy.deepcopy(persisted)
+                approved["approval"].update(status="approved",required=True,
+                    knowledge_approval_ref="fixture-unit-reapproval")
+                ordinary_update(approved,"unit-reapproval")
+            if not expanded and not unit_revision:
                 # The original behavior must still reject unchanged approval
                 # without a specific ordinary revision decision.
                 with self.assertRaisesRegex(CheckError,"requires new explicit approval"):
@@ -2649,6 +2677,8 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                     dispatch["agent_config"]["repository_root"] = str(root)
                     if logical_staging and stage=="IMPLEMENTATION":
                         dispatch["execution_unit_id"]="TASK-001" if early_unit else "TASK-002"
+                    if unit_revision and stage=="IMPLEMENTATION":
+                        dispatch["execution_unit_id"]="TASK-002"
                     if harness_lifecycle:
                         dispatch["receipt_policy"]="model-gate/v1"
                         dispatch["agent_config"]["model"]=MODEL
@@ -4731,10 +4761,15 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                         advance(passed_event,"PLANNING")
                         old_approval=persisted["approval"]["knowledge_approval_ref"]
                         rebind()
-                        self.assertEqual(intent["knowledge_intent"]["approval_ref"],old_approval)
-                        with self.assertRaisesRegex(CheckError,"exact decision used for rebind"):
-                            advance("plan_revision_ready","PRE_IMPLEMENT_TESTING")
-                        advance("plan_revision_ready","PRE_IMPLEMENT_TESTING",revision_decision=req["revision_decision"])
+                        if unit_revision:
+                            self.assertNotEqual(intent["knowledge_intent"]["approval_ref"],old_approval)
+                            self.assertEqual(persisted["current_state"],"PLAN_REVIEW")
+                            advance("approved","PRE_IMPLEMENT_TESTING")
+                        else:
+                            self.assertEqual(intent["knowledge_intent"]["approval_ref"],old_approval)
+                            with self.assertRaisesRegex(CheckError,"exact decision used for rebind"):
+                                advance("plan_revision_ready","PRE_IMPLEMENT_TESTING")
+                            advance("plan_revision_ready","PRE_IMPLEMENT_TESTING",revision_decision=req["revision_decision"])
                     elif advisor_only and review and visits[stage]==1:
                         check={"workflow_id":workflow,"mode":"checkpoint","status":"needs_resolution",
                                "problems":[],"outstanding":["advisor-concern-1"]}

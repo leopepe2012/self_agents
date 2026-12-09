@@ -224,12 +224,14 @@ def plan_check(root, state, request, *, retained_receipt=None):
                   opt_in_proposal=opt_in, superseded_rationales=sorted(set(superseded)))
     if unit_projection is not None:
         output["execution_unit_projection"]=unit_projection
-    from knowledge_execution_units import require_supported_execution
+    from knowledge_execution_units import require_supported_execution, pre_unit_revision
     try:
+        if previous:
+            prior_plan=pointer(root,workflow,k["plan_check"])
+            if "execution_unit_projection" in output or "execution_unit_projection" in prior_plan:
+                output["unit_revision"]=pre_unit_revision(root,workflow,previous,k["plan_check"],
+                    old,prior_plan,output,checked,closed(root,workflow,k))
         require_supported_execution(k, output, checked)
-        if previous and ("execution_unit_projection" in output
-                or "execution_unit_projection" in pointer(root, workflow, k["plan_check"])):
-            reject("Explicit unit intent revision requires a verified lineage adapter")
     except CheckError as exc:
         output["findings"].append({"code":exc.code,"detail":str(exc),"path":checked["plan_ref"]})
         output["outcome"]="failed"
@@ -362,7 +364,10 @@ def bind_checked(root, state, request):
     require_supported_execution(k, plan, checked)
     if k.get("intent") and ("execution_unit_projection" in plan
             or "execution_unit_projection" in pointer(root, workflow, k["plan_check"])):
-        reject("Explicit unit intent revision requires a verified lineage adapter")
+        previous_intent=pointer(root,workflow,k["intent"])
+        if (not plan.get("unit_revision") or state["current_state"]!="PLAN_REVIEW"
+                or approval_ref==previous_intent["approval_ref"] or "revision_decision" in request):
+            reject("Explicit unit revision requires new explicit approval at checked PLAN_REVIEW")
     baseline = request["baseline"]
     baseline_value = pointer(root, workflow, baseline)
     previous = k.get("intent")

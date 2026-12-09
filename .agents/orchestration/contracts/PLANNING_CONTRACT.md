@@ -405,3 +405,20 @@ unit (with canonical CHG-NNN IDs); every task has one accountable owner.
 A TASK-named unit cannot disown its own task. Without this optional field the
 existing unit ID is its implicit task identity and receipt bytes are unchanged.
 W05 owns full cross-artifact reference validation.
+
+#### PRE execution-unit reapproval
+
+The supported unit revision lane uses the existing PRE scope-change return,
+planning and explicit PLAN_REVIEW reapproval route. Before any implementation
+allocation, an unprofiled debt-free plan may replace its checked mapping.
+The plan check carries `knowledge-pre-unit-revision/v1`: exact predecessor
+intent/plan/result, original and new projection digests and ordered closed
+history digest/count. Binding requires a different recorded approval and
+the exact reviewed check; same-approval direct revision, legacy-to-explicit
+migration, removing the mapping and any prior implementation allocation
+are refused. Historical provenance rederives the proof from retained bytes.
+This lane never inherits unit success or resets a consumed unit attempt:
+there are no prior implementation allocations. Revisions with outstanding
+logical knowledge debt or existing accepted implementation units remain
+unsupported until their dedicated retained dependency/debt lineage is
+integrated; no implicit migration or widening of mutation authority.

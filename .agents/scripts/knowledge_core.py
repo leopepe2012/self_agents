@@ -103,8 +103,9 @@ def context(root, state):
             or intent["approval_ref"] == "candidate-only" or paths != set(intent["planned_paths"])
             or state["artifacts"].get("implementation_plan") != intent["plan_ref"]):
         reject("Checked plan, approval, scope and intent disagree")
-    from knowledge_execution_units import verify_retained, verify_staging_plan
+    from knowledge_execution_units import verify_retained, verify_staging_plan, verify_live_unit_revision
     verify_retained(root, plan, approval)
+    verify_live_unit_revision(root,state,plan,intent,checked)
     if plan.get("unit_staging_candidate"):
         verify_staging_plan(plan, checked, evidence_bytes(root,plan["plan_ref"],plan["plan_digest"]))
     from workflow_definition import b4_profile
