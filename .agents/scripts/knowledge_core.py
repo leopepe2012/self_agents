@@ -1188,8 +1188,9 @@ def _resolve(root, state, request, *, review=False):
     if unit_schedule(schedule):
         from knowledge_staging_schedule import dispatch_authority
         pending = pending or (dispatch_authority(schedule,boundary)[0] == "writer" and not success)
+    logical_result = {"ordinary_success": success} if unit_schedule(schedule) else {}
     receipt = reconcile(root, workflow, k, intent, "result", boundary=boundary, pending=pending,state=state,
-                        ordinary_success=success if unit_schedule(schedule) else None)
+                        **logical_result)
     receipt.update(boundary=active, ordinary_return=request["return"], ordinary_evidence=request["ordinary_evidence"],
                    ordinary_acceptance=request["acceptance"], ordinary_success=success, dispatch_claim=claim)
     if unit_schedule(schedule):

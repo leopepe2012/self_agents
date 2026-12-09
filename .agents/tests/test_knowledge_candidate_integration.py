@@ -4749,6 +4749,20 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
             self.assertEqual(persisted["current_state"],"COMPLETED")
             self.assertEqual(persisted["execution"]["project_knowledge"]["completion"],completion)
             self.assertEqual(historical(root,persisted)["resolution_count"],expected_count)
+            if logical_staging:
+                # The terminal reader must accept the exact approved v2
+                # schedule, but not a later edit to the immutable schedule.
+                schedule_path=root/staging
+                original_schedule=schedule_path.read_bytes()
+                altered_schedule=json.loads(original_schedule)
+                altered_schedule["writer_unit_id"]="TASK-001"
+                try:
+                    schedule_path.write_bytes(canonical_bytes(altered_schedule))
+                    with self.assertRaises(CheckError):
+                        historical(root,persisted)
+                finally:
+                    schedule_path.write_bytes(original_schedule)
+                self.assertEqual(historical(root,persisted)["resolution_count"],expected_count)
             if b4_planning:
                 from knowledge_artifact_history import resolve_explicit_report
                 self.assertIsNotNone(explicit_final)

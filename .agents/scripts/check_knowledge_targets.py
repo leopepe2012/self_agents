@@ -1826,8 +1826,9 @@ def read_staging_schedule(root: Path, ref: str, digest: str | None = None, *, pl
     if unit_schedule(value):
         if not planning_only:
             raise CheckError("unit_staging_not_enabled",
-                             "Logical schedule v2 is planning-only until runtime and historical guards are integrated", ref)
-        # Only the explicit planning reader needs the runtime validator.
+                             "Logical schedule v2 requires an explicit read-only validation or checked core context", ref)
+        # Explicit read-only format validation is also used during historical
+        # verification; it does not authorize binding, dispatch or deferral.
         from knowledge_staging_schedule import validate_unit_schedule
         return validate_unit_schedule(value)
     if (not isinstance(value, dict) or set(value) != {"writer_dispatch_id", "before_writer_dispatch_ids"}

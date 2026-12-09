@@ -1099,7 +1099,11 @@ def historical(root, state):
         if value.get("staging_ref") is not None:
             schedule=pointer(root, workflow, {"ref": value["staging_ref"], "sha256": value["staging_digest"]}, historical=True)
             from check_knowledge_targets import read_staging_schedule
-            if schedule!=value.get("staging_schedule") or schedule!=read_staging_schedule(root,value["staging_ref"],value["staging_digest"]):
+            # Read-only format validation, not permission to bind or defer.
+            # The retained provenance, per-result debt and aggregate gates
+            # below independently enforce the supported logical staging lane.
+            if schedule!=value.get("staging_schedule") or schedule!=read_staging_schedule(
+                    root,value["staging_ref"],value["staging_digest"],planning_only=True):
                 reject("Historical schedule bytes differ from approved schedule")
         elif value.get("staging_schedule") is not None:
             reject("Historical intent contains unbound schedule")
