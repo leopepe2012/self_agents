@@ -15,6 +15,7 @@ CONTRACT = "knowledge-execution-units/v1"
 DECLARATION = re.compile(r"^\s*execution_units\s*:")
 IDENTIFIER = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,127}")
 FIELDS = {"unit_id", "state", "role", "required", "dependencies", "change_ids", "paths"}
+OPTIONAL_FIELDS = {"reuse_only_paths"}
 
 
 def reject(message):
@@ -55,10 +56,11 @@ def projection(raw, planned_paths):
             raise ValueError("Explicit execution_units must be nonempty")
         units = {}
         owners = {}
+        read_only = {}
         change_owners = {}
         approved = set(planned_paths)
         for row in rows:
-            if set(row) != FIELDS:
+            if not FIELDS <= set(row) or set(row) - FIELDS - OPTIONAL_FIELDS:
                 raise ValueError("Execution unit requires fields: " + ", ".join(sorted(FIELDS)))
             uid = _scalar(row["unit_id"])
             if not IDENTIFIER.fullmatch(uid) or uid in units or uid.casefold() in {x.casefold() for x in units}:
@@ -88,6 +90,23 @@ def projection(raw, planned_paths):
             units[uid] = {"unit_id": uid, "state": stage, "role": role,
                           "required": required == "true", "dependencies": deps,
                           "change_ids": changes, "paths": paths}
+            if "reuse_only_paths" in row:
+                reused = sorted(flow_values(row["reuse_only_paths"], empty=True))
+                if len({p.casefold() for p in reused}) != len(reused):
+                    raise ValueError("Duplicate reuse-only path in unit " + uid)
+                for path in reused:
+                    if not relative_posix(path) or re.search(r"[?*\[\]]", path):
+                        raise ValueError("Reuse-only path must be an exact relative file path: " + path)
+                    key = path.casefold()
+                    if key in read_only and read_only[key] != path:
+                        raise ValueError("Ambiguous reuse-only path alias: " + path)
+                    read_only[key] = path
+                # Preserve old v1 receipt bytes for declarations without the field.
+                units[uid]["reuse_only_paths"] = reused
+        conflict = set(owners) & set(read_only)
+        if conflict:
+            raise ValueError("Reuse-only path cannot be writable in any execution unit: "
+                             + ", ".join(read_only[key] for key in sorted(conflict)))
         if not any(unit["required"] for unit in units.values()):
             raise ValueError("Explicit implementation projection requires a mandatory unit")
         for uid, unit in units.items():
@@ -265,6 +284,24 @@ def by_id(plan):
     return {row["unit_id"]: row for row in plan.get("execution_unit_projection", {}).get("units", [])}
 
 
+def reuse_only_paths(plan):
+    """Derived only from the pinned unit projection, never agent-supplied scope."""
+    return {path for unit in by_id(plan).values() for path in unit.get("reuse_only_paths", [])}
+
+
+def verify_writable_paths(plan, paths):
+    """Apply the global read-only exclusion to every core mutation and receipt."""
+    excluded = {p.casefold(): p for p in reuse_only_paths(plan)}
+    if not excluded:
+        return
+    if not isinstance(paths, list) or any(not isinstance(p, str) for p in paths):
+        reject("Reuse-only protection requires explicit path evidence")
+    forbidden = sorted({excluded[p.casefold()] for p in paths if p.casefold() in excluded})
+    if forbidden:
+        raise CheckError("reuse_only_mutation_forbidden",
+                         "Approved reuse-only paths cannot be mutated: " + ", ".join(forbidden))
+
+
 def unit_snapshot(root, paths):
     from check_knowledge_targets import baseline_entry
     return {path: baseline_entry(root, path) for path in sorted(paths)}
@@ -390,6 +427,8 @@ def satisfied_receipts(root, state, plan, records, intent_digest, ids, *, histor
 
 def dispatch_fields(root, state, plan, dispatch, scope, records, intent_digest, *, historical=False):
     units = by_id(plan)
+    if dispatch.get("agent") != "code_reviewer":
+        verify_writable_paths(plan, scope)
     if not units or state["current_state"] != "IMPLEMENTATION":
         if "execution_unit_id" in dispatch:
             reject("Explicit dispatch unit has no approved implementation mapping")

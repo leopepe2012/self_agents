@@ -555,6 +555,9 @@ def reconcile(root, workflow, k, intent, phase, *, boundary=None, pending=False,
         observe_policy_drift=False, logical_context=logical_context)
     if output["findings"] or output["outcome"] not in PASS | {"ready", "pending"}:
         reject("Knowledge reconciliation failed: " + str(output["findings"]))
+    if state is not None and k.get("plan_check"):
+        from knowledge_execution_units import current_projection, verify_writable_paths
+        verify_writable_paths(current_projection(root,state), output.get("changed_paths"))
     output.update(runtime_gate="knowledge-runtime-gate/v1",
                   latest_result_sha256=(last or {}).get("sha256"))
     return output

@@ -681,6 +681,41 @@ execution_units:
             self.assertEqual(failure.exception.code, "execution_unit_projection_invalid")
 
 
+    def test_w04c_reuse_only_paths_are_global_read_only(self):
+        from knowledge_execution_units import projection, dispatch_fields, verify_writable_paths
+        valid = self.declaration()
+        raw = valid.replace("paths: [src/A.java]",
+                            "paths: [src/A.java]\n    reuse_only_paths: [test/Existing.java]")
+        paths = ["src/A.java", "src/B.java", "test/Existing.java"]
+        value = projection(raw.encode(), paths)
+        plan = {"execution_unit_projection": value}
+        self.assertEqual(value["units"][0]["reuse_only_paths"], ["test/Existing.java"])
+        self.assertNotIn("reuse_only_paths", projection(valid.encode(),paths)["units"][0])
+        for candidate in (
+            raw.replace("test/Existing.java]", "src/B.java]"),
+            raw.replace("test/Existing.java]", "SRC/B.java]"),
+            raw.replace("test/Existing.java]", "test/*.java]"),
+            raw.replace("test/Existing.java]", "test/../Existing.java]"),
+            raw.replace("test/Existing.java]", "test/Existing.java, TEST/Existing.java]"),
+        ):
+            with self.subTest(candidate=candidate), self.assertRaises(CheckError):
+                projection(candidate.encode(), paths)
+        for stage,role in (("PREPARE_CODEBASE","implementer"),("PRE_IMPLEMENT_TESTING","tester"),
+                           ("IMPLEMENTATION","implementer"),("TESTING","tester"),
+                           ("REMEDIATION","implementer")):
+            for historical in (False, True):
+                with self.subTest(stage=stage,historical=historical), self.assertRaises(CheckError) as error:
+                    dispatch_fields(Path("."), {"current_state":stage}, plan, {"agent":role},
+                                    ["test/Existing.java"], [], "a"*64, historical=historical)
+                self.assertEqual(error.exception.code,"reuse_only_mutation_forbidden")
+        verify_writable_paths(plan, ["src/A.java", "src/B.java"])
+        with self.assertRaises(CheckError):
+            verify_writable_paths(plan, ["TEST/Existing.java"])
+        with self.assertRaises(CheckError):
+            verify_writable_paths(plan, None)
+        # Unchanged legacy declarations do not impose new read-only semantics.
+        verify_writable_paths({"execution_unit_projection":projection(valid.encode(),paths)},None)
+
     def test_w04a_review_and_retained_source_identity(self):
         from copy import deepcopy
         from knowledge_execution_units import (projection_receipt, verify_identity,

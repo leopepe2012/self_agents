@@ -428,10 +428,11 @@ def proposal(root, state, request, *, audit=None):
             _, resolution, payload = current_return(root, state, event, advisor_route=advisor_route)
         audit["resolution"]=k["boundary_history"][-1]
         if source=="IMPLEMENTATION" and target=="TESTING":
-            from knowledge_execution_units import aggregate, current_projection
-            proof=aggregate(root,state,current_projection(root,state),closed(root,workflow,k),k["intent"]["sha256"])
+            from knowledge_execution_units import aggregate, current_projection, reuse_only_paths
+            plan=current_projection(root,state)
+            proof=aggregate(root,state,plan,closed(root,workflow,k),k["intent"]["sha256"])
             if proof is not None:
-                if "knowledge_writer_receipt" in proof:
+                if "knowledge_writer_receipt" in proof or reuse_only_paths(plan):
                     from knowledge_core import reconcile
                     current_k,intent,current_workflow=context(root,state)
                     preflight=reconcile(root,current_workflow,current_k,intent,"preflight",state=state)

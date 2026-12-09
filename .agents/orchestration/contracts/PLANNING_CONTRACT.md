@@ -368,3 +368,14 @@ receipt, a nonpending latest result, and fresh actual preflight. Historical repl
 rederives retained debt and aggregate proof without current Git. Existing legacy
 physical-ID schedules remain readable and unchanged. Logical revisions/amendments
 and unverified profile adapters remain fail-closed; no automatic migration.
+
+Each execution unit may optionally declare `reuse_only_paths: [exact/path]`.
+These are explicitly read-only references, not required writable paths or
+proof that an existing artifact satisfies a verification case. A reuse-only
+path cannot occur in any unit's writable `paths`, including case aliases.
+The union of declared reuse-only paths is excluded from every core mutation
+scope, even when a path appears in broader role/global approval. Live aggregate
+reconciliation and retained historical receipts also reject changes to these
+paths; the implementation exit rechecks actual aggregate state. Existing
+declarations without this field retain their original receipt shape.
+

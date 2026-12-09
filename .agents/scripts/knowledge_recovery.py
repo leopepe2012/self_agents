@@ -912,7 +912,7 @@ def historical_stage(root,state,intent,boundary,resolution,previous,*,prior_reco
         reject("Historical boundary lacks intent_provenance")
     provenance=read(boundary["intent_provenance"])
     intent_ref=provenance["intent"]
-    from knowledge_execution_units import verify_boundary
+    from knowledge_execution_units import verify_boundary, verify_writable_paths
     plan=read(provenance["plan_check"]) if provenance.get("plan_check") else {}
     verify_boundary(root, {**stage_state,"approval":approval}, plan, dispatch, boundary,
                     prior_records, historical=True)
@@ -932,6 +932,7 @@ def historical_stage(root,state,intent,boundary,resolution,previous,*,prior_reco
                 or value.get("transition_authorized") is not False):
             reject("Historical reconciliation receipt identity differs")
     receipt_identity(readiness,phase,allowed_outcomes)
+    verify_writable_paths(plan, readiness.get("changed_paths"))
     if unit_schedule(schedule):
         from knowledge_staging_schedule import _debt_keys, pending_reservation_issue, writer_scope_issue
         pending = _debt_keys(readiness.get("pending"),set(intent["planned_paths"]))
@@ -1001,6 +1002,7 @@ def historical_stage(root,state,intent,boundary,resolution,previous,*,prior_reco
             reject("Historical ordinary mutation exceeds boundary")
         receipt=read(resolution["receipt"])
         receipt_identity(receipt,"result",PASS|{"pending"})
+        verify_writable_paths(plan, receipt.get("changed_paths"))
         if receipt.get("dispatch_id")!=boundary["dispatch_id"]:
             reject("Historical result receipt dispatch differs")
         from knowledge_staging_schedule import deferral_allowed
@@ -1189,6 +1191,8 @@ def historical(root, state):
         # The exact accepted report bytes were checked via the immutable snapshot
         # in historical_stage; do not replay a later mutable canonical report.
         receipt = pointer(root, workflow, completion, historical=True)
+        from knowledge_execution_units import verify_writable_paths
+        verify_writable_paths(plan if k.get("plan_check") else {}, receipt.get("changed_paths"))
         b,e=records[-1]
         readiness=pointer(root,workflow,b["readiness"],historical=True)
         current_intent=intents[k["intent"]["sha256"]]

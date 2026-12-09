@@ -108,11 +108,15 @@ class CandidateIntegrationTests(unittest.TestCase):
                 verification = "tests/test_refund.py"
                 plan_text = "# fixture change\nREQ-001 VP-001 TASK-001\n"
                 second_source = "src/refund/second.py"
+                reuse_path = "tests/existing_refund.py"
                 if multi_unit:
+                    ws.write(reuse_path, "# existing read-only verification\n")
+                    subprocess.run(["git", "add", "--", reuse_path], cwd=root, check=True, capture_output=True)
                     plan_text += ("\n```yaml\nexecution_units:\n"
                                   "  - unit_id: TASK-001\n    state: IMPLEMENTATION\n    role: implementer\n"
                                   "    required: true\n    dependencies: []\n    change_ids: [CHG-001]\n"
                                   "    paths: [" + source + "]\n"
+                                  "    reuse_only_paths: [" + reuse_path + "]\n"
                                   "  - unit_id: TASK-002\n    state: IMPLEMENTATION\n    role: implementer\n"
                                   "    required: true\n    dependencies: [TASK-001]\n    change_ids: [CHG-002]\n"
                                   "    paths: [" + second_source + "]\n```\n")
@@ -135,7 +139,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                 artifacts = {"implementation_plan": plan}
                 approval = {"status": "approved", "knowledge_approval_ref": "fixture-approval",
                             "approved_scope": [source, second_source] if multi_unit else [source],
-                            "approved_verification_scope": [verification]}
+                            "approved_verification_scope": [verification, reuse_path] if multi_unit else [verification]}
                 state_ref = f".agents/orchestration/runtime/{workflow}.json"
                 planning = {"wf_feature_development": "PLANNING", "wf_bug_resolving": "FIX_PLANNING",
                             "wf_quick_update": "QUICK_PLANNING"}[name]
@@ -165,7 +169,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                 state["approval"].update(required=False, status="not_required")
                 save(state_ref, state)
                 scope = save(folder+"scope.json", make_scope_check(root, workflow, plan, policy["sha256"],
-                             approval["approved_scope"] + [verification], artifacts, [plan], None))
+                             approval["approved_scope"] + approval["approved_verification_scope"], artifacts, [plan], None))
                 semantic = plan_check(root, state, {"scope_check": scope})
                 self.assertEqual(semantic["outcome"], "not_enabled")
                 checked = save(folder+"plan-check.json", semantic)
@@ -306,6 +310,21 @@ class CandidateIntegrationTests(unittest.TestCase):
                 pre_dispatch["agent_config"]["repository_root"] = str(root)
                 pre_dispatch_ref = save(folder+"pre-dispatch.json", pre_dispatch)
                 pre_request = {"dispatch": pre_dispatch_ref, "allowed_paths": [verification]}
+                if multi_unit:
+                    original_state = (root/state_ref).read_bytes()
+                    with self.assertRaises(CheckError) as denied:
+                        prepare(root,persisted,{**pre_request,"allowed_paths":[verification,reuse_path]})
+                    self.assertEqual(denied.exception.code,"reuse_only_mutation_forbidden")
+                    reused = root/reuse_path
+                    original_reuse = reused.read_bytes()
+                    try:
+                        reused.write_bytes(original_reuse+b"# unauthorized drift\n")
+                        with self.assertRaises(CheckError) as denied:
+                            prepare(root,persisted,pre_request)
+                        self.assertEqual(denied.exception.code,"reuse_only_mutation_forbidden")
+                    finally:
+                        reused.write_bytes(original_reuse)
+                    self.assertEqual((root/state_ref).read_bytes(),original_state)
                 pre_proposal = prepare(root, persisted, pre_request)
                 pre_request["baseline"] = save(folder+"pre-dispatch-baseline.json", pre_proposal["baseline"])
                 pre_request["preflight"] = save(folder+"pre-dispatch-preflight.json", pre_proposal["preflight"])
