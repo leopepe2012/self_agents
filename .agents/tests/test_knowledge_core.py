@@ -614,3 +614,70 @@ class Incident20261208CharacterizationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class W04ExecutionUnitProjectionTests(unittest.TestCase):
+    def declaration(self):
+        return """```yaml
+execution_units:
+  - unit_id: TASK-002
+    state: IMPLEMENTATION
+    role: implementer
+    required: true
+    dependencies: [TASK-001]
+    change_ids: [CHG-002]
+    paths: [src/B.java]
+  - unit_id: TASK-001
+    state: IMPLEMENTATION
+    role: implementer
+    required: true
+    dependencies: []
+    change_ids: [CHG-001]
+    paths: [src/A.java]
+```
+"""
+
+    def test_w04a_projection_is_deterministic_and_legacy_absent(self):
+        from knowledge_execution_units import projection, require_legacy_execution
+        from check_knowledge_targets import canonical_digest, digest_bytes
+        raw = self.declaration().encode()
+        paths = ["src/A.java", "src/B.java", "test/Test.java"]
+        value = projection(raw, paths)
+        self.assertEqual(value, projection(raw, list(reversed(paths))))
+        self.assertEqual(value["plan_digest"], digest_bytes(raw))
+        self.assertEqual(value["units_digest"], canonical_digest(value["units"]))
+        self.assertEqual([u["unit_id"] for u in value["units"]], ["TASK-001", "TASK-002"])
+        self.assertEqual(value["units"][1]["dependencies"], ["TASK-001"])
+        self.assertEqual(value["units"][1]["paths"], ["src/B.java"])
+        self.assertIsNone(projection(b"# Legacy plan\nNo structured declaration.", paths))
+        require_legacy_execution({})
+        with self.assertRaises(CheckError) as failure:
+            require_legacy_execution({"execution_unit_projection": value})
+        self.assertEqual(failure.exception.code, "execution_units_not_enabled")
+
+    def test_w04a_invalid_declaration_fails_closed(self):
+        from knowledge_execution_units import projection
+        valid = self.declaration()
+        paths = ["src/A.java", "src/B.java"]
+        cases = [
+            valid.replace("dependencies: [TASK-001]", "dependencies: [TASK-999]"),
+            valid.replace("dependencies: []", "dependencies: [TASK-002]"),
+            valid.replace("unit_id: TASK-001", "unit_id: TASK-002"),
+            valid.replace("unit_id: TASK-001", "unit_id: task-002"),
+            valid.replace("paths: [src/B.java]", "paths: [src/C.java]"),
+            valid.replace("paths: [src/B.java]", "paths: [src/A.java]"),
+            valid.replace("paths: [src/B.java]", "paths: [src/../B.java]"),
+            valid.replace("role: implementer", "role: tester"),
+            valid.replace("state: IMPLEMENTATION", "state: TESTING"),
+            valid.replace("required: true", "required: false"),
+            valid.replace("required: true", "required: maybe"),
+            valid.replace("change_ids: [CHG-001]", "change_ids: []"),
+            valid.replace("required: true", "required: true\n    required: false"),
+            valid + valid,
+            valid.rsplit("```", 1)[0],
+            "```yaml\nexecution_units: []\n```\n",
+        ]
+        for raw in cases:
+            with self.subTest(raw=raw), self.assertRaises(CheckError) as failure:
+                projection(raw.encode(), paths)
+            self.assertEqual(failure.exception.code, "execution_unit_projection_invalid")

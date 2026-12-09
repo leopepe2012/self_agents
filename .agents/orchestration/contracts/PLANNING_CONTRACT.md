@@ -306,3 +306,16 @@ Treat the approved four artifacts as the delivery frame, while runtime state, tr
 Before dispatch, the main agent reads the relevant current artifacts and provides exact references, task and requirement IDs, applicable intent/constraints, and expected outputs. Select only unblocked tasks whose meaningful dependencies are satisfied, then delegate each task to its correct owner. After each handoff, update task coordination status, blockers, and evidence references. A checkbox or implementer self-report is progress evidence only: it is never completion or verification evidence by itself.
 
 The orchestrator may maintain those coordination fields in the task artifact, but planner owns solution/specification changes. A scope, acceptance, or approved-plan change follows the existing planner and approval path. On resume, reconcile task status and artifact references with current runtime state and evidence; documents cannot bypass runtime guards. Derive the final report from spec requirement IDs matched to tasks and verification/review evidence, and never mark an open or partial requirement `completed`.
+
+
+### Sequential execution unit projection (W04 staged, not executable yet)
+
+An optional, dedicated fenced YAML `execution_units` list in the checked implementation plan
+declares the minimal executable mapping from stable task IDs to exact delivery paths and CHG IDs.
+Use `unit_id`, `state`, `role`, `required`, `dependencies`, `change_ids`, and `paths`.
+For this staged implementation, only IMPLEMENTATION / implementer entries with nonempty,
+disjoint exact checked paths are supported. Dependencies must refer to declared units and be acyclic.
+The core derives a normalized, digest-pinned projection in the plan-check receipt;
+the task checklist is not execution authority. A declaration is **not yet executable**:
+binding/live execution refuse explicit units until the slot, unit scope, staging and aggregate
+completion guards are integrated. Existing plans without this declaration retain legacy behavior.

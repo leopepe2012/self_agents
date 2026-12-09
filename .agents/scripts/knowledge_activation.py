@@ -174,6 +174,14 @@ def plan_check(root, state, request, *, retained_receipt=None):
     if preparation_issue:
         output["findings"].append(preparation_issue)
         output["outcome"]="failed"
+    from knowledge_execution_units import projection
+    unit_projection=None
+    try:
+        unit_projection=projection(evidence_bytes(root,checked["plan_ref"],checked["plan_digest"]),
+                                   checked["planned_paths"])
+    except CheckError as exc:
+        output["findings"].append({"code":exc.code,"detail":str(exc),"path":checked["plan_ref"]})
+        output["outcome"]="failed"
     verification=None
     if contract=="knowledge-plan-check/v4":
         from knowledge_plan_contract import verification_identity
@@ -190,6 +198,8 @@ def plan_check(root, state, request, *, retained_receipt=None):
                   plan_ref=checked["plan_ref"], plan_digest=checked["plan_digest"],
                   planned_paths=checked["planned_paths"], previous_intent_digest=(previous or {}).get("sha256"),
                   opt_in_proposal=opt_in, superseded_rationales=sorted(set(superseded)))
+    if unit_projection is not None:
+        output["execution_unit_projection"]=unit_projection
     if verification is not None:
         output["verification_plan"]=verification
     if retained_receipt is None or "verification_revision_identity" in retained_receipt:
@@ -301,6 +311,8 @@ def bind_checked(root, state, request):
         reject("Semantic plan receipt is stale or inconsistent")
     if plan["findings"] or plan["outcome"] not in {"passed", "not_enabled", "enabled_no_capture_required"}:
         reject("Semantic plan has not passed")
+    from knowledge_execution_units import require_legacy_execution
+    require_legacy_execution(plan)
     approval = state["approval"]
     approval_ref = approval.get("knowledge_approval_ref")
     if not isinstance(approval_ref, str) or not approval_ref.strip() or approval_ref == "candidate-only":
