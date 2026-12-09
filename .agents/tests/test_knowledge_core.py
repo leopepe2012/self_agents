@@ -851,6 +851,43 @@ execution_units:
             with self.assertRaises(CheckError):
                 dependency_revalidation(Path("."),state,plan,records,new,snapshot,historical=True)
 
+    def test_w04_unsupported_revalidation_and_allocated_revision_admission(self):
+        from knowledge_execution_units import (projection, require_supported_execution,
+                                                pre_unit_revision, make_completion)
+        from knowledge_staging_schedule import UNIT_SCHEDULE_CONTRACT, UNIT_DEADLINE
+        paths=["src/A.java","src/B.java"]
+        raw=self.declaration().replace("paths: [src/B.java]",
+            "paths: [src/B.java]\n    allow_dependency_revalidation: true")
+        plan={"workflow_id":"w","plan_digest":"a"*64,"outcome":"not_enabled",
+              "previous_intent_digest":None,"execution_unit_projection":projection(raw.encode(),paths)}
+        require_supported_execution({},plan,{"staging_schedule":None})
+        schedule={"contract":UNIT_SCHEDULE_CONTRACT,"writer_unit_id":"TASK-002",
+                  "allowed_before_writer_units":["TASK-001"],
+                  "allowed_before_writer_checkpoints":["PRE_IMPLEMENT_TESTING"],
+                  "must_reconcile_by":UNIT_DEADLINE}
+        shared={**plan,"execution_unit_projection":projection(raw.replace(
+            "paths: [src/B.java]","paths: [src/A.java, src/B.java]\n    handover_paths: [src/A.java]").encode(),paths)}
+        for k,p,scope,code in (
+            ({},plan,{"staging_schedule":schedule},"execution_unit_revalidation_unsupported"),
+            ({},shared,{"staging_schedule":None},"execution_unit_revalidation_unsupported"),
+            ({"contract_profile":"knowledge-core/harness-v1"},plan,{"staging_schedule":None},"execution_units_not_enabled")):
+            with self.subTest(code=code),self.assertRaises(CheckError) as failure:
+                require_supported_execution(k,p,scope)
+            self.assertEqual(failure.exception.code,code)
+        prior={"sha256":"b"*64,"ref":"old-intent"}
+        revised={**plan,"previous_intent_digest":prior["sha256"]}
+        # Explicit revisions after allocation cannot create retry credit or
+        # silently migrate a previously accepted completion.
+        with self.assertRaises(CheckError) as failure:
+            pre_unit_revision(Path("."),"w",prior,{"ref":"old-plan"},
+                {"plan_digest":plan["plan_digest"],"staging_schedule":None},plan,revised,
+                {"staging_schedule":None},[({"state":"IMPLEMENTATION","execution_unit_id":"TASK-001"},
+                                            {"outcome":"accepted"})])
+        self.assertEqual(failure.exception.code,"execution_unit_revision_unsupported")
+        with patch("knowledge_execution_units.unit_snapshot",return_value={}):
+            with self.assertRaises(CheckError):
+                make_completion(Path("."),{"allowed_paths":paths},[])
+
     def test_w04c_handover_requires_pinned_regular_file_baseline(self):
         from knowledge_execution_units import projection,verify_handover_baseline
         raw=self.declaration().replace("paths: [src/B.java]",

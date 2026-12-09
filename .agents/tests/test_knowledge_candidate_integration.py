@@ -1521,7 +1521,13 @@ class CandidateIntegrationTests(unittest.TestCase):
     def test_w04d_logical_schedule_plan_check_is_non_authorizing(self):
         self.check_pending_plan_reservation(harness=False, logical=True)
 
-    def check_pending_plan_reservation(self,*,harness,logical=False):
+    def test_w04_unsupported_shared_staged_plan_rejected_before_approval(self):
+        self.check_pending_plan_reservation(harness=False, logical=True, unsupported="shared")
+
+    def test_w04_unsupported_profiled_units_rejected_before_approval(self):
+        self.check_pending_plan_reservation(harness=True, logical=True, unsupported="profile")
+
+    def check_pending_plan_reservation(self,*,harness,logical=False,unsupported=None):
         import knowledge_worktree as worktree
         from test_check_knowledge_targets import INDEX, DOCS, REFUND, fence
         ws = Workspace(self, index=False)
@@ -1559,6 +1565,20 @@ class CandidateIntegrationTests(unittest.TestCase):
                 "  - unit_id: TASK-001\n    state: IMPLEMENTATION\n    role: implementer\n"
                 "    required: true\n    dependencies: []\n    change_ids: [CHG-001]\n"
                 f"    paths: [{source}, {INDEX}, {doc}]\n"))
+        if unsupported=="shared":
+            original=(root/plan).read_text(encoding="utf-8")
+            # Replace the logical-unit declaration with a feasible ordered
+            # handover. The writer still owns all knowledge obligations.
+            raw=original.rsplit("\x60\x60\x60yaml",1)
+            self.assertEqual(len(raw),2)
+            ws.write(plan,raw[0]+fence(
+                "execution_units:\n"
+                "  - unit_id: TASK-001\n    state: IMPLEMENTATION\n    role: implementer\n"
+                "    required: true\n    dependencies: []\n    change_ids: [CHG-001]\n"
+                f"    paths: [{source}]\n"
+                "  - unit_id: TASK-002\n    state: IMPLEMENTATION\n    role: implementer\n"
+                "    required: true\n    dependencies: [TASK-001]\n    change_ids: [CHG-002]\n"
+                f"    paths: [{source}, {INDEX}, {doc}]\n    handover_paths: [{source}]\n"))
         subprocess.run(["git", "add", "-f", "--", plan], cwd=root, check=True, capture_output=True)
         ws.commit("fixture plan")
         status = {}
@@ -1592,8 +1612,17 @@ class CandidateIntegrationTests(unittest.TestCase):
                       "allowed_before_writer_units":[],
                       "allowed_before_writer_checkpoints":["PRE_IMPLEMENT_TESTING"],
                       "must_reconcile_by":UNIT_DEADLINE}
+            if unsupported=="shared":
+                schedule.update(writer_unit_id="TASK-002",allowed_before_writer_units=["TASK-001"])
             ref=save(folder+"logical-staging.json",schedule)["ref"]
             code,result=check(ref)
+            if unsupported:
+                self.assertNotEqual(code,0,result)
+                self.assertEqual(result["outcome"],"failed")
+                self.assertIn("unit_staging_not_enabled",[f["code"] for f in result["findings"]])
+                self.assertFalse(result["transition_authorized"])
+                self.assertEqual((root/state_ref).read_bytes(),canonical_bytes(state))
+                return
             self.assertEqual(code,0,result)
             self.assertEqual(result["outcome"],"passed")
             self.assertEqual(result["findings"],[])
