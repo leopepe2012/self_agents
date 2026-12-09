@@ -314,7 +314,7 @@ An optional, dedicated fenced YAML `execution_units` list in the checked impleme
 plan declares the executable mapping from stable task IDs to exact delivery paths and CHG IDs.
 Each entry uses `unit_id`, `state`, `role`, `required`, `dependencies`, `change_ids` and `paths`.
 The current supported lane is fresh unprofiled IMPLEMENTATION / implementer plans
-with nonempty, disjoint exact checked paths. Dependencies refer to declared units and are acyclic.
+with nonempty exact checked paths. Dependencies refer to declared units and are acyclic.
 The core derives and retains a normalized, digest-pinned projection from approved plan bytes.
 Task checklists and natural-language inference cannot authorize mutation.
 
@@ -324,7 +324,7 @@ and preserves the existing single-boundary, retry and finalization authority. A 
 verified delivery delta and passed compile validation are required; no-op completion is not
 inferred. All mandatory units and their dependency closure must be satisfied before stage exit.
 Legacy plans without the declaration retain existing behavior. Unsupported explicit intent
-revisions, shared paths, and profiled execution fail closed.
+revisions, unapproved shared paths, and profiled execution fail closed.
 
 ### Logical knowledge staging v2
 
@@ -379,3 +379,29 @@ reconciliation and retained historical receipts also reject changes to these
 paths; the implementation exit rechecks actual aggregate state. Existing
 declarations without this field retain their original receipt shape.
 
+
+#### Ordered shared-path handover and task groups
+
+Two mandatory IMPLEMENTATION units may share an exact writable path only when
+the successor explicitly declares `handover_paths: [exact/path]` and directly
+depends on the first owner. Other overlap, case aliases, third owners and
+implicit transfer are refused. The initial shared lane is unprofiled and
+non-staged (no knowledge staging); shared paths are restricted to their
+approved implementation owners. Transfer requires regular file identities
+before and after each attempt; deleting the shared file is unsupported.
+
+The successor receipt retains `knowledge-unit-handover/v1` evidence: exact
+predecessor receipt, original dispatch baseline, slot/attempt and actual
+before/after shared file identities. Failed reconciled successors retain
+their file frontier for same-slot retry, not successful unit completion.
+Admission and terminal replay check the ordered baseline chain; aggregate
+freshness uses the latest verified successor identity, never ignores stale
+shared bytes. During settlement only the active successor's declared
+handover paths use its pinned baseline; other dependency paths must remain
+fresh. The single outstanding mutation boundary remains mandatory.
+
+Optional `task_ids` explicitly groups canonical TASK-NNN identities under one
+unit (with canonical CHG-NNN IDs); every task has one accountable owner.
+A TASK-named unit cannot disown its own task. Without this optional field the
+existing unit ID is its implicit task identity and receipt bytes are unchanged.
+W05 owns full cross-artifact reference validation.

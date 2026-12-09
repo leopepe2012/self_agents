@@ -89,7 +89,11 @@ class CandidateIntegrationTests(unittest.TestCase):
     def test_w04_sequential_explicit_units(self):
         self.exercise_disabled_intent(multi_unit=True)
 
-    def exercise_disabled_intent(self, *, recovery=False,veto=False,registry_conflict=False,multi_unit=False):
+    def test_w04c_ordered_handover_failed_successor_retry(self):
+        self.exercise_disabled_intent(multi_unit=True,shared_handover=True)
+
+    def exercise_disabled_intent(self, *, recovery=False,veto=False,registry_conflict=False,multi_unit=False,
+                                 shared_handover=False):
         for name in (("wf_feature_development",) if recovery or registry_conflict or multi_unit else
                      ("wf_feature_development", "wf_bug_resolving", "wf_quick_update")):
             with self.subTest(workflow=name):
@@ -119,7 +123,8 @@ class CandidateIntegrationTests(unittest.TestCase):
                                   "    reuse_only_paths: [" + reuse_path + "]\n"
                                   "  - unit_id: TASK-002\n    state: IMPLEMENTATION\n    role: implementer\n"
                                   "    required: true\n    dependencies: [TASK-001]\n    change_ids: [CHG-002]\n"
-                                  "    paths: [" + second_source + "]\n```\n")
+                                  "    paths: [" + second_source + (", " + source if shared_handover else "") + "]\n"
+                                  + ("    handover_paths: [" + source + "]\n" if shared_handover else "") + "```\n")
                 ws.write(plan, plan_text)
                 orch = root / ".agents/orchestration"
                 shutil.copytree(REPO_ROOT / ".agents/orchestration" / name, orch / name, dirs_exist_ok=True)
@@ -397,9 +402,11 @@ class CandidateIntegrationTests(unittest.TestCase):
                             envelope["execution_unit_id"]=uid
                         return {"dispatch":save(folder+did+"-dispatch.json",envelope),
                                 "allowed_paths":paths}
-                    def finalize_unit(uid,did,path):
+                    second_scope=[second_source,source] if shared_handover else [second_source]
+                    def finalize_unit(uid,did,path,*,success=True):
                         nonlocal persisted
-                        r=unit_request(uid,did,[path])
+                        scope=second_scope if uid=="TASK-002" else [path]
+                        r=unit_request(uid,did,scope)
                         q=prepare(root,persisted,r)
                         r["baseline"]=save(folder+did+"-baseline.json",q["baseline"])
                         r["preflight"]=save(folder+did+"-preflight.json",q["preflight"])
@@ -413,23 +420,26 @@ class CandidateIntegrationTests(unittest.TestCase):
                         persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
                         with self.assertRaises(CheckError):
                             prepare(root,persisted,unit_request("TASK-002","parallel-forbidden",[second_source]))
-                        ws.write(path,"fixture unit "+uid+"\n")
+                        changed=scope
+                        for item in changed:
+                            ws.write(item,"fixture unit "+uid+" "+did+"\n")
                         payload=build_result(root,workflow_id=workflow,dispatch_id=did,
-                                             changed_paths=[path],proposed_event=event)
-                        payload["result"]["impact_handoff"]["changed_files"]=[path]
+                                             changed_paths=changed,proposed_event=event if success else "compile_failed")
+                        payload["result"]["compile_validation"]["result"]="passed" if success else "failed"
+                        payload["result"]["impact_handoff"]["changed_files"]=changed
                         ret=save(folder+did+"-return.json",payload)
                         ordinary=save(folder+did+"-ordinary.json",build_evidence(
-                            dispatch_id=did,baseline_ref=r["baseline"]["ref"],actual_changed_paths=[path],
+                            dispatch_id=did,baseline_ref=r["baseline"]["ref"],actual_changed_paths=changed,
                             gate_paths_read=[GATE]))
                         final=publish_update(root,state_ref,claimed["state_sha256"],"finalize-return",
                                              {"boundary":r["boundary"],"return":ret,"ordinary_evidence":ordinary})
-                        self.assertTrue(final["ordinary_success"])
+                        self.assertIs(final["ordinary_success"],success)
                         self.assertFalse(final["transition_authorized"])
                         persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
                         return q["boundary"]
                     for uid,did,scope in ((None,"implicit-bypass",[source]),
                                           ("TASK-999","unknown-unit",[source]),
-                                          ("TASK-002","unmet-dependency",[second_source]),
+                                          ("TASK-002","unmet-dependency",second_scope),
                                           ("TASK-001","outside-unit",[source,second_source])):
                         with self.subTest(uid=uid,did=did), self.assertRaises(CheckError):
                             prepare(root,persisted,unit_request(uid,did,scope))
@@ -443,11 +453,27 @@ class CandidateIntegrationTests(unittest.TestCase):
                     try:
                         ws.write(source,"invalidated accepted dependency\n")
                         with self.assertRaises(CheckError):
-                            prepare(root,persisted,unit_request("TASK-002","stale-dependency",[second_source]))
+                            prepare(root,persisted,unit_request("TASK-002","stale-dependency",second_scope))
                     finally:
                         (root/source).write_bytes(original_bytes)
+                    if shared_handover:
+                        failed=finalize_unit("TASK-002","unit-second-failed",second_source,success=False)
+                        self.assertEqual(failed["attempt"],1)
+                        with self.assertRaises(CheckError):
+                            publish_advance(event,"TESTING")
+                        with self.assertRaises(CheckError):
+                            prepare(root,persisted,unit_request("TASK-001","retake-shared",[source]))
                     second=finalize_unit("TASK-002","unit-second",second_source)
-                    self.assertEqual(second["attempt"],1)
+                    self.assertEqual(second["attempt"],2 if shared_handover else 1)
+                    if shared_handover:
+                        self.assertEqual(second["slot_id"],failed["slot_id"])
+                        original_shared=(root/source).read_bytes()
+                        try:
+                            ws.write(source,"unauthorized change after handover\n")
+                            with self.assertRaises(CheckError):
+                                publish_advance(event,"TESTING")
+                        finally:
+                            (root/source).write_bytes(original_shared)
                     self.assertNotEqual(first["slot_id"],second["slot_id"])
                     self.assertEqual(set(second["unit_dependency_receipts"]),{"TASK-001"})
                     publish_advance(event,"TESTING")
@@ -480,9 +506,9 @@ class CandidateIntegrationTests(unittest.TestCase):
                                    {"diagnostic":diag,"resolution":resolution})
                     persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
                     cancel_terminal(resolution)
-                    self.assertEqual(historical(root,persisted)["resolution_count"],4)
+                    self.assertEqual(historical(root,persisted)["resolution_count"],5 if shared_handover else 4)
                     remove_git_dir(root/".git")
-                    self.assertEqual(historical(root,persisted)["resolution_count"],4)
+                    self.assertEqual(historical(root,persisted)["resolution_count"],5 if shared_handover else 4)
                     continue
                 dispatch = build_dispatch(workflow_id=workflow,
                                           allowed_events=[event, "compile_failed", "blocked"])

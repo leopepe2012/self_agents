@@ -15,7 +15,7 @@ CONTRACT = "knowledge-execution-units/v1"
 DECLARATION = re.compile(r"^\s*execution_units\s*:")
 IDENTIFIER = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,127}")
 FIELDS = {"unit_id", "state", "role", "required", "dependencies", "change_ids", "paths"}
-OPTIONAL_FIELDS = {"reuse_only_paths"}
+OPTIONAL_FIELDS = {"reuse_only_paths", "handover_paths", "task_ids"}
 
 
 def reject(message):
@@ -40,9 +40,8 @@ def projection(raw, planned_paths):
     """Derive identity from one explicit fenced declaration, never prose.
 
     No declaration means legacy implicit-unit semantics. This initial slice
-    accepts only IMPLEMENTATION / implementer mapping, with disjoint exact
-    paths. Broader scope, shared ownership, and activation require the
-    downstream execution guards.
+    accepts IMPLEMENTATION / implementer mapping with exact paths. Shared
+    paths require explicit ordered two-owner handover.
     """
     try:
         blocks = [(lines, closed) for lines, closed in fenced_parts(raw.decode("utf-8-sig"))
@@ -56,8 +55,10 @@ def projection(raw, planned_paths):
             raise ValueError("Explicit execution_units must be nonempty")
         units = {}
         owners = {}
+        path_names = {}
         read_only = {}
         change_owners = {}
+        task_owners = {}
         approved = set(planned_paths)
         for row in rows:
             if not FIELDS <= set(row) or set(row) - FIELDS - OPTIONAL_FIELDS:
@@ -84,12 +85,32 @@ def projection(raw, planned_paths):
                         or path not in approved):
                     raise ValueError("Unit path is not an exact checked delivery path: " + path)
                 key = path.casefold()
-                if key in owners:
-                    raise ValueError("Shared unit path requires supported explicit ownership mapping: " + path)
-                owners[key] = uid
+                if key in path_names and path_names[key] != path:
+                    raise ValueError("Ambiguous writable path alias: " + path)
+                path_names[key] = path
+                owners.setdefault(key, []).append(uid)
             units[uid] = {"unit_id": uid, "state": stage, "role": role,
                           "required": required == "true", "dependencies": deps,
                           "change_ids": changes, "paths": paths}
+            tasks = _ids(row["task_ids"]) if "task_ids" in row else [uid]
+            if "task_ids" in row:
+                if any(not re.fullmatch(r"TASK-(?!000)[0-9]{3}", task) for task in tasks):
+                    raise ValueError("Task groups require canonical TASK-NNN IDs")
+                if any(not re.fullmatch(r"CHG-(?!000)[0-9]{3}", change) for change in changes):
+                    raise ValueError("Task groups require canonical CHG-NNN IDs")
+                units[uid]["task_ids"] = tasks
+            if uid.startswith("TASK-") and uid not in tasks:
+                raise ValueError("Task-named unit must own its own task")
+            for task in tasks:
+                key = task.casefold()
+                if key in task_owners:
+                    raise ValueError("Task requires one accountable execution unit: " + task)
+                task_owners[key] = uid
+            if "handover_paths" in row:
+                transferred = sorted(flow_values(row["handover_paths"]))
+                if not set(transferred) <= set(paths):
+                    raise ValueError("Handover path must be in successor writable paths")
+                units[uid]["handover_paths"] = transferred
             if "reuse_only_paths" in row:
                 reused = sorted(flow_values(row["reuse_only_paths"], empty=True))
                 if len({p.casefold() for p in reused}) != len(reused):
@@ -112,6 +133,21 @@ def projection(raw, planned_paths):
         for uid, unit in units.items():
             if uid in unit["dependencies"] or not set(unit["dependencies"]) <= units.keys():
                 raise ValueError("Unknown or self dependency for " + uid)
+        # The first supported shared lane has exactly two required owners.
+        # An explicit successor marks the path and directly depends on its
+        # predecessor. Neither overlap nor lexical ordering grants authority.
+        for key, ids in owners.items():
+            path = path_names[key]
+            successors = [uid for uid in ids if path in units[uid].get("handover_paths", [])]
+            if len(ids) == 1 and not successors:
+                continue
+            if len(ids) != 2 or len(successors) != 1:
+                raise ValueError("Shared path requires exactly two owners and one explicit successor: " + path)
+            successor = successors[0]
+            predecessor = next(uid for uid in ids if uid != successor)
+            if (predecessor not in units[successor]["dependencies"]
+                    or not units[predecessor]["required"] or not units[successor]["required"]):
+                raise ValueError("Handover requires two mandatory owners and direct dependency: " + path)
         # Iterative topological check: do not recurse through caller input.
         remaining = set(units)
         while remaining:
@@ -224,6 +260,9 @@ def require_supported_execution(knowledge, plan, scope):
     from knowledge_staging_schedule import unit_schedule
     schedule = scope.get("staging_schedule")
     if unit_schedule(schedule):
+        if any(unit.get("handover_paths") for unit in by_id(plan).values()):
+            raise CheckError("unit_staging_not_enabled",
+                             "Shared handover with logical knowledge staging is not enabled")
         proof = plan.get("unit_staging_candidate")
         projection = plan.get("execution_unit_projection")
         if ("contract_profile" in knowledge or plan.get("previous_intent_digest") is not None
@@ -302,6 +341,106 @@ def verify_writable_paths(plan, paths):
                          "Approved reuse-only paths cannot be mutated: " + ", ".join(forbidden))
 
 
+def handover_owners(plan):
+    units = by_id(plan)
+    return {path: (next(other for other, row in units.items()
+                        if other != uid and path in row["paths"]), uid)
+            for uid, unit in units.items() for path in unit.get("handover_paths", [])}
+
+
+def _file_identity(entry):
+    return (isinstance(entry, dict) and set(entry) == {"sha256", "mode"}
+            and isinstance(entry["sha256"], str) and re.fullmatch(r"[0-9a-f]{64}", entry["sha256"])
+            and type(entry["mode"]) is int and 0 <= entry["mode"] <= 0o7777)
+
+
+def handover_checkpoint(root, plan, boundary, receipt, actual, *, historical=False):
+    """Verify the exact successor baseline/result chain, including failed returns.
+
+    The predecessor remains satisfied only at a verified ordered ownership
+    frontier. Failed successors retain their actual file identity, not success.
+    Deletion/recreation and more than two owners are outside this lane.
+    """
+    from knowledge_core import pointer
+    paths = sorted(path for path, (_, successor) in handover_owners(plan).items()
+                   if successor == boundary.get("execution_unit_id"))
+    if not paths:
+        if "unit_handover" in receipt:
+            reject("Unexpected shared ownership receipt")
+        return None
+    workflow = boundary["workflow_id"]
+    predecessors = {path: boundary["unit_dependency_receipts"][handover_owners(plan)[path][0]]
+                    for path in paths}
+    baseline = pointer(root,workflow,boundary["baseline"],historical=historical)["entries"]
+    before = {path: baseline.get(path) for path in paths}
+    value = receipt.get("unit_handover")
+    after = value.get("after") if historical and isinstance(value,dict) else unit_snapshot(root,paths)
+    if (not isinstance(after,dict) or set(after)!=set(paths)
+            or any(not _file_identity(entry) for entry in [*before.values(), *after.values()])
+            or any((before[path]!=after[path]) != (path in actual) for path in paths)):
+        reject("Shared handover requires exact regular-file baseline and actual delta")
+    expected = {"contract":"knowledge-unit-handover/v1",
+                "intent_digest":boundary["intent_digest"], "slot_id":boundary["slot_id"],
+                "dispatch_id":boundary["dispatch_id"],"attempt":boundary["attempt"],
+                "predecessors":predecessors,"baseline":boundary["baseline"],
+                "before":before,"after":after}
+    if historical and value!=expected:
+        reject("Retained shared handover differs from approved successor evidence")
+    completion = receipt.get("execution_unit_completion")
+    if completion is not None and any(completion["snapshot"].get(path)!=after[path] for path in paths):
+        reject("Shared handover differs from accepted completion snapshot")
+    return expected
+
+
+def _handover_frontier(root,state,plan,records,boundary,resolution,snapshot,*,historical,target_unit):
+    """Advance a predecessor's shared-path freshness only through checked successor receipts."""
+    from knowledge_core import logical_slot, pointer
+    from knowledge_result_lineage import committed_pointer
+    result = dict(snapshot)
+    workflow = state["workflow_id"]
+    uid = boundary["execution_unit_id"]
+    pairs = handover_owners(plan)
+    paths = {path for path,(first,_) in pairs.items() if first==uid}
+    if not paths:
+        return result
+    start = next(i for i,(b,e) in enumerate(records) if b==boundary and e==resolution)
+    for later,closed in records[start+1:]:
+        successor = later.get("execution_unit_id")
+        transferred = sorted(path for path in paths if pairs[path][1]==successor)
+        if not transferred:
+            continue
+        if (later.get("intent_digest")!=boundary["intent_digest"]
+                or later.get("slot_id")!=logical_slot(state,boundary["intent_digest"],
+                    execution_unit_id=successor,role="implementer")
+                or later.get("execution_unit_projection_digest")!=boundary["execution_unit_projection_digest"]
+                or later.get("allowed_paths")!=by_id(plan)[successor]["paths"]
+                or later.get("unit_dependency_receipts",{}).get(uid)!=resolution["receipt"]):
+            reject("Shared successor does not retain predecessor ownership identity")
+        # Unstarted/recovered attempts cannot advance an ownership snapshot.
+        # Existing recovery authority validates their no-mutation evidence.
+        if not closed.get("receipt"):
+            continue
+        receipt=pointer(root,workflow,closed["receipt"],historical=historical)
+        evidence=pointer(root,workflow,committed_pointer(root,workflow,later,closed,"diagnostic",historical=historical),
+                         historical=historical)
+        if (receipt.get("intent_digest")!=boundary["intent_digest"]
+                or receipt.get("findings")!=[] or receipt.get("pending")!=[]
+                or receipt.get("ordinary_success")!=(closed["outcome"]=="accepted")):
+            reject("Shared successor receipt is not a reconciled ordinary outcome")
+        proof=handover_checkpoint(root,plan,later,receipt,evidence.get("actual_changed_paths",[]),historical=True)
+        for path in transferred:
+            if proof["before"][path]!=result[path]:
+                reject("Shared successor baseline breaks predecessor file lineage: "+path)
+            result[path]=proof["after"][path]
+        if closed["outcome"]!="accepted" and successor!=target_unit:
+            # A failed successor owns its actual reconciled bytes for retry
+            # only. A dependent cannot consume that incomplete handover.
+            if not any(b.get("slot_id")==later["slot_id"] and e["outcome"]=="accepted"
+                       for b,e in records[start+1:]):
+                reject("Shared handover is incomplete after unsuccessful successor")
+    return result
+
+
 def unit_snapshot(root, paths):
     from check_knowledge_targets import baseline_entry
     return {path: baseline_entry(root, path) for path in sorted(paths)}
@@ -362,7 +501,8 @@ def verify_completion(root, boundary, receipt, payload, actual, *, historical=Fa
     return value
 
 
-def satisfied_receipts(root, state, plan, records, intent_digest, ids, *, historical=False):
+def satisfied_receipts(root, state, plan, records, intent_digest, ids, *, historical=False,
+                       target_unit=None, active_boundary=None):
     """Resolve mandatory/dependency closure from committed immutable results only."""
     from knowledge_core import logical_slot, pointer
     from knowledge_result_lineage import committed_pointer
@@ -420,16 +560,36 @@ def satisfied_receipts(root, state, plan, records, intent_digest, ids, *, histor
                            historical=historical)
         if errors or not isinstance(payload, dict):
             reject("Accepted unit return evidence cannot be parsed")
-        verify_completion(root, b, receipt, payload, evidence.get("actual_changed_paths", []), historical=historical)
+        shared = handover_owners(plan)
+        actual = evidence.get("actual_changed_paths", [])
+        completion = verify_completion(root,b,receipt,payload,actual,historical=historical or bool(shared))
+        if shared:
+            expected = _handover_frontier(root,state,plan,records,b,e,completion["snapshot"],
+                                          historical=historical,target_unit=target_unit)
+            protected = {path for path,(first,successor) in shared.items()
+                         if first==uid and successor==target_unit}
+            if active_boundary is not None and protected:
+                baseline = pointer(root,workflow,active_boundary["baseline"],historical=historical)["entries"]
+                if any(baseline.get(path)!=expected[path] for path in protected):
+                    reject("Armed shared successor baseline differs from ownership frontier")
+            if not historical:
+                # During settlement only the active successor's explicitly
+                # handed-over paths may differ from its pinned baseline.
+                live_paths = set(expected) - (protected if active_boundary is not None else set())
+                if unit_snapshot(root,live_paths)!={path:expected[path] for path in live_paths}:
+                    reject("Accepted execution unit evidence is stale: " + uid)
         result[uid] = e["receipt"]
     return result
 
 
-def dispatch_fields(root, state, plan, dispatch, scope, records, intent_digest, *, historical=False):
+def dispatch_fields(root, state, plan, dispatch, scope, records, intent_digest, *, historical=False,
+                    active_boundary=None):
     units = by_id(plan)
     if dispatch.get("agent") != "code_reviewer":
         verify_writable_paths(plan, scope)
     if not units or state["current_state"] != "IMPLEMENTATION":
+        if isinstance(scope,list) and set(scope)&set(handover_owners(plan)):
+            reject("Shared implementation path requires its approved implementation owner")
         if "execution_unit_id" in dispatch:
             reject("Explicit dispatch unit has no approved implementation mapping")
         return {}
@@ -442,16 +602,18 @@ def dispatch_fields(root, state, plan, dispatch, scope, records, intent_digest, 
             or any(not isinstance(p, str) for p in scope)
             or sorted(scope) != unit["paths"]):
         reject("Dispatch scope must equal the exact approved unit paths")
-    deps = satisfied_receipts(root, state, plan, records, intent_digest, unit["dependencies"], historical=historical)
+    deps = satisfied_receipts(root, state, plan, records, intent_digest, unit["dependencies"],
+                              historical=historical, target_unit=uid, active_boundary=active_boundary)
     return {"execution_unit_id": uid, "slot_version": 2,
             "execution_unit_projection_digest": plan["execution_unit_projection"]["units_digest"],
             "execution_unit_scope_digest": canonical_digest(unit["paths"]),
             "unit_dependency_receipts": deps}
 
 
-def verify_boundary(root, state, plan, dispatch, boundary, records, *, historical=False):
+def verify_boundary(root, state, plan, dispatch, boundary, records, *, historical=False, settling=False):
     expected = dispatch_fields(root, state, plan, dispatch, boundary.get("allowed_paths"),
-                               records, boundary["intent_digest"], historical=historical)
+                               records, boundary["intent_digest"], historical=historical,
+                               active_boundary=boundary if settling or historical else None)
     if {k: boundary[k] for k in BOUNDARY_FIELDS if k in boundary} != expected:
         reject("Boundary differs from approved execution unit identity or dependencies")
 

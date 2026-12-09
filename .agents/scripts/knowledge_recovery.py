@@ -1021,6 +1021,8 @@ def historical_stage(root,state,intent,boundary,resolution,previous,*,prior_reco
             verify_completion(root,boundary,receipt,payload,changed,historical=True)
         elif "execution_unit_completion" in receipt:
             reject("Unexpected execution unit completion evidence")
+        from knowledge_execution_units import handover_checkpoint
+        handover_checkpoint(root,plan,boundary,receipt,changed,historical=True)
         if not set(receipt.get("changed_paths",[]))<=set(intent["planned_paths"]):
             reject("Historical aggregate mutation exceeds intent")
     elif resolution.get("receipt") is not None and resolution["receipt"]!=boundary["readiness"]:

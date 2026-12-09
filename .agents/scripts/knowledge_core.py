@@ -1116,7 +1116,7 @@ def _resolve(root, state, request, *, review=False):
     plan = current_projection(root, state)
     records = closed(root, workflow, k)
     verify_boundary(root, state, plan,
-                    pointer(root, workflow, boundary["dispatch"]), boundary, records)
+                    pointer(root, workflow, boundary["dispatch"]), boundary, records, settling=True)
     if boundary["slot_id"] != logical_slot(state, k["intent"]["sha256"], **slot_arguments(boundary)):
         reject("Outstanding boundary logical slot differs")
     payload, ordinary, report = actual_return(root, state, workflow, boundary, request)
@@ -1205,6 +1205,10 @@ def _resolve(root, state, request, *, review=False):
         from knowledge_execution_units import make_completion, verify_completion
         receipt["execution_unit_completion"] = make_completion(root, boundary, actual)
         verify_completion(root, boundary, receipt, payload, actual)
+    from knowledge_execution_units import handover_checkpoint
+    transfer=handover_checkpoint(root,plan,boundary,receipt,actual)
+    if transfer is not None:
+        receipt["unit_handover"]=transfer
     from workflow_definition import b4_profile
     if b4_profile(k):
         from impact_handoff_normalization import capture_mutation_delta,ImpactError

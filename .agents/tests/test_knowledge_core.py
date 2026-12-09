@@ -716,6 +716,31 @@ execution_units:
         # Unchanged legacy declarations do not impose new read-only semantics.
         verify_writable_paths({"execution_unit_projection":projection(valid.encode(),paths)},None)
 
+    def test_w04c_explicit_handover_and_accountable_task_groups(self):
+        from knowledge_execution_units import projection, handover_owners
+        valid=self.declaration()
+        paths=["src/A.java","src/B.java"]
+        shared=valid.replace("paths: [src/B.java]",
+                             "paths: [src/A.java, src/B.java]\n    handover_paths: [src/A.java]")
+        value=projection(shared.encode(),paths)
+        self.assertEqual(handover_owners({"execution_unit_projection":value}),
+                         {"src/A.java":("TASK-001","TASK-002")})
+        for invalid in (
+            shared.replace("    handover_paths: [src/A.java]\n",""),
+            shared.replace("dependencies: [TASK-001]","dependencies: []"),
+            shared.replace("handover_paths: [src/A.java]","handover_paths: [src/B.java]"),
+            shared.replace("paths: [src/A.java]\n","paths: [src/A.java]\n    handover_paths: [src/A.java]\n",1),
+            shared.replace("required: true","required: false",1),
+            valid.replace("paths: [src/A.java]","paths: [src/A.java]\n    handover_paths: [src/A.java]"),
+            valid.replace("change_ids: [CHG-001]","change_ids: [CHG-001]\n    task_ids: [TASK-001, TASK-002]"),
+            valid.replace("change_ids: [CHG-001]","change_ids: [CHG-001]\n    task_ids: [TASK-003]"),
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(CheckError):
+                projection(invalid.encode(),paths)
+        grouped=valid.replace("unit_id: TASK-002","unit_id: GROUP-002").replace(
+            "change_ids: [CHG-002]","change_ids: [CHG-002]\n    task_ids: [TASK-002, TASK-003]")
+        self.assertEqual(projection(grouped.encode(),paths)["units"][0]["task_ids"],["TASK-002","TASK-003"])
+
     def test_w04a_review_and_retained_source_identity(self):
         from copy import deepcopy
         from knowledge_execution_units import (projection_receipt, verify_identity,
