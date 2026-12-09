@@ -195,18 +195,44 @@ def verify_retained(root, plan, approval, *, historical=False):
 
 
 def require_supported_execution(knowledge, plan, scope):
-    """Initial executable lane excludes unimplemented staging/revision adapters."""
+    """Fresh sequential units; revisions and unverified profiles fail closed."""
     from knowledge_staging_schedule import unit_schedule
-    if unit_schedule(scope.get("staging_schedule")):
-        raise CheckError("unit_staging_not_enabled",
-                         "Logical schedule v2 cannot bind before runtime and historical integration")
+    schedule = scope.get("staging_schedule")
+    if unit_schedule(schedule):
+        proof = plan.get("unit_staging_candidate")
+        projection = plan.get("execution_unit_projection")
+        if ("contract_profile" in knowledge or plan.get("previous_intent_digest") is not None
+                or plan.get("outcome") != "passed" or not isinstance(projection, dict)
+                or not isinstance(proof, dict) or proof.get("schedule_digest") != canonical_digest(schedule)
+                or proof.get("projection_digest") != projection.get("units_digest")):
+            raise CheckError("unit_staging_not_enabled",
+                             "Logical staging requires fresh unprofiled checked enabled unit plan")
+        return
+    if "unit_staging_candidate" in plan:
+        reject("Unexpected logical staging proof")
     if "execution_unit_projection" not in plan:
         return
-    if ("contract_profile" in knowledge or plan.get("outcome") != "not_enabled"
+    if ("contract_profile" in knowledge or plan.get("outcome") not in ("not_enabled","enabled_no_capture_required")
             or plan.get("previous_intent_digest") is not None
-            or scope.get("staging_schedule") is not None or plan.get("opt_in_proposal")):
+            or schedule is not None or plan.get("opt_in_proposal")):
         raise CheckError("execution_units_not_enabled",
-                         "Explicit units currently require fresh unprofiled knowledge-disabled intent without staging")
+                         "Explicit units require fresh unprofiled intent without capture obligations or logical staging")
+
+
+def verify_staging_plan(plan, scope, raw):
+    from knowledge_staging_schedule import unit_schedule, unit_plan_feasibility
+    from check_knowledge_targets import parse_v2_declaration
+    from knowledge_stage_evidence import parse_preparation_declaration
+    schedule = scope.get("staging_schedule")
+    if not unit_schedule(schedule):
+        if "unit_staging_candidate" in plan:
+            reject("Unexpected logical staging proof")
+        return
+    _, targets, changes, _ = parse_v2_declaration(raw.decode("utf-8-sig"), plan["plan_ref"])
+    expected = unit_plan_feasibility(schedule, plan.get("execution_unit_projection"), targets, changes,
+        preparation_required=bool(parse_preparation_declaration(raw, plan["planned_paths"])))
+    if plan.get("unit_staging_candidate") != expected:
+        reject("Logical staging proof differs from approved plan bytes")
 
 
 BOUNDARY_FIELDS = {"execution_unit_id", "slot_version", "execution_unit_projection_digest",
@@ -249,6 +275,24 @@ def make_completion(root, boundary, actual):
 
 
 def verify_completion(root, boundary, receipt, payload, actual, *, historical=False):
+    from knowledge_staging_schedule import unit_schedule, dispatch_authority
+    schedule = receipt.get("staging_schedule")
+    knowledge_ok = receipt.get("outcome") in ("not_enabled","enabled_no_capture_required","passed") and receipt.get("pending") == []
+    if unit_schedule(schedule):
+        debt = receipt.get("unit_debt")
+        kind, identity = dispatch_authority(schedule,boundary)
+        if (not isinstance(debt,dict) or debt.get("ordinary_success") is not True
+                or debt.get("intent_digest") != boundary["intent_digest"]
+                or debt.get("schedule_digest") != canonical_digest(schedule)
+                or debt.get("staging_slot") != identity
+                or debt.get("dispatch_id") != boundary["dispatch_id"]):
+            reject("Unit completion lacks exact logical debt proof")
+        if receipt.get("outcome") == "pending":
+            knowledge_ok = kind == "earlier" and debt.get("disposition") == "deferred" and bool(receipt.get("pending"))
+        else:
+            knowledge_ok = knowledge_ok and debt.get("disposition") == "reconciled"
+    elif "unit_debt" in receipt or receipt.get("outcome") == "passed":
+        knowledge_ok = False
     value = receipt.get("execution_unit_completion")
     if (not isinstance(value, dict)
             or set(value) != {"unit_id", "scope_digest", "projection_digest", "actual_paths", "snapshot"}
@@ -257,8 +301,8 @@ def verify_completion(root, boundary, receipt, payload, actual, *, historical=Fa
             or value["projection_digest"] != boundary["execution_unit_projection_digest"]
             or not actual or value["actual_paths"] != sorted(set(actual))
             or not set(actual) <= set(boundary["allowed_paths"])
-            or receipt.get("ordinary_success") is not True or receipt.get("outcome") != "not_enabled"
-            or receipt.get("pending") != [] or receipt.get("findings") != []
+            or receipt.get("ordinary_success") is not True or not knowledge_ok
+            or receipt.get("findings") != []
             or payload.get("result", {}).get("compile_validation", {}).get("result") != "passed"
             or any(gap.get("blocking") for gap in payload.get("gaps", []))):
         reject("Unit completion lacks substantive accepted result, compile or scope evidence")
@@ -306,6 +350,20 @@ def satisfied_receipts(root, state, plan, records, intent_digest, ids, *, histor
                 or b.get("allowed_paths") != unit["paths"] or not e.get("receipt") or not e.get("return")):
             reject("Accepted unit differs from approved identity: " + uid)
         receipt = pointer(root, workflow, e["receipt"], historical=historical)
+        from knowledge_staging_schedule import unit_schedule, unit_debt_checkpoint
+        if unit_schedule(receipt.get("staging_schedule")):
+            position = next(i for i,(old,entry) in enumerate(records) if old == b and entry == e)
+            previous_ref = next((entry["receipt"] for old,entry in reversed(records[:position])
+                if old["intent_digest"] == intent_digest and entry.get("receipt")
+                and old.get("contract") == "knowledge-core-boundary/v1"), None)
+            provenance = pointer(root,workflow,b["intent_provenance"],historical=historical)
+            intent = pointer(root,workflow,provenance["intent"],historical=historical)
+            preflight = pointer(root,workflow,b["preflight"],historical=historical)
+            previous = pointer(root,workflow,previous_ref,historical=historical) if previous_ref else None
+            proof = unit_debt_checkpoint(intent, intent["staging_schedule"], b, preflight, receipt,
+                                         previous_ref, previous, ordinary_success=True)
+            if receipt.get("unit_debt") != proof:
+                reject("Accepted unit debt lineage differs from committed checkpoints")
         raw = pointer(root, workflow, committed_pointer(root, workflow, b, e, "return", historical=historical),
                       json=False, historical=historical)
         payload, errors = extract_payload(raw.decode("utf-8-sig"))
@@ -353,5 +411,27 @@ def aggregate(root, state, plan, records, intent_digest, *, historical=False):
         return None
     required = [uid for uid, unit in units.items() if unit["required"]]
     evidence = satisfied_receipts(root, state, plan, records, intent_digest, required, historical=historical)
-    return {"projection_digest": plan["execution_unit_projection"]["units_digest"],
-            "intent_digest": intent_digest, "unit_receipts": evidence}
+    proof = {"projection_digest": plan["execution_unit_projection"]["units_digest"],
+             "intent_digest": intent_digest, "unit_receipts": evidence}
+    if plan.get("unit_staging_candidate"):
+        from knowledge_core import pointer
+        from knowledge_staging_schedule import unit_schedule, writer_accepted
+        workflow = state["workflow_id"]
+        scope = pointer(root,workflow,plan["scope_check"],historical=historical)
+        schedule = scope["staging_schedule"]
+        if not unit_schedule(schedule) or not writer_accepted(schedule,records,intent_digest):
+            reject("Implementation exit lacks accepted logical writer")
+        writer = evidence.get(schedule["writer_unit_id"])
+        last = next((e["receipt"] for b,e in reversed(records) if b["intent_digest"] == intent_digest
+                     and b["state"] == "IMPLEMENTATION" and e.get("receipt")), None)
+        if not writer or not last:
+            reject("Implementation exit lacks exact writer and latest result")
+        for ref in (writer,last):
+            receipt = pointer(root,workflow,ref,historical=historical)
+            if (receipt.get("pending") != [] or receipt.get("findings") != []
+                    or receipt.get("ordinary_success") is not True
+                    or receipt.get("unit_debt",{}).get("disposition") != "reconciled"):
+                reject("Implementation exit has outstanding logical knowledge debt")
+        proof["knowledge_writer_receipt"] = writer
+        proof["knowledge_latest_result"] = last
+    return proof

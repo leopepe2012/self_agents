@@ -988,11 +988,6 @@ def historical_stage(root,state,intent,boundary,resolution,previous,*,prior_reco
         receipt_identity(receipt,"result",PASS|{"pending"})
         if receipt.get("dispatch_id")!=boundary["dispatch_id"]:
             reject("Historical result receipt dispatch differs")
-        if "execution_unit_id" in boundary and resolution["outcome"]=="accepted":
-            from knowledge_execution_units import verify_completion
-            verify_completion(root,boundary,receipt,payload,changed,historical=True)
-        elif "execution_unit_completion" in receipt:
-            reject("Unexpected execution unit completion evidence")
         from knowledge_staging_schedule import deferral_allowed
         if unit_schedule(schedule):
             proof = unit_debt_checkpoint(intent, schedule, boundary, readiness, receipt, previous,
@@ -1004,6 +999,11 @@ def historical_stage(root,state,intent,boundary,resolution,previous,*,prior_reco
             reject("Unexpected logical debt receipt on legacy schedule")
         elif receipt["outcome"]=="pending" and not deferral_allowed(schedule, boundary):
             reject("Historical pending result violates approved schedule")
+        if "execution_unit_id" in boundary and resolution["outcome"]=="accepted":
+            from knowledge_execution_units import verify_completion
+            verify_completion(root,boundary,receipt,payload,changed,historical=True)
+        elif "execution_unit_completion" in receipt:
+            reject("Unexpected execution unit completion evidence")
         if not set(receipt.get("changed_paths",[]))<=set(intent["planned_paths"]):
             reject("Historical aggregate mutation exceeds intent")
     elif resolution.get("receipt") is not None and resolution["receipt"]!=boundary["readiness"]:

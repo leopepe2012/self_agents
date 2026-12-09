@@ -200,13 +200,12 @@ def plan_check(root, state, request, *, retained_receipt=None):
             output["unit_staging_candidate"] = unit_plan_feasibility(
                 checked["staging_schedule"], unit_projection, targets, changes,
                 preparation_required=preparation_declared)
-            # Diagnostic only. Never turn an incomplete runtime adapter into approval.
-            raise CheckError("unit_staging_not_enabled",
-                             "Logical schedule passes candidate feasibility; runtime and historical integration required")
+            # Feasibility remains a non-authorizing diagnostic. Binding and
+            # live/historical readers independently rederive the exact proof.
         except CheckError as exc:
             output["findings"].append({"code":exc.code,"detail":str(exc),"path":checked["staging_ref"]})
             output["outcome"]="failed"
-        return output
+            return output
     verification=None
     if contract=="knowledge-plan-check/v4":
         from knowledge_plan_contract import verification_identity
@@ -409,7 +408,8 @@ def bind_checked(root, state, request):
                 scope_check_sha256=plan["scope_check"]["sha256"],
                 previous_intent=(previous or {}).get("ref"), previous_intent_sha256=(previous or {}).get("sha256"),
                 previous_result=(last or {}).get("ref"), previous_result_sha256=(last or {}).get("sha256"),
-                supersede_rationale=plan["superseded_rationales"]), output, direct_revision=direct_revision)
+                supersede_rationale=plan["superseded_rationales"]), output, direct_revision=direct_revision,
+                logical_plan=plan if "unit_staging_candidate" in plan else None)
     if previous and output.get("knowledge_intent") and not output["findings"]:
         output["findings"].extend(revision_feasibility(root,state,output["knowledge_intent"]))
         if output["findings"]:

@@ -431,6 +431,12 @@ def proposal(root, state, request, *, audit=None):
             from knowledge_execution_units import aggregate, current_projection
             proof=aggregate(root,state,current_projection(root,state),closed(root,workflow,k),k["intent"]["sha256"])
             if proof is not None:
+                if "knowledge_writer_receipt" in proof:
+                    from knowledge_core import reconcile
+                    current_k,intent,current_workflow=context(root,state)
+                    preflight=reconcile(root,current_workflow,current_k,intent,"preflight",state=state)
+                    if preflight.get("pending") != []:
+                        reject("Implementation exit has live outstanding logical knowledge debt")
                 audit["execution_unit_aggregate"]=proof
         if source=="PREPARE_CODEBASE" and event=="codebase_prepared":
             from knowledge_stage_evidence import verify_preparation, dependent_evidence

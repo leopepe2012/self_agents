@@ -536,6 +536,8 @@ def effective_schedule(root,state,intent,*,intent_ref=None,frontier=None,entry_s
     head=None
     for ref,value in read_chain(root,state,historical=historical):
         if value["intent"]==target and value["after_boundary_count"]<=count and value["entry_sequence"]<=sequence:
+            if unit_schedule(schedule) or unit_schedule(value["new_schedule"]):
+                unit_schedule_error("Logical staging amendments require explicit debt revision lineage")
             schedule=value["new_schedule"]
             head=ref
     return deepcopy(schedule),head
@@ -548,6 +550,8 @@ def proposal(root,state,request):
     from knowledge_request_validation import validate_request
     validate_request("amend-staging-schedule",request)
     k,intent,workflow=context(root,state)
+    if unit_schedule(intent.get("staging_schedule")):
+        unit_schedule_error("Logical staging amendments require explicit debt revision lineage")
     require_parent_idle(root,workflow)
     if any(k.get(key) for key in ("outstanding_boundary","expected_review","dispatch_claim","plan_control_window",
                                   "partial_recovery","correction_boundary","correction_claim")):

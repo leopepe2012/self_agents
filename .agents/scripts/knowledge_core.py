@@ -103,8 +103,10 @@ def context(root, state):
             or intent["approval_ref"] == "candidate-only" or paths != set(intent["planned_paths"])
             or state["artifacts"].get("implementation_plan") != intent["plan_ref"]):
         reject("Checked plan, approval, scope and intent disagree")
-    from knowledge_execution_units import verify_retained
+    from knowledge_execution_units import verify_retained, verify_staging_plan
     verify_retained(root, plan, approval)
+    if plan.get("unit_staging_candidate"):
+        verify_staging_plan(plan, checked, evidence_bytes(root,plan["plan_ref"],plan["plan_digest"]))
     from workflow_definition import b4_profile
     if b4_profile(k):
         from knowledge_plan_contract import verify_bound_verification
@@ -524,14 +526,23 @@ def controls_for_boundary(root,workflow,boundary):
 
 
 
-def reconcile(root, workflow, k, intent, phase, *, boundary=None, pending=False, review=None,state=None):
+def reconcile(root, workflow, k, intent, phase, *, boundary=None, pending=False, review=None,state=None,
+              ordinary_success=None):
     last, _ = latest(root, workflow, k)
     base = boundary["baseline"] if boundary else {}
     output = {"outcome": "passed", "findings": [], "transition_authorized": False}
-    from knowledge_staging_schedule import effective_schedule
+    from knowledge_staging_schedule import effective_schedule, unit_schedule
     if k.get("staging_amendments") and state is None:
         reject("Amended reconciliation requires verified runtime context")
     schedule,head=effective_schedule(root,state,intent) if state else (intent.get("staging_schedule"),None)
+    logical_context = None
+    if unit_schedule(schedule):
+        if state is None or state["execution"]["project_knowledge"] != k:
+            reject("Logical reconciliation requires exact runtime context")
+        if phase == "result" and (not k.get("outstanding_boundary")
+                or pointer(root,workflow,k["outstanding_boundary"]) != boundary):
+            reject("Logical reconciliation requires exact armed boundary")
+        logical_context = (boundary, ordinary_success)
     strict_v6_git_boundary(root,trusted_controls(root,intent))
     reconcile_intent(root, argparse.Namespace(
         workflow_id=workflow, intent=k["intent"]["ref"], intent_sha256=k["intent"]["sha256"],
@@ -541,7 +552,7 @@ def reconcile(root, workflow, k, intent, phase, *, boundary=None, pending=False,
         dispatch_id=boundary["dispatch_id"] if boundary else None,
         previous_result=(last or {}).get("ref"), previous_result_sha256=(last or {}).get("sha256"),
         review_receipt=(review or {}).get("ref"), review_receipt_sha256=(review or {}).get("sha256")), output,
-        observe_policy_drift=False)
+        observe_policy_drift=False, logical_context=logical_context)
     if output["findings"] or output["outcome"] not in PASS | {"ready", "pending"}:
         reject("Knowledge reconciliation failed: " + str(output["findings"]))
     output.update(runtime_gate="knowledge-runtime-gate/v1",
@@ -1174,7 +1185,11 @@ def _resolve(root, state, request, *, review=False):
     if unit_schedule(schedule):
         require_writer_frontier(root, state, plan, schedule, boundary, records)
     pending = deferral_allowed(schedule, boundary)
-    receipt = reconcile(root, workflow, k, intent, "result", boundary=boundary, pending=pending,state=state)
+    if unit_schedule(schedule):
+        from knowledge_staging_schedule import dispatch_authority
+        pending = pending or (dispatch_authority(schedule,boundary)[0] == "writer" and not success)
+    receipt = reconcile(root, workflow, k, intent, "result", boundary=boundary, pending=pending,state=state,
+                        ordinary_success=success if unit_schedule(schedule) else None)
     receipt.update(boundary=active, ordinary_return=request["return"], ordinary_evidence=request["ordinary_evidence"],
                    ordinary_acceptance=request["acceptance"], ordinary_success=success, dispatch_claim=claim)
     if unit_schedule(schedule):

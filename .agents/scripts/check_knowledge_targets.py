@@ -1915,7 +1915,7 @@ def direct_plan_content_only(old_check, scope_check):
             and after["entry"]["sha256"] == scope_check["plan_digest"])
 
 
-def bind_intent(root: Path, args: argparse.Namespace, output: dict, *, direct_revision=False) -> None:
+def bind_intent(root: Path, args: argparse.Namespace, output: dict, *, direct_revision=False, logical_plan=None) -> None:
     valid_workflow_id(args.workflow_id)
     paths = checked_paths(root, args.planned_path)
     plan_bytes = evidence_bytes(root, args.implementation_plan, args.approved_plan_sha256)
@@ -2078,7 +2078,17 @@ def bind_intent(root: Path, args: argparse.Namespace, output: dict, *, direct_re
     staging_schedule = None
     if args.staging_ref:
         staging_digest = digest_bytes(evidence_bytes(root, args.staging_ref))
-        staging_schedule = read_staging_schedule(root, args.staging_ref, staging_digest)
+        staging_schedule = read_staging_schedule(root, args.staging_ref, staging_digest,
+                                                 planning_only=logical_plan is not None)
+        if unit_schedule(staging_schedule):
+            if (logical_plan is None or scope_check is None or prior or not enabled
+                    or logical_plan.get("plan_digest") != digest_bytes(plan_bytes)
+                    or logical_plan.get("scope_check") != {"ref":scope_ref,"sha256":scope_digest}
+                    or args.approval_ref == "candidate-only"):
+                raise CheckError("unit_staging_not_enabled", "Logical staging requires checked fresh core binding")
+            from knowledge_execution_units import verify_source, verify_staging_plan
+            verify_source(logical_plan, plan_bytes)
+            verify_staging_plan(logical_plan, scope_check, plan_bytes)
     receipt = {"contract": INTENT_CONTRACT, "workflow_id": args.workflow_id,
                "approval_ref": args.approval_ref, "plan_ref": args.implementation_plan,
                "plan_digest": digest_bytes(plan_bytes), "planned_paths": sorted(paths),
@@ -2143,7 +2153,8 @@ def compare_previous_result(root: Path, args: argparse.Namespace, output: dict) 
         output["findings"].append(finding("registry_conflict", "Registry bytes changed since prior accepted result without a semantic operation", path=INDEX))
 
 
-def reconcile_intent(root: Path, args: argparse.Namespace, output: dict, *, observe_policy_drift: bool = True) -> None:
+def reconcile_intent(root: Path, args: argparse.Namespace, output: dict, *, observe_policy_drift: bool = True,
+                     logical_context=None) -> None:
     valid_workflow_id(args.workflow_id)
     receipt = getattr(args, "loaded_intent", None) or load_intent(root, args.intent, args.intent_sha256, args.workflow_id)
     schedule,amendment_head=getattr(args,"verified_schedule",(receipt["staging_schedule"],None))
@@ -2167,11 +2178,31 @@ def reconcile_intent(root: Path, args: argparse.Namespace, output: dict, *, obse
             if (boundary["dispatch_id"]!=args.dispatch_id or boundary["state"]=="TESTING" and args.allow_pending
                     or boundary["baseline"]!={"ref":args.dispatch_baseline,"sha256":args.dispatch_baseline_sha256}):
                 scope_error("Schedule state differs from actual armed dispatch baseline")
-    if unit_schedule(receipt["staging_schedule"]) or unit_schedule(schedule):
-        # Neither a loaded intent nor an effective schedule override may
-        # bypass the hold while v2 debt/receipt lineage is not integrated.
-        raise CheckError("unit_staging_not_enabled",
-                         "Logical staging reconciliation requires verified debt and receipt integration")
+    logical = unit_schedule(receipt["staging_schedule"]) or unit_schedule(schedule)
+    if logical:
+        # No CLI switch or Namespace field authorizes this adapter. The core
+        # facade supplies a verified runtime context and ordinary outcome.
+        if (logical_context is None or not unit_schedule(schedule)
+                or receipt["staging_schedule"] != schedule or amendment_head is not None
+                or receipt.get("previous_intent_digest") is not None or receipt.get("enabled") is not True):
+            raise CheckError("unit_staging_not_enabled", "Logical staging requires verified fresh core context")
+        from knowledge_staging_schedule import dispatch_authority
+        boundary, ordinary_success = logical_context
+        if args.phase == "result":
+            if (not isinstance(boundary, dict) or type(ordinary_success) is not bool
+                    or boundary.get("workflow_id") != args.workflow_id
+                    or boundary.get("intent_digest") != args.intent_sha256
+                    or boundary.get("dispatch_id") != args.dispatch_id
+                    or boundary.get("baseline") != {"ref":args.dispatch_baseline,"sha256":args.dispatch_baseline_sha256}):
+                raise CheckError("unit_staging_invalid", "Logical reconciliation boundary differs")
+            kind, identity = dispatch_authority(schedule, boundary)
+            if boundary.get("staging_slot") != identity:
+                raise CheckError("unit_staging_invalid", "Logical reconciliation reservation differs")
+            allowed = kind == "earlier" or (kind == "writer" and not ordinary_success)
+            if args.allow_pending != allowed:
+                raise CheckError("unit_staging_invalid", "Pending permission differs from checked ordinary outcome")
+        elif boundary is not None or ordinary_success is not None or args.allow_pending:
+            raise CheckError("unit_staging_invalid", "Only a checked result may leave logical debt")
     output.update(reconcile_contract=RECONCILE_CONTRACT, phase=args.phase, workflow_id=args.workflow_id,
                   intent_digest=args.intent_sha256, enabled=receipt["enabled"], pending=[], snapshot_digest=None,
                   dispatch_id=getattr(args, "dispatch_id", None), staging_schedule=schedule)
@@ -2196,8 +2227,11 @@ def reconcile_intent(root: Path, args: argparse.Namespace, output: dict, *, obse
     if args.allow_pending:
         if not receipt["staging_ref"]:
             raise CheckError("evidence_unusable", "Pending requires approved staging evidence")
-        read_staging_schedule(root, receipt["staging_ref"], receipt["staging_digest"])
-        if not schedule or getattr(args, "dispatch_id", None) not in schedule["before_writer_dispatch_ids"]:
+        pinned = read_staging_schedule(root, receipt["staging_ref"], receipt["staging_digest"],
+                                       planning_only=logical)
+        if logical and pinned != schedule:
+            raise CheckError("unit_staging_invalid", "Logical staging differs from pinned evidence")
+        if not logical and (not schedule or getattr(args, "dispatch_id", None) not in schedule["before_writer_dispatch_ids"]):
             raise CheckError("staging_deadline_reached", "Dispatch is not approved to leave knowledge pending", exit_code=1)
     snapshot = receipt["policy_snapshot"]
     # Bound core enforcement consumes the immutable approved policy; the

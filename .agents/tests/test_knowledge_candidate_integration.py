@@ -1338,7 +1338,7 @@ class CandidateIntegrationTests(unittest.TestCase):
     def test_w02_default_plan_check_requires_pinned_schedule_before_pre(self):
         self.check_pending_plan_reservation(harness=False)
 
-    def test_w04d_logical_schedule_plan_check_is_diagnostic_only(self):
+    def test_w04d_logical_schedule_plan_check_is_non_authorizing(self):
         self.check_pending_plan_reservation(harness=False, logical=True)
 
     def check_pending_plan_reservation(self,*,harness,logical=False):
@@ -1414,8 +1414,9 @@ class CandidateIntegrationTests(unittest.TestCase):
                       "must_reconcile_by":UNIT_DEADLINE}
             ref=save(folder+"logical-staging.json",schedule)["ref"]
             code,result=check(ref)
-            self.assertNotEqual(code,0,result)
-            self.assertIn("unit_staging_not_enabled",[f["code"] for f in result["findings"]])
+            self.assertEqual(code,0,result)
+            self.assertEqual(result["outcome"],"passed")
+            self.assertEqual(result["findings"],[])
             self.assertFalse(result["unit_staging_candidate"]["activation_authorized"])
             self.assertEqual(result["unit_staging_candidate"]["required_writer_paths"],sorted([INDEX,doc]))
             self.assertFalse(result["transition_authorized"])
@@ -1446,6 +1447,9 @@ class CandidateIntegrationTests(unittest.TestCase):
         self.assertEqual(code, 0, result)
         self.assertEqual(result["outcome"], "passed")
         self.assertFalse(result["transition_authorized"])
+
+    def test_w04d_logical_writer_failed_result_retries_and_completes(self):
+        self.run_stages(lifecycle=True,active_v6=True,capture="greenfield",logical_staging=True)
 
     def test_scheduled_early_retry_reservation_and_reapproval(self):
         self.run_stages(lifecycle=True,active_v6=True,capture="greenfield",schedule_retry=True)
@@ -1709,7 +1713,7 @@ class CandidateIntegrationTests(unittest.TestCase):
     def run_stages(self, *, lifecycle, preparation=False, remediation=None, workflow_name="wf_feature_development", advisor_only=False,
                    resume=False, revision=False, expand_scope=False,recovery_cancel=False,owner_recovery=False,active_v6=False,supplied_plan=False,capture=None,b1_profile=False,b2_profile=False,reject_review=False,reject_mutation=False,reject_artifact=False,sealed_recovery=False,b3_infrastructure=False,b3_delivery=False,b4_planning=False,static_reuse=False,reuse_origin=None,shared_workspace=None,incident_close=False,local_operator=False,schedule_retry=False,blocker_preflight=False,index_refusal=False,foreign_scope=False,
                    harness_lifecycle=False,harness_post_retry=False,harness_indexed_uncorrectable=False,
-harness_correction_exhausted=False,full_matrix=False,open_capture=None,implementation_refusal_stop=False,idle_cancel_stage=None,idle_operational_stage=None,revision_debt_probe=False,closure_unindexed=False,stop_fence=False,stop_claimed=False,stop_native_terminal=False,stop_indexed=False,stop_partial=False):
+harness_correction_exhausted=False,full_matrix=False,open_capture=None,implementation_refusal_stop=False,idle_cancel_stage=None,idle_operational_stage=None,revision_debt_probe=False,closure_unindexed=False,stop_fence=False,stop_claimed=False,stop_native_terminal=False,stop_indexed=False,stop_partial=False,logical_staging=False):
         b2_profile=b2_profile or b3_delivery or b4_planning
         # Real Git and checker; fixture child returns (not installed agents).
         if full_matrix:
@@ -1781,6 +1785,16 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                 staging=save(folder+"staging.json",{"writer_dispatch_id":"implementation-1-1",
                     "before_writer_dispatch_ids":["pre_implement_testing-1-1"]+(
                         ["pre_implement_testing-1-2"] if schedule_retry else [])})["ref"]
+                if logical_staging:
+                    from knowledge_staging_schedule import UNIT_SCHEDULE_CONTRACT, UNIT_DEADLINE
+                    plan_text+="\n"+fence("execution_units:\n"
+                        "  - unit_id: TASK-001\n    state: IMPLEMENTATION\n    role: implementer\n"
+                        "    required: true\n    dependencies: []\n    change_ids: [CHG-001]\n"
+                        f"    paths: [{source}, {INDEX}, {doc}]\n")
+                    staging=save(folder+"logical-staging.json",{"contract":UNIT_SCHEDULE_CONTRACT,
+                        "writer_unit_id":"TASK-001","allowed_before_writer_units":[],
+                        "allowed_before_writer_checkpoints":["PRE_IMPLEMENT_TESTING"],
+                        "must_reconcile_by":UNIT_DEADLINE})["ref"]
                 semantic_outcome="passed"
             else:
                 self.assertEqual(capture,"no-capture")
@@ -2561,8 +2575,10 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                         return str(error), original, (root / state_ref).read_bytes()
                     self.fail("testing_blocked published without a blocker")
                 attempts=(1,2) if full_matrix else ((1,2,3) if b3_infrastructure and stage=="PREPARE_CODEBASE" else ((2,) if lifecycle and resume and stage=="IMPLEMENTATION" and visits[stage]==2 else ((1,) if lifecycle else (1,2))))
+                if logical_staging and stage=="IMPLEMENTATION":
+                    attempts=(1,2)
                 for attempt in attempts:
-                    success = (attempt == 2) if full_matrix else (lifecycle or attempt == 2)
+                    success = (attempt == 2) if full_matrix or (logical_staging and stage=="IMPLEMENTATION") else (lifecycle or attempt == 2)
                     if harness_post_retry and stage=="TESTING":
                         attempt=visits[stage]
                     did = f"{stage.lower()}-{visits[stage]}-{attempt}"
@@ -2578,6 +2594,8 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                             "write_intent": "none" if review else "test_artifacts" if agent == "tester" else "production",
                             "baseline_required": not review})
                     dispatch["agent_config"]["repository_root"] = str(root)
+                    if logical_staging and stage=="IMPLEMENTATION":
+                        dispatch["execution_unit_id"]="TASK-001"
                     if harness_lifecycle:
                         dispatch["receipt_policy"]="model-gate/v1"
                         dispatch["agent_config"]["model"]=MODEL
@@ -2596,8 +2614,9 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                                 denied={**request,"allowed_paths":request["allowed_paths"][:-1]}
                                 with self.assertRaises(CheckError) as failure:
                                     prepare(root,persisted,denied)
-                                self.assertEqual(failure.exception.code,"pending_writer_scope_incomplete")
-                                self.assertIn(knowledge_paths[-1],str(failure.exception))
+                                self.assertEqual(failure.exception.code,"execution_unit_projection_invalid" if logical_staging else "pending_writer_scope_incomplete")
+                                if not logical_staging:
+                                    self.assertIn(knowledge_paths[-1],str(failure.exception))
                                 self.assertEqual((root/state_ref).read_bytes(),before)
                     if harness_post_retry=="exhausted" and agent=="tester" and visits[stage]==1:
                         # VP-005: refuse before opening a new transport. PRE is
@@ -4314,6 +4333,20 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                     self.assertFalse(result["transition_authorized"])
                     persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
                     self.assertEqual(persisted["current_state"], stage)
+                    if logical_staging and not review:
+                        committed=json.loads((root/resolution_request["receipt"]["ref"]).read_bytes())
+                        self.assertIn("unit_debt",committed)
+                        if stage=="PRE_IMPLEMENT_TESTING":
+                            self.assertEqual(committed["unit_debt"]["disposition"],"deferred")
+                            self.assertTrue(committed["pending"])
+                        elif stage=="IMPLEMENTATION":
+                            self.assertEqual(committed["unit_debt"]["disposition"],
+                                             "reconciled" if success else "writer_failed_pending")
+                            self.assertEqual(bool(committed["pending"]),not success)
+                            if not success:
+                                self.assertNotIn("execution_unit_completion",committed)
+                                continue
+                            self.assertIn("execution_unit_completion",committed)
                     if revision_debt_probe and success and stage in ("PRE_IMPLEMENT_TESTING","IMPLEMENTATION"):
                         # Exercise the real candidate preflight on the same
                         # aggregate baseline, before and after knowledge writer.

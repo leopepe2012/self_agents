@@ -378,3 +378,15 @@ historical reader. This is a receipt-lineage foundation only: runtime v2
 activation and reconciliation still refuse, and failed-writer closure,
 pending-aware unit acceptance and the aggregate exit gate remain to be
 integrated before staged execution is enabled.
+
+Fresh unprofiled explicit IMPLEMENTATION plans with a checked logical staging
+schedule may now bind through the existing core facade. The standalone
+checker still cannot authorize logical deferral or direct binding. An
+unsuccessful designated writer may settle a checked result with outstanding
+debt (not unit satisfaction); retry uses the original slot and budget.
+Earlier accepted units may satisfy their own delivery while retaining
+approved debt. IMPLEMENTATION exit requires mandatory unit closure, a
+successful writer receipt, a nonpending latest result and a fresh actual
+preflight; historical replay rederives the retained aggregate and debt.
+Logical revisions, shared ownership, and profiled execution remain
+fail-closed until their dedicated lineage adapters are verified.
