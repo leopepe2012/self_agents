@@ -200,6 +200,16 @@ def plan_check(root, state, request, *, retained_receipt=None):
                   opt_in_proposal=opt_in, superseded_rationales=sorted(set(superseded)))
     if unit_projection is not None:
         output["execution_unit_projection"]=unit_projection
+    from knowledge_execution_units import require_supported_execution
+    try:
+        require_supported_execution(k, output, checked)
+        if previous and ("execution_unit_projection" in output
+                or "execution_unit_projection" in pointer(root, workflow, k["plan_check"])):
+            reject("Explicit unit intent revision requires a verified lineage adapter")
+    except CheckError as exc:
+        output["findings"].append({"code":exc.code,"detail":str(exc),"path":checked["plan_ref"]})
+        output["outcome"]="failed"
+        return output
     if verification is not None:
         output["verification_plan"]=verification
     if retained_receipt is None or "verification_revision_identity" in retained_receipt:
@@ -311,7 +321,7 @@ def bind_checked(root, state, request):
         reject("Semantic plan receipt is stale or inconsistent")
     if plan["findings"] or plan["outcome"] not in {"passed", "not_enabled", "enabled_no_capture_required"}:
         reject("Semantic plan has not passed")
-    from knowledge_execution_units import require_legacy_execution, verify_approved_scope
+    from knowledge_execution_units import require_supported_execution, verify_approved_scope
     approval = state["approval"]
     approval_ref = approval.get("knowledge_approval_ref")
     if not isinstance(approval_ref, str) or not approval_ref.strip() or approval_ref == "candidate-only":
@@ -322,10 +332,13 @@ def bind_checked(root, state, request):
     if approved != set(plan["planned_paths"]):
         reject("Approval scope differs from checked plan")
     verify_approved_scope(plan.get("execution_unit_projection"), approval)
-    require_legacy_execution(plan)
     from knowledge_stage_evidence import preparation_targets
     preparation_targets(root,state)
     checked = read_scope_check(root, workflow, plan["scope_check"]["ref"], plan["scope_check"]["sha256"])
+    require_supported_execution(k, plan, checked)
+    if k.get("intent") and ("execution_unit_projection" in plan
+            or "execution_unit_projection" in pointer(root, workflow, k["plan_check"])):
+        reject("Explicit unit intent revision requires a verified lineage adapter")
     baseline = request["baseline"]
     baseline_value = pointer(root, workflow, baseline)
     previous = k.get("intent")

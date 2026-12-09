@@ -103,6 +103,8 @@ def context(root, state):
             or intent["approval_ref"] == "candidate-only" or paths != set(intent["planned_paths"])
             or state["artifacts"].get("implementation_plan") != intent["plan_ref"]):
         reject("Checked plan, approval, scope and intent disagree")
+    from knowledge_execution_units import verify_retained
+    verify_retained(root, plan, approval)
     from workflow_definition import b4_profile
     if b4_profile(k):
         from knowledge_plan_contract import verify_bound_verification
@@ -549,9 +551,6 @@ def reconcile(root, workflow, k, intent, phase, *, boundary=None, pending=False,
 
 def dispatch_identity(root, workflow, state, request, *, review=False):
     dispatch = pointer(root, workflow, request["dispatch"])
-    if "execution_unit_id" in dispatch:
-        raise CheckError("execution_units_not_enabled",
-                         "Explicit unit dispatch requires integrated W04 authority")
     role = "code_reviewer" if review else ROLES.get(state["current_state"])
     if (not role or state.get("active_agent") != role or dispatch_problems(dispatch)
             or dispatch.get("invocation_kind") != "workflow" or dispatch.get("workflow_id") != workflow
@@ -693,7 +692,11 @@ def prepare(root, state, request, *, review=False):
     did = dispatch["dispatch_id"]
     if any(b["dispatch_id"] == did for b, _ in records):
         reject("Dispatch identity already used")
-    slot = logical_slot(state, k["intent"]["sha256"])
+    from knowledge_execution_units import current_projection, dispatch_fields, slot_arguments
+    unit_fields = dispatch_fields(root, state, current_projection(root, state), dispatch,
+                                  request.get("allowed_paths"), records, k["intent"]["sha256"])
+    slot = logical_slot(state, k["intent"]["sha256"],
+                        **slot_arguments({**unit_fields, "role": role}))
     prior = [(b, e) for b, e in records if b["slot_id"] == slot]
     attempt = len(prior) + 1
     if not b3_profile(k) and attempt not in (1, 2):
@@ -716,7 +719,7 @@ def prepare(root, state, request, *, review=False):
         preflight=reconcile(root,workflow,k,intent,"preflight",state=state)
         require_pending_reservation(k,schedule,preflight,did,state["current_state"])
     allocation = {"dispatch_id": did, "attempt": attempt, "state": state["current_state"],
-                  "role": role, "intent_digest": k["intent"]["sha256"]}
+                  "role": role, "intent_digest": k["intent"]["sha256"], **unit_fields}
     check_retry_predecessor(k, allocation, prior)
     check_dispatch_schedule(k, schedule, allocation, records, prior)
     from knowledge_provenance import check_live
@@ -726,7 +729,8 @@ def prepare(root, state, request, *, review=False):
               "dispatch": request["dispatch"], "entry_sequence": len(state["history"]),
               "approval_snapshot": copy.deepcopy(state["approval"]),
               "intent_provenance":provenance,"native_owner":owner,
-              "artifact_allocation":dispatch_artifact_allocation(workflow,did,state["current_state"],role)}
+              "artifact_allocation":dispatch_artifact_allocation(workflow,did,state["current_state"],role),
+              **unit_fields}
     if b3_profile(k):
         from knowledge_retry_policy import pinned_policy, prepare_reservation
         from knowledge_retry_extension import read_extensions
@@ -850,7 +854,9 @@ def claim_dispatch(root, state, request):
         reject("Claim dispatch identity differs from armed boundary")
     # The armed reservation is not permission to spawn after authority or
     # allocation drift. Ordinary updates cannot rewrite these owned blocks.
-    if (boundary["slot_id"] != logical_slot(state, k["intent"]["sha256"])
+    from knowledge_execution_units import current_projection, verify_boundary, slot_arguments
+    verify_boundary(root, state, current_projection(root, state), dispatch, boundary, records)
+    if (boundary["slot_id"] != logical_slot(state, k["intent"]["sha256"], **slot_arguments(boundary))
             or boundary.get("entry_sequence") != len(state["history"])
             or boundary.get("approval_snapshot") != state["approval"]
             or any(b["dispatch_id"] == boundary["dispatch_id"] for b, _ in records)):
@@ -1088,6 +1094,11 @@ def _resolve(root, state, request, *, review=False):
     claim = require_claim(root, workflow, k, active, boundary)
     from knowledge_lifecycle import for_resolution
     lifecycle = for_resolution(root,workflow,active,boundary,claim)
+    from knowledge_execution_units import current_projection, verify_boundary, slot_arguments
+    verify_boundary(root, state, current_projection(root, state),
+                    pointer(root, workflow, boundary["dispatch"]), boundary, closed(root, workflow, k))
+    if boundary["slot_id"] != logical_slot(state, k["intent"]["sha256"], **slot_arguments(boundary)):
+        reject("Outstanding boundary logical slot differs")
     payload, ordinary, report = actual_return(root, state, workflow, boundary, request)
     verified = (report["dispatch_boundary"]["outcome"] == "verified"
                 and report["transition"]["in_allowed_events"] is True)
@@ -1159,6 +1170,10 @@ def _resolve(root, state, request, *, review=False):
     receipt = reconcile(root, workflow, k, intent, "result", boundary=boundary, pending=pending,state=state)
     receipt.update(boundary=active, ordinary_return=request["return"], ordinary_evidence=request["ordinary_evidence"],
                    ordinary_acceptance=request["acceptance"], ordinary_success=success, dispatch_claim=claim)
+    if success and "execution_unit_id" in boundary:
+        from knowledge_execution_units import make_completion, verify_completion
+        receipt["execution_unit_completion"] = make_completion(root, boundary, actual)
+        verify_completion(root, boundary, receipt, payload, actual)
     from workflow_definition import b4_profile
     if b4_profile(k):
         from impact_handoff_normalization import capture_mutation_delta,ImpactError

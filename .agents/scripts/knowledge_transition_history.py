@@ -38,6 +38,8 @@ def provenance_value(state,result,request,audit):
         value["source_state_sha256"]=audit["source_state_sha256"]
     if audit.get("review_plan_check") is not None:
         value["review_plan_check"]=audit["review_plan_check"]
+    if audit.get("execution_unit_aggregate") is not None:
+        value["execution_unit_aggregate"]=audit["execution_unit_aggregate"]
     return value
 
 
@@ -277,12 +279,22 @@ def verify(root,state,intents,records):
             b,e=records[resolutions.index(p)]
             if b["state"]!=source or b["entry_sequence"]>i or not v.get("intent") or b["intent_digest"]!=v["intent"]["sha256"]:
                 reject("Historical core transition differs from resolved stage")
-            slot=logical_slot({**state,"history":history[:i],"current_state":source},b["intent_digest"])
+            from knowledge_execution_units import slot_arguments
+            slot=logical_slot({**state,"history":history[:i],"current_state":source},b["intent_digest"],**slot_arguments(b))
             if slot!=b["slot_id"]:
                 reject("Historical transition uses a different logical slot")
             eligible=[j for j,(other,_) in enumerate(records) if other["entry_sequence"]<=i]
             if not eligible or resolutions[eligible[-1]]!=p:
                 reject("Historical transition does not use latest resolution")
+            if source=="IMPLEMENTATION" and target=="TESTING":
+                from knowledge_execution_units import aggregate
+                plan=pointer(root,workflow,v["plan_check"],historical=True) if v.get("plan_check") else {}
+                proof=aggregate(root,{**state,"history":history[:i],"current_state":source},plan,
+                                [records[j] for j in eligible],b["intent_digest"],historical=True)
+                if v.get("execution_unit_aggregate")!=proof:
+                    reject("Historical implementation aggregate differs from retained unit completion")
+            elif "execution_unit_aggregate" in v:
+                reject("Unexpected execution unit aggregate on non-implementation transition")
             from knowledge_return_rejection import is_rejected,verify_rejected_route
             if e["outcome"] in ("not_started","interrupted","uncorrectable_return") or is_rejected(e):
                 if is_rejected(e) or e["outcome"] == "uncorrectable_return":

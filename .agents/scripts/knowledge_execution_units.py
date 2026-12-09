@@ -192,3 +192,162 @@ def verify_retained(root, plan, approval, *, historical=False):
     value = verify_source(plan, raw)
     verify_approved_scope(value, approval)
     return value
+
+
+def require_supported_execution(knowledge, plan, scope):
+    """Initial executable lane excludes unimplemented staging/revision adapters."""
+    if "execution_unit_projection" not in plan:
+        return
+    if ("contract_profile" in knowledge or plan.get("outcome") != "not_enabled"
+            or plan.get("previous_intent_digest") is not None
+            or scope.get("staging_schedule") is not None or plan.get("opt_in_proposal")):
+        raise CheckError("execution_units_not_enabled",
+                         "Explicit units currently require fresh unprofiled knowledge-disabled intent without staging")
+
+
+BOUNDARY_FIELDS = {"execution_unit_id", "slot_version", "execution_unit_projection_digest",
+                   "execution_unit_scope_digest", "unit_dependency_receipts"}
+
+
+def slot_arguments(boundary):
+    if "execution_unit_id" not in boundary:
+        if BOUNDARY_FIELDS.intersection(boundary):
+            reject("Partial execution unit boundary identity")
+        return {}
+    if boundary.get("slot_version") != 2:
+        reject("Explicit unit boundary requires slot version 2")
+    return {"execution_unit_id": boundary["execution_unit_id"], "role": boundary["role"]}
+
+
+def current_projection(root, state):
+    from knowledge_core import pointer
+    k = state["execution"]["project_knowledge"]
+    return pointer(root, state["workflow_id"], k["plan_check"])
+
+
+def by_id(plan):
+    return {row["unit_id"]: row for row in plan.get("execution_unit_projection", {}).get("units", [])}
+
+
+def unit_snapshot(root, paths):
+    from check_knowledge_targets import baseline_entry
+    return {path: baseline_entry(root, path) for path in sorted(paths)}
+
+
+def make_completion(root, boundary, actual):
+    if not actual:
+        reject("Explicit unit success requires an actual delivery delta; no-op not approved")
+    return {"unit_id": boundary["execution_unit_id"],
+            "scope_digest": boundary["execution_unit_scope_digest"],
+            "projection_digest": boundary["execution_unit_projection_digest"],
+            "actual_paths": sorted(actual),
+            "snapshot": unit_snapshot(root, boundary["allowed_paths"])}
+
+
+def verify_completion(root, boundary, receipt, payload, actual, *, historical=False):
+    value = receipt.get("execution_unit_completion")
+    if (not isinstance(value, dict)
+            or set(value) != {"unit_id", "scope_digest", "projection_digest", "actual_paths", "snapshot"}
+            or value["unit_id"] != boundary["execution_unit_id"]
+            or value["scope_digest"] != boundary["execution_unit_scope_digest"]
+            or value["projection_digest"] != boundary["execution_unit_projection_digest"]
+            or not actual or value["actual_paths"] != sorted(set(actual))
+            or not set(actual) <= set(boundary["allowed_paths"])
+            or receipt.get("ordinary_success") is not True or receipt.get("outcome") != "not_enabled"
+            or receipt.get("pending") != [] or receipt.get("findings") != []
+            or payload.get("result", {}).get("compile_validation", {}).get("result") != "passed"
+            or any(gap.get("blocking") for gap in payload.get("gaps", []))):
+        reject("Unit completion lacks substantive accepted result, compile or scope evidence")
+    snapshot = value["snapshot"]
+    if not isinstance(snapshot, dict) or set(snapshot) != set(boundary["allowed_paths"]):
+        reject("Unit completion snapshot does not cover exact approved paths")
+    for entry in snapshot.values():
+        if entry is not None and (not isinstance(entry, dict) or set(entry) != {"sha256", "mode"}
+                or not isinstance(entry["sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", entry["sha256"])
+                or type(entry["mode"]) is not int or entry["mode"] < 0):
+            reject("Malformed retained unit file identity")
+    if not historical and snapshot != unit_snapshot(root, boundary["allowed_paths"]):
+        reject("Accepted execution unit evidence is stale: " + boundary["execution_unit_id"])
+    return value
+
+
+def satisfied_receipts(root, state, plan, records, intent_digest, ids, *, historical=False):
+    """Resolve mandatory/dependency closure from committed immutable results only."""
+    from knowledge_core import logical_slot, pointer
+    from knowledge_result_lineage import committed_pointer
+    from check_result_contract import extract_payload
+    units = by_id(plan)
+    wanted = set(ids)
+    pending = list(wanted)
+    while pending:
+        uid = pending.pop()
+        if uid not in units:
+            reject("Unknown dependency unit: " + uid)
+        for dep in units[uid]["dependencies"]:
+            if dep not in wanted:
+                wanted.add(dep)
+                pending.append(dep)
+    workflow = state["workflow_id"]
+    result = {}
+    for uid in sorted(wanted):
+        unit = units[uid]
+        slot = logical_slot(state, intent_digest, execution_unit_id=uid, role=unit["role"])
+        matches = [(b, e) for b, e in records if b["slot_id"] == slot]
+        if not matches or matches[-1][1]["outcome"] != "accepted":
+            reject("Required execution unit is not satisfied: " + uid)
+        b, e = matches[-1]
+        if (b.get("execution_unit_id") != uid or b.get("intent_digest") != intent_digest
+                or b.get("execution_unit_projection_digest") != plan["execution_unit_projection"]["units_digest"]
+                or b.get("execution_unit_scope_digest") != canonical_digest(unit["paths"])
+                or b.get("allowed_paths") != unit["paths"] or not e.get("receipt") or not e.get("return")):
+            reject("Accepted unit differs from approved identity: " + uid)
+        receipt = pointer(root, workflow, e["receipt"], historical=historical)
+        raw = pointer(root, workflow, committed_pointer(root, workflow, b, e, "return", historical=historical),
+                      json=False, historical=historical)
+        payload, errors = extract_payload(raw.decode("utf-8-sig"))
+        evidence = pointer(root, workflow, committed_pointer(root, workflow, b, e, "diagnostic", historical=historical),
+                           historical=historical)
+        if errors or not isinstance(payload, dict):
+            reject("Accepted unit return evidence cannot be parsed")
+        verify_completion(root, b, receipt, payload, evidence.get("actual_changed_paths", []), historical=historical)
+        result[uid] = e["receipt"]
+    return result
+
+
+def dispatch_fields(root, state, plan, dispatch, scope, records, intent_digest, *, historical=False):
+    units = by_id(plan)
+    if not units or state["current_state"] != "IMPLEMENTATION":
+        if "execution_unit_id" in dispatch:
+            reject("Explicit dispatch unit has no approved implementation mapping")
+        return {}
+    uid = dispatch.get("execution_unit_id")
+    if not isinstance(uid, str) or uid not in units:
+        reject("Dispatch requires an exact approved execution unit ID")
+    unit = units[uid]
+    verify_approved_scope(plan["execution_unit_projection"], state["approval"])
+    if (dispatch.get("agent") != unit["role"] or not isinstance(scope, list)
+            or any(not isinstance(p, str) for p in scope)
+            or sorted(scope) != unit["paths"]):
+        reject("Dispatch scope must equal the exact approved unit paths")
+    deps = satisfied_receipts(root, state, plan, records, intent_digest, unit["dependencies"], historical=historical)
+    return {"execution_unit_id": uid, "slot_version": 2,
+            "execution_unit_projection_digest": plan["execution_unit_projection"]["units_digest"],
+            "execution_unit_scope_digest": canonical_digest(unit["paths"]),
+            "unit_dependency_receipts": deps}
+
+
+def verify_boundary(root, state, plan, dispatch, boundary, records, *, historical=False):
+    expected = dispatch_fields(root, state, plan, dispatch, boundary.get("allowed_paths"),
+                               records, boundary["intent_digest"], historical=historical)
+    if {k: boundary[k] for k in BOUNDARY_FIELDS if k in boundary} != expected:
+        reject("Boundary differs from approved execution unit identity or dependencies")
+
+
+def aggregate(root, state, plan, records, intent_digest, *, historical=False):
+    units = by_id(plan)
+    if not units:
+        return None
+    required = [uid for uid, unit in units.items() if unit["required"]]
+    evidence = satisfied_receipts(root, state, plan, records, intent_digest, required, historical=historical)
+    return {"projection_digest": plan["execution_unit_projection"]["units_digest"],
+            "intent_digest": intent_digest, "unit_receipts": evidence}

@@ -308,7 +308,7 @@ Before dispatch, the main agent reads the relevant current artifacts and provide
 The orchestrator may maintain those coordination fields in the task artifact, but planner owns solution/specification changes. A scope, acceptance, or approved-plan change follows the existing planner and approval path. On resume, reconcile task status and artifact references with current runtime state and evidence; documents cannot bypass runtime guards. Derive the final report from spec requirement IDs matched to tasks and verification/review evidence, and never mark an open or partial requirement `completed`.
 
 
-### Sequential execution unit projection (W04 staged, not executable yet)
+### Sequential execution unit projection (initial scoped implementation)
 
 An optional, dedicated fenced YAML `execution_units` list in the checked implementation plan
 declares the minimal executable mapping from stable task IDs to exact delivery paths and CHG IDs.
@@ -316,6 +316,13 @@ Use `unit_id`, `state`, `role`, `required`, `dependencies`, `change_ids`, and `p
 For this staged implementation, only IMPLEMENTATION / implementer entries with nonempty,
 disjoint exact checked paths are supported. Dependencies must refer to declared units and be acyclic.
 The core derives a normalized, digest-pinned projection in the plan-check receipt;
-the task checklist is not execution authority. A declaration is **not yet executable**:
-binding/live execution refuse explicit units until the slot, unit scope, staging and aggregate
-completion guards are integrated. Existing plans without this declaration retain legacy behavior.
+the task checklist is not execution authority. Explicit execution currently requires a fresh,
+unprofiled, knowledge-disabled intent without a staging schedule. For each IMPLEMENTATION dispatch,
+the orchestrator supplies the exact declared `execution_unit_id` in the ordinary dispatch envelope
+and the full declared unit scope in the prepare request. The core derives the stable v2 slot,
+verifies retained dependency receipts and current file identity, and preserves the existing
+single-boundary, retry and finalization authority. Success requires a substantive verified
+delivery delta and passed compile validation; no-op completion is not inferred. The implementation
+stage can advance only after all mandatory units and their dependencies are satisfied. Revisions,
+shared ownership and staged knowledge require their corresponding adapters before activation.
+Existing plans without this declaration retain legacy behavior.

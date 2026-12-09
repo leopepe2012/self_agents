@@ -833,7 +833,7 @@ def committed_owner(root, state, boundary):
     return {"outcome":"lease_already_released","project_knowledge":copy.deepcopy(k)}
 
 
-def historical_stage(root,state,intent,boundary,resolution,previous):
+def historical_stage(root,state,intent,boundary,resolution,previous,*,prior_records=()):
     """Verify retained semantic relationships, not current Git or today's schema.
 
     The actual checker report remains the recorded evidence of schema and
@@ -862,7 +862,8 @@ def historical_stage(root,state,intent,boundary,resolution,previous):
         reject("Historical boundary lacks exact stage entry")
     from knowledge_core import logical_slot
     stage_state={**state,"history":history[:entry],"current_state":stage}
-    if logical_slot(stage_state,boundary["intent_digest"])!=boundary["slot_id"]:
+    from knowledge_execution_units import slot_arguments
+    if logical_slot(stage_state,boundary["intent_digest"],**slot_arguments(boundary))!=boundary["slot_id"]:
         reject("Historical slot differs from ordinary stage entry")
     approval=boundary.get("approval_snapshot")
     if (not isinstance(approval,dict) or approval.get("knowledge_approval_ref")!=intent["approval_ref"]
@@ -908,7 +909,12 @@ def historical_stage(root,state,intent,boundary,resolution,previous):
     from knowledge_staging_schedule import effective_schedule
     if "intent_provenance" not in boundary:
         reject("Historical boundary lacks intent_provenance")
-    intent_ref=read(boundary["intent_provenance"])["intent"]
+    provenance=read(boundary["intent_provenance"])
+    intent_ref=provenance["intent"]
+    from knowledge_execution_units import verify_boundary
+    plan=read(provenance["plan_check"]) if provenance.get("plan_check") else {}
+    verify_boundary(root, {**stage_state,"approval":approval}, plan, dispatch, boundary,
+                    prior_records, historical=True)
     schedule,head=effective_schedule(root,state,intent,intent_ref=intent_ref,
                                     frontier=frontier,entry_sequence=entry,historical=True)
     def receipt_identity(value,expected_phase,outcomes):
@@ -980,6 +986,11 @@ def historical_stage(root,state,intent,boundary,resolution,previous):
         receipt_identity(receipt,"result",PASS|{"pending"})
         if receipt.get("dispatch_id")!=boundary["dispatch_id"]:
             reject("Historical result receipt dispatch differs")
+        if "execution_unit_id" in boundary and resolution["outcome"]=="accepted":
+            from knowledge_execution_units import verify_completion
+            verify_completion(root,boundary,receipt,payload,changed,historical=True)
+        elif "execution_unit_completion" in receipt:
+            reject("Unexpected execution unit completion evidence")
         schedule=schedule or {}
         if receipt["outcome"]=="pending" and (stage=="TESTING" or boundary["dispatch_id"] not in schedule.get("before_writer_dispatch_ids",[])):
             reject("Historical pending result violates approved schedule")
@@ -1121,7 +1132,8 @@ def historical(root, state):
                 reject("Historical review lacks successful designated writer")
         seen.append((boundary,resolution))
         prior.append((boundary,resolution))
-        historical_stage(root,state,intents[digest],boundary,resolution,latest_result.get(digest))
+        historical_stage(root,state,intents[digest],boundary,resolution,latest_result.get(digest),
+                         prior_records=seen[:-1])
         if boundary["contract"]==MUTATION and resolution.get("receipt"):
             latest_result[digest]=resolution["receipt"]
     for index,digest in enumerate(ordered):
