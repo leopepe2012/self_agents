@@ -901,5 +901,107 @@ execution_units:
         self.assertEqual(output,{})
 
 
+    def test_w04d_writer_frontier_requires_mandatory_earlier_dependency_closure(self):
+        from knowledge_staging_schedule import (UNIT_SCHEDULE_CONTRACT, UNIT_DEADLINE,
+            required_earlier_units, require_writer_frontier)
+        schedule={"contract":UNIT_SCHEDULE_CONTRACT,"writer_unit_id":"TASK-003",
+                  "allowed_before_writer_units":["TASK-001","TASK-002","TASK-004"],
+                  "allowed_before_writer_checkpoints":["PRE_IMPLEMENT_TESTING"],
+                  "must_reconcile_by":UNIT_DEADLINE}
+        def unit(uid,required,deps):
+            return {"unit_id":uid,"required":required,"dependencies":deps}
+        plan={"execution_unit_projection":{"units":[
+            unit("TASK-001",False,[]),unit("TASK-002",True,["TASK-001"]),
+            unit("TASK-003",True,[]),unit("TASK-004",False,[]),
+            unit("TASK-005",True,["TASK-001"])]}}
+        writer={"dispatch_id":"writer-1","execution_unit_id":"TASK-003","state":"IMPLEMENTATION",
+                "role":"implementer","slot_version":2,"intent_digest":"a"*64}
+        self.assertEqual(required_earlier_units(plan,schedule),["TASK-001","TASK-002"])
+        for historical in (False,True):
+            with patch("knowledge_execution_units.satisfied_receipts",
+                       side_effect=CheckError("execution_unit_projection_invalid","unsatisfied")) as gate:
+                with self.assertRaises(CheckError):
+                    require_writer_frontier(Path("."),{},plan,schedule,writer,[],historical=historical)
+                gate.assert_called_once_with(Path("."),{},plan,[],"a"*64,["TASK-001","TASK-002"],
+                                             historical=historical)
+            with patch("knowledge_execution_units.satisfied_receipts") as gate:
+                require_writer_frontier(Path("."),{},plan,schedule,writer,[],historical=historical)
+                gate.assert_called_once()
+                gate.reset_mock()
+                require_writer_frontier(Path("."),{},plan,schedule,{**writer,"execution_unit_id":"TASK-002"},
+                                        [],historical=historical)
+                gate.assert_not_called()
+
+    def test_w04d_debt_checkpoint_retains_failed_writer_and_rejects_rollback(self):
+        from knowledge_staging_schedule import (UNIT_SCHEDULE_CONTRACT, UNIT_DEADLINE,
+                                               unit_debt_checkpoint, staging_slot)
+        from check_knowledge_targets import RECONCILE_CONTRACT, INDEX, finding
+        schedule={"contract":UNIT_SCHEDULE_CONTRACT,"writer_unit_id":"TASK-002",
+                  "allowed_before_writer_units":["TASK-001"],
+                  "allowed_before_writer_checkpoints":["PRE_IMPLEMENT_TESTING"],
+                  "must_reconcile_by":UNIT_DEADLINE}
+        doc="docs/domain/shop/refund.md"
+        debt=finding("target_doc_pending","outstanding","shop.refund",doc)
+        registry=finding("registry_operation_pending","outstanding","shop.refund",INDEX)
+        intent={"enabled":True,"staging_schedule":schedule,"planned_paths":[doc,INDEX]}
+        digest="a"*64
+        ptr={"ref":"evidence/earlier.json","sha256":"b"*64}
+        ptr2={"ref":"evidence/failed-writer.json","sha256":"c"*64}
+        preptr={"ref":"evidence/preflight.json","sha256":"d"*64}
+        def boundary(uid,did,attempt=1):
+            b={"workflow_id":"fixture","dispatch_id":did,"execution_unit_id":uid,
+               "state":"IMPLEMENTATION","role":"implementer","slot_version":2,
+               "intent_digest":digest,"slot_id":uid,"attempt":attempt,"preflight":preptr,
+               "allowed_paths":[doc,INDEX] if uid=="TASK-002" else []}
+            b["staging_slot"]=staging_slot(schedule,b)
+            return b
+        def checkpoint(phase,pending,previous=None,did=None,success=True):
+            value={"reconcile_contract":RECONCILE_CONTRACT,"runtime_gate":"knowledge-runtime-gate/v1",
+                   "phase":phase,"workflow_id":"fixture","intent_digest":digest,"enabled":True,
+                   "staging_schedule":schedule,"findings":[],"transition_authorized":False,
+                   "pending":pending,"dispatch_id":did,"latest_result_sha256":previous,
+                   "outcome":"ready" if phase=="preflight" else ("pending" if pending else "passed")}
+            if phase=="result":
+                value["ordinary_success"]=success
+            return value
+        early=boundary("TASK-001","early-1")
+        writer=boundary("TASK-002","writer-1")
+        retry=boundary("TASK-002","writer-2",2)
+        pre=checkpoint("preflight",[debt,registry])
+        accepted=checkpoint("result",[debt],did="early-1")
+        proof=unit_debt_checkpoint(intent,schedule,early,pre,accepted,None,None,ordinary_success=True)
+        self.assertEqual(proof["disposition"],"deferred")
+        self.assertEqual(proof["pending_after"],[["target_doc_pending","shop.refund",doc]])
+        wpre=checkpoint("preflight",[debt],ptr["sha256"])
+        failed=checkpoint("result",[debt],ptr["sha256"],"writer-1",False)
+        proof=unit_debt_checkpoint(intent,schedule,writer,wpre,failed,ptr,accepted,ordinary_success=False)
+        self.assertEqual(proof["disposition"],"writer_failed_pending")
+        self.assertEqual(proof["previous_result"],ptr)
+        self.assertFalse(proof["ordinary_success"])
+        rpre=checkpoint("preflight",[debt],ptr2["sha256"])
+        done=checkpoint("result",[],ptr2["sha256"],"writer-2")
+        proof=unit_debt_checkpoint(intent,schedule,retry,rpre,done,ptr2,failed,ordinary_success=True)
+        self.assertEqual(proof["disposition"],"reconciled")
+        self.assertEqual(proof["pending_after"],[])
+        self.assertEqual(proof["attempt"],2)
+        for bad_pre,bad_result,bad_boundary,ref,prior,success in (
+            (wpre,{**failed,"ordinary_success":True},writer,ptr,accepted,True),
+            ({**wpre,"pending":[debt,registry]},failed,writer,ptr,accepted,False),
+            (wpre,{**failed,"pending":[debt,registry]},writer,ptr,accepted,False),
+            (wpre,failed,{**writer,"allowed_paths":[]},ptr,accepted,False),
+            (wpre,failed,writer,None,None,False),
+            (wpre,{**failed,"findings":[finding("registry_conflict","bad")]},writer,ptr,accepted,False),
+            (wpre,{**failed,"pending":[{**debt,"code":"target_doc_missing"}]},writer,ptr,accepted,False),
+            (wpre,{**failed,"pending":[debt,debt]},writer,ptr,accepted,False),
+            (wpre,{**failed,"intent_digest":"e"*64},writer,ptr,accepted,False),
+            (wpre,{**failed,"dispatch_id":"other"},writer,ptr,accepted,False),
+            (wpre,failed,{**writer,"staging_slot":"unit:TASK-001"},ptr,accepted,False),
+        ):
+            with self.subTest(bad_pre=bad_pre,bad_result=bad_result,bad_boundary=bad_boundary):
+                with self.assertRaises(CheckError):
+                    unit_debt_checkpoint(intent,schedule,bad_boundary,bad_pre,bad_result,ref,prior,
+                                         ordinary_success=success)
+
+
 if __name__ == "__main__":
     unittest.main()

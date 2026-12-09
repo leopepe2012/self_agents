@@ -906,7 +906,8 @@ def historical_stage(root,state,intent,boundary,resolution,previous,*,prior_reco
                    if pointer(root,workflow,p,historical=True)["boundary"]==resolution["boundary"]),None)
     if frontier is None:
         reject("Historical boundary_history lacks the resolution boundary entry")
-    from knowledge_staging_schedule import effective_schedule
+    from knowledge_staging_schedule import (effective_schedule, unit_schedule,
+                                           require_writer_frontier, unit_debt_checkpoint)
     if "intent_provenance" not in boundary:
         reject("Historical boundary lacks intent_provenance")
     provenance=read(boundary["intent_provenance"])
@@ -917,6 +918,7 @@ def historical_stage(root,state,intent,boundary,resolution,previous,*,prior_reco
                     prior_records, historical=True)
     schedule,head=effective_schedule(root,state,intent,intent_ref=intent_ref,
                                     frontier=frontier,entry_sequence=entry,historical=True)
+    require_writer_frontier(root, stage_state, plan, schedule, boundary, prior_records, historical=True)
     def receipt_identity(value,expected_phase,outcomes):
         if (value.get("reconcile_contract")!=RECONCILE_CONTRACT
                 or value.get("runtime_gate")!="knowledge-runtime-gate/v1"
@@ -992,7 +994,15 @@ def historical_stage(root,state,intent,boundary,resolution,previous,*,prior_reco
         elif "execution_unit_completion" in receipt:
             reject("Unexpected execution unit completion evidence")
         from knowledge_staging_schedule import deferral_allowed
-        if receipt["outcome"]=="pending" and not deferral_allowed(schedule, boundary):
+        if unit_schedule(schedule):
+            proof = unit_debt_checkpoint(intent, schedule, boundary, readiness, receipt, previous,
+                                         read(previous) if previous else None,
+                                         ordinary_success=resolution["outcome"]=="accepted")
+            if receipt.get("unit_debt") != proof:
+                reject("Historical logical debt receipt differs from retained lineage")
+        elif "unit_debt" in receipt:
+            reject("Unexpected logical debt receipt on legacy schedule")
+        elif receipt["outcome"]=="pending" and not deferral_allowed(schedule, boundary):
             reject("Historical pending result violates approved schedule")
         if not set(receipt.get("changed_paths",[]))<=set(intent["planned_paths"]):
             reject("Historical aggregate mutation exceeds intent")

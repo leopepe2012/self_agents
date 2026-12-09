@@ -364,3 +364,17 @@ Later work requires an accepted writer. These checks are not sufficient for
 activation: pending-obligation receipt lineage, rollback/deadline reconciliation,
 aggregate unit success with authorized pending debt and complete replay still
 must be integrated. Low-level reconciliation also explicitly refuses v2.
+
+Logical staging writer admission also checks the required earlier-unit closure,
+including optional earlier units needed by mandatory work. It uses existing
+committed unit receipts and freshness checks, not dispatch counts. The
+`knowledge-unit-debt/v1` receipt projection binds actual preflight and result
+obligations to the exact schedule, intent, boundary and previous committed
+result. Only recognized pending doc/registry obligations in approved paths
+may survive; fulfilled obligations cannot reopen. A failed writer with
+remaining debt is distinguishable from an authorized earlier deferral and
+cannot imply successful unit completion. The same proof is rederived by the
+historical reader. This is a receipt-lineage foundation only: runtime v2
+activation and reconciliation still refuse, and failed-writer closure,
+pending-aware unit acceptance and the aggregate exit gate remain to be
+integrated before staged execution is enabled.
