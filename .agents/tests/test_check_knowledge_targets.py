@@ -1331,6 +1331,41 @@ class KnowledgeV2EnforcementTests(unittest.TestCase):
             with self.assertRaisesRegex(targets.CheckError, "live policy invalid"):
                 targets.reconcile_intent(self.root, args, {"outcome": "passed", "findings": []})
 
+    def test_standalone_staging_reader_and_reconcile_hold_without_runtime_import(self) -> None:
+        import argparse
+        from unittest.mock import patch
+        sys.path.insert(0, str(SCRIPT.parent))
+        try:
+            import check_knowledge_targets as targets
+        finally:
+            sys.path.pop(0)
+        legacy = {"writer_dispatch_id": "impl-1", "before_writer_dispatch_ids": ["pre-1"]}
+        logical = {"contract": targets.UNIT_SCHEDULE_CONTRACT, "writer_unit_id": "TASK-001",
+                   "allowed_before_writer_units": [],
+                   "allowed_before_writer_checkpoints": ["PRE_IMPLEMENT_TESTING"],
+                   "must_reconcile_by": "IMPLEMENTATION_EXIT"}
+        # Prohibit the runtime import explicitly, even when a broader test
+        # runner has already inserted scripts/ into sys.path.
+        with patch.dict(sys.modules, {"knowledge_staging_schedule": None}):
+            with patch.object(targets, "evidence_bytes", return_value=json.dumps(legacy).encode()):
+                self.assertEqual(targets.read_staging_schedule(self.root, "schedule.json"), legacy)
+                self.assertEqual(targets.read_staging_schedule(self.root, "schedule.json",
+                                                               planning_only=True), legacy)
+            with patch.object(targets, "evidence_bytes", return_value=json.dumps(logical).encode()):
+                with self.assertRaises(targets.CheckError) as caught:
+                    targets.read_staging_schedule(self.root, "schedule.json")
+                self.assertEqual(caught.exception.code, "unit_staging_not_enabled")
+            for pinned, effective in ((logical, logical), (logical, legacy), (None, logical)):
+                with self.subTest(pinned=pinned, effective=effective):
+                    args = argparse.Namespace(workflow_id=WORKFLOW_ID,
+                                              loaded_intent={"staging_schedule": pinned},
+                                              verified_schedule=(effective, None))
+                    output = {}
+                    with self.assertRaises(targets.CheckError) as caught:
+                        targets.reconcile_intent(self.root, args, output)
+                    self.assertEqual(caught.exception.code, "unit_staging_not_enabled")
+                    self.assertEqual(output, {})
+
     def test_approved_bootstrap_result_review_completion(self) -> None:
         self.pin()
         self.write_feature()

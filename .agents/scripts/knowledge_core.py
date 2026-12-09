@@ -103,6 +103,11 @@ def context(root, state):
             or intent["approval_ref"] == "candidate-only" or paths != set(intent["planned_paths"])
             or state["artifacts"].get("implementation_plan") != intent["plan_ref"]):
         reject("Checked plan, approval, scope and intent disagree")
+    from knowledge_execution_units import verify_retained, verify_staging_plan, verify_live_unit_revision
+    verify_retained(root, plan, approval)
+    verify_live_unit_revision(root,state,plan,intent,checked)
+    if plan.get("unit_staging_candidate"):
+        verify_staging_plan(plan, checked, evidence_bytes(root,plan["plan_ref"],plan["plan_digest"]))
     from workflow_definition import b4_profile
     if b4_profile(k):
         from knowledge_plan_contract import verify_bound_verification
@@ -466,11 +471,11 @@ def same_reconciliation(current, retained):
             == {key: value for key, value in retained.items() if key != "policy_drift"})
 
 
-def require_pending_reservation(k,schedule,preflight,did,stage):
+def require_pending_reservation(k,schedule,preflight,did,stage,*,boundary=None):
     # A ready gate can still carry pending capture obligations. The stage
     # policy is independent of profile enrollment, matching result deferral.
     from knowledge_staging_schedule import pending_reservation_issue
-    issue=pending_reservation_issue(schedule,preflight,did,stage)
+    issue=pending_reservation_issue(schedule,preflight,did,stage,boundary=boundary)
     if issue:
         raise CheckError("pending_schedule_missing",issue)
 
@@ -496,10 +501,10 @@ def dispatch_artifact_allocation(workflow,did,stage,role):
             "scratch_namespace":prefix+"dispatch-"+digest_bytes(did.encode("utf-8"))+"/"}
 
 
-def require_writer_scope(schedule,preflight,did,stage,scope):
+def require_writer_scope(schedule,preflight,did,stage,scope,*,boundary=None):
     """Non-deferred implementer must be able to settle every current obligation."""
     from knowledge_staging_schedule import writer_scope_issue
-    issue=writer_scope_issue(schedule,preflight,did,stage,scope)
+    issue=writer_scope_issue(schedule,preflight,did,stage,scope,boundary=boundary)
     if issue:
         raise CheckError("pending_writer_scope_incomplete",issue)
 
@@ -522,14 +527,23 @@ def controls_for_boundary(root,workflow,boundary):
 
 
 
-def reconcile(root, workflow, k, intent, phase, *, boundary=None, pending=False, review=None,state=None):
+def reconcile(root, workflow, k, intent, phase, *, boundary=None, pending=False, review=None,state=None,
+              ordinary_success=None):
     last, _ = latest(root, workflow, k)
     base = boundary["baseline"] if boundary else {}
     output = {"outcome": "passed", "findings": [], "transition_authorized": False}
-    from knowledge_staging_schedule import effective_schedule
+    from knowledge_staging_schedule import effective_schedule, unit_schedule
     if k.get("staging_amendments") and state is None:
         reject("Amended reconciliation requires verified runtime context")
     schedule,head=effective_schedule(root,state,intent) if state else (intent.get("staging_schedule"),None)
+    logical_context = None
+    if unit_schedule(schedule):
+        if state is None or state["execution"]["project_knowledge"] != k:
+            reject("Logical reconciliation requires exact runtime context")
+        if phase == "result" and (not k.get("outstanding_boundary")
+                or pointer(root,workflow,k["outstanding_boundary"]) != boundary):
+            reject("Logical reconciliation requires exact armed boundary")
+        logical_context = (boundary, ordinary_success)
     strict_v6_git_boundary(root,trusted_controls(root,intent))
     reconcile_intent(root, argparse.Namespace(
         workflow_id=workflow, intent=k["intent"]["ref"], intent_sha256=k["intent"]["sha256"],
@@ -539,9 +553,12 @@ def reconcile(root, workflow, k, intent, phase, *, boundary=None, pending=False,
         dispatch_id=boundary["dispatch_id"] if boundary else None,
         previous_result=(last or {}).get("ref"), previous_result_sha256=(last or {}).get("sha256"),
         review_receipt=(review or {}).get("ref"), review_receipt_sha256=(review or {}).get("sha256")), output,
-        observe_policy_drift=False)
+        observe_policy_drift=False, logical_context=logical_context)
     if output["findings"] or output["outcome"] not in PASS | {"ready", "pending"}:
         reject("Knowledge reconciliation failed: " + str(output["findings"]))
+    if state is not None and k.get("plan_check"):
+        from knowledge_execution_units import current_projection, verify_writable_paths
+        verify_writable_paths(current_projection(root,state), output.get("changed_paths"))
     output.update(runtime_gate="knowledge-runtime-gate/v1",
                   latest_result_sha256=(last or {}).get("sha256"))
     return output
@@ -572,7 +589,7 @@ def dispatch_identity(root, workflow, state, request, *, review=False):
     return dispatch, role, ownership
 
 
-def logical_slot(state, intent_digest):
+def logical_slot(state, intent_digest, *, execution_unit_id=None, role=None):
     """Derive the stage slot from persisted entry history, not a caller-chosen name.
 
     Self-loops and BLOCKED resumes retain the originating stage entry.
@@ -594,6 +611,18 @@ def logical_slot(state, intent_digest):
             entry = index
     if previous != stage or entry is None:
         reject("No persisted entry into current dispatch stage")
+    if execution_unit_id is not None:
+        from knowledge_execution_units import IDENTIFIER
+        if (stage != "IMPLEMENTATION" or role != "implementer"
+                or not isinstance(execution_unit_id, str) or not IDENTIFIER.fullmatch(execution_unit_id)):
+            reject("Invalid explicit unit slot identity")
+        # Intent is pinned separately in the boundary. It must not reset
+        # success or the attempt budget within the originating stage entry.
+        return canonical_digest({"workflow_id": state["workflow_id"],
+                                 "state_entry_sequence": entry,
+                                 "role": role, "execution_unit_id": execution_unit_id})
+    if role is not None:
+        reject("Explicit slot role requires execution unit identity")
     return canonical_digest({"workflow_id": state["workflow_id"], "state": stage,
                              "entry_sequence": entry, "intent_digest": intent_digest})
 
@@ -637,7 +666,8 @@ def check_retry_predecessor(k, boundary, prior, *, historical=False):
         raise CheckError("slot_attempts_exhausted", "Historical slot attempt or retry lineage differs" if historical
                          else "Logical stage slot exhausted its bounded attempts")
     if prior and (prior[-1][1]["outcome"] == "accepted" or any(
-            prior[-1][0][field] != boundary[field] for field in ("state", "role", "intent_digest"))):
+            prior[-1][0][field] != boundary[field] for field in ("state", "role", "intent_digest"))
+            or prior[-1][0].get("execution_unit_id") != boundary.get("execution_unit_id")):
         raise CheckError("retry_predecessor_invalid", "Historical slot attempt or retry lineage differs" if historical
                          else "Retry requires resolved unsuccessful predecessor under same intent and role")
 
@@ -645,6 +675,10 @@ def check_retry_predecessor(k, boundary, prior, *, historical=False):
 def check_dispatch_schedule(k, schedule, boundary, records, prior, *, historical=False):
     """Shared approved-schedule guard. Does not allocate or authorize a spawn."""
     if not schedule:
+        return
+    from knowledge_staging_schedule import unit_schedule, check_unit_frontier
+    if unit_schedule(schedule):
+        check_unit_frontier(schedule, boundary, records)
         return
     writer, earlier = schedule["writer_dispatch_id"], schedule["before_writer_dispatch_ids"]
     did, role = boundary["dispatch_id"], boundary["role"]
@@ -677,7 +711,12 @@ def prepare(root, state, request, *, review=False):
     did = dispatch["dispatch_id"]
     if any(b["dispatch_id"] == did for b, _ in records):
         reject("Dispatch identity already used")
-    slot = logical_slot(state, k["intent"]["sha256"])
+    from knowledge_execution_units import current_projection, dispatch_fields, slot_arguments
+    plan = current_projection(root, state)
+    unit_fields = dispatch_fields(root, state, plan, dispatch,
+                                  request.get("allowed_paths"), records, k["intent"]["sha256"])
+    slot = logical_slot(state, k["intent"]["sha256"],
+                        **slot_arguments({**unit_fields, "role": role}))
     prior = [(b, e) for b, e in records if b["slot_id"] == slot]
     attempt = len(prior) + 1
     if not b3_profile(k) and attempt not in (1, 2):
@@ -694,15 +733,16 @@ def prepare(root, state, request, *, review=False):
             reject("Logical stage slot correction budget exhausted")
     if request.get("slot_id", slot) != slot or type(request.get("attempt", attempt)) is not int or request.get("attempt", attempt) != attempt:
         reject("Caller cannot substitute the derived slot or attempt")
-    from knowledge_staging_schedule import effective_schedule
+    from knowledge_staging_schedule import effective_schedule, staging_slot, writer_accepted, require_writer_frontier
     schedule,_ = effective_schedule(root,state,intent)
+    allocation = {"dispatch_id": did, "attempt": attempt, "state": state["current_state"],
+                  "role": role, "intent_digest": k["intent"]["sha256"], **unit_fields}
     if not review:
         preflight=reconcile(root,workflow,k,intent,"preflight",state=state)
-        require_pending_reservation(k,schedule,preflight,did,state["current_state"])
-    allocation = {"dispatch_id": did, "attempt": attempt, "state": state["current_state"],
-                  "role": role, "intent_digest": k["intent"]["sha256"]}
+        require_pending_reservation(k,schedule,preflight,did,state["current_state"],boundary=allocation)
     check_retry_predecessor(k, allocation, prior)
     check_dispatch_schedule(k, schedule, allocation, records, prior)
+    require_writer_frontier(root, state, plan, schedule, allocation, records)
     from knowledge_provenance import check_live
     provenance,owner=check_live(root,state,intent)
     common = {"workflow_id": workflow, "dispatch_id": did, "slot_id": slot, "attempt": attempt,
@@ -710,7 +750,8 @@ def prepare(root, state, request, *, review=False):
               "dispatch": request["dispatch"], "entry_sequence": len(state["history"]),
               "approval_snapshot": copy.deepcopy(state["approval"]),
               "intent_provenance":provenance,"native_owner":owner,
-              "artifact_allocation":dispatch_artifact_allocation(workflow,did,state["current_state"],role)}
+              "artifact_allocation":dispatch_artifact_allocation(workflow,did,state["current_state"],role),
+              **unit_fields}
     if b3_profile(k):
         from knowledge_retry_policy import pinned_policy, prepare_reservation
         from knowledge_retry_extension import read_extensions
@@ -724,8 +765,7 @@ def prepare(root, state, request, *, review=False):
         last, value = latest(root, workflow, k)
         if not value or value["outcome"] not in PASS:
             reject("Current nonpending result required")
-        if schedule and not any(b["dispatch_id"] == schedule["writer_dispatch_id"] and e["outcome"] == "accepted"
-                                for b, e in records):
+        if schedule and not writer_accepted(schedule, records, allocation["intent_digest"]):
             reject("Successful designated writer required")
         # A verified failed test can legitimately route to implementation/remediation
         # under the ordinary state machine. Require the current final test success,
@@ -751,7 +791,7 @@ def prepare(root, state, request, *, review=False):
     allowed = set().union(*(set(approval.get(key, [])) for key in keys))
     if not isinstance(scope, list) or not all(isinstance(p, str) for p in scope) or len(set(scope)) != len(scope) or not set(scope) <= allowed:
         raise CheckError("scope_exceeds_approval", "Dispatch scope exceeds role-specific approved paths")
-    require_writer_scope(schedule,preflight,did,state["current_state"],scope)
+    require_writer_scope(schedule,preflight,did,state["current_state"],scope,boundary=allocation)
     if role == "tester" and state["execution"].get("stage_clock"):
         from knowledge_stage_evidence import tester_plan
         common["tester_plan"] = tester_plan(root, state)
@@ -764,10 +804,11 @@ def prepare(root, state, request, *, review=False):
     controls=trusted_controls(root,intent)
     strict_v6_git_boundary(root,controls)
     baseline = capture_v2_baseline(root,controls=controls)
+    from knowledge_execution_units import verify_handover_baseline
+    verify_handover_baseline(plan,common,baseline)
     return {"boundary": {**common, "contract": MUTATION, "ownership": ownership,
                          "approval_ref": intent["approval_ref"], "scope_digest": canonical_digest(sorted(intent["planned_paths"])),
-                         "allowed_paths": sorted(scope), "staging_slot": did if schedule and did in (
-                             [schedule["writer_dispatch_id"]] + schedule["before_writer_dispatch_ids"]) else None},
+                         "allowed_paths": sorted(scope), "staging_slot": staging_slot(schedule, allocation)},
             "preflight": preflight, "baseline": baseline}
 
 
@@ -834,7 +875,10 @@ def claim_dispatch(root, state, request):
         reject("Claim dispatch identity differs from armed boundary")
     # The armed reservation is not permission to spawn after authority or
     # allocation drift. Ordinary updates cannot rewrite these owned blocks.
-    if (boundary["slot_id"] != logical_slot(state, k["intent"]["sha256"])
+    from knowledge_execution_units import current_projection, verify_boundary, slot_arguments
+    plan = current_projection(root, state)
+    verify_boundary(root, state, plan, dispatch, boundary, records)
+    if (boundary["slot_id"] != logical_slot(state, k["intent"]["sha256"], **slot_arguments(boundary))
             or boundary.get("entry_sequence") != len(state["history"])
             or boundary.get("approval_snapshot") != state["approval"]
             or any(b["dispatch_id"] == boundary["dispatch_id"] for b, _ in records)):
@@ -842,18 +886,17 @@ def claim_dispatch(root, state, request):
     if k.get("recovery_authority") and boundary.get("owner_epoch") != len(k.get("owner_transfers", [])):
         reject("Claim differs from current owner epoch")
     prior = [(b, e) for b, e in records if b["slot_id"] == boundary["slot_id"]]
-    from knowledge_staging_schedule import effective_schedule
+    from knowledge_staging_schedule import effective_schedule, staging_slot, require_writer_frontier
     schedule,_ = effective_schedule(root,state,intent)
     if key=="outstanding_boundary":
         preflight=reconcile(root,workflow,k,intent,"preflight",state=state)
-        require_pending_reservation(k,schedule,preflight,boundary["dispatch_id"],state["current_state"])
-        require_writer_scope(schedule,preflight,boundary["dispatch_id"],state["current_state"],boundary["allowed_paths"])
+        require_pending_reservation(k,schedule,preflight,boundary["dispatch_id"],state["current_state"],boundary=boundary)
+        require_writer_scope(schedule,preflight,boundary["dispatch_id"],state["current_state"],boundary["allowed_paths"],boundary=boundary)
     check_retry_predecessor(k, boundary, prior)
     check_dispatch_schedule(k, schedule, boundary, records, prior)
+    require_writer_frontier(root, state, plan, schedule, boundary, records)
     if key == "outstanding_boundary":
-        scheduled = bool(schedule and boundary["dispatch_id"] in
-                         [schedule["writer_dispatch_id"], *schedule["before_writer_dispatch_ids"]])
-        if boundary.get("staging_slot") != (boundary["dispatch_id"] if scheduled else None):
+        if boundary.get("staging_slot") != staging_slot(schedule, boundary):
             reject("Claim differs from approved staging reservation")
     if boundary["role"] == "tester" and b3_profile(k) and boundary.get("tester_cycle_token") != state["execution"].get("dispatch_return", {}).get("cycle_token"):
         reject("Claim differs from reserved tester cycle")
@@ -1072,6 +1115,13 @@ def _resolve(root, state, request, *, review=False):
     claim = require_claim(root, workflow, k, active, boundary)
     from knowledge_lifecycle import for_resolution
     lifecycle = for_resolution(root,workflow,active,boundary,claim)
+    from knowledge_execution_units import current_projection, verify_boundary, slot_arguments
+    plan = current_projection(root, state)
+    records = closed(root, workflow, k)
+    verify_boundary(root, state, plan,
+                    pointer(root, workflow, boundary["dispatch"]), boundary, records, settling=True)
+    if boundary["slot_id"] != logical_slot(state, k["intent"]["sha256"], **slot_arguments(boundary)):
+        reject("Outstanding boundary logical slot differs")
     payload, ordinary, report = actual_return(root, state, workflow, boundary, request)
     verified = (report["dispatch_boundary"]["outcome"] == "verified"
                 and report["transition"]["in_allowed_events"] is True)
@@ -1135,14 +1185,35 @@ def _resolve(root, state, request, *, review=False):
     actual = changed_paths_v2(root, boundary["baseline"]["ref"],controls=controls)
     if actual - set(boundary["allowed_paths"]) or set(ordinary.get("actual_changed_paths", [])) != actual:
         reject("Actual dispatch delta differs from ordinary evidence or role scope: " + ", ".join(sorted(actual - set(boundary["allowed_paths"]) | actual.symmetric_difference(set(ordinary.get("actual_changed_paths", []))))))
-    from knowledge_staging_schedule import effective_schedule
+    from knowledge_staging_schedule import (effective_schedule, deferral_allowed, unit_schedule,
+                                           require_writer_frontier, unit_debt_checkpoint)
     schedule,_ = effective_schedule(root,state,intent)
-    schedule=schedule or {}
-    pending = (boundary["dispatch_id"] in schedule.get("before_writer_dispatch_ids", [])
-               and boundary["state"] != "TESTING")
-    receipt = reconcile(root, workflow, k, intent, "result", boundary=boundary, pending=pending,state=state)
+    if unit_schedule(schedule):
+        require_writer_frontier(root, state, plan, schedule, boundary, records)
+    pending = deferral_allowed(schedule, boundary)
+    if unit_schedule(schedule):
+        from knowledge_staging_schedule import dispatch_authority
+        pending = pending or (dispatch_authority(schedule,boundary)[0] == "writer" and not success)
+    logical_result = {"ordinary_success": success} if unit_schedule(schedule) else {}
+    receipt = reconcile(root, workflow, k, intent, "result", boundary=boundary, pending=pending,state=state,
+                        **logical_result)
     receipt.update(boundary=active, ordinary_return=request["return"], ordinary_evidence=request["ordinary_evidence"],
                    ordinary_acceptance=request["acceptance"], ordinary_success=success, dispatch_claim=claim)
+    if unit_schedule(schedule):
+        previous_ref, previous = latest(root, workflow, k)
+        receipt["unit_debt"] = unit_debt_checkpoint(
+            intent, schedule, boundary, pointer(root, workflow, boundary["preflight"]),
+            receipt, previous_ref, previous, ordinary_success=success)
+    if success and "execution_unit_id" in boundary:
+        from knowledge_execution_units import make_completion, verify_completion
+        receipt["execution_unit_completion"] = make_completion(root, boundary, actual,
+                                                               state=state,plan=plan,records=records)
+        verify_completion(root, boundary, receipt, payload, actual,
+                          state=state,plan=plan,records=records)
+    from knowledge_execution_units import handover_checkpoint
+    transfer=handover_checkpoint(root,plan,boundary,receipt,actual)
+    if transfer is not None:
+        receipt["unit_handover"]=transfer
     from workflow_definition import b4_profile
     if b4_profile(k):
         from impact_handoff_normalization import capture_mutation_delta,ImpactError

@@ -41,7 +41,8 @@ class HarnessAdmissionTests(NativeEvidenceFixture):
         self.records = []
         self.preflight = {"outcome": "passed"}
         k = {"contract_profile": "knowledge-core/harness-v1", "worktree_identity": identity,
-             "intent": self.intent_ref, "boundary_history": [], "results": []}
+             "intent": self.intent_ref, "plan_check": self.store("fixture-plan-check", {}),
+             "boundary_history": [], "results": []}
         self.persist({"workflow_id": WORKFLOW, "workflow_name": "wf_feature_development",
             "workflow_definition_version": 6, "current_state": "TESTING", "active_agent": "tester",
             "status": "running", "history": [{"sequence": 1, "from_state": "IMPLEMENTATION", "to_state": "TESTING"}],

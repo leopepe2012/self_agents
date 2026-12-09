@@ -306,3 +306,145 @@ Treat the approved four artifacts as the delivery frame, while runtime state, tr
 Before dispatch, the main agent reads the relevant current artifacts and provides exact references, task and requirement IDs, applicable intent/constraints, and expected outputs. Select only unblocked tasks whose meaningful dependencies are satisfied, then delegate each task to its correct owner. After each handoff, update task coordination status, blockers, and evidence references. A checkbox or implementer self-report is progress evidence only: it is never completion or verification evidence by itself.
 
 The orchestrator may maintain those coordination fields in the task artifact, but planner owns solution/specification changes. A scope, acceptance, or approved-plan change follows the existing planner and approval path. On resume, reconcile task status and artifact references with current runtime state and evidence; documents cannot bypass runtime guards. Derive the final report from spec requirement IDs matched to tasks and verification/review evidence, and never mark an open or partial requirement `completed`.
+
+
+### Sequential execution unit projection
+
+An optional, dedicated fenced YAML `execution_units` list in the checked implementation
+plan declares the executable mapping from stable task IDs to exact delivery paths and CHG IDs.
+Each entry uses `unit_id`, `state`, `role`, `required`, `dependencies`, `change_ids` and `paths`.
+The current supported lanes are fresh or explicitly reapproved PRE-stage
+unprofiled IMPLEMENTATION / implementer plans with nonempty exact checked paths. Dependencies refer to declared units and are acyclic.
+The core derives and retains a normalized, digest-pinned projection from approved plan bytes.
+Task checklists and natural-language inference cannot authorize mutation.
+
+Each IMPLEMENTATION dispatch supplies the declared `execution_unit_id` and full exact unit scope.
+The core derives the stable v2 logical slot, checks dependency receipts and current file identity,
+and preserves the existing single-boundary, retry and finalization authority. A substantive
+verified delivery delta and passed compile validation are required by default; no-op completion is not
+inferred. A dependent unit may explicitly declare `allow_dependency_revalidation: true` in
+its approved mapping (requires dependencies, disjoint unstaged execution). Only a genuine
+POST `production_failure` re-entry with a prior accepted same-intent unit, superseded dependency
+receipts, unchanged regular-file snapshot for every approved unit path, and matching pinned
+dispatch baseline may complete with zero delivery delta. A new verified return, passed compile,
+no blocking gaps, and ordinary reconciliation are still required. The core retains and rederives
+the prior receipt/dependency proof in historical validation; first attempts, missing sparse
+baseline entries, changed files, and shared/staged revalidation are not eligible.
+All mandatory units and their dependency closure must be satisfied before stage exit.
+Legacy plans without the declaration retain existing behavior. Unsupported explicit intent
+revisions, unapproved shared paths, and profiled execution fail closed.
+
+### Logical knowledge staging v2
+
+A fresh checked explicit-unit plan with declared knowledge obligations can submit
+a versioned JSON schedule through the workflow-owned staging evidence reference.
+
+```json
+{
+  "contract": "knowledge-staging-schedule/v2",
+  "writer_unit_id": "TASK-002",
+  "allowed_before_writer_units": ["TASK-001"],
+  "allowed_before_writer_checkpoints": ["PRE_IMPLEMENT_TESTING"],
+  "must_reconcile_by": "IMPLEMENTATION_EXIT"
+}
+```
+
+The format has one mandatory implementation writer for the existing aggregate
+knowledge gate. Earlier checkpoints must match the required PRE route (including
+PREPARE_CODEBASE if declared). All writer dependencies must be approved before the
+writer; earlier units cannot depend on it or on unapproved earlier units. Its exact
+scope must cover every declared knowledge document and registry obligation.
+Feasibility is a non-authorizing plan diagnostic; binding and live/historical
+readers rederive it from original checked plan bytes. The standalone checker
+cannot directly bind or authorize logical pending results.
+
+The core uses approved unit/checkpoint identities rather than physical attempt IDs.
+An unsuccessful writer closes the earlier frontier, not the debt. A writer retry
+uses the original slot and bounded retry policy; only earlier units/checkpoints
+have deferral authority. Writer admission requires satisfied, fresh receipts for
+all required earlier work, including optional ancestors of mandatory units.
+
+The `knowledge-unit-debt/v1` receipt binds actual preflight/result obligations to
+the exact schedule, intent, boundary and previous committed result. Only recognized
+pending doc/registry obligations in approved paths may survive; fulfilled obligations
+cannot reopen. A failed writer with remaining debt can settle only as a failed
+ordinary result, not as a satisfied unit or authorized deferral. Earlier units may
+satisfy their own substantive delivery while retaining approved debt.
+
+IMPLEMENTATION exit requires mandatory unit closure, an accepted nonpending writer
+receipt, a nonpending latest result, and fresh actual preflight. Historical replay
+rederives retained debt and aggregate proof without current Git. Existing legacy
+physical-ID schedules remain readable and unchanged. Logical revisions/amendments
+and unverified profile adapters remain fail-closed; no automatic migration.
+
+Each execution unit may optionally declare `reuse_only_paths: [exact/path]`.
+These are explicitly read-only references, not required writable paths or
+proof that an existing artifact satisfies a verification case. A reuse-only
+path cannot occur in any unit's writable `paths`, including case aliases.
+The union of declared reuse-only paths is excluded from every core mutation
+scope, even when a path appears in broader role/global approval. Live aggregate
+reconciliation and retained historical receipts also reject changes to these
+paths; the implementation exit rechecks actual aggregate state. Existing
+declarations without this field retain their original receipt shape.
+
+
+#### Ordered shared-path handover and task groups
+
+Two mandatory IMPLEMENTATION units may share an exact writable path only when
+the successor explicitly declares `handover_paths: [exact/path]` and directly
+depends on the first owner. Other overlap, case aliases, third owners and
+implicit transfer are refused. The initial shared lane is unprofiled and
+non-staged (no knowledge staging); shared paths are restricted to their
+approved implementation owners. Transfer requires regular file identities
+before and after each attempt; deleting the shared file is unsupported.
+
+The successor receipt retains `knowledge-unit-handover/v1` evidence: exact
+predecessor receipt, original dispatch baseline, slot/attempt and actual
+before/after shared file identities. Failed reconciled successors retain
+their file frontier for same-slot retry, not successful unit completion.
+Admission and terminal replay check the ordered baseline chain; aggregate
+freshness uses the latest verified successor identity, never ignores stale
+shared bytes. During settlement only the active successor's declared
+handover paths use its pinned baseline; other dependency paths must remain
+fresh. The single outstanding mutation boundary remains mandatory.
+
+Optional `task_ids` explicitly groups canonical TASK-NNN identities under one
+unit (with canonical CHG-NNN IDs); every task has one accountable owner.
+A TASK-named unit cannot disown its own task. Without this optional field the
+existing unit ID is its implicit task identity and receipt bytes are unchanged.
+W05 owns full cross-artifact reference validation.
+
+#### PRE execution-unit reapproval
+
+The supported unit revision lane uses the existing PRE scope-change return,
+planning and explicit PLAN_REVIEW reapproval route. Before any implementation
+allocation, an unprofiled debt-free plan may replace its checked mapping.
+The plan check carries `knowledge-pre-unit-revision/v1`: exact predecessor
+intent/plan/result, original and new projection digests and ordered closed
+history digest/count. Binding requires a different recorded approval and
+the exact reviewed check; same-approval direct revision, legacy-to-explicit
+migration, removing the mapping and any prior implementation allocation
+are refused. Historical provenance rederives the proof from retained bytes.
+This lane never inherits unit success or resets a consumed unit attempt:
+there are no prior implementation allocations. Revisions with outstanding
+logical knowledge debt or existing accepted implementation units remain
+unsupported until their dedicated retained dependency/debt lineage is
+integrated; no implicit migration or widening of mutation authority.
+
+#### POST production-failure re-entry
+
+For a genuine TESTING `production_failure` transition back to IMPLEMENTATION,
+disjoint non-staged units may carry a committed prior completion under the
+same exact intent and projection. The original slot and retained receipt are
+verified; current file freshness and the entire dependency-receipt closure
+remain mandatory. Any attempt in the new entry shadows prior completion.
+A newer dependency receipt invalidates downstream completion using an older
+dependency receipt, requiring a new eligible delivery. Attempt accounting
+remains per approved stage entry and unit; no failed current attempt can be
+hidden by falling back to old success. The normal current-entry stage guard
+still needs an actual successful return before aggregate advancement.
+Shared and logical-staged re-entry inheritance remains fail-closed; their
+ownership/debt carry-forward requires a dedicated lineage policy.
+Shared successors also require all transferred paths to have regular-file
+identities in the pinned sparse dispatch baseline before arm (rather than
+discovering a missing file identity after mutation).

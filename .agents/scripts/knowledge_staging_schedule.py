@@ -2,7 +2,8 @@
 from copy import deepcopy
 import re
 
-from check_knowledge_targets import CheckError, canonical_digest
+from check_knowledge_targets import (CheckError, canonical_digest,
+                                     UNIT_SCHEDULE_CONTRACT, unit_schedule)
 
 CONTRACT="knowledge-staging-amendment/v1"
 APPROVAL="knowledge-staging-amendment-approval/v1"
@@ -13,6 +14,95 @@ FIELDS={"contract","workflow_id","intent","prior_schedule_digest","new_schedule"
 
 def reject(message):
     raise CheckError("staging_amendment_invalid",message)
+
+
+UNIT_SCHEDULE_FIELDS = {"contract", "writer_unit_id", "allowed_before_writer_units",
+                        "allowed_before_writer_checkpoints", "must_reconcile_by"}
+UNIT_DEADLINE = "IMPLEMENTATION_EXIT"
+EARLY_CHECKPOINTS = ("PREPARE_CODEBASE", "PRE_IMPLEMENT_TESTING")
+
+
+def unit_schedule_error(message):
+    raise CheckError("unit_staging_invalid", message)
+
+
+def validate_unit_schedule(value):
+    """Versioned planning format, never reinterpret a legacy dispatch ID."""
+    from knowledge_execution_units import IDENTIFIER
+    if not unit_schedule(value) or set(value) != UNIT_SCHEDULE_FIELDS:
+        unit_schedule_error("Expected exact logical unit schedule v2 fields")
+    writer = value["writer_unit_id"]
+    earlier = value["allowed_before_writer_units"]
+    checkpoints = value["allowed_before_writer_checkpoints"]
+    if (not isinstance(writer, str) or not IDENTIFIER.fullmatch(writer)
+            or writer.upper() in EARLY_CHECKPOINTS
+            or not isinstance(earlier, list)
+            or any(not isinstance(uid, str) or not IDENTIFIER.fullmatch(uid)
+                   or uid.upper() in EARLY_CHECKPOINTS for uid in earlier)
+            or len({uid.casefold() for uid in earlier}) != len(earlier)
+            or writer.casefold() in {uid.casefold() for uid in earlier}
+            or not isinstance(checkpoints, list)
+            or any(not isinstance(cp, str) or cp not in EARLY_CHECKPOINTS for cp in checkpoints)
+            or checkpoints != [cp for cp in EARLY_CHECKPOINTS if cp in checkpoints]
+            or value["must_reconcile_by"] != UNIT_DEADLINE):
+        unit_schedule_error("Invalid writer, earlier units, checkpoints or supported deadline")
+    return value
+
+
+def unit_plan_feasibility(schedule, projection, targets, changes, *, preparation_required):
+    """Check necessary fresh-plan deferral feasibility before any approval.
+
+    This MVP retains the existing aggregate single-writer reconciliation gate.
+    The schedule references only checked units and fixed earlier stage
+    checkpoints; it does not reserve attempts, grant dispatch, or migrate debt.
+    """
+    from check_knowledge_targets import INDEX
+    validate_unit_schedule(schedule)
+    if not isinstance(projection, dict) or not projection.get("units"):
+        unit_schedule_error("Logical schedule requires an explicit checked execution-unit projection")
+    if not (targets or changes):
+        unit_schedule_error("Logical schedule requires declared knowledge obligations")
+    units = {row["unit_id"]: row for row in projection["units"]}
+    writer_id = schedule["writer_unit_id"]
+    writer = units.get(writer_id)
+    earlier = set(schedule["allowed_before_writer_units"])
+    if (writer is None or not writer["required"]
+            or (writer["state"], writer["role"]) != ("IMPLEMENTATION", "implementer")):
+        unit_schedule_error("Designated writer must be a mandatory approved implementation unit")
+    if not earlier <= units.keys():
+        unit_schedule_error("Earlier unit is not present in the checked projection")
+    expected_checkpoints = list(EARLY_CHECKPOINTS if preparation_required else EARLY_CHECKPOINTS[1:])
+    if schedule["allowed_before_writer_checkpoints"] != expected_checkpoints:
+        unit_schedule_error("Schedule must cover the actual required PRE checkpoints")
+    def ancestors(uid):
+        result = set()
+        remaining = list(units[uid]["dependencies"])
+        while remaining:
+            dep = remaining.pop()
+            if dep not in units or dep == uid:
+                unit_schedule_error("Invalid dependency graph for logical schedule")
+            if dep not in result:
+                result.add(dep)
+                remaining.extend(units[dep]["dependencies"])
+        return result
+    if not ancestors(writer_id) <= earlier:
+        unit_schedule_error("Every writer dependency must have approved pre-writer deferral")
+    for uid in sorted(earlier):
+        if not ancestors(uid) <= earlier:
+            unit_schedule_error("Earlier unit dependency would cross the writer deadline: " + uid)
+    required_paths = {target["doc"] for target in targets.values()}
+    if changes:
+        required_paths.add(INDEX)
+    if not required_paths <= set(writer["paths"]):
+        unit_schedule_error("Writer scope misses declared obligation paths: "
+                            + ", ".join(sorted(required_paths - set(writer["paths"]))))
+    return {"contract": UNIT_SCHEDULE_CONTRACT,
+            "schedule_digest": canonical_digest(schedule),
+            "projection_digest": projection["units_digest"],
+            "writer_unit_id": writer_id,
+            "required_writer_paths": sorted(required_paths),
+            "must_reconcile_by": UNIT_DEADLINE,
+            "activation_authorized": False}
 
 
 def validate_schedule(value):
@@ -69,12 +159,238 @@ def revision_reservation_issue(schedule,pending,used_ids,*,before_writer_count):
     return None
 
 
-def pending_reservation_issue(schedule,preflight,did,stage):
+def dispatch_authority(schedule, boundary):
+    """Return (kind, identity) from checked boundary, not physical retry ID.
+
+    Legacy membership retains its original physical-ID semantics.
+    v2 callers must first verify the unit projection and derived slot.
+    This selector is not permission to spawn or accept debt.
+    """
+    if not schedule:
+        return None, None
+    did = boundary.get("dispatch_id")
+    if not unit_schedule(schedule):
+        if did == schedule["writer_dispatch_id"]:
+            return "writer", did
+        if did in schedule["before_writer_dispatch_ids"]:
+            return "earlier", did
+        return None, None
+    validate_unit_schedule(schedule)
+    uid = boundary.get("execution_unit_id")
+    stage, role = boundary.get("state"), boundary.get("role")
+    if stage == "IMPLEMENTATION":
+        from knowledge_execution_units import IDENTIFIER
+        if (not isinstance(uid, str) or not IDENTIFIER.fullmatch(uid)
+                or role != "implementer" or boundary.get("slot_version") != 2):
+            unit_schedule_error("Logical staging requires verified implementation unit identity")
+        if uid == schedule["writer_unit_id"]:
+            return "writer", "unit:" + uid
+        if uid in schedule["allowed_before_writer_units"]:
+            return "earlier", "unit:" + uid
+    elif uid is not None:
+        unit_schedule_error("Unexpected implementation unit identity outside IMPLEMENTATION")
+    elif stage in schedule["allowed_before_writer_checkpoints"]:
+        expected = "implementer" if stage == "PREPARE_CODEBASE" else "tester"
+        if role != expected:
+            unit_schedule_error("Logical checkpoint role differs from approved stage")
+        return "earlier", "checkpoint:" + stage
+    return None, None
+
+
+def staging_slot(schedule, boundary):
+    return dispatch_authority(schedule, boundary)[1]
+
+
+def deferral_allowed(schedule, boundary):
+    return (boundary.get("state") != "TESTING"
+            and dispatch_authority(schedule, boundary)[0] == "earlier")
+
+
+def writer_accepted(schedule, records, intent_digest=None):
+    if not schedule:
+        return False
+    return any(dispatch_authority(schedule, old)[0] == "writer"
+               and result.get("outcome") == "accepted"
+               and (not unit_schedule(schedule) or old.get("intent_digest") == intent_digest)
+               for old, result in records)
+
+
+def check_unit_frontier(schedule, boundary, records):
+    """Fresh-intent v2 order; a failed writer closes the earlier frontier.
+
+    Retry limits and predecessor checks remain in the existing slot guard.
+    Writer retries never have deferral authority. Records must be committed.
+    """
+    kind, identity = dispatch_authority(schedule, boundary)
+    digest = boundary.get("intent_digest")
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        unit_schedule_error("Logical staging requires exact intent identity")
+    if any(old.get("intent_digest") != digest for old, _ in records):
+        unit_schedule_error("Logical staging cannot cross intent revisions without retained lineage")
+    writer_seen = any(dispatch_authority(schedule, old)[0] == "writer" for old, _ in records)
+    if kind == "earlier" and writer_seen:
+        raise CheckError("earlier_after_writer_deadline", "Earlier logical checkpoint after writer attempt")
+    if kind == "earlier" and identity.startswith("checkpoint:"):
+        stage = boundary["state"]
+        for old, _ in records:
+            other = old.get("state")
+            if (other == "IMPLEMENTATION" or
+                    other in EARLY_CHECKPOINTS and EARLY_CHECKPOINTS.index(other) > EARLY_CHECKPOINTS.index(stage)):
+                raise CheckError("schedule_order_violation", "Earlier logical checkpoint is behind the stage frontier")
+    if (kind is None and boundary["state"] in
+            ("IMPLEMENTATION", "TESTING", "CODE_REVIEW", "REMEDIATION")
+            and not writer_accepted(schedule, records, digest)):
+        raise CheckError("staging_deadline_reached", "Successful designated writer required before later work")
+
+
+def required_earlier_units(plan, schedule):
+    """Include optional earlier units on a mandatory unit's dependency path."""
+    from knowledge_execution_units import by_id
+    validate_unit_schedule(schedule)
+    units = by_id(plan)
+    earlier = set(schedule["allowed_before_writer_units"])
+    if not earlier <= units.keys() or schedule["writer_unit_id"] not in units:
+        unit_schedule_error("Writer frontier requires approved unit projection")
+    required = {uid for uid, unit in units.items() if unit["required"]}
+    remaining = list(required)
+    while remaining:
+        for dep in units[remaining.pop()]["dependencies"]:
+            if dep not in units:
+                unit_schedule_error("Writer frontier has unknown dependency")
+            if dep not in required:
+                required.add(dep)
+                remaining.append(dep)
+    return sorted(required & earlier)
+
+
+def require_writer_frontier(root, state, plan, schedule, boundary, records, *, historical=False):
+    """A writer must not permanently strand required pre-writer work."""
+    if not unit_schedule(schedule) or dispatch_authority(schedule, boundary)[0] != "writer":
+        return
+    from knowledge_execution_units import satisfied_receipts
+    required = required_earlier_units(plan, schedule)
+    # Reuse the exact receipt/freshness checks, not an accepted outcome flag.
+    satisfied_receipts(root, state, plan, records, boundary["intent_digest"],
+                       required, historical=historical)
+
+
+UNIT_DEBT_CONTRACT = "knowledge-unit-debt/v1"
+
+
+def _debt_keys(value, paths):
+    """Only recognized actual outstanding knowledge obligations are deferrable."""
+    from check_knowledge_targets import INDEX, is_domain_doc, pending_keys
+    if not isinstance(value, list):
+        unit_schedule_error("Logical debt must be an explicit obligation list")
+    for item in value:
+        if (not isinstance(item, dict) or set(item) != {"code", "capability", "path", "detail"}
+                or not isinstance(item["capability"], str) or not item["capability"]
+                or not isinstance(item["path"], str) or item["path"] not in paths
+                or not isinstance(item["detail"], str) or not item["detail"]
+                or not ((item["code"] == "registry_operation_pending" and item["path"] == INDEX)
+                        or (item["code"] == "target_doc_pending" and is_domain_doc(item["path"])))):
+            unit_schedule_error("Logical debt contains a nondeferrable or unapproved obligation")
+    keys = pending_keys(value)
+    if len(keys) != len(value):
+        unit_schedule_error("Logical debt contains repeated obligations")
+    return keys
+
+
+def unit_debt_checkpoint(intent, schedule, boundary, preflight, receipt, previous_ref, previous, *, ordinary_success):
+    """Derive receipt-owned debt lineage from actual checked reconciliation.
+
+    The existing reconciliation engine remains the source of obligation
+    discovery, registry semantics and integrity checks. This proof does not
+    authorize pending findings, failed-writer closure or activation. Callers
+    must consume the pinned preflight and latest committed result, including
+    unsuccessful ordinary results, not an agent-selected predecessor.
+    """
+    from check_knowledge_targets import RECONCILE_CONTRACT
+    validate_unit_schedule(schedule)
+    if (intent.get("staging_schedule") != schedule or intent.get("enabled") is not True
+            or intent.get("previous_intent_digest") is not None):
+        unit_schedule_error("Logical debt requires fresh approved enabled intent and exact schedule")
+    kind, identity = dispatch_authority(schedule, boundary)
+    digest = boundary.get("intent_digest")
+    if (not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+            or type(ordinary_success) is not bool or receipt.get("ordinary_success") is not ordinary_success
+            or boundary.get("staging_slot") != identity):
+        unit_schedule_error("Logical debt boundary or ordinary outcome differs")
+    paths = set(intent["planned_paths"])
+    def checkpoint(value, phase):
+        if (not isinstance(value, dict) or value.get("reconcile_contract") != RECONCILE_CONTRACT
+                or value.get("runtime_gate") != "knowledge-runtime-gate/v1"
+                or value.get("phase") != phase or value.get("workflow_id") != boundary["workflow_id"]
+                or value.get("intent_digest") != digest or value.get("enabled") is not True
+                or value.get("staging_schedule") != schedule or value.get("staging_amendment") is not None
+                or value.get("transition_authorized") is not False or value.get("findings") != []):
+            unit_schedule_error("Logical debt checkpoint identity or integrity differs")
+        keys = _debt_keys(value.get("pending"), paths)
+        expected = "ready" if phase == "preflight" else ("pending" if keys else "passed")
+        if value.get("outcome") != expected:
+            unit_schedule_error("Logical debt checkpoint outcome contradicts obligations")
+        return keys
+    before = checkpoint(preflight, "preflight")
+    after = checkpoint(receipt, "result")
+    if receipt.get("dispatch_id") != boundary["dispatch_id"] or preflight.get("dispatch_id") is not None:
+        unit_schedule_error("Logical debt checkpoint dispatch differs")
+    if (previous_ref is None) != (previous is None):
+        unit_schedule_error("Logical debt requires exact predecessor pointer and receipt")
+    prior_sha = previous_ref["sha256"] if previous_ref else None
+    if (preflight.get("latest_result_sha256") != prior_sha
+            or receipt.get("latest_result_sha256") != prior_sha):
+        unit_schedule_error("Logical debt predecessor differs from checked result lineage")
+    if previous is not None:
+        prior = checkpoint(previous, "result")
+        if before - prior or after - prior:
+            raise CheckError("completed_obligation_rolled_back", "Fulfilled logical obligation is pending again")
+        for current in (preflight,receipt):
+            if ("actual_registry" in current and previous.get("actual_registry")==current["actual_registry"]
+                    and previous.get("registry_digest")!=current.get("registry_digest")):
+                raise CheckError("registry_conflict", "Registry bytes changed without semantic operation")
+    if ("actual_registry" in receipt and preflight.get("actual_registry")==receipt["actual_registry"]
+            and preflight.get("registry_digest")!=receipt.get("registry_digest")):
+        raise CheckError("registry_conflict", "Registry bytes changed after preflight without semantic operation")
+    if after - before:
+        raise CheckError("completed_obligation_rolled_back", "Logical obligation reopened after preflight")
+    if kind == "writer":
+        issue = writer_scope_issue(schedule, preflight, boundary["dispatch_id"],
+                                   boundary["state"], boundary["allowed_paths"], boundary=boundary)
+        if issue:
+            raise CheckError("pending_writer_scope_incomplete", issue)
+    if after:
+        if kind == "earlier":
+            disposition = "deferred"
+        elif kind == "writer" and not ordinary_success:
+            # Unresolved writer debt is not deferral authority or unit success.
+            disposition = "writer_failed_pending"
+        else:
+            raise CheckError("staging_deadline_reached", "Logical result cannot leave outstanding knowledge")
+    else:
+        disposition = "reconciled"
+    if before and kind not in ("earlier", "writer"):
+        raise CheckError("staging_deadline_reached", "Logical debt exceeds approved writer frontier")
+    return {"contract": UNIT_DEBT_CONTRACT, "intent_digest": digest,
+            "schedule_digest": canonical_digest(schedule), "staging_slot": identity,
+            "slot_id": boundary["slot_id"], "attempt": boundary["attempt"],
+            "dispatch_id": boundary["dispatch_id"], "preflight": deepcopy(boundary["preflight"]),
+            "previous_result": deepcopy(previous_ref), "ordinary_success": ordinary_success,
+            "pending_before": [list(key) for key in sorted(before)],
+            "pending_after": [list(key) for key in sorted(after)],
+            "disposition": disposition}
+
+
+def pending_reservation_issue(schedule,preflight,did,stage,*,boundary=None):
     """Use actual preflight debt and the same deferral eligibility as result."""
     if not (preflight.get("pending") or preflight.get("outcome")=="pending"):
         return None
     if stage=="TESTING":
         return f"Pending preflight dispatch {did}: final TESTING cannot defer knowledge; reconcile the designated writer first"
+    if unit_schedule(schedule):
+        kind, _ = dispatch_authority(schedule, boundary or {"dispatch_id":did,"state":stage})
+        if kind not in ("writer","earlier"):
+            return f"Pending dispatch {did} lacks approved logical deferral or writer authority"
+        return None
     if stage in ("PREPARE_CODEBASE","PRE_IMPLEMENT_TESTING"):
         if not schedule or did not in schedule["before_writer_dispatch_ids"]:
             return (f"Pending preflight dispatch {did} has no reservation; "
@@ -84,7 +400,7 @@ def pending_reservation_issue(schedule,preflight,did,stage):
     return None
 
 
-def writer_scope_issue(schedule,preflight,did,stage,scope):
+def writer_scope_issue(schedule,preflight,did,stage,scope,*,boundary=None):
     if stage not in ("IMPLEMENTATION","REMEDIATION"):
         return None
     pending=preflight.get("pending",[])
@@ -94,8 +410,10 @@ def writer_scope_issue(schedule,preflight,did,stage,scope):
         return None
     # Earlier IDs may leave debt only under the existing approved schedule.
     # The designated writer and any non-deferred implementer must settle it.
-    if schedule and did in schedule["before_writer_dispatch_ids"]:
+    if deferral_allowed(schedule, boundary or {"dispatch_id":did,"state":stage}):
         return None
+    if unit_schedule(schedule) and dispatch_authority(schedule, boundary or {})[0] != "writer":
+        return "Pending obligations require the approved logical writer"
     paths=set()
     for obligation in pending:
         if (not isinstance(obligation,dict)
@@ -225,6 +543,8 @@ def effective_schedule(root,state,intent,*,intent_ref=None,frontier=None,entry_s
     head=None
     for ref,value in read_chain(root,state,historical=historical):
         if value["intent"]==target and value["after_boundary_count"]<=count and value["entry_sequence"]<=sequence:
+            if unit_schedule(schedule) or unit_schedule(value["new_schedule"]):
+                unit_schedule_error("Logical staging amendments require explicit debt revision lineage")
             schedule=value["new_schedule"]
             head=ref
     return deepcopy(schedule),head
@@ -237,6 +557,8 @@ def proposal(root,state,request):
     from knowledge_request_validation import validate_request
     validate_request("amend-staging-schedule",request)
     k,intent,workflow=context(root,state)
+    if unit_schedule(intent.get("staging_schedule")):
+        unit_schedule_error("Logical staging amendments require explicit debt revision lineage")
     require_parent_idle(root,workflow)
     if any(k.get(key) for key in ("outstanding_boundary","expected_review","dispatch_claim","plan_control_window",
                                   "partial_recovery","correction_boundary","correction_claim")):

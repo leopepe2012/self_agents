@@ -56,7 +56,8 @@ def current_return(root, state, event, *, advisor_route=False):
     if not records:
         reject("Transition requires actual reconciled dispatch")
     boundary, resolution = records[-1]
-    if (boundary["slot_id"] != logical_slot(state, k["intent"]["sha256"])
+    from knowledge_execution_units import slot_arguments
+    if (boundary["slot_id"] != logical_slot(state, k["intent"]["sha256"], **slot_arguments(boundary))
             or boundary["state"] != state["current_state"]
             or boundary["intent_digest"] != k["intent"]["sha256"]
             or resolution["outcome"] in ("not_started","interrupted") or resolution.get("return_disposition")=="rejected"):
@@ -417,14 +418,27 @@ def proposal(root, state, request, *, audit=None):
                 verify_rejected_route(source,event,target,state["execution"].get("blocker"))
             if rejected:
                 verify_rejected_route(source,event,target,state["execution"].get("blocker"))
+            from knowledge_execution_units import slot_arguments
             if ((not rejected and resolution["outcome"] not in ("not_started","interrupted","uncorrectable_return")) or b["state"]!=source
-                    or b["intent_digest"]!=k["intent"]["sha256"] or b["slot_id"]!=logical_slot(state,k["intent"]["sha256"])
+                    or b["intent_digest"]!=k["intent"]["sha256"] or b["slot_id"]!=logical_slot(state,k["intent"]["sha256"],**slot_arguments(b))
                     or state["execution"].get("blocker",{}).get("resume_target")!=source):
                 reject("Recovery BLOCKED decision differs from original logical slot or blocker")
             payload=None
         else:
             _, resolution, payload = current_return(root, state, event, advisor_route=advisor_route)
         audit["resolution"]=k["boundary_history"][-1]
+        if source=="IMPLEMENTATION" and target=="TESTING":
+            from knowledge_execution_units import aggregate, current_projection, reuse_only_paths
+            plan=current_projection(root,state)
+            proof=aggregate(root,state,plan,closed(root,workflow,k),k["intent"]["sha256"])
+            if proof is not None:
+                if "knowledge_writer_receipt" in proof or reuse_only_paths(plan):
+                    from knowledge_core import reconcile
+                    current_k,intent,current_workflow=context(root,state)
+                    preflight=reconcile(root,current_workflow,current_k,intent,"preflight",state=state)
+                    if preflight.get("pending") != []:
+                        reject("Implementation exit has live outstanding logical knowledge debt")
+                audit["execution_unit_aggregate"]=proof
         if source=="PREPARE_CODEBASE" and event=="codebase_prepared":
             from knowledge_stage_evidence import verify_preparation, dependent_evidence
             verify_preparation(root,state,payload)

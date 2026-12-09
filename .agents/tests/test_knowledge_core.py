@@ -612,5 +612,617 @@ class Incident20261208CharacterizationTests(unittest.TestCase):
             self.assertNotIn(ignored,changed)
 
 
+class W04ExecutionUnitProjectionTests(unittest.TestCase):
+    def declaration(self):
+        return """```yaml
+execution_units:
+  - unit_id: TASK-002
+    state: IMPLEMENTATION
+    role: implementer
+    required: true
+    dependencies: [TASK-001]
+    change_ids: [CHG-002]
+    paths: [src/B.java]
+  - unit_id: TASK-001
+    state: IMPLEMENTATION
+    role: implementer
+    required: true
+    dependencies: []
+    change_ids: [CHG-001]
+    paths: [src/A.java]
+```
+"""
+
+    def test_w04a_projection_is_deterministic_and_legacy_absent(self):
+        from knowledge_execution_units import projection, require_legacy_execution
+        from check_knowledge_targets import canonical_digest, digest_bytes
+        raw = self.declaration().encode()
+        paths = ["src/A.java", "src/B.java", "test/Test.java"]
+        value = projection(raw, paths)
+        self.assertEqual(value, projection(raw, list(reversed(paths))))
+        self.assertEqual(value["plan_digest"], digest_bytes(raw))
+        self.assertEqual(value["units_digest"], canonical_digest(value["units"]))
+        self.assertEqual([u["unit_id"] for u in value["units"]], ["TASK-001", "TASK-002"])
+        self.assertEqual(value["units"][1]["dependencies"], ["TASK-001"])
+        self.assertEqual(value["units"][1]["paths"], ["src/B.java"])
+        self.assertIsNone(projection(b"# Legacy plan\nNo structured declaration.", paths))
+        require_legacy_execution({})
+        with self.assertRaises(CheckError) as failure:
+            require_legacy_execution({"execution_unit_projection": value})
+        self.assertEqual(failure.exception.code, "execution_units_not_enabled")
+
+    def test_w04a_invalid_declaration_fails_closed(self):
+        from knowledge_execution_units import projection
+        valid = self.declaration()
+        paths = ["src/A.java", "src/B.java"]
+        cases = [
+            valid.replace("dependencies: [TASK-001]", "dependencies: [TASK-999]"),
+            valid.replace("dependencies: []", "dependencies: [TASK-002]"),
+            valid.replace("unit_id: TASK-001", "unit_id: TASK-002"),
+            valid.replace("unit_id: TASK-001", "unit_id: task-002"),
+            valid.replace("paths: [src/B.java]", "paths: [src/C.java]"),
+            valid.replace("paths: [src/B.java]", "paths: [src/A.java]"),
+            valid.replace("paths: [src/B.java]", "paths: [src/../B.java]"),
+            valid.replace("role: implementer", "role: tester"),
+            valid.replace("state: IMPLEMENTATION", "state: TESTING"),
+            valid.replace("required: true", "required: false"),
+            valid.replace("required: true", "required: maybe"),
+            valid.replace("change_ids: [CHG-001]", "change_ids: []"),
+            valid.replace("change_ids: [CHG-001]", "change_ids: [CHG-002]"),
+            valid.replace("change_ids: [CHG-001]", "change_ids: [chg-002]"),
+            valid.replace("required: true", "required: true\n    required: false"),
+            valid + valid,
+            valid.rsplit("```", 1)[0],
+            "```yaml\nexecution_units: []\n```\n",
+        ]
+        for raw in cases:
+            with self.subTest(raw=raw), self.assertRaises(CheckError) as failure:
+                projection(raw.encode(), paths)
+            self.assertEqual(failure.exception.code, "execution_unit_projection_invalid")
+
+
+    def test_w04c_reuse_only_paths_are_global_read_only(self):
+        from knowledge_execution_units import projection, dispatch_fields, verify_writable_paths
+        valid = self.declaration()
+        raw = valid.replace("paths: [src/A.java]",
+                            "paths: [src/A.java]\n    reuse_only_paths: [test/Existing.java]")
+        paths = ["src/A.java", "src/B.java", "test/Existing.java"]
+        value = projection(raw.encode(), paths)
+        plan = {"execution_unit_projection": value}
+        self.assertEqual(value["units"][0]["reuse_only_paths"], ["test/Existing.java"])
+        self.assertNotIn("reuse_only_paths", projection(valid.encode(),paths)["units"][0])
+        for candidate in (
+            raw.replace("test/Existing.java]", "src/B.java]"),
+            raw.replace("test/Existing.java]", "SRC/B.java]"),
+            raw.replace("test/Existing.java]", "test/*.java]"),
+            raw.replace("test/Existing.java]", "test/../Existing.java]"),
+            raw.replace("test/Existing.java]", "test/Existing.java, TEST/Existing.java]"),
+        ):
+            with self.subTest(candidate=candidate), self.assertRaises(CheckError):
+                projection(candidate.encode(), paths)
+        for stage,role in (("PREPARE_CODEBASE","implementer"),("PRE_IMPLEMENT_TESTING","tester"),
+                           ("IMPLEMENTATION","implementer"),("TESTING","tester"),
+                           ("REMEDIATION","implementer")):
+            for historical in (False, True):
+                with self.subTest(stage=stage,historical=historical), self.assertRaises(CheckError) as error:
+                    dispatch_fields(Path("."), {"current_state":stage}, plan, {"agent":role},
+                                    ["test/Existing.java"], [], "a"*64, historical=historical)
+                self.assertEqual(error.exception.code,"reuse_only_mutation_forbidden")
+        verify_writable_paths(plan, ["src/A.java", "src/B.java"])
+        with self.assertRaises(CheckError):
+            verify_writable_paths(plan, ["TEST/Existing.java"])
+        with self.assertRaises(CheckError):
+            verify_writable_paths(plan, None)
+        # Unchanged legacy declarations do not impose new read-only semantics.
+        verify_writable_paths({"execution_unit_projection":projection(valid.encode(),paths)},None)
+
+    def test_w04c_explicit_handover_and_accountable_task_groups(self):
+        from knowledge_execution_units import projection, handover_owners
+        valid=self.declaration()
+        paths=["src/A.java","src/B.java"]
+        shared=valid.replace("paths: [src/B.java]",
+                             "paths: [src/A.java, src/B.java]\n    handover_paths: [src/A.java]")
+        value=projection(shared.encode(),paths)
+        self.assertEqual(handover_owners({"execution_unit_projection":value}),
+                         {"src/A.java":("TASK-001","TASK-002")})
+        for invalid in (
+            shared.replace("    handover_paths: [src/A.java]\n",""),
+            shared.replace("dependencies: [TASK-001]","dependencies: []"),
+            shared.replace("handover_paths: [src/A.java]","handover_paths: [src/B.java]"),
+            shared.replace("paths: [src/A.java]\n","paths: [src/A.java]\n    handover_paths: [src/A.java]\n",1),
+            shared.replace("required: true","required: false",1),
+            valid.replace("paths: [src/A.java]","paths: [src/A.java]\n    handover_paths: [src/A.java]"),
+            valid.replace("change_ids: [CHG-001]","change_ids: [CHG-001]\n    task_ids: [TASK-001, TASK-002]"),
+            valid.replace("change_ids: [CHG-001]","change_ids: [CHG-001]\n    task_ids: [TASK-003]"),
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(CheckError):
+                projection(invalid.encode(),paths)
+        grouped=valid.replace("unit_id: TASK-002","unit_id: GROUP-002").replace(
+            "change_ids: [CHG-002]","change_ids: [CHG-002]\n    task_ids: [TASK-002, TASK-003]")
+        self.assertEqual(projection(grouped.encode(),paths)["units"][0]["task_ids"],["TASK-002","TASK-003"])
+
+    def test_w04b_post_failure_entry_carries_only_current_dependency_receipts(self):
+        from knowledge_execution_units import (projection,completion_record,verify_dependency_lineage,
+                                                by_id,dependency_closure)
+        digest="a"*64
+        plan={"execution_unit_projection":projection(self.declaration().encode(),["src/A.java","src/B.java"])}
+        history=[{"sequence":1,"from_state":"PRE_IMPLEMENT_TESTING","to_state":"IMPLEMENTATION","event":"baseline_ready"},
+                 {"sequence":2,"from_state":"IMPLEMENTATION","to_state":"TESTING","event":"implementation_ready"},
+                 {"sequence":3,"from_state":"TESTING","to_state":"IMPLEMENTATION","event":"production_failure"}]
+        state={"workflow_id":"w","current_state":"IMPLEMENTATION","history":history}
+        def record(uid,entry,outcome,receipt,deps):
+            old={**state,"history":history[:entry]}
+            b={"execution_unit_id":uid,"state":"IMPLEMENTATION","role":"implementer",
+               "intent_digest":digest,"entry_sequence":entry,
+               "slot_id":core.logical_slot(old,digest,execution_unit_id=uid,role="implementer"),
+               "unit_dependency_receipts":deps}
+            return b,{"outcome":outcome,"receipt":receipt}
+        a1=record("TASK-001",1,"accepted",{"ref":"a1"}, {})
+        b1=record("TASK-002",1,"accepted",{"ref":"b1"},{"TASK-001":a1[1]["receipt"]})
+        records=[a1,b1]
+        self.assertEqual(completion_record(state,plan,records,digest,"TASK-001"),a1)
+        self.assertEqual(completion_record(state,plan,records,digest,"TASK-002"),b1)
+        units=by_id(plan)
+        self.assertEqual(dependency_closure(units,["TASK-002"]),{"TASK-001","TASK-002"})
+        self.assertEqual(dependency_closure(units,[]),set())
+        verify_dependency_lineage(units,{"TASK-001":a1[0],"TASK-002":b1[0]},
+                                  {"TASK-001":a1[1]["receipt"],"TASK-002":b1[1]["receipt"]})
+        failed=record("TASK-001",3,"failed",{"ref":"failed"}, {})
+        with self.assertRaises(CheckError):
+            completion_record(state,plan,records+[failed],digest,"TASK-001")
+        a2=record("TASK-001",3,"accepted",{"ref":"a2"}, {})
+        self.assertNotEqual(a1[0]["slot_id"],a2[0]["slot_id"])
+        self.assertEqual(completion_record(state,plan,records+[failed,a2],digest,"TASK-001"),a2)
+        with self.assertRaisesRegex(CheckError,"dependency evidence was superseded"):
+            verify_dependency_lineage(units,{"TASK-001":a2[0],"TASK-002":b1[0]},
+                                      {"TASK-001":a2[1]["receipt"],"TASK-002":b1[1]["receipt"]})
+        b2=record("TASK-002",3,"accepted",{"ref":"b2"},{"TASK-001":a2[1]["receipt"]})
+        verify_dependency_lineage(units,{"TASK-001":a2[0],"TASK-002":b2[0]},
+                                  {"TASK-001":a2[1]["receipt"],"TASK-002":b2[1]["receipt"]})
+        for unsupported in ({**plan,"unit_staging_candidate":{"diagnostic":True}},
+            {"execution_unit_projection":projection(self.declaration().replace("paths: [src/B.java]",
+                "paths: [src/A.java, src/B.java]\n    handover_paths: [src/A.java]").encode(),
+                ["src/A.java","src/B.java"])}):
+            with self.assertRaises(CheckError):
+                completion_record(state,unsupported,records,digest,"TASK-001")
+        with self.assertRaises(CheckError):
+            completion_record(state,plan,records,"b"*64,"TASK-001")
+        wrong_route={**state,"history":[*history[:2],{**history[2],"event":"unapproved"}]}
+        with self.assertRaises(CheckError):
+            completion_record(wrong_route,plan,records,digest,"TASK-001")
+
+    def test_w04b_dependency_revalidation_requires_prior_approved_snapshot(self):
+        from knowledge_execution_units import (projection, dependency_revalidation,
+                                                verify_completion, by_id)
+        from check_knowledge_targets import canonical_digest
+        raw=self.declaration().replace("paths: [src/B.java]",
+                                      "paths: [src/B.java]\n    allow_dependency_revalidation: true")
+        plan={"execution_unit_projection":projection(raw.encode(),["src/A.java","src/B.java"])}
+        history=[{"sequence":1,"from_state":"PRE_IMPLEMENT_TESTING","to_state":"IMPLEMENTATION","event":"baseline_ready"},
+                 {"sequence":2,"from_state":"IMPLEMENTATION","to_state":"TESTING","event":"implementation_ready"},
+                 {"sequence":3,"from_state":"TESTING","to_state":"IMPLEMENTATION","event":"production_failure"}]
+        state={"workflow_id":"w","current_state":"IMPLEMENTATION","history":history}
+        digest="a"*64
+        uid="TASK-002"
+        paths=by_id(plan)[uid]["paths"]
+        snapshot={paths[0]:{"sha256":"b"*64,"mode":420}}
+        base={"workflow_id":"w","execution_unit_id":uid,"state":"IMPLEMENTATION","role":"implementer",
+              "intent_digest":digest,"allowed_paths":paths,
+              "execution_unit_projection_digest":plan["execution_unit_projection"]["units_digest"],
+              "execution_unit_scope_digest":canonical_digest(paths)}
+        def boundary(entry, deps):
+            return {**base,"entry_sequence":entry,"slot_id":core.logical_slot(
+                {**state,"history":history[:entry]},digest,execution_unit_id=uid,role="implementer"),
+                "unit_dependency_receipts":{"TASK-001":{"ref":deps}},"baseline":{"ref":"baseline"}}
+        old=boundary(1,"a1")
+        new=boundary(3,"a2")
+        previous={"ref":"previous"}
+        records=[(old,{"outcome":"accepted","receipt":previous})]
+        completion={"unit_id":uid,"scope_digest":base["execution_unit_scope_digest"],
+                    "projection_digest":base["execution_unit_projection_digest"],
+                    "actual_paths":paths,"snapshot":snapshot}
+        prior={"intent_digest":digest,"ordinary_success":True,"pending":[],"findings":[],
+               "staging_schedule":None,"execution_unit_completion":completion}
+        evidence={"previous":prior,"baseline":{"entries":snapshot}}
+        def read(root, workflow, ref, **kwargs):
+            return evidence[ref["ref"]]
+        with patch("knowledge_core.pointer",side_effect=read):
+            proof=dependency_revalidation(Path("."),state,plan,records,new,snapshot,historical=True)
+            receipt={**prior,"outcome":"not_enabled","execution_unit_completion":
+                     {**completion,"actual_paths":[],"revalidation":proof}}
+            payload={"result":{"compile_validation":{"result":"passed"}},"gaps":[]}
+            self.assertEqual(verify_completion(Path("."),new,receipt,payload,[],historical=True,
+                                              state=state,plan=plan,records=records)["revalidation"],proof)
+            for invalid_state,invalid_plan,invalid_records,invalid_boundary,invalid_snapshot in (
+                ({**state,"history":history[:1]},plan,records,old,snapshot),
+                (state,{"execution_unit_projection":projection(self.declaration().encode(),
+                    ["src/A.java","src/B.java"])},records,new,snapshot),
+                (state,plan,[],new,snapshot),
+                (state,plan,records,boundary(3,"a1"),snapshot),
+                (state,plan,records,new,{paths[0]:{"sha256":"c"*64,"mode":420}})):
+                with self.assertRaises(CheckError):
+                    dependency_revalidation(Path("."),invalid_state,invalid_plan,invalid_records,
+                                            invalid_boundary,invalid_snapshot,historical=True)
+            with self.assertRaises(CheckError):
+                verify_completion(Path("."),new,{**receipt,"execution_unit_completion":
+                    {**receipt["execution_unit_completion"],"revalidation":{}}},payload,[],
+                    historical=True,state=state,plan=plan,records=records)
+            evidence["baseline"]={"entries":{}}
+            with self.assertRaises(CheckError):
+                dependency_revalidation(Path("."),state,plan,records,new,snapshot,historical=True)
+
+    def test_w04_unsupported_revalidation_and_allocated_revision_admission(self):
+        from knowledge_execution_units import (projection, require_supported_execution,
+                                                pre_unit_revision, make_completion)
+        from knowledge_staging_schedule import UNIT_SCHEDULE_CONTRACT, UNIT_DEADLINE
+        paths=["src/A.java","src/B.java"]
+        raw=self.declaration().replace("paths: [src/B.java]",
+            "paths: [src/B.java]\n    allow_dependency_revalidation: true")
+        plan={"workflow_id":"w","plan_digest":"a"*64,"outcome":"not_enabled",
+              "previous_intent_digest":None,"execution_unit_projection":projection(raw.encode(),paths)}
+        require_supported_execution({},plan,{"staging_schedule":None})
+        schedule={"contract":UNIT_SCHEDULE_CONTRACT,"writer_unit_id":"TASK-002",
+                  "allowed_before_writer_units":["TASK-001"],
+                  "allowed_before_writer_checkpoints":["PRE_IMPLEMENT_TESTING"],
+                  "must_reconcile_by":UNIT_DEADLINE}
+        shared={**plan,"execution_unit_projection":projection(raw.replace(
+            "paths: [src/B.java]","paths: [src/A.java, src/B.java]\n    handover_paths: [src/A.java]").encode(),paths)}
+        for k,p,scope,code in (
+            ({},plan,{"staging_schedule":schedule},"execution_unit_revalidation_unsupported"),
+            ({},shared,{"staging_schedule":None},"execution_unit_revalidation_unsupported"),
+            ({"contract_profile":"knowledge-core/harness-v1"},plan,{"staging_schedule":None},"execution_units_not_enabled")):
+            with self.subTest(code=code),self.assertRaises(CheckError) as failure:
+                require_supported_execution(k,p,scope)
+            self.assertEqual(failure.exception.code,code)
+        prior={"sha256":"b"*64,"ref":"old-intent"}
+        revised={**plan,"previous_intent_digest":prior["sha256"]}
+        # Explicit revisions after allocation cannot create retry credit or
+        # silently migrate a previously accepted completion.
+        with self.assertRaises(CheckError) as failure:
+            pre_unit_revision(Path("."),"w",prior,{"ref":"old-plan"},
+                {"plan_digest":plan["plan_digest"],"staging_schedule":None},plan,revised,
+                {"staging_schedule":None},[({"state":"IMPLEMENTATION","execution_unit_id":"TASK-001"},
+                                            {"outcome":"accepted"})])
+        self.assertEqual(failure.exception.code,"execution_unit_revision_unsupported")
+        with patch("knowledge_execution_units.unit_snapshot",return_value={}):
+            with self.assertRaises(CheckError):
+                make_completion(Path("."),{"allowed_paths":paths},[])
+
+    def test_w04c_handover_requires_pinned_regular_file_baseline(self):
+        from knowledge_execution_units import projection,verify_handover_baseline
+        raw=self.declaration().replace("paths: [src/B.java]",
+            "paths: [src/A.java, src/B.java]\n    handover_paths: [src/A.java]")
+        plan={"execution_unit_projection":projection(raw.encode(),["src/A.java","src/B.java"])}
+        boundary={"execution_unit_id":"TASK-002"}
+        for invalid in ({},{"src/A.java":None},{"src/A.java":{"sha256":"bad","mode":420}}):
+            with self.assertRaises(CheckError):
+                verify_handover_baseline(plan,boundary,{"entries":invalid})
+        verify_handover_baseline(plan,boundary,{"entries":{"src/A.java":{"sha256":"a"*64,"mode":420}}})
+        verify_handover_baseline(plan,{"execution_unit_id":"TASK-001"},{"entries":{}})
+
+    def test_w04a_review_and_retained_source_identity(self):
+        from copy import deepcopy
+        from knowledge_execution_units import (projection_receipt, verify_identity,
+            verify_source, verify_approved_scope, retain_source, verify_retained)
+        raw = self.declaration().encode()
+        paths = ["src/A.java", "src/B.java", "test/Test.java"]
+        value = projection_receipt(raw, paths, "w")
+        plan = {"workflow_id": "w", "plan_digest": value["plan_digest"],
+                "plan_ref": "plan.md", "planned_paths": paths,
+                "execution_unit_projection": value}
+        scope = {k: plan[k] for k in ("workflow_id", "plan_digest", "planned_paths")}
+        approval = {"approved_scope": paths[:2], "approved_verification_scope": paths[2:]}
+        self.assertEqual(verify_identity(plan, scope), value)
+        self.assertEqual(verify_source(plan, raw), value)
+        verify_approved_scope(value, approval)
+        with self.assertRaises(CheckError):
+            verify_approved_scope(value, {"approved_scope": paths[:1],
+                                          "approved_verification_scope": paths[1:]})
+        with self.assertRaises(CheckError):
+            verify_source(plan, raw + b"\n")
+        altered = deepcopy(plan)
+        altered["execution_unit_projection"]["source_snapshot"]["sha256"] = "f" * 64
+        with self.assertRaises(CheckError):
+            verify_identity(altered, scope)
+        with patch("check_knowledge_targets.evidence_bytes", return_value=raw), \
+                patch("knowledge_artifact_history.retain_bytes", return_value=value["source_snapshot"]) as store:
+            retain_source(Path("."), plan, approval)
+            store.assert_called_once_with(Path("."), "w", raw)
+        with patch.object(core, "pointer", return_value=raw) as read:
+            self.assertEqual(verify_retained(Path("."), plan, approval, historical=True), value)
+            read.assert_called_once_with(Path("."), "w", value["source_snapshot"], json=False, historical=True)
+        with patch.object(core, "pointer", return_value=raw + b"\n"):
+            with self.assertRaises(CheckError):
+                verify_retained(Path("."), plan, approval, historical=True)
+
+    def test_w04b_slot_v2_independent_attempts_and_intent_stability(self):
+        from check_knowledge_targets import canonical_digest
+        state = {"workflow_id": "w", "current_state": "IMPLEMENTATION",
+                 "history": [{"sequence": 1, "from_state": "PRE_IMPLEMENT_TESTING",
+                              "to_state": "IMPLEMENTATION"}]}
+        intent = "a" * 64
+        def slot(unit, digest=intent):
+            return core.logical_slot(state, digest, execution_unit_id=unit, role="implementer")
+        a, b = slot("TASK-001"), slot("TASK-002")
+        self.assertNotEqual(a, b)
+        self.assertEqual(a, slot("TASK-001", "b" * 64))
+        self.assertEqual(a, canonical_digest({"workflow_id": "w", "state_entry_sequence": 1,
+                                               "role": "implementer", "execution_unit_id": "TASK-001"}))
+        self.assertEqual(core.logical_slot(state, intent), canonical_digest(
+            {"workflow_id": "w", "state": "IMPLEMENTATION", "entry_sequence": 1, "intent_digest": intent}))
+        first = {"dispatch_id": "impl-01", "state": "IMPLEMENTATION", "role": "implementer",
+                 "intent_digest": intent, "execution_unit_id": "TASK-001", "slot_id": a, "attempt": 1}
+        second = {**first, "dispatch_id": "impl-02", "execution_unit_id": "TASK-002", "slot_id": b}
+        records = [(first, {"outcome": "accepted"})]
+        core.check_retry_predecessor({}, second, [(x,y) for x,y in records if x["slot_id"]==b])
+        retry = {**first, "dispatch_id": "impl-03", "attempt": 2}
+        for historical in (False, True):
+            with self.assertRaises(CheckError):
+                core.check_retry_predecessor({}, retry, records, historical=historical)
+            failed = [(first, {"outcome": "failed"})]
+            core.check_retry_predecessor({}, retry, failed, historical=historical)
+            with self.assertRaises(CheckError):
+                core.check_retry_predecessor({}, {**retry, "execution_unit_id": "TASK-002"},
+                                             failed, historical=historical)
+            with self.assertRaises(CheckError):
+                core.check_retry_predecessor({}, {**retry, "intent_digest": "b" * 64},
+                                             failed, historical=historical)
+        state["history"] += [{"sequence": 2, "from_state": "IMPLEMENTATION", "to_state": "BLOCKED"},
+                             {"sequence": 3, "from_state": "BLOCKED", "to_state": "IMPLEMENTATION"}]
+        self.assertEqual(a, slot("TASK-001"))
+        with self.assertRaises(CheckError):
+            core.logical_slot(state, intent, execution_unit_id="TASK-001", role="tester")
+
+
+    def test_w04d_logical_schedule_candidate_feasibility_and_legacy_reader(self):
+        import json
+        from copy import deepcopy
+        from check_knowledge_targets import INDEX, read_staging_schedule
+        from knowledge_execution_units import projection, require_supported_execution
+        from knowledge_staging_schedule import (UNIT_SCHEDULE_CONTRACT, UNIT_DEADLINE,
+            validate_unit_schedule, unit_plan_feasibility, validate_schedule)
+        doc = ".agents/knowledge/domain/refund.md"
+        raw = self.declaration().replace("paths: [src/B.java]",
+                                          "paths: [src/B.java, " + doc + ", " + INDEX + "]").encode()
+        value = projection(raw, ["src/A.java", "src/B.java", doc, INDEX])
+        schedule = {"contract": UNIT_SCHEDULE_CONTRACT, "writer_unit_id": "TASK-002",
+                    "allowed_before_writer_units": ["TASK-001"],
+                    "allowed_before_writer_checkpoints": ["PRE_IMPLEMENT_TESTING"],
+                    "must_reconcile_by": UNIT_DEADLINE}
+        targets = {"cap": {"doc": doc}}
+        changes = {"cap": {"operation": "register"}}
+        proof = unit_plan_feasibility(schedule, value, targets, changes, preparation_required=False)
+        self.assertEqual(proof["required_writer_paths"], sorted([doc, INDEX]))
+        self.assertFalse(proof["activation_authorized"])
+        self.assertEqual(validate_unit_schedule(schedule), schedule)
+        for candidate in (
+            {**schedule, "writer_unit_id":"TASK-999"},
+            {**schedule, "allowed_before_writer_units":[]},
+            {**schedule, "allowed_before_writer_units":["TASK-001", "TASK-999"]},
+            {**schedule, "allowed_before_writer_units":["TASK-001", "task-001"]},
+            {**schedule, "allowed_before_writer_checkpoints":[]},
+            {**schedule, "must_reconcile_by":"COMPLETED"},
+            {**schedule, "writer_dispatch_id":"physical-attempt"},
+        ):
+            with self.subTest(candidate=candidate), self.assertRaises(CheckError):
+                unit_plan_feasibility(candidate, value, targets, changes, preparation_required=False)
+        for changed in (None, {**value, "units": [{**u, "required":False} if u["unit_id"]=="TASK-002" else u
+                                                   for u in value["units"]]},
+                        {**value, "units":[{**u, "paths":["src/B.java"]} if u["unit_id"]=="TASK-002" else u
+                                           for u in value["units"]]}):
+            with self.assertRaises(CheckError):
+                unit_plan_feasibility(schedule, changed, targets, changes, preparation_required=False)
+        with self.assertRaises(CheckError):
+            unit_plan_feasibility(schedule, value, targets, changes, preparation_required=True)
+        prep = {**schedule, "allowed_before_writer_checkpoints":["PREPARE_CODEBASE", "PRE_IMPLEMENT_TESTING"]}
+        self.assertFalse(unit_plan_feasibility(prep, value, targets, changes,
+                                               preparation_required=True)["activation_authorized"])
+        with self.assertRaises(CheckError):
+            unit_plan_feasibility(schedule, value, {}, {}, preparation_required=False)
+        with patch("check_knowledge_targets.evidence_bytes", return_value=json.dumps(schedule).encode()):
+            self.assertEqual(read_staging_schedule(Path("."), "schedule.json", planning_only=True), schedule)
+            with self.assertRaises(CheckError) as caught:
+                read_staging_schedule(Path("."), "schedule.json")
+            self.assertEqual(caught.exception.code, "unit_staging_not_enabled")
+        with self.assertRaises(CheckError):
+            require_supported_execution({}, {}, {"staging_schedule":schedule})
+        legacy={"writer_dispatch_id":"writer-1","before_writer_dispatch_ids":["pre-1"]}
+        with patch("check_knowledge_targets.evidence_bytes", return_value=json.dumps(legacy).encode()):
+            self.assertEqual(read_staging_schedule(Path("."), "schedule.json"), legacy)
+            self.assertEqual(read_staging_schedule(Path("."), "schedule.json", planning_only=True), legacy)
+        self.assertEqual(validate_schedule(legacy), legacy)
+
+
+    def test_w04d_logical_frontier_uses_unit_not_physical_attempt(self):
+        from knowledge_staging_schedule import (UNIT_SCHEDULE_CONTRACT, UNIT_DEADLINE,
+            staging_slot, deferral_allowed, writer_accepted)
+        schedule={"contract":UNIT_SCHEDULE_CONTRACT,"writer_unit_id":"TASK-002",
+                  "allowed_before_writer_units":["TASK-001"],
+                  "allowed_before_writer_checkpoints":["PREPARE_CODEBASE","PRE_IMPLEMENT_TESTING"],
+                  "must_reconcile_by":UNIT_DEADLINE}
+        digest="a"*64
+        def unit(uid,did,attempt=1):
+            return {"dispatch_id":did,"execution_unit_id":uid,"state":"IMPLEMENTATION",
+                    "role":"implementer","slot_version":2,"attempt":attempt,"intent_digest":digest}
+        def checkpoint(stage,role,did,attempt=1):
+            return {"dispatch_id":did,"state":stage,"role":role,"attempt":attempt,"intent_digest":digest}
+        early=unit("TASK-001","try-1")
+        retry=unit("TASK-001","try-2",2)
+        writer=unit("TASK-002","try-3")
+        writer_retry=unit("TASK-002","try-4",2)
+        later=unit("TASK-003","TASK-001")
+        prep=checkpoint("PREPARE_CODEBASE","implementer","prep-1")
+        pre=checkpoint("PRE_IMPLEMENT_TESTING","tester","pre-1")
+        pre_retry=checkpoint("PRE_IMPLEMENT_TESTING","tester","pre-2",2)
+        post=checkpoint("TESTING","tester","TASK-001")
+        failed={"outcome":"failed"}
+        accepted={"outcome":"accepted"}
+        self.assertEqual(staging_slot(schedule,early),staging_slot(schedule,retry))
+        self.assertEqual(staging_slot(schedule,writer),staging_slot(schedule,writer_retry))
+        self.assertEqual(staging_slot(schedule,pre),staging_slot(schedule,pre_retry))
+        self.assertTrue(deferral_allowed(schedule,early))
+        self.assertTrue(deferral_allowed(schedule,retry))
+        self.assertTrue(deferral_allowed(schedule,pre_retry))
+        for boundary in (writer,writer_retry,later,post):
+            self.assertFalse(deferral_allowed(schedule,boundary))
+        for historical in (False,True):
+            core.check_dispatch_schedule({},schedule,retry,[(early,failed)],[(early,failed)],historical=historical)
+            core.check_dispatch_schedule({},schedule,pre_retry,[(prep,accepted),(pre,failed)],
+                                         [(pre,failed)],historical=historical)
+            records=[(early,accepted),(writer,failed)]
+            core.check_dispatch_schedule({},schedule,writer_retry,records,[(writer,failed)],historical=historical)
+            self.assertFalse(writer_accepted(schedule,records,digest))
+            for boundary in (retry,later,post,pre_retry):
+                with self.assertRaises(CheckError):
+                    core.check_dispatch_schedule({},schedule,boundary,records,[],historical=historical)
+            records.append((writer_retry,accepted))
+            self.assertTrue(writer_accepted(schedule,records,digest))
+            self.assertFalse(writer_accepted(schedule,records,"b"*64))
+            core.check_dispatch_schedule({},schedule,later,records,[],historical=historical)
+            core.check_dispatch_schedule({},schedule,post,records,[],historical=historical)
+            with self.assertRaises(CheckError):
+                core.check_dispatch_schedule({},schedule,early,records,[],historical=historical)
+            with self.assertRaises(CheckError):
+                core.check_dispatch_schedule({},schedule,prep,[(pre,failed)],[],historical=historical)
+            with self.assertRaises(CheckError):
+                core.check_dispatch_schedule({},schedule,{**writer_retry,"intent_digest":"b"*64},
+                                             records,[],historical=historical)
+        for bad in ({**early,"role":"tester"},{**early,"slot_version":1},
+                    {**post,"execution_unit_id":"TASK-001"},{**pre,"role":"implementer"}):
+            with self.assertRaises(CheckError):
+                staging_slot(schedule,bad)
+        debt={"outcome":"ready","pending":[{"code":"target_doc_pending","path":"doc.md"}]}
+        core.require_pending_reservation({},schedule,debt,retry["dispatch_id"],retry["state"],boundary=retry)
+        core.require_writer_scope(schedule,debt,retry["dispatch_id"],retry["state"],[],boundary=retry)
+        for boundary in (writer,writer_retry):
+            with self.assertRaises(CheckError):
+                core.require_writer_scope(schedule,debt,boundary["dispatch_id"],boundary["state"],[],boundary=boundary)
+            core.require_writer_scope(schedule,debt,boundary["dispatch_id"],boundary["state"],["doc.md"],boundary=boundary)
+        with self.assertRaises(CheckError):
+            core.require_pending_reservation({},schedule,debt,later["dispatch_id"],later["state"],boundary=later)
+        legacy={"writer_dispatch_id":"try-1","before_writer_dispatch_ids":["try-2"]}
+        self.assertEqual(staging_slot(legacy,early),"try-1")
+        self.assertFalse(deferral_allowed(legacy,early))
+        self.assertTrue(deferral_allowed(legacy,retry))
+
+    def test_w04d_low_level_reconciliation_keeps_activation_hold(self):
+        import argparse
+        from check_knowledge_targets import reconcile_intent
+        from knowledge_staging_schedule import UNIT_SCHEDULE_CONTRACT, UNIT_DEADLINE
+        schedule={"contract":UNIT_SCHEDULE_CONTRACT,"writer_unit_id":"TASK-002",
+                  "allowed_before_writer_units":[],
+                  "allowed_before_writer_checkpoints":["PRE_IMPLEMENT_TESTING"],
+                  "must_reconcile_by":UNIT_DEADLINE}
+        args=argparse.Namespace(workflow_id="fixture", loaded_intent={"staging_schedule":schedule},
+                                verified_schedule=(schedule,None))
+        output={}
+        with self.assertRaises(CheckError) as caught:
+            reconcile_intent(Path("."),args,output)
+        self.assertEqual(caught.exception.code,"unit_staging_not_enabled")
+        self.assertEqual(output,{})
+
+
+    def test_w04d_writer_frontier_requires_mandatory_earlier_dependency_closure(self):
+        from knowledge_staging_schedule import (UNIT_SCHEDULE_CONTRACT, UNIT_DEADLINE,
+            required_earlier_units, require_writer_frontier)
+        schedule={"contract":UNIT_SCHEDULE_CONTRACT,"writer_unit_id":"TASK-003",
+                  "allowed_before_writer_units":["TASK-001","TASK-002","TASK-004"],
+                  "allowed_before_writer_checkpoints":["PRE_IMPLEMENT_TESTING"],
+                  "must_reconcile_by":UNIT_DEADLINE}
+        def unit(uid,required,deps):
+            return {"unit_id":uid,"required":required,"dependencies":deps}
+        plan={"execution_unit_projection":{"units":[
+            unit("TASK-001",False,[]),unit("TASK-002",True,["TASK-001"]),
+            unit("TASK-003",True,[]),unit("TASK-004",False,[]),
+            unit("TASK-005",True,["TASK-001"])]}}
+        writer={"dispatch_id":"writer-1","execution_unit_id":"TASK-003","state":"IMPLEMENTATION",
+                "role":"implementer","slot_version":2,"intent_digest":"a"*64}
+        self.assertEqual(required_earlier_units(plan,schedule),["TASK-001","TASK-002"])
+        for historical in (False,True):
+            with patch("knowledge_execution_units.satisfied_receipts",
+                       side_effect=CheckError("execution_unit_projection_invalid","unsatisfied")) as gate:
+                with self.assertRaises(CheckError):
+                    require_writer_frontier(Path("."),{},plan,schedule,writer,[],historical=historical)
+                gate.assert_called_once_with(Path("."),{},plan,[],"a"*64,["TASK-001","TASK-002"],
+                                             historical=historical)
+            with patch("knowledge_execution_units.satisfied_receipts") as gate:
+                require_writer_frontier(Path("."),{},plan,schedule,writer,[],historical=historical)
+                gate.assert_called_once()
+                gate.reset_mock()
+                require_writer_frontier(Path("."),{},plan,schedule,{**writer,"execution_unit_id":"TASK-002"},
+                                        [],historical=historical)
+                gate.assert_not_called()
+
+    def test_w04d_debt_checkpoint_retains_failed_writer_and_rejects_rollback(self):
+        from knowledge_staging_schedule import (UNIT_SCHEDULE_CONTRACT, UNIT_DEADLINE,
+                                               unit_debt_checkpoint, staging_slot)
+        from check_knowledge_targets import RECONCILE_CONTRACT, INDEX, finding
+        schedule={"contract":UNIT_SCHEDULE_CONTRACT,"writer_unit_id":"TASK-002",
+                  "allowed_before_writer_units":["TASK-001"],
+                  "allowed_before_writer_checkpoints":["PRE_IMPLEMENT_TESTING"],
+                  "must_reconcile_by":UNIT_DEADLINE}
+        doc="docs/domain/shop/refund.md"
+        debt=finding("target_doc_pending","outstanding","shop.refund",doc)
+        registry=finding("registry_operation_pending","outstanding","shop.refund",INDEX)
+        intent={"enabled":True,"staging_schedule":schedule,"planned_paths":[doc,INDEX]}
+        digest="a"*64
+        ptr={"ref":"evidence/earlier.json","sha256":"b"*64}
+        ptr2={"ref":"evidence/failed-writer.json","sha256":"c"*64}
+        preptr={"ref":"evidence/preflight.json","sha256":"d"*64}
+        def boundary(uid,did,attempt=1):
+            b={"workflow_id":"fixture","dispatch_id":did,"execution_unit_id":uid,
+               "state":"IMPLEMENTATION","role":"implementer","slot_version":2,
+               "intent_digest":digest,"slot_id":uid,"attempt":attempt,"preflight":preptr,
+               "allowed_paths":[doc,INDEX] if uid=="TASK-002" else []}
+            b["staging_slot"]=staging_slot(schedule,b)
+            return b
+        def checkpoint(phase,pending,previous=None,did=None,success=True):
+            value={"reconcile_contract":RECONCILE_CONTRACT,"runtime_gate":"knowledge-runtime-gate/v1",
+                   "phase":phase,"workflow_id":"fixture","intent_digest":digest,"enabled":True,
+                   "staging_schedule":schedule,"findings":[],"transition_authorized":False,
+                   "pending":pending,"dispatch_id":did,"latest_result_sha256":previous,
+                   "outcome":"ready" if phase=="preflight" else ("pending" if pending else "passed")}
+            if phase=="result":
+                value["ordinary_success"]=success
+            return value
+        early=boundary("TASK-001","early-1")
+        writer=boundary("TASK-002","writer-1")
+        retry=boundary("TASK-002","writer-2",2)
+        pre=checkpoint("preflight",[debt,registry])
+        accepted=checkpoint("result",[debt],did="early-1")
+        proof=unit_debt_checkpoint(intent,schedule,early,pre,accepted,None,None,ordinary_success=True)
+        self.assertEqual(proof["disposition"],"deferred")
+        self.assertEqual(proof["pending_after"],[["target_doc_pending","shop.refund",doc]])
+        wpre=checkpoint("preflight",[debt],ptr["sha256"])
+        failed=checkpoint("result",[debt],ptr["sha256"],"writer-1",False)
+        proof=unit_debt_checkpoint(intent,schedule,writer,wpre,failed,ptr,accepted,ordinary_success=False)
+        self.assertEqual(proof["disposition"],"writer_failed_pending")
+        self.assertEqual(proof["previous_result"],ptr)
+        self.assertFalse(proof["ordinary_success"])
+        rpre=checkpoint("preflight",[debt],ptr2["sha256"])
+        done=checkpoint("result",[],ptr2["sha256"],"writer-2")
+        proof=unit_debt_checkpoint(intent,schedule,retry,rpre,done,ptr2,failed,ordinary_success=True)
+        self.assertEqual(proof["disposition"],"reconciled")
+        self.assertEqual(proof["pending_after"],[])
+        self.assertEqual(proof["attempt"],2)
+        for bad_pre,bad_result,bad_boundary,ref,prior,success in (
+            (wpre,{**failed,"ordinary_success":True},writer,ptr,accepted,True),
+            ({**wpre,"pending":[debt,registry]},failed,writer,ptr,accepted,False),
+            (wpre,{**failed,"pending":[debt,registry]},writer,ptr,accepted,False),
+            (wpre,failed,{**writer,"allowed_paths":[]},ptr,accepted,False),
+            (wpre,failed,writer,None,None,False),
+            (wpre,{**failed,"findings":[finding("registry_conflict","bad")]},writer,ptr,accepted,False),
+            (wpre,{**failed,"pending":[{**debt,"code":"target_doc_missing"}]},writer,ptr,accepted,False),
+            (wpre,{**failed,"pending":[debt,debt]},writer,ptr,accepted,False),
+            (wpre,{**failed,"intent_digest":"e"*64},writer,ptr,accepted,False),
+            (wpre,{**failed,"dispatch_id":"other"},writer,ptr,accepted,False),
+            (wpre,failed,{**writer,"staging_slot":"unit:TASK-001"},ptr,accepted,False),
+        ):
+            with self.subTest(bad_pre=bad_pre,bad_result=bad_result,bad_boundary=bad_boundary):
+                with self.assertRaises(CheckError):
+                    unit_debt_checkpoint(intent,schedule,bad_boundary,bad_pre,bad_result,ref,prior,
+                                         ordinary_success=success)
+
+
 if __name__ == "__main__":
     unittest.main()

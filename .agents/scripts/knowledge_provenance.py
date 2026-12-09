@@ -145,7 +145,28 @@ def verify(root,state,intents,intent_refs,ordered,records):
         from knowledge_plan_contract import verify_plan_contract,verify_retained_verification
         scope=pointer(root,workflow,plan["scope_check"],historical=True)
         verify_plan_contract(k,plan,scope)
+        from knowledge_execution_units import verify_retained, verify_staging_plan, require_supported_execution
+        from knowledge_staging_schedule import unit_schedule
+        verify_retained(root, plan, approval, historical=True)
+        require_supported_execution(k,plan,scope)
+        if unit_schedule(scope.get("staging_schedule")):
+            raw=pointer(root,workflow,plan["execution_unit_projection"]["source_snapshot"],json=False,historical=True)
+            verify_staging_plan(plan,scope,raw)
         verify_retained_verification(root,plan,historical=True)
+        if i:
+            from knowledge_execution_units import pre_unit_revision
+            old_plan=pointer(root,workflow,prior["plan_check"],historical=True)
+            if "execution_unit_projection" in old_plan or "execution_unit_projection" in plan:
+                previous_intent=intents[ordered[i-1]]
+                prefix=[(b,e) for b,e in records if b["entry_sequence"]<entry]
+                expected=pre_unit_revision(root,workflow,intent_refs[ordered[i-1]],prior["plan_check"],
+                    previous_intent,old_plan,plan,scope,prefix,historical=True)
+                if (plan.get("unit_revision")!=expected or value.get("revision_decision")
+                        or value.get("source_state")!="PLAN_REVIEW"
+                        or approval["knowledge_approval_ref"]==previous_intent["approval_ref"]
+                        or expected["previous_result"]!={"ref":intent["previous_result_ref"],
+                                                         "sha256":intent["previous_result_digest"]}):
+                    reject("Historical unit revision differs from approved PRE lineage")
         if plan.get("verification_revision"):
             if prior is None or approval.get("knowledge_approval_ref")==prior["approval"].get("knowledge_approval_ref"):
                 reject("Historical verification revision requires new ordinary approval")
