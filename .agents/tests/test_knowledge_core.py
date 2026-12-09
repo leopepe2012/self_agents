@@ -791,6 +791,66 @@ execution_units:
         with self.assertRaises(CheckError):
             completion_record(wrong_route,plan,records,digest,"TASK-001")
 
+    def test_w04b_dependency_revalidation_requires_prior_approved_snapshot(self):
+        from knowledge_execution_units import (projection, dependency_revalidation,
+                                                verify_completion, by_id)
+        from check_knowledge_targets import canonical_digest
+        raw=self.declaration().replace("paths: [src/B.java]",
+                                      "paths: [src/B.java]\n    allow_dependency_revalidation: true")
+        plan={"execution_unit_projection":projection(raw.encode(),["src/A.java","src/B.java"])}
+        history=[{"sequence":1,"from_state":"PRE_IMPLEMENT_TESTING","to_state":"IMPLEMENTATION","event":"baseline_ready"},
+                 {"sequence":2,"from_state":"IMPLEMENTATION","to_state":"TESTING","event":"implementation_ready"},
+                 {"sequence":3,"from_state":"TESTING","to_state":"IMPLEMENTATION","event":"production_failure"}]
+        state={"workflow_id":"w","current_state":"IMPLEMENTATION","history":history}
+        digest="a"*64
+        uid="TASK-002"
+        paths=by_id(plan)[uid]["paths"]
+        snapshot={paths[0]:{"sha256":"b"*64,"mode":420}}
+        base={"workflow_id":"w","execution_unit_id":uid,"state":"IMPLEMENTATION","role":"implementer",
+              "intent_digest":digest,"allowed_paths":paths,
+              "execution_unit_projection_digest":plan["execution_unit_projection"]["units_digest"],
+              "execution_unit_scope_digest":canonical_digest(paths)}
+        def boundary(entry, deps):
+            return {**base,"entry_sequence":entry,"slot_id":core.logical_slot(
+                {**state,"history":history[:entry]},digest,execution_unit_id=uid,role="implementer"),
+                "unit_dependency_receipts":{"TASK-001":{"ref":deps}},"baseline":{"ref":"baseline"}}
+        old=boundary(1,"a1")
+        new=boundary(3,"a2")
+        previous={"ref":"previous"}
+        records=[(old,{"outcome":"accepted","receipt":previous})]
+        completion={"unit_id":uid,"scope_digest":base["execution_unit_scope_digest"],
+                    "projection_digest":base["execution_unit_projection_digest"],
+                    "actual_paths":paths,"snapshot":snapshot}
+        prior={"intent_digest":digest,"ordinary_success":True,"pending":[],"findings":[],
+               "staging_schedule":None,"execution_unit_completion":completion}
+        evidence={"previous":prior,"baseline":{"entries":snapshot}}
+        def read(root, workflow, ref, **kwargs):
+            return evidence[ref["ref"]]
+        with patch("knowledge_core.pointer",side_effect=read):
+            proof=dependency_revalidation(Path("."),state,plan,records,new,snapshot,historical=True)
+            receipt={**prior,"outcome":"not_enabled","execution_unit_completion":
+                     {**completion,"actual_paths":[],"revalidation":proof}}
+            payload={"result":{"compile_validation":{"result":"passed"}},"gaps":[]}
+            self.assertEqual(verify_completion(Path("."),new,receipt,payload,[],historical=True,
+                                              state=state,plan=plan,records=records)["revalidation"],proof)
+            for invalid_state,invalid_plan,invalid_records,invalid_boundary,invalid_snapshot in (
+                ({**state,"history":history[:1]},plan,records,old,snapshot),
+                (state,{"execution_unit_projection":projection(self.declaration().encode(),
+                    ["src/A.java","src/B.java"])},records,new,snapshot),
+                (state,plan,[],new,snapshot),
+                (state,plan,records,boundary(3,"a1"),snapshot),
+                (state,plan,records,new,{paths[0]:{"sha256":"c"*64,"mode":420}})):
+                with self.assertRaises(CheckError):
+                    dependency_revalidation(Path("."),invalid_state,invalid_plan,invalid_records,
+                                            invalid_boundary,invalid_snapshot,historical=True)
+            with self.assertRaises(CheckError):
+                verify_completion(Path("."),new,{**receipt,"execution_unit_completion":
+                    {**receipt["execution_unit_completion"],"revalidation":{}}},payload,[],
+                    historical=True,state=state,plan=plan,records=records)
+            evidence["baseline"]={"entries":{}}
+            with self.assertRaises(CheckError):
+                dependency_revalidation(Path("."),state,plan,records,new,snapshot,historical=True)
+
     def test_w04c_handover_requires_pinned_regular_file_baseline(self):
         from knowledge_execution_units import projection,verify_handover_baseline
         raw=self.declaration().replace("paths: [src/B.java]",

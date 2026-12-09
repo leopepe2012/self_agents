@@ -1018,7 +1018,8 @@ def historical_stage(root,state,intent,boundary,resolution,previous,*,prior_reco
             reject("Historical pending result violates approved schedule")
         if "execution_unit_id" in boundary and resolution["outcome"]=="accepted":
             from knowledge_execution_units import verify_completion
-            verify_completion(root,boundary,receipt,payload,changed,historical=True)
+            verify_completion(root,boundary,receipt,payload,changed,historical=True,
+                              state=stage_state,plan=plan,records=prior_records)
         elif "execution_unit_completion" in receipt:
             reject("Unexpected execution unit completion evidence")
         from knowledge_execution_units import handover_checkpoint

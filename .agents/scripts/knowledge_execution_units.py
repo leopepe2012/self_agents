@@ -15,7 +15,7 @@ CONTRACT = "knowledge-execution-units/v1"
 DECLARATION = re.compile(r"^\s*execution_units\s*:")
 IDENTIFIER = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,127}")
 FIELDS = {"unit_id", "state", "role", "required", "dependencies", "change_ids", "paths"}
-OPTIONAL_FIELDS = {"reuse_only_paths", "handover_paths", "task_ids"}
+OPTIONAL_FIELDS = {"reuse_only_paths", "handover_paths", "task_ids", "allow_dependency_revalidation"}
 
 
 def reject(message):
@@ -92,6 +92,10 @@ def projection(raw, planned_paths):
             units[uid] = {"unit_id": uid, "state": stage, "role": role,
                           "required": required == "true", "dependencies": deps,
                           "change_ids": changes, "paths": paths}
+            if "allow_dependency_revalidation" in row:
+                if _scalar(row["allow_dependency_revalidation"]) != "true" or not deps:
+                    raise ValueError("Dependency revalidation requires explicit true and declared dependencies")
+                units[uid]["allow_dependency_revalidation"] = True
             tasks = _ids(row["task_ids"]) if "task_ids" in row else [uid]
             if "task_ids" in row:
                 if any(not re.fullmatch(r"TASK-(?!000)[0-9]{3}", task) for task in tasks):
@@ -337,6 +341,10 @@ def require_supported_execution(knowledge, plan, scope):
     """Fresh sequential units and narrow checked PRE reapproval; other lanes fail closed."""
     from knowledge_staging_schedule import unit_schedule
     schedule = scope.get("staging_schedule")
+    revalidation = any(unit.get("allow_dependency_revalidation") for unit in by_id(plan).values())
+    if revalidation and (schedule is not None or handover_owners(plan)):
+        raise CheckError("execution_unit_revalidation_unsupported",
+                         "Dependency revalidation requires disjoint units without knowledge staging")
     if unit_schedule(schedule):
         if any(unit.get("handover_paths") for unit in by_id(plan).values()):
             raise CheckError("unit_staging_not_enabled",
@@ -542,17 +550,88 @@ def unit_snapshot(root, paths):
     return {path: baseline_entry(root, path) for path in sorted(paths)}
 
 
-def make_completion(root, boundary, actual):
+def post_repair_entry(state):
+    entry = next((item for item in reversed(state["history"])
+                  if item["to_state"] == "IMPLEMENTATION"
+                  and item["from_state"] not in ("IMPLEMENTATION", "BLOCKED")), None)
+    if entry and entry["from_state"] == "TESTING" and entry.get("event") == "production_failure":
+        return entry
+    return None
+
+
+def dependency_revalidation(root, state, plan, records, boundary, snapshot, *, historical=False):
+    """Authorize zero delta only against a prior completion and changed dependency receipts.
+
+    The existing dispatch baseline is sparse. Require every unit path to have
+    a retained regular-file identity; do not infer a missing entry from Git
+    at replay time. The ordinary compile and reconciliation gates still apply.
+    """
+    from knowledge_core import logical_slot, pointer
+    uid = boundary["execution_unit_id"]
+    unit = by_id(plan).get(uid, {})
+    entry = post_repair_entry(state)
+    if (not entry or not unit.get("allow_dependency_revalidation")
+            or plan.get("unit_staging_candidate") or handover_owners(plan)
+            or boundary["slot_id"] != logical_slot(state, boundary["intent_digest"],
+                                                    execution_unit_id=uid, role="implementer")):
+        reject("Explicit unit success requires a delivery delta or approved POST dependency revalidation")
+    previous = [(b, e) for b, e in records if b.get("execution_unit_id") == uid
+                and b.get("intent_digest") == boundary["intent_digest"]
+                and b.get("state") == "IMPLEMENTATION" and b.get("role") == "implementer"
+                and type(b.get("entry_sequence")) is int
+                and 1 <= b["entry_sequence"] < entry["sequence"]]
+    if not previous:
+        reject("Dependency revalidation requires prior accepted unit evidence")
+    old, resolution = previous[-1]
+    original = {**state, "history": state["history"][:old["entry_sequence"]],
+                "current_state": "IMPLEMENTATION"}
+    deps = boundary.get("unit_dependency_receipts", {})
+    prior_deps = old.get("unit_dependency_receipts", {})
+    if (resolution.get("outcome") != "accepted" or not resolution.get("receipt")
+            or old["slot_id"] != logical_slot(original, boundary["intent_digest"],
+                                               execution_unit_id=uid, role="implementer")
+            or old.get("execution_unit_projection_digest") != boundary["execution_unit_projection_digest"]
+            or old.get("execution_unit_scope_digest") != boundary["execution_unit_scope_digest"]
+            or old.get("allowed_paths") != boundary["allowed_paths"]
+            or not deps or set(deps) != set(prior_deps) or deps == prior_deps):
+        reject("Dependency revalidation requires superseded dependency receipts and unchanged approved unit")
+    workflow = boundary["workflow_id"]
+    prior = pointer(root, workflow, resolution["receipt"], historical=historical)
+    completion = prior.get("execution_unit_completion", {})
+    baseline = pointer(root, workflow, boundary["baseline"], historical=historical)
+    if (prior.get("intent_digest") != boundary["intent_digest"]
+            or prior.get("ordinary_success") is not True or prior.get("findings") != []
+            or prior.get("pending") != [] or prior.get("staging_schedule") is not None
+            or completion.get("unit_id") != uid
+            or completion.get("scope_digest") != boundary["execution_unit_scope_digest"]
+            or completion.get("projection_digest") != boundary["execution_unit_projection_digest"]
+            or set(snapshot) != set(boundary["allowed_paths"])
+            or completion.get("snapshot") != snapshot
+            or any(not _file_identity(value) or baseline["entries"].get(path) != value
+                   for path, value in snapshot.items())):
+        reject("Dependency revalidation requires unchanged prior regular-file snapshot and pinned baseline")
+    return {"contract": "knowledge-unit-dependency-revalidation/v1",
+            "previous_receipt": resolution["receipt"], "previous_slot": old["slot_id"],
+            "previous_dependencies": prior_deps, "current_dependencies": deps,
+            "repair_entry": entry["sequence"]}
+
+
+def make_completion(root, boundary, actual, *, state=None, plan=None, records=()):
+    snapshot = unit_snapshot(root, boundary["allowed_paths"])
+    proof = None
     if not actual:
-        reject("Explicit unit success requires an actual delivery delta; no-op not approved")
+        if state is None or plan is None:
+            reject("Explicit unit success requires an actual delivery delta; no-op not approved")
+        proof = dependency_revalidation(root, state, plan, records, boundary, snapshot)
     return {"unit_id": boundary["execution_unit_id"],
             "scope_digest": boundary["execution_unit_scope_digest"],
             "projection_digest": boundary["execution_unit_projection_digest"],
             "actual_paths": sorted(actual),
-            "snapshot": unit_snapshot(root, boundary["allowed_paths"])}
+            "snapshot": snapshot, **({"revalidation": proof} if proof is not None else {})}
 
 
-def verify_completion(root, boundary, receipt, payload, actual, *, historical=False):
+def verify_completion(root, boundary, receipt, payload, actual, *, historical=False,
+                      state=None, plan=None, records=()):
     from knowledge_staging_schedule import unit_schedule, dispatch_authority
     schedule = receipt.get("staging_schedule")
     knowledge_ok = receipt.get("outcome") in ("not_enabled","enabled_no_capture_required","passed") and receipt.get("pending") == []
@@ -573,11 +652,12 @@ def verify_completion(root, boundary, receipt, payload, actual, *, historical=Fa
         knowledge_ok = False
     value = receipt.get("execution_unit_completion")
     if (not isinstance(value, dict)
-            or set(value) != {"unit_id", "scope_digest", "projection_digest", "actual_paths", "snapshot"}
+            or set(value) != ({"unit_id", "scope_digest", "projection_digest", "actual_paths", "snapshot"}
+                              | ({"revalidation"} if not actual else set()))
             or value["unit_id"] != boundary["execution_unit_id"]
             or value["scope_digest"] != boundary["execution_unit_scope_digest"]
             or value["projection_digest"] != boundary["execution_unit_projection_digest"]
-            or not actual or value["actual_paths"] != sorted(set(actual))
+            or value["actual_paths"] != sorted(set(actual))
             or not set(actual) <= set(boundary["allowed_paths"])
             or receipt.get("ordinary_success") is not True or not knowledge_ok
             or receipt.get("findings") != []
@@ -592,6 +672,10 @@ def verify_completion(root, boundary, receipt, payload, actual, *, historical=Fa
                 or not isinstance(entry["sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", entry["sha256"])
                 or type(entry["mode"]) is not int or entry["mode"] < 0):
             reject("Malformed retained unit file identity")
+    if not actual:
+        if state is None or plan is None or value["revalidation"] != dependency_revalidation(
+                root, state, plan, records, boundary, snapshot, historical=historical):
+            reject("Dependency revalidation differs from approved prior completion")
     if not historical and snapshot != unit_snapshot(root, boundary["allowed_paths"]):
         reject("Accepted execution unit evidence is stale: " + boundary["execution_unit_id"])
     return value
@@ -623,10 +707,8 @@ def completion_record(state, plan, records, intent_digest, uid):
     slot=logical_slot(state,intent_digest,execution_unit_id=uid,role=unit["role"])
     matches=[(b,e) for b,e in records if b["slot_id"]==slot]
     if not matches and not plan.get("unit_staging_candidate") and not handover_owners(plan):
-        entry=next((item for item in reversed(state["history"])
-                    if item["to_state"]=="IMPLEMENTATION"
-                    and item["from_state"] not in ("IMPLEMENTATION","BLOCKED")),None)
-        if entry and entry["from_state"]=="TESTING" and entry.get("event")=="production_failure":
+        entry=post_repair_entry(state)
+        if entry:
             matches=[(b,e) for b,e in records
                      if b.get("execution_unit_id")==uid and b.get("intent_digest")==intent_digest
                      and b.get("state")=="IMPLEMENTATION" and b.get("role")==unit["role"]
@@ -701,7 +783,13 @@ def satisfied_receipts(root, state, plan, records, intent_digest, ids, *, histor
             reject("Accepted unit return evidence cannot be parsed")
         shared = handover_owners(plan)
         actual = evidence.get("actual_changed_paths", [])
-        completion = verify_completion(root,b,receipt,payload,actual,historical=historical or bool(shared))
+        # Replay the completion against the history and receipt prefix that
+        # existed when this boundary was allocated, not today's stage entry.
+        position = next(i for i, (old, entry) in enumerate(records) if old == b and entry == e)
+        boundary_state = {**state, "history": state["history"][:b["entry_sequence"]],
+                          "current_state": "IMPLEMENTATION"}
+        completion = verify_completion(root,b,receipt,payload,actual,historical=historical or bool(shared),
+                                       state=boundary_state,plan=plan,records=records[:position])
         if shared:
             expected = _handover_frontier(root,state,plan,records,b,e,completion["snapshot"],
                                           historical=historical,target_unit=target_unit)

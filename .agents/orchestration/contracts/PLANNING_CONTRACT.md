@@ -321,8 +321,16 @@ Task checklists and natural-language inference cannot authorize mutation.
 Each IMPLEMENTATION dispatch supplies the declared `execution_unit_id` and full exact unit scope.
 The core derives the stable v2 logical slot, checks dependency receipts and current file identity,
 and preserves the existing single-boundary, retry and finalization authority. A substantive
-verified delivery delta and passed compile validation are required; no-op completion is not
-inferred. All mandatory units and their dependency closure must be satisfied before stage exit.
+verified delivery delta and passed compile validation are required by default; no-op completion is not
+inferred. A dependent unit may explicitly declare `allow_dependency_revalidation: true` in
+its approved mapping (requires dependencies, disjoint unstaged execution). Only a genuine
+POST `production_failure` re-entry with a prior accepted same-intent unit, superseded dependency
+receipts, unchanged regular-file snapshot for every approved unit path, and matching pinned
+dispatch baseline may complete with zero delivery delta. A new verified return, passed compile,
+no blocking gaps, and ordinary reconciliation are still required. The core retains and rederives
+the prior receipt/dependency proof in historical validation; first attempts, missing sparse
+baseline entries, changed files, and shared/staged revalidation are not eligible.
+All mandatory units and their dependency closure must be satisfied before stage exit.
 Legacy plans without the declaration retain existing behavior. Unsupported explicit intent
 revisions, unapproved shared paths, and profiled execution fail closed.
 

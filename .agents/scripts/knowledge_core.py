@@ -1206,8 +1206,10 @@ def _resolve(root, state, request, *, review=False):
             receipt, previous_ref, previous, ordinary_success=success)
     if success and "execution_unit_id" in boundary:
         from knowledge_execution_units import make_completion, verify_completion
-        receipt["execution_unit_completion"] = make_completion(root, boundary, actual)
-        verify_completion(root, boundary, receipt, payload, actual)
+        receipt["execution_unit_completion"] = make_completion(root, boundary, actual,
+                                                               state=state,plan=plan,records=records)
+        verify_completion(root, boundary, receipt, payload, actual,
+                          state=state,plan=plan,records=records)
     from knowledge_execution_units import handover_checkpoint
     transfer=handover_checkpoint(root,plan,boundary,receipt,actual)
     if transfer is not None:
