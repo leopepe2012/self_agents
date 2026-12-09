@@ -129,6 +129,13 @@ def plan_check(root, state, request, *, retained_receipt=None):
         reject("Expected boolean opt-in proposal")
     previous = k.get("intent")
     output = {"outcome": "passed", "findings": [], "transition_authorized": False}
+    from knowledge_staging_schedule import unit_schedule, unit_plan_feasibility
+    logical_staging = unit_schedule(checked["staging_schedule"])
+    if logical_staging and previous:
+        output.update(outcome="failed", findings=[{"code":"unit_staging_not_enabled",
+            "detail":"Logical schedule revision requires retained debt and approval lineage integration",
+            "path":checked["staging_ref"]}])
+        return output
     common = dict(implementation_plan=checked["plan_ref"], planned_path=checked["planned_paths"],
                   policy_snapshot=k["policy"]["ref"], propose_opt_in_bootstrap=opt_in)
     superseded = request.get("supersede_rationale", [])
@@ -159,7 +166,7 @@ def plan_check(root, state, request, *, retained_receipt=None):
     # Fresh delivery necessarily crosses tester-owned PRE before the writer.
     # Revision debt is checked from the candidate aggregate above, not inferred
     # from declarations that may already have been fulfilled.
-    if not output["findings"] and (output.get("enabled") or opt_in):
+    if not logical_staging and not output["findings"] and (output.get("enabled") or opt_in):
         from check_knowledge_targets import parse_v2_declaration
         _, targets, changes, _ = parse_v2_declaration(
             evidence_bytes(root, checked["plan_ref"], checked["plan_digest"]).decode("utf-8-sig"),
@@ -182,6 +189,24 @@ def plan_check(root, state, request, *, retained_receipt=None):
     except CheckError as exc:
         output["findings"].append({"code":exc.code,"detail":str(exc),"path":checked["plan_ref"]})
         output["outcome"]="failed"
+    if logical_staging and not output["findings"]:
+        try:
+            if not (output.get("enabled") or opt_in):
+                raise CheckError("unit_staging_invalid", "Logical staging requires enabled knowledge obligations")
+            from check_knowledge_targets import parse_v2_declaration
+            _, targets, changes, _ = parse_v2_declaration(
+                evidence_bytes(root, checked["plan_ref"], checked["plan_digest"]).decode("utf-8-sig"),
+                checked["plan_ref"])
+            output["unit_staging_candidate"] = unit_plan_feasibility(
+                checked["staging_schedule"], unit_projection, targets, changes,
+                preparation_required=preparation_declared)
+            # Diagnostic only. Never turn an incomplete runtime adapter into approval.
+            raise CheckError("unit_staging_not_enabled",
+                             "Logical schedule passes candidate feasibility; runtime and historical integration required")
+        except CheckError as exc:
+            output["findings"].append({"code":exc.code,"detail":str(exc),"path":checked["staging_ref"]})
+            output["outcome"]="failed"
+        return output
     verification=None
     if contract=="knowledge-plan-check/v4":
         from knowledge_plan_contract import verification_identity

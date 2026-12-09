@@ -326,3 +326,31 @@ delivery delta and passed compile validation; no-op completion is not inferred. 
 stage can advance only after all mandatory units and their dependencies are satisfied. Revisions,
 shared ownership and staged knowledge require their corresponding adapters before activation.
 Existing plans without this declaration retain legacy behavior.
+
+
+### Logical knowledge staging v2 (planning-only reader)
+
+A fresh explicit-unit plan with declared knowledge obligations may submit a
+versioned JSON schedule via the existing workflow-owned staging evidence reference.
+The reader preserves the exact original legacy physical dispatch-ID format; no
+historical schedule is converted.
+
+```json
+{
+  "contract": "knowledge-staging-schedule/v2",
+  "writer_unit_id": "TASK-002",
+  "allowed_before_writer_units": ["TASK-001"],
+  "allowed_before_writer_checkpoints": ["PRE_IMPLEMENT_TESTING"],
+  "must_reconcile_by": "IMPLEMENTATION_EXIT"
+}
+```
+
+The initial format has one mandatory implementation writer for the existing
+aggregate knowledge gate. Earlier checkpoints must match the required PRE route
+(including PREPARE_CODEBASE if declared), all writer dependencies must be authorized
+before the writer, and the writer's exact scope must cover declared knowledge
+document and registry obligations. Earlier units cannot depend on the writer or
+on unapproved earlier units. No physical retry IDs are reserved in this format.
+Candidate feasibility returns a diagnostic proof, not a passed plan or approval.
+**Activation and reconciliation refuse v2 until the live/retry/debt and historical
+adapters are integrated.** A valid candidate must not be used to authorize dispatch.

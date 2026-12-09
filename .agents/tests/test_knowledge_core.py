@@ -753,5 +753,64 @@ execution_units:
             core.logical_slot(state, intent, execution_unit_id="TASK-001", role="tester")
 
 
+    def test_w04d_logical_schedule_candidate_feasibility_and_legacy_reader(self):
+        import json
+        from copy import deepcopy
+        from check_knowledge_targets import INDEX, read_staging_schedule
+        from knowledge_execution_units import projection, require_supported_execution
+        from knowledge_staging_schedule import (UNIT_SCHEDULE_CONTRACT, UNIT_DEADLINE,
+            validate_unit_schedule, unit_plan_feasibility, validate_schedule)
+        doc = ".agents/knowledge/domain/refund.md"
+        raw = self.declaration().replace("paths: [src/B.java]",
+                                          "paths: [src/B.java, " + doc + ", " + INDEX + "]").encode()
+        value = projection(raw, ["src/A.java", "src/B.java", doc, INDEX])
+        schedule = {"contract": UNIT_SCHEDULE_CONTRACT, "writer_unit_id": "TASK-002",
+                    "allowed_before_writer_units": ["TASK-001"],
+                    "allowed_before_writer_checkpoints": ["PRE_IMPLEMENT_TESTING"],
+                    "must_reconcile_by": UNIT_DEADLINE}
+        targets = {"cap": {"doc": doc}}
+        changes = {"cap": {"operation": "register"}}
+        proof = unit_plan_feasibility(schedule, value, targets, changes, preparation_required=False)
+        self.assertEqual(proof["required_writer_paths"], sorted([doc, INDEX]))
+        self.assertFalse(proof["activation_authorized"])
+        self.assertEqual(validate_unit_schedule(schedule), schedule)
+        for candidate in (
+            {**schedule, "writer_unit_id":"TASK-999"},
+            {**schedule, "allowed_before_writer_units":[]},
+            {**schedule, "allowed_before_writer_units":["TASK-001", "TASK-999"]},
+            {**schedule, "allowed_before_writer_units":["TASK-001", "task-001"]},
+            {**schedule, "allowed_before_writer_checkpoints":[]},
+            {**schedule, "must_reconcile_by":"COMPLETED"},
+            {**schedule, "writer_dispatch_id":"physical-attempt"},
+        ):
+            with self.subTest(candidate=candidate), self.assertRaises(CheckError):
+                unit_plan_feasibility(candidate, value, targets, changes, preparation_required=False)
+        for changed in (None, {**value, "units": [{**u, "required":False} if u["unit_id"]=="TASK-002" else u
+                                                   for u in value["units"]]},
+                        {**value, "units":[{**u, "paths":["src/B.java"]} if u["unit_id"]=="TASK-002" else u
+                                           for u in value["units"]]}):
+            with self.assertRaises(CheckError):
+                unit_plan_feasibility(schedule, changed, targets, changes, preparation_required=False)
+        with self.assertRaises(CheckError):
+            unit_plan_feasibility(schedule, value, targets, changes, preparation_required=True)
+        prep = {**schedule, "allowed_before_writer_checkpoints":["PREPARE_CODEBASE", "PRE_IMPLEMENT_TESTING"]}
+        self.assertFalse(unit_plan_feasibility(prep, value, targets, changes,
+                                               preparation_required=True)["activation_authorized"])
+        with self.assertRaises(CheckError):
+            unit_plan_feasibility(schedule, value, {}, {}, preparation_required=False)
+        with patch("check_knowledge_targets.evidence_bytes", return_value=json.dumps(schedule).encode()):
+            self.assertEqual(read_staging_schedule(Path("."), "schedule.json", planning_only=True), schedule)
+            with self.assertRaises(CheckError) as caught:
+                read_staging_schedule(Path("."), "schedule.json")
+            self.assertEqual(caught.exception.code, "unit_staging_not_enabled")
+        with self.assertRaises(CheckError):
+            require_supported_execution({}, {}, {"staging_schedule":schedule})
+        legacy={"writer_dispatch_id":"writer-1","before_writer_dispatch_ids":["pre-1"]}
+        with patch("check_knowledge_targets.evidence_bytes", return_value=json.dumps(legacy).encode()):
+            self.assertEqual(read_staging_schedule(Path("."), "schedule.json"), legacy)
+            self.assertEqual(read_staging_schedule(Path("."), "schedule.json", planning_only=True), legacy)
+        self.assertEqual(validate_schedule(legacy), legacy)
+
+
 if __name__ == "__main__":
     unittest.main()

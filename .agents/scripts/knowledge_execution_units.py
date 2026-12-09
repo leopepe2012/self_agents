@@ -196,6 +196,10 @@ def verify_retained(root, plan, approval, *, historical=False):
 
 def require_supported_execution(knowledge, plan, scope):
     """Initial executable lane excludes unimplemented staging/revision adapters."""
+    from knowledge_staging_schedule import unit_schedule
+    if unit_schedule(scope.get("staging_schedule")):
+        raise CheckError("unit_staging_not_enabled",
+                         "Logical schedule v2 cannot bind before runtime and historical integration")
     if "execution_unit_projection" not in plan:
         return
     if ("contract_profile" in knowledge or plan.get("outcome") != "not_enabled"

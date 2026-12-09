@@ -15,6 +15,100 @@ def reject(message):
     raise CheckError("staging_amendment_invalid",message)
 
 
+UNIT_SCHEDULE_CONTRACT = "knowledge-staging-schedule/v2"
+UNIT_SCHEDULE_FIELDS = {"contract", "writer_unit_id", "allowed_before_writer_units",
+                        "allowed_before_writer_checkpoints", "must_reconcile_by"}
+UNIT_DEADLINE = "IMPLEMENTATION_EXIT"
+EARLY_CHECKPOINTS = ("PREPARE_CODEBASE", "PRE_IMPLEMENT_TESTING")
+
+
+def unit_schedule(value):
+    return isinstance(value, dict) and value.get("contract") == UNIT_SCHEDULE_CONTRACT
+
+
+def unit_schedule_error(message):
+    raise CheckError("unit_staging_invalid", message)
+
+
+def validate_unit_schedule(value):
+    """Versioned planning format, never reinterpret a legacy dispatch ID."""
+    from knowledge_execution_units import IDENTIFIER
+    if not unit_schedule(value) or set(value) != UNIT_SCHEDULE_FIELDS:
+        unit_schedule_error("Expected exact logical unit schedule v2 fields")
+    writer = value["writer_unit_id"]
+    earlier = value["allowed_before_writer_units"]
+    checkpoints = value["allowed_before_writer_checkpoints"]
+    if (not isinstance(writer, str) or not IDENTIFIER.fullmatch(writer)
+            or writer.upper() in EARLY_CHECKPOINTS
+            or not isinstance(earlier, list)
+            or any(not isinstance(uid, str) or not IDENTIFIER.fullmatch(uid)
+                   or uid.upper() in EARLY_CHECKPOINTS for uid in earlier)
+            or len({uid.casefold() for uid in earlier}) != len(earlier)
+            or writer.casefold() in {uid.casefold() for uid in earlier}
+            or not isinstance(checkpoints, list)
+            or any(not isinstance(cp, str) or cp not in EARLY_CHECKPOINTS for cp in checkpoints)
+            or checkpoints != [cp for cp in EARLY_CHECKPOINTS if cp in checkpoints]
+            or value["must_reconcile_by"] != UNIT_DEADLINE):
+        unit_schedule_error("Invalid writer, earlier units, checkpoints or supported deadline")
+    return value
+
+
+def unit_plan_feasibility(schedule, projection, targets, changes, *, preparation_required):
+    """Check necessary fresh-plan deferral feasibility before any approval.
+
+    This MVP retains the existing aggregate single-writer reconciliation gate.
+    The schedule references only checked units and fixed earlier stage
+    checkpoints; it does not reserve attempts, grant dispatch, or migrate debt.
+    """
+    from check_knowledge_targets import INDEX
+    validate_unit_schedule(schedule)
+    if not isinstance(projection, dict) or not projection.get("units"):
+        unit_schedule_error("Logical schedule requires an explicit checked execution-unit projection")
+    if not (targets or changes):
+        unit_schedule_error("Logical schedule requires declared knowledge obligations")
+    units = {row["unit_id"]: row for row in projection["units"]}
+    writer_id = schedule["writer_unit_id"]
+    writer = units.get(writer_id)
+    earlier = set(schedule["allowed_before_writer_units"])
+    if (writer is None or not writer["required"]
+            or (writer["state"], writer["role"]) != ("IMPLEMENTATION", "implementer")):
+        unit_schedule_error("Designated writer must be a mandatory approved implementation unit")
+    if not earlier <= units.keys():
+        unit_schedule_error("Earlier unit is not present in the checked projection")
+    expected_checkpoints = list(EARLY_CHECKPOINTS if preparation_required else EARLY_CHECKPOINTS[1:])
+    if schedule["allowed_before_writer_checkpoints"] != expected_checkpoints:
+        unit_schedule_error("Schedule must cover the actual required PRE checkpoints")
+    def ancestors(uid):
+        result = set()
+        remaining = list(units[uid]["dependencies"])
+        while remaining:
+            dep = remaining.pop()
+            if dep not in units or dep == uid:
+                unit_schedule_error("Invalid dependency graph for logical schedule")
+            if dep not in result:
+                result.add(dep)
+                remaining.extend(units[dep]["dependencies"])
+        return result
+    if not ancestors(writer_id) <= earlier:
+        unit_schedule_error("Every writer dependency must have approved pre-writer deferral")
+    for uid in sorted(earlier):
+        if not ancestors(uid) <= earlier:
+            unit_schedule_error("Earlier unit dependency would cross the writer deadline: " + uid)
+    required_paths = {target["doc"] for target in targets.values()}
+    if changes:
+        required_paths.add(INDEX)
+    if not required_paths <= set(writer["paths"]):
+        unit_schedule_error("Writer scope misses declared obligation paths: "
+                            + ", ".join(sorted(required_paths - set(writer["paths"]))))
+    return {"contract": UNIT_SCHEDULE_CONTRACT,
+            "schedule_digest": canonical_digest(schedule),
+            "projection_digest": projection["units_digest"],
+            "writer_unit_id": writer_id,
+            "required_writer_paths": sorted(required_paths),
+            "must_reconcile_by": UNIT_DEADLINE,
+            "activation_authorized": False}
+
+
 def validate_schedule(value):
     if (not isinstance(value,dict) or set(value)!={"writer_dispatch_id","before_writer_dispatch_ids"}
             or not isinstance(value["before_writer_dispatch_ids"],list)):

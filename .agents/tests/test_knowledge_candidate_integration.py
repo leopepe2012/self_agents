@@ -1338,7 +1338,10 @@ class CandidateIntegrationTests(unittest.TestCase):
     def test_w02_default_plan_check_requires_pinned_schedule_before_pre(self):
         self.check_pending_plan_reservation(harness=False)
 
-    def check_pending_plan_reservation(self,*,harness):
+    def test_w04d_logical_schedule_plan_check_is_diagnostic_only(self):
+        self.check_pending_plan_reservation(harness=False, logical=True)
+
+    def check_pending_plan_reservation(self,*,harness,logical=False):
         import knowledge_worktree as worktree
         from test_check_knowledge_targets import INDEX, DOCS, REFUND, fence
         ws = Workspace(self, index=False)
@@ -1370,6 +1373,12 @@ class CandidateIntegrationTests(unittest.TestCase):
             "knowledge_registry_changes:\n"
             f"  - capability: {REFUND}\n    doc: {doc}\n"
             f"    operation: register\n    sources: [src/refund/**, {verification}]\n    tasks: [TASK-001]\n"))
+        if logical:
+            ws.write(plan,(root/plan).read_text(encoding="utf-8")+"\n"+fence(
+                "execution_units:\n"
+                "  - unit_id: TASK-001\n    state: IMPLEMENTATION\n    role: implementer\n"
+                "    required: true\n    dependencies: []\n    change_ids: [CHG-001]\n"
+                f"    paths: [{source}, {INDEX}, {doc}]\n"))
         subprocess.run(["git", "add", "-f", "--", plan], cwd=root, check=True, capture_output=True)
         ws.commit("fixture plan")
         status = {}
@@ -1396,6 +1405,28 @@ class CandidateIntegrationTests(unittest.TestCase):
                 "--core-request", req["ref"]], capture_output=True, text=True, encoding="utf-8", timeout=30)
             self.assertEqual(sha256((root/state_ref).read_bytes()), before["sha256"])
             return p.returncode, json.loads(p.stdout)
+        if logical:
+            from knowledge_staging_schedule import UNIT_SCHEDULE_CONTRACT, UNIT_DEADLINE
+            from check_knowledge_targets import read_staging_schedule
+            schedule={"contract":UNIT_SCHEDULE_CONTRACT,"writer_unit_id":"TASK-001",
+                      "allowed_before_writer_units":[],
+                      "allowed_before_writer_checkpoints":["PRE_IMPLEMENT_TESTING"],
+                      "must_reconcile_by":UNIT_DEADLINE}
+            ref=save(folder+"logical-staging.json",schedule)["ref"]
+            code,result=check(ref)
+            self.assertNotEqual(code,0,result)
+            self.assertIn("unit_staging_not_enabled",[f["code"] for f in result["findings"]])
+            self.assertFalse(result["unit_staging_candidate"]["activation_authorized"])
+            self.assertEqual(result["unit_staging_candidate"]["required_writer_paths"],sorted([INDEX,doc]))
+            self.assertFalse(result["transition_authorized"])
+            with self.assertRaises(CheckError):
+                read_staging_schedule(root,ref)
+            wrong=save(folder+"wrong-logical-staging.json",{**schedule,"writer_unit_id":"TASK-999"})["ref"]
+            code,result=check(wrong)
+            self.assertNotEqual(code,0,result)
+            self.assertIn("unit_staging_invalid",[f["code"] for f in result["findings"]])
+            self.assertNotIn("unit_staging_candidate",result)
+            return
         code, result = check(None)
         self.assertNotEqual(code, 0, result)
         self.assertIn("staging_schedule_required", [f["code"] for f in result["findings"]])

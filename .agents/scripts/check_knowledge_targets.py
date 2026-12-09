@@ -1546,10 +1546,12 @@ def schedule_identity(root: Path, workflow: str, ref: str | None) -> dict:
     if not ref.startswith(RUNTIME_PREFIX + workflow + "-evidence/") or not ref.endswith(".json"):
         scope_error("Schedule must be canonical workflow JSON evidence", ref)
     digest = digest_bytes(evidence_bytes(root, ref))
-    schedule = read_staging_schedule(root, ref, digest)
-    ids = [schedule["writer_dispatch_id"], *schedule["before_writer_dispatch_ids"]]
-    if any(i != i.strip() or re.search(r"[\x00-\x1f\x7f]", i) for i in ids):
-        scope_error("Schedule IDs must be exact nonblank logical dispatch identities", ref)
+    schedule = read_staging_schedule(root, ref, digest, planning_only=True)
+    from knowledge_staging_schedule import unit_schedule
+    if not unit_schedule(schedule):
+        ids = [schedule["writer_dispatch_id"], *schedule["before_writer_dispatch_ids"]]
+        if any(i != i.strip() or re.search(r"[\x00-\x1f\x7f]", i) for i in ids):
+            scope_error("Schedule IDs must be exact nonblank logical dispatch identities", ref)
     return {"staging_ref": ref, "staging_digest": digest, "staging_schedule": schedule}
 
 
@@ -1813,9 +1815,16 @@ def pending_keys(items: list) -> set:
         raise CheckError("evidence_unusable", "Malformed pending obligations") from exc
 
 
-def read_staging_schedule(root: Path, ref: str, digest: str | None = None) -> dict:
+def read_staging_schedule(root: Path, ref: str, digest: str | None = None, *, planning_only=False) -> dict:
     raw = evidence_bytes(root, ref, digest)
     value = strict_json(raw, ref, "staging_invalid")
+    from knowledge_staging_schedule import unit_schedule, validate_unit_schedule
+    if unit_schedule(value):
+        validate_unit_schedule(value)
+        if not planning_only:
+            raise CheckError("unit_staging_not_enabled",
+                             "Logical schedule v2 is planning-only until runtime and historical guards are integrated", ref)
+        return value
     if (not isinstance(value, dict) or set(value) != {"writer_dispatch_id", "before_writer_dispatch_ids"}
             or not isinstance(value["writer_dispatch_id"], str) or not value["writer_dispatch_id"].strip()
             or not isinstance(value["before_writer_dispatch_ids"], list)
