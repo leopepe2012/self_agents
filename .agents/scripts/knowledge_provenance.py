@@ -146,9 +146,10 @@ def verify(root,state,intents,intent_refs,ordered,records):
         scope=pointer(root,workflow,plan["scope_check"],historical=True)
         verify_plan_contract(k,plan,scope)
         from knowledge_execution_units import verify_retained, verify_staging_plan, require_supported_execution
+        from knowledge_staging_schedule import unit_schedule
         verify_retained(root, plan, approval, historical=True)
-        if plan.get("unit_staging_candidate"):
-            require_supported_execution(k,plan,scope)
+        require_supported_execution(k,plan,scope)
+        if unit_schedule(scope.get("staging_schedule")):
             raw=pointer(root,workflow,plan["execution_unit_projection"]["source_snapshot"],json=False,historical=True)
             verify_staging_plan(plan,scope,raw)
         verify_retained_verification(root,plan,historical=True)

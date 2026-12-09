@@ -4383,6 +4383,10 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                             self.assertEqual(bool(committed["pending"]),not success)
                             if not success:
                                 self.assertNotIn("execution_unit_completion",committed)
+                                before=(root/state_ref).read_bytes()
+                                with self.assertRaises(CheckError):
+                                    advance("implementation_ready","TESTING")
+                                self.assertEqual((root/state_ref).read_bytes(),before)
                                 continue
                             self.assertIn("execution_unit_completion",committed)
                     if revision_debt_probe and success and stage in ("PRE_IMPLEMENT_TESTING","IMPLEMENTATION"):

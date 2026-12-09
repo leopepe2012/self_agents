@@ -668,6 +668,8 @@ execution_units:
             valid.replace("required: true", "required: false"),
             valid.replace("required: true", "required: maybe"),
             valid.replace("change_ids: [CHG-001]", "change_ids: []"),
+            valid.replace("change_ids: [CHG-001]", "change_ids: [CHG-002]"),
+            valid.replace("change_ids: [CHG-001]", "change_ids: [chg-002]"),
             valid.replace("required: true", "required: true\n    required: false"),
             valid + valid,
             valid.rsplit("```", 1)[0],

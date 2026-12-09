@@ -932,6 +932,21 @@ def historical_stage(root,state,intent,boundary,resolution,previous,*,prior_reco
                 or value.get("transition_authorized") is not False):
             reject("Historical reconciliation receipt identity differs")
     receipt_identity(readiness,phase,allowed_outcomes)
+    if unit_schedule(schedule):
+        from knowledge_staging_schedule import _debt_keys, pending_reservation_issue, writer_scope_issue
+        pending = _debt_keys(readiness.get("pending"),set(intent["planned_paths"]))
+        if previous:
+            earlier = read(previous)
+            if pending - _debt_keys(earlier.get("pending"),set(intent["planned_paths"])):
+                reject("Historical logical preflight reopens fulfilled obligation")
+        if boundary["contract"] == MUTATION:
+            issue = pending_reservation_issue(schedule,readiness,boundary["dispatch_id"],stage,boundary=boundary)
+            issue = issue or writer_scope_issue(schedule,readiness,boundary["dispatch_id"],stage,
+                                                boundary["allowed_paths"],boundary=boundary)
+            if issue:
+                reject("Historical logical preflight violates approved authority: "+issue)
+        elif pending:
+            reject("Historical logical review has outstanding debt")
     from knowledge_return_rejection import is_rejected,verify
     if is_rejected(resolution):
         verify(root,workflow,boundary,resolution,historical=True)

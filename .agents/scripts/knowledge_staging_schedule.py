@@ -344,6 +344,13 @@ def unit_debt_checkpoint(intent, schedule, boundary, preflight, receipt, previou
         prior = checkpoint(previous, "result")
         if before - prior or after - prior:
             raise CheckError("completed_obligation_rolled_back", "Fulfilled logical obligation is pending again")
+        for current in (preflight,receipt):
+            if ("actual_registry" in current and previous.get("actual_registry")==current["actual_registry"]
+                    and previous.get("registry_digest")!=current.get("registry_digest")):
+                raise CheckError("registry_conflict", "Registry bytes changed without semantic operation")
+    if ("actual_registry" in receipt and preflight.get("actual_registry")==receipt["actual_registry"]
+            and preflight.get("registry_digest")!=receipt.get("registry_digest")):
+        raise CheckError("registry_conflict", "Registry bytes changed after preflight without semantic operation")
     if after - before:
         raise CheckError("completed_obligation_rolled_back", "Logical obligation reopened after preflight")
     if kind == "writer":

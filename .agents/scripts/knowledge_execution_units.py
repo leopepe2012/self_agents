@@ -342,6 +342,10 @@ def satisfied_receipts(root, state, plan, records, intent_digest, ids, *, histor
                 wanted.add(dep)
                 pending.append(dep)
     workflow = state["workflow_id"]
+    schedule = None
+    if plan.get("unit_staging_candidate"):
+        scope = pointer(root,workflow,plan["scope_check"],historical=historical)
+        schedule = scope["staging_schedule"]
     result = {}
     for uid in sorted(wanted):
         unit = units[uid]
@@ -357,7 +361,9 @@ def satisfied_receipts(root, state, plan, records, intent_digest, ids, *, histor
             reject("Accepted unit differs from approved identity: " + uid)
         receipt = pointer(root, workflow, e["receipt"], historical=historical)
         from knowledge_staging_schedule import unit_schedule, unit_debt_checkpoint
-        if unit_schedule(receipt.get("staging_schedule")):
+        if receipt.get("intent_digest") != intent_digest or receipt.get("staging_schedule") != schedule:
+            reject("Accepted unit reconciliation differs from approved intent or schedule")
+        if unit_schedule(schedule):
             position = next(i for i,(old,entry) in enumerate(records) if old == b and entry == e)
             previous_ref = next((entry["receipt"] for old,entry in reversed(records[:position])
                 if old["intent_digest"] == intent_digest and entry.get("receipt")
@@ -366,7 +372,7 @@ def satisfied_receipts(root, state, plan, records, intent_digest, ids, *, histor
             intent = pointer(root,workflow,provenance["intent"],historical=historical)
             preflight = pointer(root,workflow,b["preflight"],historical=historical)
             previous = pointer(root,workflow,previous_ref,historical=historical) if previous_ref else None
-            proof = unit_debt_checkpoint(intent, intent["staging_schedule"], b, preflight, receipt,
+            proof = unit_debt_checkpoint(intent, schedule, b, preflight, receipt,
                                          previous_ref, previous, ordinary_success=True)
             if receipt.get("unit_debt") != proof:
                 reject("Accepted unit debt lineage differs from committed checkpoints")
