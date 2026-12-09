@@ -155,6 +155,10 @@ def propose(root, ref, state):
         pointer = k["policy"]
         outcome = "already_initialized"
     else:
+        # Fresh enrollment cannot absorb an explicitly retained cancellation
+        # delta into a successor's initial baseline, including legacy profiles.
+        import knowledge_worktree
+        knowledge_worktree.require_no_retained_cancellation(root, workflow)
         # No registry inspection for disabled mode; no disk writes.
         status = {}
         status_preview(root, argparse.Namespace(policy_snapshot=None), status)

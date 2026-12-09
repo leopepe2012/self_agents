@@ -131,7 +131,7 @@ Build only the approved production surfaces when a neutral scaffold is valid for
 - **Agent:** `implementer`
 - **Approval required:** no
 - **Expected outputs:** `codebase_preparation_manifest`, `compile_validation`
-- **Allowed events:** `codebase_prepared`, `preparation_blocked`
+- **Allowed events:** `codebase_prepared`, `preparation_blocked`, `cancelled`
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `repository_rules`, `project_skills`, `constraints`, `notes`
 
@@ -142,7 +142,7 @@ Create or normalize the minimal spec-first test baseline from the approved `veri
 - **Agent:** `tester`
 - **Approval required:** no
 - **Expected outputs:** `pre_test_report`, `base_spec_test_manifest`, `test_artifacts`
-- **Allowed events:** `baseline_ready`, `test_artifact_failure`, `pre_testing_blocked`, `spec_or_scope_change_required`
+- **Allowed events:** `baseline_ready`, `test_artifact_failure`, `pre_testing_blocked`, `spec_or_scope_change_required`, `cancelled`
 - The PRE source is `IMPLEMENTATION` for the initial implementation only. Review remediation proceeds directly to `REMEDIATION`, then final `TESTING`.
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `repository_rules`, `project_skills`, `constraints`, `notes`
@@ -154,7 +154,7 @@ Implement the approved fix without expanding scope. Re-running the approved `bas
 - **Agent:** `implementer`
 - **Approval required:** no
 - **Expected outputs:** `changed_files`, `implementation_report`, `documentation_updates`, `comment_coverage`, `compile_validation`
-- **Allowed events:** `fix_ready`, `compile_failed`, `blocked`
+- **Allowed events:** `fix_ready`, `compile_failed`, `blocked`, `cancelled`
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `repository_rules`, `project_skills`, `constraints`, `notes`
 
@@ -165,7 +165,7 @@ Final post-implementation/remediation gate: update approved test-only artifacts 
 - **Agent:** `tester`
 - **Approval required:** no
 - **Expected outputs:** `test_report`, `test_artifacts`, `test_execution_summary`, `failure_classification`, `verification_coverage`
-- **Allowed events:** `tests_passed`, `production_failure`, `test_artifact_failure`, `testing_blocked`
+- **Allowed events:** `tests_passed`, `production_failure`, `test_artifact_failure`, `testing_blocked`, `cancelled`
 - `testing_source_state` is `IMPLEMENTATION`, `REMEDIATION`, or `TEST_REMEDIATION`.
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `repository_rules`, `project_skills`, `constraints`, `notes`
@@ -177,7 +177,7 @@ Review the fix for correctness, regression risk, side effects, compatibility, an
 - **Agent:** `code_reviewer`
 - **Approval required:** no
 - **Expected outputs:** `review_report`, `review_findings`, `review_summary`, `documentation_comment_findings`
-- **Allowed events:** `review_accepted`, `findings_found`, `blocked`
+- **Allowed events:** `review_accepted`, `findings_found`, `blocked`, `cancelled`
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `repository_rules`, `project_skills`, `constraints`, `notes`
 
@@ -198,7 +198,7 @@ Address accepted review findings within the approved remediation scope.
 - **Agent:** `implementer`
 - **Approval required:** no
 - **Expected outputs:** `remediated_findings`, `remediation_report`, `documentation_updates`, `comment_coverage`, `compile_validation`
-- **Allowed events:** `remediation_ready`, `compile_failed`, `blocked`
+- **Allowed events:** `remediation_ready`, `compile_failed`, `blocked`, `cancelled`
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `constraints`, `notes`
 
@@ -234,6 +234,8 @@ Record cancellation or rejection without further modification.
 - **Metadata · additional context:** `notes`
 
 ## Transitions
+
+The `cancelled` edges from core execution phases are orchestrator-only user decisions, not agent result events. Require the recorded idle-frontier cancellation confirmation in the runtime contract; reconcile outstanding work before cancellation, and retain all partial delivery evidence.
 
 Every legal move. A transition may fire only when its guard holds; approval-gated targets also require the explicit user approval noted on the state above.
 
@@ -306,6 +308,12 @@ Every legal move. A transition may fire only when its guard holds; approval-gate
 | `BUG_ANALYSIS` | `cancelled` | `user_cancelled` | `CANCELLED` |
 | `FIX_PLANNING` | `clarification_needed` | `blocking_plan_questions_present_and_resume_state_recorded` | `CLARIFICATION_REQUIRED` |
 | `CLARIFICATION_REQUIRED` | `clarification_received` | `user_response_recorded_and_resume_state_is_fix_planning` | `FIX_PLANNING` |
+| `PREPARE_CODEBASE` | `cancelled` | `user_cancelled_at_idle_frontier` | `CANCELLED` |
+| `PRE_IMPLEMENT_TESTING` | `cancelled` | `user_cancelled_at_idle_frontier` | `CANCELLED` |
+| `IMPLEMENTATION` | `cancelled` | `user_cancelled_at_idle_frontier` | `CANCELLED` |
+| `TESTING` | `cancelled` | `user_cancelled_at_idle_frontier` | `CANCELLED` |
+| `CODE_REVIEW` | `cancelled` | `user_cancelled_at_idle_frontier` | `CANCELLED` |
+| `REMEDIATION` | `cancelled` | `user_cancelled_at_idle_frontier` | `CANCELLED` |
 | `BLOCKED` | `cancelled` | `user_cancelled` | `CANCELLED` |
 | `CLARIFICATION_REQUIRED` | `clarification_received` | `user_response_recorded_and_resume_state_is_complexity_assessment` | `COMPLEXITY_ASSESSMENT` |
 | `CLARIFICATION_REQUIRED` | `clarification_received` | `user_response_recorded_and_resume_state_is_quick_fix_planning` | `QUICK_FIX_PLANNING` |

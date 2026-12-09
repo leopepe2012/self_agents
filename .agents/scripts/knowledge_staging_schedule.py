@@ -26,6 +26,89 @@ def validate_schedule(value):
     return value
 
 
+def plan_reservation_issue(targets,changes,schedule,*,fresh,harness=False,before_writer_count=1):
+    """Legacy dispatch-ID schedule feasibility, without inventing task identity.
+
+    Every fresh v6 delivery crosses PRE before implementation. A nonempty
+    declaration creates aggregate obligations; no capture/no debt is exempt.
+    Revision debt cannot be inferred from declaration alone. Preserve the
+    pinned harness rule for target-bearing revisions until unit-aware planning.
+    """
+    if fresh and (targets or changes):
+        if not schedule or len(schedule["before_writer_dispatch_ids"])<before_writer_count:
+            return ("Pending capture requires approved earlier PRE dispatch reservation and a designated writer before plan approval; "
+                    f"required earlier reservations: {before_writer_count}")
+        validate_schedule(schedule)
+    elif harness and targets and not schedule:
+        return "Harness capture targets require a staging schedule before PRE"
+    return None
+
+
+def revision_reservation_issue(schedule,pending,used_ids,*,before_writer_count):
+    """Check necessary future capacity without guessing the legacy dispatch IDs.
+
+    A revision may keep fulfilled declarations without reserving fictional
+    work. If debt exists, a named writer must not already be consumed; PRE
+    routes additionally require enough unused earlier IDs after the consumed
+    ordered prefix. Immediate remediation can settle directly without staging.
+    """
+    if not pending:
+        return None
+    if not schedule:
+        return ("Revision has outstanding knowledge and requires a future PRE reservation and writer"
+                if before_writer_count else None)
+    validate_schedule(schedule)
+    used=set(used_ids)
+    writer=schedule["writer_dispatch_id"]
+    earlier=schedule["before_writer_dispatch_ids"]
+    if writer in used:
+        return "Revision has outstanding knowledge but the designated writer identity is already consumed"
+    frontier=max((i for i,did in enumerate(earlier) if did in used),default=-1)
+    if sum(did not in used for did in earlier[frontier+1:])<before_writer_count:
+        return "Revision has outstanding knowledge but insufficient unused ordered PRE reservations"
+    return None
+
+
+def pending_reservation_issue(schedule,preflight,did,stage):
+    """Use actual preflight debt and the same deferral eligibility as result."""
+    if not (preflight.get("pending") or preflight.get("outcome")=="pending"):
+        return None
+    if stage=="TESTING":
+        return f"Pending preflight dispatch {did}: final TESTING cannot defer knowledge; reconcile the designated writer first"
+    if stage in ("PREPARE_CODEBASE","PRE_IMPLEMENT_TESTING"):
+        if not schedule or did not in schedule["before_writer_dispatch_ids"]:
+            return (f"Pending preflight dispatch {did} has no reservation; "
+                    "reserve PRE retries before approval or publish an approved staging-schedule amendment")
+    # IMPLEMENTATION/REMEDIATION can reconcile directly; scope feasibility
+    # for a nondeferred writer is enforced by writer_scope_issue.
+    return None
+
+
+def writer_scope_issue(schedule,preflight,did,stage,scope):
+    if stage not in ("IMPLEMENTATION","REMEDIATION"):
+        return None
+    pending=preflight.get("pending",[])
+    if not pending:
+        if preflight.get("outcome")=="pending":
+            return "Pending writer preflight lacks explicit obligation paths"
+        return None
+    # Earlier IDs may leave debt only under the existing approved schedule.
+    # The designated writer and any non-deferred implementer must settle it.
+    if schedule and did in schedule["before_writer_dispatch_ids"]:
+        return None
+    paths=set()
+    for obligation in pending:
+        if (not isinstance(obligation,dict)
+                or obligation.get("code") not in ("registry_operation_pending","target_doc_pending")
+                or not isinstance(obligation.get("path"),str) or not obligation["path"]):
+            return "Pending writer preflight lacks explicit recognized obligation paths"
+        paths.add(obligation["path"])
+    missing=paths-set(scope)
+    if missing:
+        return "Pending writer scope does not cover required knowledge paths: "+", ".join(sorted(missing))
+    return None
+
+
 def additions(prior,new,boundaries):
     validate_schedule(prior)
     validate_schedule(new)

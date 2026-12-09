@@ -68,6 +68,60 @@ class CanonicalStateModelTests(unittest.TestCase):
                 model(folder, name)
 
 
+class OutstandingStopAssessmentTests(unittest.TestCase):
+    def test_w01b_stop_routing_never_grants_release_or_successor(self):
+        from knowledge_recovery import stop_recovery_assessment
+        cases={
+            "unknown":"retain_fence_until_verified_cessation",
+            "admitted":"retain_fence_until_verified_cessation",
+            "started":"retain_fence_until_verified_cessation",
+            "unclaimed":"verify_explicit_no_start_and_unchanged_baseline",
+            "vetoed":"reconcile_exact_native_veto",
+            "completed":"reconcile_terminal_return_or_interrupted_delta",
+            "failed":"reconcile_terminal_return_or_interrupted_delta",
+            "aborted":"reconcile_terminal_return_or_interrupted_delta",
+        }
+        for phase,route in cases.items():
+            with self.subTest(phase=phase):
+                observed=stop_recovery_assessment({"status":phase,"boundary":{"ref":"b"},
+                     "claim":{"ref":"c"},"unreconciled_paths":None})
+                self.assertEqual(observed["route"],route)
+                self.assertFalse(observed["delta_observation_complete"])
+                for field in ("retry_safe","transition_authorized","release_authorized","successor_authorized"):
+                    self.assertIs(observed[field],False)
+
+    def test_w01b_nonterminal_native_overrides_index_journal_and_partial(self):
+        from knowledge_recovery import stop_recovery_assessment
+        for phase in ("unknown","admitted","started"):
+            with self.subTest(phase=phase):
+                observed=stop_recovery_assessment({"status":phase,
+                    "indexed_return_recovery":{"action":"reconcile_indexed_return"},
+                    "finalization":{"status":"prepared"},
+                    "partial_recovery":{"ref":"observed-only"},
+                    "unreconciled_paths":["src/retained.py"]})
+                self.assertEqual(observed["route"],"retain_fence_until_verified_cessation")
+                self.assertFalse(observed["release_authorized"])
+                self.assertFalse(observed["successor_authorized"])
+
+    def test_w01b_indexed_prepared_and_partial_are_never_resolution(self):
+        from knowledge_recovery import stop_recovery_assessment
+        for extra,route in (
+            ({"indexed_return_recovery":{"action":"reconcile_indexed_return"}},
+             "reconcile_original_indexed_return_or_retain"),
+            ({"finalization":{"status":"prepared"}},"replay_exact_finalization_or_retain"),
+            ({"partial_recovery":{"ref":"partial"}},"reconcile_recorded_partial_mutation"),
+        ):
+            with self.subTest(route=route):
+                observed=stop_recovery_assessment({"status":"completed",
+                    "unreconciled_paths":["src/retained.py"],
+                    "retained_markers":[{"ref":"marker"}],**extra})
+                self.assertEqual(observed["route"],route)
+                self.assertEqual(observed["observed_delta_paths"],["src/retained.py"])
+                self.assertTrue(observed["delta_observation_complete"])
+                self.assertFalse(observed["release_authorized"])
+                self.assertFalse(observed["successor_authorized"])
+
+
 class CoreBoundaryTests(unittest.TestCase):
     def test_outstanding_blocks_new_dispatch(self):
         for key in ("outstanding_boundary", "expected_review"):
@@ -318,6 +372,244 @@ class LogicalArtifactBindingTests(unittest.TestCase):
                         state["artifacts"][report]=".agents/orchestration/runtime/foreign-evidence/"+filename
                         with self.assertRaises(CheckError):
                             tester_cycle_bindings(root,state,"cycle")
+
+
+
+class Incident20261208CharacterizationTests(unittest.TestCase):
+    """W00 baseline probes; replace defect assertions with fix acceptance tests.
+
+    These minimized synthetic cases intentionally reproduce the existing v6
+    guards. They do not claim a full replay of the original private workflow.
+    """
+
+    def test_w02_pending_reservation_matches_stage_and_result_deferral(self):
+        from workflow_definition import HARNESS_CONTRACT_PROFILE
+        preflight={"outcome":"ready","pending":[{"code":"registry_operation_pending"},
+                                                   {"code":"target_doc_pending"}]}
+        schedule={"writer_dispatch_id":"impl-03","before_writer_dispatch_ids":["prep-01","pre-01"]}
+        for k in ({},{"contract_profile":HARNESS_CONTRACT_PROFILE}):
+            for stage,did in (("PREPARE_CODEBASE","prep-01"),("PRE_IMPLEMENT_TESTING","pre-01")):
+                with self.subTest(profile=k,stage=stage):
+                    for missing,denied in ((None,did),(schedule,"unreserved"),(schedule,"impl-03")):
+                        with self.assertRaises(CheckError) as failure:
+                            core.require_pending_reservation(k,missing,preflight,denied,stage)
+                        self.assertEqual(failure.exception.code,"pending_schedule_missing")
+                    core.require_pending_reservation(k,schedule,preflight,did,stage)
+                    core.require_pending_reservation(k,None,{"outcome":"ready","pending":[]},did,stage)
+            for did in ("impl-03","pre-01","post-01"):
+                with self.assertRaises(CheckError) as failure:
+                    core.require_pending_reservation(k,schedule,preflight,did,"TESTING")
+                self.assertEqual(failure.exception.code,"pending_schedule_missing")
+            core.require_pending_reservation(k,None,preflight,"impl-03","IMPLEMENTATION")
+
+    def test_w02_plan_reservation_requires_pre_for_targets_or_registry_changes(self):
+        from knowledge_staging_schedule import plan_reservation_issue
+        schedule={"writer_dispatch_id":"writer","before_writer_dispatch_ids":["pre"]}
+        for targets,changes in (({"cap":{}},{}),({},{"cap":{}}),({"cap":{}},{"cap":{}})):
+            self.assertIsNotNone(plan_reservation_issue(targets,changes,None,fresh=True))
+            self.assertIsNotNone(plan_reservation_issue(targets,changes,{**schedule,"before_writer_dispatch_ids":[]},fresh=True))
+            self.assertIsNone(plan_reservation_issue(targets,changes,schedule,fresh=True))
+        self.assertIsNone(plan_reservation_issue({}, {}, None, fresh=True))
+        self.assertIsNone(plan_reservation_issue({"fulfilled":{}}, {}, None, fresh=False))
+        self.assertIsNotNone(plan_reservation_issue({"cap":{}},{},schedule,fresh=True,before_writer_count=2))
+        self.assertIsNone(plan_reservation_issue({"cap":{}},{},
+            {**schedule,"before_writer_dispatch_ids":["prep","pre"]},fresh=True,before_writer_count=2))
+
+    def test_w02_revision_reservation_uses_unconsumed_ordered_capacity(self):
+        from knowledge_staging_schedule import revision_reservation_issue
+        schedule={"writer_dispatch_id":"writer","before_writer_dispatch_ids":["p1","p2","p3"]}
+        debt=[{"code":"target_doc_pending","path":"docs/domain/cap.md"}]
+        self.assertIsNone(revision_reservation_issue(None,[],["writer"],before_writer_count=2))
+        self.assertIsNotNone(revision_reservation_issue(None,debt,[],before_writer_count=1))
+        self.assertIsNone(revision_reservation_issue(None,debt,[],before_writer_count=0))
+        self.assertIsNotNone(revision_reservation_issue(schedule,debt,["writer"],before_writer_count=0))
+        self.assertIsNotNone(revision_reservation_issue(schedule,debt,["p2"],before_writer_count=2))
+        self.assertIsNone(revision_reservation_issue(schedule,debt,["p2"],before_writer_count=1))
+        self.assertIsNone(revision_reservation_issue(schedule,debt,[],before_writer_count=2))
+
+    def test_w02_stage_artifact_projection_cannot_repoint_inputs_or_other_outputs(self):
+        import copy
+        from knowledge_stage_evidence import verify_stage_artifact_update
+        state={"workflow_id":"fixture","current_state":"PREPARE_CODEBASE","active_agent":"implementer",
+               "artifacts":{"implementation_plan":"plan.md","codebase_preparation_manifest":None,
+                            "test_report":None,"verification_plan":"verify.md"}}
+        boundary={"state":"PREPARE_CODEBASE","role":"implementer"}
+        for slot in ("implementation_plan","verification_plan","test_report"):
+            changed=copy.deepcopy(state)
+            changed["artifacts"][slot]="foreign.json"
+            with self.assertRaisesRegex(CheckError,"cannot change artifact slot"):
+                verify_stage_artifact_update(Path("."),state,changed,boundary)
+        changed=copy.deepcopy(state)
+        changed["artifacts"]["codebase_preparation_manifest"]="plan.md"
+        with patch("knowledge_stage_evidence.preparation_artifact_pointer"):
+            with self.assertRaisesRegex(CheckError,"aliases another protected slot"):
+                verify_stage_artifact_update(Path("."),state,changed,boundary)
+            changed["artifacts"]["codebase_preparation_manifest"]="fixture-manifest.json"
+            verify_stage_artifact_update(Path("."),state,changed,boundary)
+        with self.assertRaisesRegex(CheckError,"outstanding dispatch identity"):
+            verify_stage_artifact_update(Path("."),state,changed,{**boundary,"role":"tester"})
+
+    def test_w02_writer_must_cover_all_actual_pending_paths(self):
+        pending={"outcome":"ready","pending":[
+            {"code":"registry_operation_pending","path":"docs/domain/index.md"},
+            {"code":"target_doc_pending","path":"docs/domain/cap.md"}]}
+        schedule={"writer_dispatch_id":"writer","before_writer_dispatch_ids":["early"]}
+        complete=["docs/domain/index.md","docs/domain/cap.md"]
+        for stage in ("IMPLEMENTATION","REMEDIATION"):
+            for current_schedule,did in ((schedule,"writer"),(None,"immediate"),(schedule,"other")):
+                with self.subTest(stage=stage,did=did):
+                    with self.assertRaises(CheckError) as failure:
+                        core.require_writer_scope(current_schedule,pending,did,stage,complete[:1])
+                    self.assertEqual(failure.exception.code,"pending_writer_scope_incomplete")
+                    self.assertIn(complete[1],str(failure.exception))
+                    core.require_writer_scope(current_schedule,pending,did,stage,complete)
+            core.require_writer_scope(schedule,pending,"early",stage,[])
+        core.require_writer_scope(None,{"outcome":"ready","pending":[]},"writer","IMPLEMENTATION",[])
+        with self.assertRaises(CheckError):
+            core.require_writer_scope(None,{"outcome":"ready","pending":[{}]},"writer","IMPLEMENTATION",complete)
+
+    def test_w00_second_successful_unit_is_treated_as_retry(self):
+        state = {"workflow_id": "synthetic-w00", "current_state": "IMPLEMENTATION",
+                 "history": [{"sequence": 1, "from_state": "PRE_IMPLEMENT_TESTING",
+                              "to_state": "IMPLEMENTATION"}]}
+        intent = "a" * 64
+        first = {"dispatch_id": "impl-01", "attempt": 1,
+                 "state": "IMPLEMENTATION", "role": "implementer",
+                 "intent_digest": intent, "slot_id": core.logical_slot(state, intent)}
+        second = {**first, "dispatch_id": "impl-02", "attempt": 2}
+        core.check_retry_predecessor({}, first, [])
+        with self.assertRaises(CheckError) as failure:
+            core.check_retry_predecessor({}, second, [(first, {"outcome": "accepted"})])
+        self.assertEqual(failure.exception.code, "retry_predecessor_invalid")
+        # A genuine retry must remain possible, and only after failure.
+        core.check_retry_predecessor({}, second, [(first, {"outcome": "failed"})])
+
+    def test_w00_operational_blocker_is_compared_to_agent_event(self):
+        import knowledge_transition as transition
+        state = {"current_state": "IMPLEMENTATION"}
+        k = {"intent": {"sha256": "a" * 64}}
+        boundary = {"slot_id": "slot", "state": "IMPLEMENTATION",
+                    "intent_digest": "a" * 64, "dispatch_id": "impl-01"}
+        resolution = {"outcome": "accepted"}
+        payload = {"dispatch_id": "impl-01", "proposed_event": "implementation_ready"}
+        acceptance = {"schema": {"outcome": "valid"},
+                      "dispatch_boundary": {"outcome": "verified"},
+                      "transition": {"in_allowed_events": True}}
+        with patch.object(transition, "context", return_value=(k, {}, "synthetic-w00")), \
+                patch.object(transition, "closed", return_value=[(boundary, resolution)]), \
+                patch.object(transition, "logical_slot", return_value="slot"), \
+                patch("knowledge_result_lineage.committed_pointer", side_effect=["raw", "acceptance", "raw", "acceptance"]), \
+                patch.object(transition, "pointer", side_effect=[b"raw", acceptance, b"raw", acceptance]), \
+                patch.object(transition, "extract_payload", return_value=(payload, [])):
+            self.assertEqual(transition.current_return(Path("."), state, "implementation_ready")[1], resolution)
+            with self.assertRaisesRegex(CheckError, "Ordinary accepted return differs from proposed event"):
+                transition.current_return(Path("."), state, "blocked")
+
+    def test_w01a_core_cancellation_edges_are_user_only(self):
+        from knowledge_transition import transition_edge, CORE
+        root = Path(__file__).resolve().parents[2]
+        for name in ("wf_feature_development", "wf_bug_resolving", "wf_quick_update"):
+            for phase in CORE:
+                with self.subTest(workflow=name, phase=phase):
+                    _, guard = transition_edge(root, {"workflow_name":name,"current_state":phase},
+                                               "cancelled", "CANCELLED")
+                    self.assertEqual(guard,"user_cancelled_at_idle_frontier")
+        state={"workflow_name":"wf_feature_development","current_state":"BLOCKED"}
+        _, guard = transition_edge(root,state,"cancelled","CANCELLED")
+        self.assertEqual(guard,"user_cancelled")
+
+    def test_w00_git_delta_distinguishes_ignored_and_tracked_evidence(self):
+        import subprocess
+        import tempfile
+        from check_knowledge_targets import strict_candidates
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+
+            def git(*args):
+                return subprocess.run(["git", *args], cwd=root, check=True,
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout.decode().strip()
+
+            git("init", "-q")
+            git("config", "user.email", "fixture@example.invalid")
+            git("config", "user.name", "Synthetic fixture")
+            (root / ".gitignore").write_text("/runtime/\n", encoding="utf-8")
+            git("add", ".gitignore")
+            git("commit", "-qm", "baseline")
+            head = git("rev-parse", "HEAD")
+            (root / "runtime").mkdir()
+            ref = "runtime/preparation.json"
+            (root / ref).write_text("{}", encoding="utf-8")
+            self.assertNotIn(ref, strict_candidates(root, head))
+            # A tracked path remains a mutation even if its name looks like
+            # an evidence artifact. Never exclude it solely by path prefix.
+            git("add", "-f", ref)
+            self.assertIn(ref, strict_candidates(root, head))
+
+
+    def test_w02_capture_and_finalization_classifier_membership_parity(self):
+        """RT-05/06 partial: ignored is not write authority or invisible delivery."""
+        import json
+        import subprocess
+        import tempfile
+        from check_knowledge_targets import (
+            strict_candidates, capture_v2_baseline, changed_paths_v2, ignored_runtime_ref,
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            def git(*args):
+                return subprocess.run(["git", *args], cwd=root, check=True,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout.decode().strip()
+            def put(ref,content):
+                dest=root/ref
+                dest.parent.mkdir(parents=True,exist_ok=True)
+                dest.write_text(content,encoding="utf-8")
+            git("init","-q")
+            git("config","user.email","fixture@example.invalid")
+            git("config","user.name","Synthetic classifier fixture")
+            put(".gitignore","/.agents/orchestration/runtime/\n")
+            for path in ("src/changed.py","src/deleted.py","src/renamed.py"):
+                put(path,"original")
+            tracked=".agents/orchestration/runtime/w-evidence/tracked.json"
+            ignored=".agents/orchestration/runtime/w-evidence/ignored.json"
+            baseline_ref=".agents/orchestration/runtime/w-evidence/baseline.json"
+            put(tracked,'{"tracked":true}')
+            git("add",".gitignore","src/changed.py","src/deleted.py","src/renamed.py")
+            git("add","-f",tracked)
+            git("commit","-qm","baseline")
+            head=git("rev-parse","HEAD")
+            put("src/changed.py","modified")
+            (root/"src/deleted.py").unlink()
+            (root/"src/renamed.py").rename(root/"src/renamed-new.py")
+            put("src/untracked.py","untracked original")
+            put(tracked,'{"tracked":false}')
+            put(ignored,'{"ignored":true}')
+            expected={"src/changed.py","src/deleted.py","src/renamed.py",
+                      "src/renamed-new.py","src/untracked.py",tracked}
+            self.assertEqual(strict_candidates(root,head),expected)
+            snapshot=capture_v2_baseline(root)
+            self.assertEqual(set(snapshot["entries"]),expected)
+            self.assertIsNone(snapshot["entries"]["src/deleted.py"])
+            self.assertIsNone(snapshot["entries"]["src/renamed.py"])
+            put(baseline_ref,json.dumps(snapshot))
+            self.assertEqual(changed_paths_v2(root,baseline_ref),set())
+            ignored_runtime_ref(root,"w",ignored)
+            with self.assertRaises(CheckError):
+                ignored_runtime_ref(root,"w",tracked)
+            with self.assertRaises(CheckError):
+                ignored_runtime_ref(root,"different-workflow",ignored)
+            # Baseline comparison and mutation detection use the same
+            # candidates, including tracked files inside ignored evidence.
+            put(ignored,'{"ignored":"changed"}')
+            self.assertEqual(changed_paths_v2(root,baseline_ref),set())
+            put(tracked,'{"tracked":"changed again"}')
+            put("src/untracked.py","untracked modified")
+            put("src/deleted.py","original")
+            put("src/after-capture.py","new")
+            changed=changed_paths_v2(root,baseline_ref)
+            self.assertEqual(changed,{tracked,"src/untracked.py",
+                                      "src/deleted.py","src/after-capture.py"})
+            self.assertNotIn(ignored,changed)
 
 
 if __name__ == "__main__":

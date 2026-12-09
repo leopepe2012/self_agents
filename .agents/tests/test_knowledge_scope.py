@@ -117,6 +117,28 @@ class ScopeEvidenceTests(unittest.TestCase):
         with self.assertRaises(CheckError):
             scope_matches_intent(self.root, intent)
 
+    def test_w02_preparation_outputs_are_evidence_not_delivery_or_core_control(self):
+        from knowledge_stage_evidence import preparation_artifact_pointer
+        state={"workflow_id":self.workflow}
+        manifest=self.folder+"codebase-preparation.json"
+        compile_ref=self.folder+"compile-validation.json"
+        baseline=self.folder+"baseline.json"
+        self.save(baseline,capture_v2_baseline(self.root))
+        for ref in (manifest,compile_ref):
+            digest=self.save(ref,{"fixture":True})
+            self.assertEqual(preparation_artifact_pointer(self.root,state,ref),{"ref":ref,"sha256":digest})
+        self.ws.write(self.source,"production mutation")
+        self.assertEqual(changed_paths_v2(self.root,baseline),{self.source})
+        for ref in (self.folder+"core-transition-forged.json",self.plan,
+                    RUNTIME+"foreign-evidence/compile.json"):
+            self.save(ref,{})
+            with self.assertRaises(CheckError):
+                preparation_artifact_pointer(self.root,state,ref)
+        self.git("add","-f","--",compile_ref)
+        with self.assertRaises(CheckError):
+            preparation_artifact_pointer(self.root,state,compile_ref)
+        self.assertIn(compile_ref,changed_paths_v2(self.root,baseline))
+
     def test_runtime_control_must_be_ignored_untracked(self):
         ref = self.folder + "diagnostic.json"
         self.save(ref, {})

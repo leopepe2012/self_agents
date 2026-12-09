@@ -30,6 +30,12 @@ def provenance_value(state,result,request,audit):
     if audit.get("admission_refusal") is not None:
         value["admission_refusal"] = audit["admission_refusal"]
         value["source_state_sha256"] = audit["source_state_sha256"]
+    if audit.get("operational_blocker") is not None:
+        value["operational_blocker"]=audit["operational_blocker"]
+        value["source_state_sha256"]=audit["source_state_sha256"]
+        value["operational_resolution_count"]=audit["operational_resolution_count"]
+    if request["event"]=="cancelled" and state["current_state"] in CORE:
+        value["source_state_sha256"]=audit["source_state_sha256"]
     if audit.get("review_plan_check") is not None:
         value["review_plan_check"]=audit["review_plan_check"]
     return value
@@ -48,6 +54,21 @@ def validate_decision(d, workflow, entry, *, strict, new_write=False):
             or not isinstance(d.get("rationale"),str) or not d["rationale"].strip()
             or not isinstance(d.get("evidence"),list) or not d["evidence"]):
         reject("Ordinary decision differs from transition or lacks actual guard evidence")
+    idle_cancel=(entry["from_state"] in CORE and entry["event"]=="cancelled"
+                 and entry["to_state"]=="CANCELLED")
+    if idle_cancel:
+        if (entry["guard"]!="user_cancelled_at_idle_frontier"
+                or not d.get("cancel_confirmation") or d["cancel_confirmation"] not in d["evidence"]
+                or any(d.get(key) is not None for key in ("admission_refusal","recovery_resolution","advisor_check","advisor_concern_ids","operational_blocker"))):
+            reject("Idle cancellation requires explicit cancellation confirmation, not return or recovery authority")
+    elif "cancel_confirmation" in d:
+        reject("Cancellation confirmation is permitted only for an idle core cancellation")
+    if "operational_blocker" in d:
+        if (entry["from_state"] not in ("PREPARE_CODEBASE","PRE_IMPLEMENT_TESTING","IMPLEMENTATION","TESTING")
+                or entry["to_state"]!="BLOCKED"
+                or not d["operational_blocker"] or d["operational_blocker"] not in d["evidence"]
+                or any(d.get(key) is not None for key in ("admission_refusal","recovery_resolution","advisor_check","advisor_concern_ids","cancel_confirmation"))):
+            reject("Operational blocker requires original resumable BLOCKED route and exclusive diagnostic evidence")
     if new_write and "completion" in d:
         reject("completion belongs to the transition request, not the ordinary decision")
     if entry["to_state"]!="PLAN_REVIEW":
@@ -57,6 +78,47 @@ def validate_decision(d, workflow, entry, *, strict, new_write=False):
             reject("decision.plan_check is permitted only on entry to PLAN_REVIEW")
     elif strict and (not d.get("plan_check") or d["plan_check"] not in d["evidence"]):
         reject("Entering PLAN_REVIEW requires the mandatory preapproval plan check")
+
+
+def verify_cancel_confirmation(root,workflow,decision,history,intent,tail,source_sha,*,historical=False):
+    """Validate recorded user decision identity, not authenticate a chat user."""
+    import re
+    value=pointer(root,workflow,decision["cancel_confirmation"],historical=historical)
+    expected={"contract":"knowledge-core-user-cancellation/v1","workflow_id":workflow,
+              "from_state":decision["from_state"],"decision":"cancel",
+              "state_sha256":source_sha,"history_digest":canonical_digest(history),
+              "intent":intent,"boundary_history_tail":tail}
+    if (not isinstance(source_sha,str) or not re.fullmatch(r"[0-9a-f]{64}",source_sha)
+            or not isinstance(value,dict) or set(value)!=set(expected)|{"user_message"}
+            or any(value.get(key)!=item for key,item in expected.items())
+            or not isinstance(value.get("user_message"),str) or not value["user_message"].strip()):
+        reject("Cancellation confirmation differs from exact idle frontier or lacks recorded user message")
+    return value
+
+
+def verify_operational_blocker(root,workflow,decision,history,intent,resolutions,source_sha,blocker,*,historical=False):
+    """Bind a recorded operational observation to the exact settled frontier.
+
+    This is cooperating orchestrator evidence, not independent attestation of
+    an external failure or permission to charge/exempt an execution attempt.
+    """
+    import re
+    from knowledge_return_rejection import verify_rejected_route
+    verify_rejected_route(decision["from_state"],decision["event"],decision["to_state"],blocker)
+    value=pointer(root,workflow,decision["operational_blocker"],historical=historical)
+    expected={"contract":"knowledge-core-operational-blocker/v1","workflow_id":workflow,
+              "from_state":decision["from_state"],"classification":"environment_or_tooling",
+              "reason":blocker["reason"],"state_sha256":source_sha,
+              "history_digest":canonical_digest(history),"intent":intent,
+              "boundary_history_digest":canonical_digest(resolutions)}
+    if (not isinstance(source_sha,str) or not re.fullmatch(r"[0-9a-f]{64}",source_sha)
+            or not isinstance(value,dict) or set(value)!=set(expected)|{"diagnostic"}
+            or any(value.get(key)!=item for key,item in expected.items())
+            or value.get("diagnostic")==decision["operational_blocker"]
+            or value.get("diagnostic") not in decision["evidence"]
+            or not pointer(root,workflow,value["diagnostic"],json=False,historical=historical).strip()):
+        reject("Operational blocker differs from exact idle frontier or lacks diagnostic")
+    return value
 
 
 def verify_entry(root,state,i,ref,*,strict,historical,new_write=False,retained=None):
@@ -169,12 +231,29 @@ def verify(root,state,intents,records):
                 reject("Historical blocked/resume identity differs")
         if source=="TESTING" and event=="production_failure" and target!={"IMPLEMENTATION":"IMPLEMENTATION","REMEDIATION":"REMEDIATION","TEST_REMEDIATION":"REMEDIATION"}.get(v.get("testing_source")):
             reject("Historical testing production route differs")
+        if source in CORE and event=="cancelled" and target=="CANCELLED":
+            if (i!=len(history)-1 or any(v.get(key) is not None for key in
+                    ("resolution","admission_refusal","advisor","completion"))
+                    or any(b["entry_sequence"]>i for b,_ in records)):
+                reject("Historical idle cancellation cannot substitute ordinary/recovery authority")
+            verify_cancel_confirmation(root,workflow,d,history[:i],v.get("intent"),
+                                       resolutions[-1:],v.get("source_state_sha256"),historical=True)
+            continue
+        if d.get("operational_blocker") is not None or v.get("operational_blocker") is not None:
+            count=v.get("operational_resolution_count")
+            if (not d.get("operational_blocker") or d["operational_blocker"]!=v.get("operational_blocker")
+                    or type(count) is not int or not 0<=count<=len(records)
+                    or any(b["entry_sequence"]>i for b,_ in records[:count])
+                    or any(v.get(key) is not None for key in ("resolution","admission_refusal","advisor","completion"))):
+                reject("Historical operational blocker differs from recorded frontier")
+            verify_operational_blocker(root,workflow,d,history[:i],v.get("intent"),
+                                       resolutions[:count],v.get("source_state_sha256"),v.get("blocker"),historical=True)
+            continue
         if v.get("admission_refusal") is not None:
-            from workflow_definition import harness_profile
-            from knowledge_recovery import ADMISSION_STAGES, admission_certain
+            from knowledge_recovery import admission_codes_for_stage, admission_certain
             from knowledge_return_rejection import verify_rejected_route
             refusal = pointer(root,workflow,v["admission_refusal"],historical=True)
-            if (not harness_profile(k) or source not in ADMISSION_STAGES
+            if (refusal.get("code") not in admission_codes_for_stage(k, source)
                     or d.get("admission_refusal") != v["admission_refusal"]
                     or v["admission_refusal"] not in d["evidence"] or d.get("recovery_resolution") is not None
                     or refusal.get("contract") != "knowledge-core-admission-refusal/v1"

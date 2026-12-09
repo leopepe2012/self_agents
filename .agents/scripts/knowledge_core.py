@@ -162,6 +162,8 @@ def _closed(root, workflow, k, *, historical=False):
             reject("Infrastructure evidence requires a B3 interrupted resolution")
         if entry.get("partial_recovery") is not None and entry["outcome"]!="interrupted":
             reject("Partial mutation cannot be attached to an ordinary/no-start resolution")
+        if entry.get("retained_disposition") is not None and entry["outcome"]!="interrupted":
+            reject("Retained cancellation cannot be attached to an ordinary result")
         if entry["outcome"] == "not_started":
             diagnostic = read(entry["diagnostic"])
             if (diagnostic.get("contract") != "knowledge-core-no-start/v1"
@@ -221,6 +223,13 @@ def _closed(root, workflow, k, *, historical=False):
                 if boundary["contract"]!=MUTATION:
                     reject("Partial recovery requires mutation boundary")
                 validate_partial(root,workflow,boundary,entry,entry["partial_recovery"],historical=historical)
+            if entry.get("retained_disposition") is not None:
+                from knowledge_recovery import verify_retained_cancel
+                if diagnostic.get("retained_disposition")!=entry["retained_disposition"]:
+                    reject("Interrupted retained disposition differs from diagnostic")
+                verify_retained_cancel(root,workflow,boundary,entry,historical=historical)
+            elif diagnostic.get("retained_disposition") is not None:
+                reject("Interrupted diagnostic has uncommitted retained disposition")
         elif entry["outcome"] == "uncorrectable_return":
             diagnostic = read(entry["diagnostic"])
             if (diagnostic.get("contract") != "knowledge-core-uncorrectable/v1"
@@ -357,6 +366,12 @@ def _closed(root, workflow, k, *, historical=False):
                 reject(str(exc))
         from knowledge_artifact_history import verify as verify_artifacts
         verify_artifacts(root,workflow,boundary,entry,receipt if entry.get("receipt") is not None and boundary["contract"]==MUTATION else None,historical=historical)
+        if ("finalization_journal" in entry or ref["ref"].startswith(
+                PREFIX+workflow+"-evidence/core-finalization-journaled-resolution-")):
+            from knowledge_finalization import verify_committed
+            journal=verify_committed(root,workflow,boundary,entry,historical=historical)
+            if journal.get("contract_profile")!=k.get("contract_profile"):
+                reject("Journaled finalization differs from pinned contract profile")
         if harness_profile(k):
             from knowledge_return_correction import verify_lineage
             lineage = k.get("correction_lineage", {}).get(boundary["dispatch_id"], [])
@@ -452,12 +467,41 @@ def same_reconciliation(current, retained):
 
 
 def require_pending_reservation(k,schedule,preflight,did,stage):
-    # A ready gate can still carry pending capture obligations.
-    if ((schedule or harness_profile(k)) and (preflight.get("pending") or preflight.get("outcome")=="pending")
-            and did not in ([schedule["writer_dispatch_id"],*schedule["before_writer_dispatch_ids"]] if schedule else [])
-            and stage not in ("IMPLEMENTATION","REMEDIATION")):
-        raise CheckError("pending_schedule_missing",
-                         f"Pending preflight dispatch {did} has no reservation; reserve PRE retries before approval or publish an approved staging-schedule amendment")
+    # A ready gate can still carry pending capture obligations. The stage
+    # policy is independent of profile enrollment, matching result deferral.
+    from knowledge_staging_schedule import pending_reservation_issue
+    issue=pending_reservation_issue(schedule,preflight,did,stage)
+    if issue:
+        raise CheckError("pending_schedule_missing",issue)
+
+
+STAGE_ARTIFACT_NAMES={
+    "PREPARE_CODEBASE":("codebase-preparation.json","compile-validation.json","reconciliation-report.json"),
+    "PRE_IMPLEMENT_TESTING":("pre-test-report.md","base-spec-test-manifest.json"),
+    "IMPLEMENTATION":("implementation-report.json",),
+    "TESTING":("test-report.json",),
+    "CODE_REVIEW":("review-report.json",),
+    "REMEDIATION":("remediation-report.json","implementation-report.json"),
+}
+
+
+def dispatch_artifact_allocation(workflow,did,stage,role):
+    """Pinned canonical artifacts and isolated dispatch scratch namespace."""
+    prefix=PREFIX+workflow+"-evidence/"
+    if stage not in STAGE_ARTIFACT_NAMES:
+        reject("Unknown stage artifact allocation")
+    return {"contract":"knowledge-core-dispatch-artifact-allocation/v1",
+            "workflow_id":workflow,"dispatch_id":did,"state":stage,"role":role,
+            "exact_paths":sorted(prefix+name for name in STAGE_ARTIFACT_NAMES[stage]),
+            "scratch_namespace":prefix+"dispatch-"+digest_bytes(did.encode("utf-8"))+"/"}
+
+
+def require_writer_scope(schedule,preflight,did,stage,scope):
+    """Non-deferred implementer must be able to settle every current obligation."""
+    from knowledge_staging_schedule import writer_scope_issue
+    issue=writer_scope_issue(schedule,preflight,did,stage,scope)
+    if issue:
+        raise CheckError("pending_writer_scope_incomplete",issue)
 
 
 def trusted_controls(root,intent):
@@ -622,6 +666,8 @@ def check_dispatch_schedule(k, schedule, boundary, records, prior, *, historical
 
 def prepare(root, state, request, *, review=False):
     k, intent, workflow = context(root, state)
+    from knowledge_recovery import require_unfenced
+    require_unfenced(root,workflow)
     worktree.require_parent_idle(root,workflow)
     worktree.verify_identity(root, state)
     if k.get("outstanding_boundary") is not None or k.get("expected_review") is not None or k.get("dispatch_claim") is not None:
@@ -663,7 +709,8 @@ def prepare(root, state, request, *, review=False):
               "role": role, "state": state["current_state"], "intent_digest": k["intent"]["sha256"],
               "dispatch": request["dispatch"], "entry_sequence": len(state["history"]),
               "approval_snapshot": copy.deepcopy(state["approval"]),
-              "intent_provenance":provenance,"native_owner":owner}
+              "intent_provenance":provenance,"native_owner":owner,
+              "artifact_allocation":dispatch_artifact_allocation(workflow,did,state["current_state"],role)}
     if b3_profile(k):
         from knowledge_retry_policy import pinned_policy, prepare_reservation
         from knowledge_retry_extension import read_extensions
@@ -704,6 +751,7 @@ def prepare(root, state, request, *, review=False):
     allowed = set().union(*(set(approval.get(key, [])) for key in keys))
     if not isinstance(scope, list) or not all(isinstance(p, str) for p in scope) or len(set(scope)) != len(scope) or not set(scope) <= allowed:
         raise CheckError("scope_exceeds_approval", "Dispatch scope exceeds role-specific approved paths")
+    require_writer_scope(schedule,preflight,did,state["current_state"],scope)
     if role == "tester" and state["execution"].get("stage_clock"):
         from knowledge_stage_evidence import tester_plan
         common["tester_plan"] = tester_plan(root, state)
@@ -759,6 +807,8 @@ def claim_dispatch(root, state, request):
     after claim is uncertain execution and cannot justify automatic redispatch.
     """
     k, intent, workflow = context(root, state)
+    from knowledge_recovery import require_unfenced
+    require_unfenced(root,workflow)
     records = closed(root, workflow, k)
     active = [(key, k[key]) for key in ("outstanding_boundary", "expected_review") if k.get(key)]
     if len(active) != 1 or k.get("dispatch_claim") is not None:
@@ -775,6 +825,9 @@ def claim_dispatch(root, state, request):
     provenance,owner=check_live(root,state,intent)
     if boundary.get("intent_provenance")!=provenance or boundary.get("native_owner")!=owner:
         reject("Claim differs from bound approval provenance or session")
+    if boundary.get("artifact_allocation")!=dispatch_artifact_allocation(
+            workflow,boundary["dispatch_id"],boundary["state"],boundary["role"]):
+        reject("Claim requires original exact per-dispatch artifact allocation")
     dispatch, _, _ = dispatch_identity(root, workflow, state, {"dispatch": boundary["dispatch"]},
                                        review=key == "expected_review")
     if dispatch["dispatch_id"] != boundary["dispatch_id"]:
@@ -794,6 +847,7 @@ def claim_dispatch(root, state, request):
     if key=="outstanding_boundary":
         preflight=reconcile(root,workflow,k,intent,"preflight",state=state)
         require_pending_reservation(k,schedule,preflight,boundary["dispatch_id"],state["current_state"])
+        require_writer_scope(schedule,preflight,boundary["dispatch_id"],state["current_state"],boundary["allowed_paths"])
     check_retry_predecessor(k, boundary, prior)
     check_dispatch_schedule(k, schedule, boundary, records, prior)
     if key == "outstanding_boundary":
@@ -1057,6 +1111,8 @@ def _resolve(root, state, request, *, review=False):
                         "receipt": None, "return": request["return"], "acceptance": request["acceptance"], "claim": claim,
                         **lifecycle_fields}}
         report_ref = state["artifacts"].get("review_report")
+        if not isinstance(request.get("review_report"),dict):
+            reject("Completed reviewer requires exact review report pointer")
         if request["review_report"]["ref"] != report_ref:
             reject("Reviewer report differs from current artifact")
         raw_report = pointer(root, workflow, request["review_report"], json=False)
@@ -1123,7 +1179,7 @@ def _resolve(root, state, request, *, review=False):
                            **lifecycle_fields}}
 
 
-def commit_resolution(root, state, request, *, review=False):
+def commit_resolution(root, state, request, *, review=False, finalization_journal=None):
     proposal = resolve(root, state, request, review=review)
     k, _, workflow = context(root, state)
     resolution = proposal["resolution"]
@@ -1135,6 +1191,13 @@ def commit_resolution(root, state, request, *, review=False):
             reject("Result receipt differs from actual reconciliation")
         resolution["receipt"] = request["receipt"]
         updated["results"].append({"dispatch_id": resolution["dispatch_id"], "evidence": request["receipt"]})
+    from knowledge_finalization import read_prepared, verify_committed
+    prepared = read_prepared(root, workflow, resolution["boundary"])
+    if prepared or finalization_journal is not None:
+        if not prepared or finalization_journal != prepared[0]:
+            reject("Prepared finalization requires exact core facade; legacy commit refused")
+        resolution["finalization_journal"] = finalization_journal
+        verify_committed(root,workflow,pointer(root,workflow,resolution["boundary"]),resolution)
     if pointer(root, workflow, request["resolution"]) != resolution:
         reject("Resolution evidence differs from actual result")
     from knowledge_artifact_history import publish as publish_artifacts
@@ -1149,6 +1212,175 @@ def commit_resolution(root, state, request, *, review=False):
     if review and "completed_review_cycle" in resolution:
         result["completed_review_cycle"] = resolution["completed_review_cycle"]
     return result
+
+
+def verify_finalization_before_cas(root,state,request,proposal,expected_sha):
+    """Recheck live evidence after staging bytes, before the sole state commit."""
+    from knowledge_finalization import check_prepared, verify_committed
+    from knowledge_result_lineage import matches
+    from knowledge_provenance import check_live
+    from knowledge_lifecycle import current_binding, for_resolution
+    k,intent,workflow=context(root,state)
+    if k.get("outstanding_boundary") and k.get("expected_review"):
+        reject("Ambiguous finalization boundaries before CAS")
+    active=k.get("outstanding_boundary") or k.get("expected_review")
+    if active != request["boundary"]:
+        reject("Finalization boundary changed before CAS")
+    boundary=pointer(root,workflow,active)
+    review=boundary["contract"]==REVIEW
+    claim=require_claim(root,workflow,k,active,boundary)
+    prepared=check_prepared(root,workflow,active,request,expected_sha)
+    if not prepared or prepared[0]!=proposal["journal"]:
+        reject("Finalization preimage or journal changed before CAS")
+    expected_index=[prepared[1]["index_entry"]] if "acceptance" in request else []
+    if matches(state,boundary["dispatch_id"])!=expected_index:
+        reject("Original ordinary index changed before CAS")
+    candidate=copy.deepcopy(state)
+    candidate["metadata"]["raw_context"]["agent_outputs"]=proposal["agent_outputs"]
+    fresh=resolve(root,candidate,{**request,"acceptance":proposal["acceptance"]},review=review)
+    resolution=pointer(root,workflow,proposal["resolution"])
+    if review:
+        if (fresh["resolution"]["receipt"]!=proposal["receipt"]
+                or fresh["review"]!=proposal["project_knowledge"].get("review")
+                or fresh["resolution"].get("completed_review_cycle")!=proposal.get("completed_review_cycle")
+                or {**fresh["resolution"],"finalization_journal":proposal["journal"]}!=resolution):
+            reject("Reviewer finalization projection changed before CAS")
+    elif (fresh["receipt"]!=pointer(root,workflow,proposal["receipt"])
+            or {**fresh["resolution"],"receipt":proposal["receipt"],
+                "finalization_journal":proposal["journal"]}!=resolution):
+        reject("Finalization evidence changed before CAS")
+    journal=verify_committed(root,workflow,boundary,resolution)
+    if matches(candidate,boundary["dispatch_id"])!=[journal["index_entry"]]:
+        reject("Finalization projection changed before CAS")
+    closed(root,workflow,proposal["project_knowledge"])
+    provenance,owner=check_live(root,state,intent)
+    binding=current_binding(root,workflow)
+    if (provenance!=boundary.get("intent_provenance") or owner!=boundary.get("native_owner")
+            or (binding["session_sha256"] if binding else None)!=owner
+            or (k.get("recovery_authority") and boundary.get("owner_epoch")!=len(k.get("owner_transfers",[])))):
+        reject("Finalization owner or intent provenance changed before CAS")
+    worktree.verify_identity(root,state)
+    worktree.require_parent_idle(root,workflow)
+    if for_resolution(root,workflow,active,boundary,claim)!=resolution.get("native_lifecycle"):
+        reject("Finalization lifecycle changed before CAS")
+
+
+def finalize_return(root, state, request, *, expected_sha):
+    """Prepare one atomic index + resolution publication using the pinned profile.
+
+    The caller holds the existing state lock. Only the returned state fragment
+    is authoritative after CAS; content-addressed evidence may be left orphaned
+    by a pre-CAS failure. No stage transition or agent retry is performed.
+    """
+    from knowledge_request_validation import validate_request
+    from knowledge_result_lineage import index, matches
+    from knowledge_provenance import check_live, store
+    from knowledge_lifecycle import current_binding, for_resolution
+    from knowledge_finalization import check_prepared, prepare as prepare_journal, committed_status, supports_finalization
+
+    validate_request("finalize-return", request)
+    k, intent, workflow = context(root, state)
+    from workflow_definition import b2_profile, harness_profile
+    if ("context_observation" in request)!=harness_profile(k):
+        reject("Finalization context observation requires the pinned harness profile")
+    worktree.verify_identity(root, state)
+    worktree.require_parent_idle(root, workflow)
+    if k.get("outstanding_boundary") and k.get("expected_review"):
+        reject("Ambiguous outstanding finalization boundaries")
+    active = k.get("outstanding_boundary") or k.get("expected_review")
+    if active != request["boundary"]:
+        acknowledged=committed_status(root,state,request=request)
+        if acknowledged is not None:
+            return {**acknowledged,"outcome":"already_committed","publication_status":"committed"}
+        reject("Finalization requires the exact outstanding boundary")
+    boundary = pointer(root, workflow, active)
+    if not supports_finalization(boundary):
+        reject("Finalization requires a supported mutation or review boundary")
+    review=boundary["contract"]==REVIEW
+    if not review and "review_report" in request:
+        reject("Review report pointer is only valid for a reviewer boundary")
+    check_prepared(root,workflow,active,request,expected_sha)
+    if k.get("correction_boundary") or k.get("partial_recovery"):
+        reject("Unsettled correction or partial recovery blocks finalization")
+    previous=matches(state,boundary["dispatch_id"])
+    indexed="acceptance" in request
+    if previous and not indexed:
+        reject("Indexed return requires original-evidence reconciliation; no reindexing")
+    if indexed and len(previous)!=1:
+        reject("Original acceptance requires exactly one existing indexed return")
+    closed(root, workflow, k)
+    claim = require_claim(root, workflow, k, active, boundary)
+
+    def fence():
+        provenance, owner = check_live(root, state, intent)
+        binding = current_binding(root, workflow)
+        if (provenance != boundary.get("intent_provenance")
+                or owner != boundary.get("native_owner")
+                or (binding["session_sha256"] if binding else None) != owner
+                or (k.get("recovery_authority") and
+                    boundary.get("owner_epoch") != len(k.get("owner_transfers", [])))):
+            reject("Finalization owner or intent provenance differs from boundary")
+        worktree.require_parent_idle(root, workflow)
+        return for_resolution(root, workflow, active, boundary, claim)
+
+    lifecycle = fence()
+    payload, _, report = actual_return(root, state, workflow, boundary, request, require_index=False)
+    if (report["dispatch_boundary"]["outcome"] != "verified"
+            or report["transition"]["in_allowed_events"] is not True):
+        reject("Ordinary boundary or allowed event unverified; retain outstanding boundary")
+    if indexed:
+        # Legacy aliases do not establish digests. Require original explicit
+        # pins supplied by the caller, never derive them from the index.
+        acceptance=request["acceptance"]
+        if pointer(root,workflow,acceptance)!=report:
+            reject("Original indexed acceptance differs from live checker")
+    else:
+        acceptance=store(root,workflow,"finalization-acceptance",report)
+    candidate=copy.deepcopy(state)
+    entry = {
+        "result_contract": "result-contract/v1", "dispatch_id": boundary["dispatch_id"],
+        "agent": payload["agent"], "variant": payload["variant"],
+        "result_ref": request["return"]["ref"], "acceptance_ref": acceptance["ref"],
+    }
+    if b2_profile(k):
+        # Reuse protected candidate ingestion on a private copy, not a
+        # separate state publication. Existing candidate identity is exact.
+        from knowledge_result_lineage import ingest
+        projection=ingest(root,state,{**request,"acceptance":acceptance})
+        candidate["metadata"]["raw_context"]["agent_outputs"]=projection["agent_outputs"]
+        entry={**entry,"candidate":projection["candidate"]}
+        if indexed and previous!=[entry]:
+            reject("Original indexed return differs from exact supplied evidence")
+    elif indexed:
+        if previous!=[entry]:
+            reject("Original indexed return differs from exact supplied evidence")
+    else:
+        index(candidate).append(entry)
+    # Resolve against the in-memory ordinary index, never an independently
+    # published acceptance. Existing live delta, reconciliation and evidence
+    # validators still run, including a second check in commit_resolution.
+    resolution_request = {**request, "acceptance": acceptance}
+    proposal = resolve(root, candidate, resolution_request,review=review)
+    if review:
+        base_resolution=proposal["resolution"]
+        receipt=base_resolution["receipt"]
+        if ("review_report" in request)!=("review_report" in base_resolution):
+            reject("Review report pointer must match actual completed review disposition")
+    else:
+        receipt = store(root, workflow, "finalization-receipt", proposal["receipt"])
+        base_resolution = {**proposal["resolution"], "receipt": receipt}
+    journal = prepare_journal(root,workflow,boundary,request,base_resolution,entry,expected_sha,
+                              profile=k.get("contract_profile"))
+    resolution = store(root, workflow, "finalization-journaled-resolution",
+                       {**base_resolution, "finalization_journal": journal})
+    committed = commit_resolution(root, candidate,
+        {**resolution_request, "receipt": receipt, "resolution": resolution},
+        review=review,finalization_journal=journal)
+    if fence() != lifecycle:
+        reject("Native lifecycle changed during finalization")
+    return {**committed, "outcome": "finalized", "agent_outputs": index(candidate),
+            "acceptance": acceptance, "receipt": receipt, "resolution": resolution,
+            "journal": journal, "retry_safe": False, "transition_authorized": False}
 
 
 def complete(root, state):

@@ -151,6 +151,29 @@ class HarnessOccupantTests(unittest.TestCase):
             self.assertIsNone(lease.occupant_pointer(self.root))
             self.assertEqual(recover_binding(self.root, ref, expected, request)["outcome"], "binding_already_recovered")
 
+    def test_retained_cancellation_refuses_same_worktree_successor_after_release(self):
+        state = self.state_for("w1")
+        original_pin = lease.expected_occupant(self.root, state)
+        resolution_ref = ".agents/orchestration/runtime/w1-evidence/retained-resolution.json"
+        raw = canonical_bytes({"outcome": "interrupted",
+                               "retained_disposition": {"ref": "retained.json", "sha256": "a"*64}})
+        (self.root / resolution_ref).write_bytes(raw)
+        state["current_state"] = "CANCELLED"
+        state["status"] = "cancelled"
+        state["execution"]["project_knowledge"]["boundary_history"] = [
+            {"ref": resolution_ref, "sha256": digest_bytes(raw)}]
+        state_path = self.runtime / "w1.json"
+        state_path.write_bytes(canonical_bytes(state))
+        before = state_path.read_bytes()
+        lease.remove_occupant(self.root, original_pin)
+        self.assertIsNone(lease.occupant_pointer(self.root))
+        with self.assertRaisesRegex(CheckError, "Worktree quarantined by retained cancellation"):
+            lease.enroll(self.root, "w2", lease.identity_pointer(self.root, "w2"))
+        self.assertEqual(state_path.read_bytes(), before)
+        self.assertEqual((self.root / resolution_ref).read_bytes(), raw)
+        self.assertIsNone(lease.occupant_pointer(self.root))
+        self.assertFalse((self.runtime / "w2-evidence").exists())
+
     def test_vp038_competing_process_cannot_take_held_occupant_guard(self):
         import sys
         from runtime_state_publication import publication_guard

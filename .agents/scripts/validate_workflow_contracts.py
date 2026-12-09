@@ -43,7 +43,14 @@ PRE_EVENTS = frozenset(
 PRE_RESUME_EVENT = "resume_pre_testing"
 PREPARATION_STATE = "PREPARE_CODEBASE"
 PREPARATION_RESUME_EVENT = "resume_codebase_preparation"
-PREPARATION_EVENTS = frozenset({"codebase_prepared", "preparation_blocked"})
+PREPARATION_EVENTS = frozenset({"codebase_prepared", "preparation_blocked", "cancelled"})
+IDLE_CANCEL_STATES = frozenset({"PREPARE_CODEBASE","PRE_IMPLEMENT_TESTING","IMPLEMENTATION","TESTING","CODE_REVIEW","REMEDIATION"})
+
+
+def idle_cancel_edge(transition):
+    return (transition.source in IDLE_CANCEL_STATES
+            and (transition.event, transition.guard, transition.target)
+            == ("cancelled", "user_cancelled_at_idle_frontier", "CANCELLED"))
 
 # Required rows, each (source, event, target, guard fragments), derived from the approved
 # "Transition rows từ PRE" table. Fragments keep the checks tolerant of guard wording order
@@ -388,8 +395,15 @@ def validate_transitions(model: StateModel, workflow_name: str) -> None:
                 f"{transition.source}/approved must require explicit user approval in the guard",
             )
 
+        idle_cancel = delivery_workflow and idle_cancel_edge(transition)
+        if (delivery_workflow and transition.source in IDLE_CANCEL_STATES
+                and transition.event == "cancelled" and not idle_cancel):
+            fail(path, f"{transition.source}/cancelled requires the exact idle-frontier user cancellation guard and CANCELLED target")
+
         if source_row and source_row.agent == "implementer":
             allowed_targets = {transition.source, "TESTING", "BLOCKED"}
+            if idle_cancel:
+                allowed_targets.add("CANCELLED")
             if transition.source == PREPARATION_STATE:
                 allowed_targets.add(PRE_STATE)
             if transition.target not in allowed_targets:
@@ -503,7 +517,8 @@ def validate_pre_implement_testing(model: StateModel, workflow_name: str) -> Non
         target_row = model.state_table.get(transition.target)
         label = f"{transition.source}/{transition.event}"
 
-        if transition.source == PRE_STATE and transition.event not in PRE_EVENTS:
+        if (transition.source == PRE_STATE and transition.event not in PRE_EVENTS
+                and not (workflow_name != "wf_code_review" and idle_cancel_edge(transition))):
             if transition.event == "tests_passed":
                 fail(path, f"{label}: tests_passed may only be emitted from final TESTING, never from {PRE_STATE}")
             else:

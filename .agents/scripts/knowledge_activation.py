@@ -42,6 +42,43 @@ def candidate(root, state):
     return k, state["workflow_id"]
 
 
+def revision_feasibility(root,state,intent):
+    """Read-only candidate preflight, using the original aggregate baseline.
+
+    No candidate intent, result or receipt is published. The digest is only
+    the ephemeral identity for this calculation, not an approval pointer.
+    """
+    from check_knowledge_targets import canonical_digest, reconcile_intent
+    from knowledge_staging_schedule import revision_reservation_issue
+    from knowledge_stage_evidence import parse_preparation_declaration
+    k=state["execution"]["project_knowledge"]
+    workflow=state["workflow_id"]
+    if not intent["enabled"]:
+        return []
+    preview={"outcome":"passed","findings":[],"transition_authorized":False}
+    reconcile_intent(root,argparse.Namespace(workflow_id=workflow,
+        intent=None,intent_sha256=canonical_digest(intent),loaded_intent=intent,
+        phase="preflight",control_path=[],dispatch_baseline=None,dispatch_baseline_sha256=None,
+        allow_pending=False,dispatch_id=None,previous_result=None,previous_result_sha256=None,
+        review_receipt=None,review_receipt_sha256=None),preview,observe_policy_drift=False)
+    if preview["findings"]:
+        return preview["findings"]
+    if not preview["pending"]:
+        return []
+    # The same history is checked on bind. Do not infer future identity from
+    # naming conventions; the ordered reservation count is a necessary check.
+    used=[b["dispatch_id"] for b,_ in closed(root,workflow,k)]
+    remediation=state["current_state"]=="REMEDIATION_APPROVAL"
+    preparation=parse_preparation_declaration(evidence_bytes(root,intent["plan_ref"],intent["plan_digest"]),
+                                             intent["planned_paths"])
+    count=0 if remediation else 1+bool(preparation)
+    issue=revision_reservation_issue(intent["staging_schedule"],preview["pending"],used,
+                                     before_writer_count=count)
+    if issue:
+        return [{"code":"staging_schedule_required","path":intent["plan_ref"],"detail":issue}]
+    return []
+
+
 def plan_check(root, state, request, *, retained_receipt=None):
     """Combine exact scope evidence with actual semantic preview before approval."""
     from knowledge_request_validation import validate_request
@@ -76,12 +113,14 @@ def plan_check(root, state, request, *, retained_receipt=None):
     contract=plan_check_contract(k)
     preparation_issue=None
     preparation=None
+    preparation_declared=False
     try:
         raw=evidence_bytes(root,checked["plan_ref"],checked["plan_digest"])
         if contract in ("knowledge-plan-check/v3","knowledge-plan-check/v4"):
             preparation=preparation_identity(raw,checked["planned_paths"])
+            preparation_declared=bool(preparation["declaration"]["targets"])
         else:
-            parse_preparation_declaration(raw,checked["planned_paths"])
+            preparation_declared=bool(parse_preparation_declaration(raw,checked["planned_paths"]))
     except (CheckError,ValueError) as exc:
         preparation_issue={"code":"preparation_declaration_invalid","detail":str(exc),
                            "path":checked["plan_ref"]}
@@ -107,18 +146,31 @@ def plan_check(root, state, request, *, retained_receipt=None):
                     staging_ref=checked["staging_ref"], control_path=list(checked["controls"]),
                     scope_check=scope_pointer["ref"], scope_check_sha256=scope_pointer["sha256"],
                     supersede_rationale=superseded), output)
-        output.pop("knowledge_intent", None)
+        proposed=output.pop("knowledge_intent",None)
+        if proposed and not output["findings"]:
+            output["findings"].extend(revision_feasibility(root,state,proposed))
+            if output["findings"]:
+                output["outcome"]="failed"
     else:
         prospective_preview(root, argparse.Namespace(**common), output,
                             initial_policy_sha256=k["policy"]["sha256"])
+    from knowledge_staging_schedule import plan_reservation_issue
     from workflow_definition import harness_profile
-    if harness_profile(k) and output.get("enabled") and not checked["staging_ref"]:
+    # Fresh delivery necessarily crosses tester-owned PRE before the writer.
+    # Revision debt is checked from the candidate aggregate above, not inferred
+    # from declarations that may already have been fulfilled.
+    if not output["findings"] and (output.get("enabled") or opt_in):
         from check_knowledge_targets import parse_v2_declaration
-        _, targets, _, _ = parse_v2_declaration(evidence_bytes(root, checked["plan_ref"]).decode("utf-8-sig"), checked["plan_ref"])
-        if targets:
-            output["findings"].append({"code": "staging_schedule_required", "path": checked["plan_ref"],
-                                       "detail": "Harness capture targets require a staging schedule before PRE"})
-            output["outcome"] = "failed"
+        _, targets, changes, _ = parse_v2_declaration(
+            evidence_bytes(root, checked["plan_ref"], checked["plan_digest"]).decode("utf-8-sig"),
+            checked["plan_ref"])
+        issue=plan_reservation_issue(targets,changes,checked["staging_schedule"],
+                                     fresh=not previous,harness=harness_profile(k),
+                                     before_writer_count=1+int(preparation_declared))
+        if issue:
+            output["findings"].append({"code":"staging_schedule_required","path":checked["plan_ref"],
+                                       "detail":issue})
+            output["outcome"]="failed"
     if preparation_issue:
         output["findings"].append(preparation_issue)
         output["outcome"]="failed"
@@ -307,6 +359,11 @@ def bind_checked(root, state, request):
                 previous_intent=(previous or {}).get("ref"), previous_intent_sha256=(previous or {}).get("sha256"),
                 previous_result=(last or {}).get("ref"), previous_result_sha256=(last or {}).get("sha256"),
                 supersede_rationale=plan["superseded_rationales"]), output, direct_revision=direct_revision)
+    if previous and output.get("knowledge_intent") and not output["findings"]:
+        output["findings"].extend(revision_feasibility(root,state,output["knowledge_intent"]))
+        if output["findings"]:
+            output["outcome"]="failed"
+            output.pop("knowledge_intent",None)
     return output
 
 
@@ -411,6 +468,7 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
         read_expected_state(root, state_ref, expected_sha)
         from knowledge_owner_recovery import enroll
         from knowledge_result_lineage import ingest
+        from knowledge_core import finalize_return
         from knowledge_delivery_revision import redeliver
         from knowledge_return_rejection import commit as reject_return
         from knowledge_retry_extension import publish_extension
@@ -430,6 +488,7 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
             "extend-retry-budget": publish_extension,
             "reject-return": reject_return,
             "index-result": ingest,
+            "finalize-return": lambda r,s,q: finalize_return(r,s,q,expected_sha=expected_sha),
             "redeliver": redeliver,
             "enroll-recovery-authority": enroll,
             "bind": bind_fragment,
@@ -444,6 +503,12 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
             "record-partial": commit_partial,
             "recover-lease": lambda r, s, q: committed_owner(r, s, q["boundary"]),
         }
+        if operation=="request-stop":
+            from knowledge_recovery import record_stop_fence
+            return record_stop_fence(root,state,request,expected=expected_sha)
+        if operation in ("record-indexed-hold","record-finalization-hold"):
+            from knowledge_indexed_hold import record_hold
+            return record_hold(root,state,request,expected=expected_sha,operation=operation)
         if operation=="recover-orphan-arm":
             from knowledge_recovery_control import recover_orphan_arm
             return recover_orphan_arm(root,state,request,guard=guard)
@@ -454,9 +519,15 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
             return recover_parent(root,state,request)
         if operation not in operations:
             reject("Unsupported state publication operation")
+        if operation in ("correction-arm","correction-claim"):
+            from knowledge_recovery import require_unfenced
+            require_unfenced(root,workflow)
         if operation not in ("claim","correction-claim","recover-plan-controls"):
             worktree.require_parent_idle(root, workflow)
         k = state["execution"]["project_knowledge"]
+        if operation not in ("finalize-return","recover-lease"):
+            from knowledge_finalization import require_unprepared
+            require_unprepared(root,state,operation)
         if k.get("plan_control_window") and operation not in ("register-plan-controls","recover-plan-controls"):
             reject("Outstanding planner window blocks unrelated publication")
         arming = operation in ("arm", "review-arm")
@@ -469,17 +540,17 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
             read_expected_state(root,state_ref,expected_sha)
             proposal.update(state_sha256=expected_sha,transition_authorized=False)
             return proposal
-        if proposal.get("outcome") in ("correction_already_armed","correction_already_committed","result_already_indexed","delivery_already_current"):
+        if proposal.get("outcome") in ("correction_already_armed","correction_already_committed","result_already_indexed","delivery_already_current","already_committed"):
             # Exact replay is a true state-byte no-op, not another publication.
             read_expected_state(root,state_ref,expected_sha)
             proposal.update(state_sha256=expected_sha,transition_authorized=False)
             return proposal
         state["execution"]["project_knowledge"] = proposal["project_knowledge"]
-        if operation in ("index-result","redeliver","reject-return"):
+        if operation in ("index-result","redeliver","reject-return","finalize-return"):
             state["metadata"]["raw_context"]["agent_outputs"]=proposal["agent_outputs"]
         if operation=="redeliver":
             state["execution"]["dispatch_return"]=proposal["dispatch_return"]
-        if operation == "review-commit" and "completed_review_cycle" in proposal:
+        if operation in ("review-commit","finalize-return") and "completed_review_cycle" in proposal:
             cycle = proposal["completed_review_cycle"]
             if cycle != state["execution"]["review_cycle"] + 1:
                 reject("Review completion must advance the dispatch cycle exactly once")
@@ -487,7 +558,16 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
         committed_bytes=canonical_bytes(state)
         temp = _temporary(target.parent, committed_bytes)
         try:
-            read_expected_state(root, state_ref, expected_sha)
+            original=read_expected_state(root,state_ref,expected_sha)
+            if operation=="finalize-return":
+                from knowledge_core import verify_finalization_before_cas
+                verify_finalization_before_cas(root,strict_json(original,state_ref,"activation_integration_invalid"),
+                                               request,proposal,expected_sha)
+            if operation=="interrupted" and request.get("retained_disposition") is not None:
+                from knowledge_recovery import interrupted
+                fresh=interrupted(root,strict_json(original,state_ref,"activation_integration_invalid"),request)
+                if fresh.get("resolution")!=pointer(root,workflow,request["resolution"]):
+                    reject("Retained cancellation changed before state CAS")
             replace_locked(temp, target, expected_sha)
             _sync_dir(target.parent)
         finally:

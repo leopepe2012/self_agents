@@ -70,11 +70,45 @@ def enroll(root, workflow, pointer):
         _enroll_locked(root, workflow, pointer)
 
 
+def require_no_retained_cancellation(root, workflow):
+    """A released cancelled workflow does not authorize a same-worktree successor.
+
+    Existing immutable history is the quarantine evidence. No state rewriting,
+    evidence pruning, new authority, or implicit rebaseline is permitted.
+    """
+    from knowledge_core import pointer as read_pointer
+    runtime = root / ".agents/orchestration/runtime"
+    for path in runtime.glob("*.json"):
+        if path.name.startswith(".") or path.name == workflow + ".json":
+            continue
+        ref = path.relative_to(root).as_posix()
+        other = strict_json(evidence_bytes(root, ref), ref, "worktree_identity_mismatch")
+        if not isinstance(other, dict) or other.get("current_state") != "CANCELLED":
+            continue
+        original = other.get("workflow_id")
+        if not isinstance(original, str) or path.name != original + ".json":
+            continue
+        # valid_workflow_id validates by raising; success returns None.
+        valid_workflow_id(original)
+        history = other.get("execution", {}).get("project_knowledge", {}).get("boundary_history", [])
+        if not isinstance(history, list):
+            raise CheckError("worktree_retained_cancellation", "Uncertain cancelled boundary history; use a separate linked worktree")
+        for resolution_ref in history:
+            resolution = read_pointer(root, original, resolution_ref, historical=True)
+            if not isinstance(resolution, dict):
+                raise CheckError("worktree_retained_cancellation", "Uncertain cancelled resolution; use a separate linked worktree")
+            if resolution.get("retained_disposition") is not None:
+                raise CheckError("worktree_retained_cancellation",
+                    "Worktree quarantined by retained cancellation of " + original +
+                    "; use a separate linked worktree, do not adopt the retained delta as a new baseline")
+
+
 def _enroll_locked(root, workflow, pointer):
     current = current_identity(root)
     expected = identity_pointer(root, workflow)
     if pointer != expected:
         raise CheckError("worktree_identity_mismatch", "Git identity changed during bootstrap")
+    require_no_retained_cancellation(root, workflow)
     runtime = root / ".agents/orchestration/runtime"
     from workflow_definition import TERMINAL
     for path in runtime.glob("*.json"):

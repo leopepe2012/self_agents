@@ -218,7 +218,7 @@ def build_decision(root,state,event,target,fields):
     require_profile_writer(state["execution"]["project_knowledge"])
     _,guard=transition_edge(root,state,event,target)
     allowed={"rationale","evidence","plan_check","approval_ref","advisor_check",
-             "advisor_concern_ids","recovery_resolution","admission_refusal","entry_sequence"}
+             "advisor_concern_ids","recovery_resolution","admission_refusal","entry_sequence","cancel_confirmation","operational_blocker"}
     if not isinstance(fields,dict) or set(fields)-allowed:
         reject("Decision draft requires explicit ordinary fields, not identity or completion overrides")
     decision={**copy.deepcopy(fields),"contract":"orchestrator-transition-decision/v1",
@@ -244,6 +244,23 @@ def build_decision(root,state,event,target,fields):
     return decision
 
 
+def settled_frontier(root,state):
+    """Shared idle-stop precondition; never settle, redispatch or release here."""
+    from check_knowledge_targets import optional_regular_path
+    k=state["execution"]["project_knowledge"]
+    workflow=state["workflow_id"]
+    if any(k.get(key) for key in ("outstanding_boundary","expected_review","dispatch_claim",
+                                  "plan_control_window","partial_recovery","correction_boundary","correction_claim")):
+        reject("Idle stop requires settled core work")
+    worktree.require_parent_idle(root,workflow)
+    if (optional_regular_path(root,worktree.REF) is not None
+            or optional_regular_path(root,f".agents/orchestration/runtime/{workflow}-bootstrap.lock") is not None):
+        reject("Idle stop requires no retained worktree lease or bootstrap lock")
+    worktree.verify_identity(root,state)
+    closed(root,workflow,k)
+    return digest_bytes(evidence_bytes(root,f".agents/orchestration/runtime/{workflow}.json"))
+
+
 def proposal(root, state, request, *, audit=None):
     if audit is None:
         audit={}
@@ -262,6 +279,9 @@ def proposal(root, state, request, *, audit=None):
     from knowledge_request_validation import validate_request
     validate_request("transition-publish",request)
     event, target = request["event"], request["target"]
+    from knowledge_recovery import stop_fence_status
+    if stop_fence_status(root,workflow) is not None and target not in ("BLOCKED","CANCELLED"):
+        reject("Durable stop fence prohibits success, resume or further stage progression")
     if target == "BLOCKED" and (not isinstance(state["execution"].get("blocker"), dict)
             or state["execution"]["blocker"].get("resume_target") != source):
         reject("Record execution.blocker with ordinary-publish before BLOCKED publication")
@@ -335,6 +355,12 @@ def proposal(root, state, request, *, audit=None):
     elif pending_revision and target in CORE:
         reject("Pending direct revision cannot authorize another core entry")
     if source == "REMEDIATION_APPROVAL" and event == "approved":
+        if target=="TESTING":
+            from knowledge_core import reconcile
+            current_k,intent,current_workflow=context(root,state)
+            preflight=reconcile(root,current_workflow,current_k,intent,"preflight",state=state)
+            if preflight.get("pending"):
+                reject("Test-only remediation cannot bypass outstanding knowledge writer obligations")
         approval=state["approval"]
         if approval.get("remediation_status") not in ("approved", "granted"):
             reject("Recorded remediation approval required")
@@ -342,7 +368,23 @@ def proposal(root, state, request, *, audit=None):
                 or approval["remediation_plan_check"]!=k.get("plan_check")
                 or approval.get("remediation_approval_ref")!=approval.get("knowledge_approval_ref")):
             reject("Remediation approval must use the exact presented plan check")
-    if source in CORE and decision.get("admission_refusal") is not None:
+    if source in CORE and event=="cancelled" and target=="CANCELLED":
+        # User stop is not a return-derived event. The original resolution
+        # remains evidence; only an idle frontier can publish cancellation.
+        from knowledge_transition_history import verify_cancel_confirmation
+        source_sha=settled_frontier(root,state)
+        verify_cancel_confirmation(root,workflow,decision,state["history"],k.get("intent"),
+                                   k.get("boundary_history",[])[-1:],source_sha)
+        audit["source_state_sha256"]=source_sha
+    elif decision.get("operational_blocker") is not None:
+        from knowledge_transition_history import verify_operational_blocker
+        source_sha=settled_frontier(root,state)
+        verify_operational_blocker(root,workflow,decision,state["history"],k.get("intent"),
+                                   k.get("boundary_history",[]),source_sha,state["execution"].get("blocker"))
+        audit["operational_blocker"]=decision["operational_blocker"]
+        audit["source_state_sha256"]=source_sha
+        audit["operational_resolution_count"]=len(k.get("boundary_history",[]))
+    elif source in CORE and decision.get("admission_refusal") is not None:
         from knowledge_return_rejection import verify_rejected_route
         from knowledge_recovery import verify_admission_refusal
         if decision.get("recovery_resolution") is not None or decision["admission_refusal"] not in decision["evidence"]:
@@ -454,7 +496,7 @@ def proposal(root, state, request, *, audit=None):
         if result["testing"]["cycle"]>=result["testing"]["max_cycles"]:
             reject("Testing cycle limit exhausted")
         result["testing"]["cycle"]+=1
-    if source == "TESTING":
+    if source == "TESTING" and event!="cancelled":
         result["testing"]["last_result"] = "passed" if event == "tests_passed" else (
             "blocked" if event == "testing_blocked" else "failed")
     stamp = datetime.now(timezone.utc).isoformat()
@@ -498,6 +540,19 @@ def ordinary_update(root,state,request):
         protect_index(root,state,updated)
     active=k.get("outstanding_boundary") or k.get("expected_review")
     if active:
+        from knowledge_finalization import read_prepared
+        if read_prepared(root,workflow,active):
+            reject("Prepared finalization holds ordinary publication; reconcile exact original input")
+        boundary=pointer(root,workflow,active)
+        from knowledge_finalization import supports_finalization
+        if k.get("contract_profile") is None and supports_finalization(boundary):
+            from knowledge_result_lineage import matches
+            previous=matches(state,boundary["dispatch_id"])
+            if previous and matches(updated,boundary["dispatch_id"])!=previous:
+                reject("Existing indexed ordinary return must be retained for original reconciliation")
+        if state.get("artifacts")!=updated.get("artifacts"):
+            from knowledge_stage_evidence import verify_stage_artifact_update
+            verify_stage_artifact_update(root,state,updated,pointer(root,workflow,active))
         for key in ("approval","testing","request","planning"):
             if state.get(key)!=updated.get(key):
                 reject("Outstanding dispatch prevents changing "+key)

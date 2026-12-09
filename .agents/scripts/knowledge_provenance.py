@@ -23,11 +23,14 @@ def scope_identity(approval):
     return {key:sorted(approval.get(key,[])) for key in SCOPE_KEYS}
 
 
-def store(root,workflow,kind,value):
-    """Content-addressed, no-clobber publication in canonical evidence storage."""
+def store(root,workflow,kind,value,*,identity=None):
+    """No-clobber canonical evidence; content addressed unless an exact slot is supplied."""
     raw=canonical_bytes(value)
     digest=digest_bytes(raw)
-    ref=f".agents/orchestration/runtime/{workflow}-evidence/core-{kind}-{digest}.json"
+    if identity is not None and (not isinstance(identity,str) or len(identity)!=64
+            or any(c not in "0123456789abcdef" for c in identity)):
+        reject("Invalid immutable evidence slot identity")
+    ref=f".agents/orchestration/runtime/{workflow}-evidence/core-{kind}-{identity or digest}.json"
     ignored_runtime_ref(root,workflow,ref)
     target=root/ref
     temp=_temporary(target.parent,raw)

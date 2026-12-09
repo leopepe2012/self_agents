@@ -768,6 +768,86 @@ test('bound ordinary direct writes are refused without blocking unrelated artifa
   assert.equal(guard.guardWrite({toolName:'edit',input:{path:'src/a.py'}},f.ctx),undefined);
 });
 
+test('F04 bound runtime artifacts require exact claimed dispatch allocation',t=>{
+  const f=fixture(t);
+  gitIgnoreRuntime(f);
+  const prefix='.agents/orchestration/runtime/'+f.workflow+'-evidence/';
+  const guard=createCoreTaskGuard();
+  guard.bind(f.workflow,f.ctx);
+  const main=ref=>guard.guardWrite({toolName:'write',input:{path:ref}},f.ctx);
+  const sessionFile=path.join(f.root,'artifact-child.jsonl');
+  fs.writeFileSync(sessionFile,'{}\n');
+  const child={...f.ctx,agent:{kind:'sub',depth:1,id:'artifact-child',name:'implementer'},
+    sessionManager:{getSessionFile:()=>sessionFile}};
+  const check=(ref,ctx=child)=>guard.guardWrite({toolName:'write',input:{path:ref}},ctx);
+  // CR-01: no claim is necessary for orchestrator-owned preparation evidence.
+  for(const ref of ['request.json','baseline.json','preflight.json','boundary.json','decision.json'])
+    assert.equal(main(prefix+ref),undefined);
+  assert.equal(main(f.stateRef)?.block,true);
+  assert.equal(main(prefix+'core-stop-fence-forged.json')?.block,true);
+  assert.equal(main('.agents/orchestration/runtime/foreign-evidence/request.json')?.block,true);
+  assert.match(check(prefix+'implementation-report.json')?.reason??'',/dispatch identity unavailable/);
+  const previous=JSON.parse(fs.readFileSync(path.join(f.root,f.boundary.ref),'utf8'));
+  const scratch=prefix+'dispatch-'+hash(Buffer.from('d1'))+'/';
+  const allocate={contract:'knowledge-core-dispatch-artifact-allocation/v1',
+    workflow_id:f.workflow,dispatch_id:'d1',state:'IMPLEMENTATION',role:'implementer',
+    exact_paths:[prefix+'implementation-report.json'],scratch_namespace:scratch};
+  const pinned=f.put(f.boundary.ref,{...previous,
+    native_owner:hash(Buffer.from(fs.realpathSync.native(f.sessionFile))),
+    artifact_allocation:allocate});
+  const claim=f.put(prefix+'claim.json',{contract:'knowledge-core-dispatch-claim/v1',
+    workflow_id:f.workflow,boundary:pinned,dispatch_id:'d1',intent_digest:'a'.repeat(64)});
+  f.state.execution.project_knowledge.outstanding_boundary=pinned;
+  f.state.execution.project_knowledge.dispatch_claim=claim;
+  f.put(f.stateRef,f.state);
+  assert.equal(check(prefix+'implementation-report.json')?.block,true);
+  const parentRef=prefix+'core-parent-live.json';
+  f.put(parentRef,{contract:'knowledge-core-parent/v1',workflow_id:f.workflow,
+    owner:hash(Buffer.from(fs.realpathSync.native(f.sessionFile))),state:'IMPLEMENTATION',
+    role:'implementer',entry:hash(Buffer.from(JSON.stringify(f.state.history.at(-1)))),
+    id:child.agent.id,session_sha256:hash(Buffer.from(fs.realpathSync.native(sessionFile))),
+    claim,boundary:pinned});
+  assert.equal(main(prefix+'ordinary-evidence.json'),undefined);
+  assert.equal(main(prefix+'return.json'),undefined);
+  assert.equal(check(prefix+'implementation-report.json'),undefined);
+  assert.equal(check(prefix+'implementation-report.json',{...child,
+    sessionManager:f.ctx.sessionManager})?.block,true);
+  assert.equal(check(prefix+'implementation-report.json',{...child,
+    agent:{kind:'sub',depth:2,id:child.agent.id+'.nested',parentId:child.agent.id,name:'worker'}})?.block,true);
+  assert.equal(check(scratch+'diagnostic.json'),undefined);
+  assert.match(check(prefix+'compile-validation.json')?.reason??'',/not allocated/);
+  assert.match(check(prefix+'dispatch-other/diagnostic.json')?.reason??'',/not allocated/);
+  assert.match(check(prefix+'core-transition-forged.json')?.reason??'',/guarded publication/);
+  assert.equal(check('.agents/orchestration/runtime/foreign-evidence/compile-validation.json')?.block,true);
+  f.put(prefix+'implementation-report.json',{});
+  execFileSync('git',['add','-f','--',prefix+'implementation-report.json'],{cwd:f.root});
+  assert.match(check(prefix+'implementation-report.json')?.reason??'',/ignored and untracked/);
+  execFileSync('git',['rm','--cached','-q','--',prefix+'implementation-report.json'],{cwd:f.root});
+  fs.writeFileSync(path.join(f.root,'.git/info/exclude'),'');
+  assert.match(check(prefix+'implementation-report.json')?.reason??'',/ignored and untracked/);
+  f.put(f.boundary.ref,{...previous,artifact_allocation:{...allocate,dispatch_id:'foreign'}});
+  assert.equal(check(scratch+'diagnostic.json')?.block,true);
+  fs.unlinkSync(path.join(f.root,parentRef));
+  assert.equal(check(prefix+'implementation-report.json')?.block,true);
+  assert.equal(main(prefix+'decision.json')?.block,true); // no ignored membership
+  fs.writeFileSync(path.join(f.root,'.git/info/exclude'),'.agents/orchestration/runtime/\n');
+  delete f.state.execution.project_knowledge.dispatch_claim;
+  delete f.state.execution.project_knowledge.outstanding_boundary;
+  f.put(f.stateRef,f.state);
+  assert.equal(main(prefix+'decision.json'),undefined);
+});
+
+test('W01b durable stop fence refuses task claim and protected direct writes', t => {
+  const f=fixture(t),guard=createCoreTaskGuard(()=>assert.fail('stop must prevent claim'));
+  guard.bind(f.workflow,f.ctx);
+  const ref='.agents/orchestration/runtime/'+f.workflow+'-evidence/core-stop-fence-'+hash(f.workflow)+'.json';
+  f.put(ref,{contract:'knowledge-core-stop-fence/v1',workflow_id:f.workflow});
+  assert.match(guard.before(f.event,f.ctx,{commit:false})?.reason??'',/durable stop fence/);
+  assert.match(guard.before(f.event,f.ctx)?.reason??'',/durable stop fence/);
+  assert.match(guard.guardWrite({toolName:'edit',input:{path:ref}},f.ctx)?.reason??'',/guarded publication/);
+  assert.match(guard.guardWrite({toolName:'write',input:{path:'src/a.py'}},f.ctx)?.reason??'',/durable stop fence/);
+});
+
 test('VP-008 bind is refused while the session file is unavailable', t => {
   const f = fixture(t), guard = createCoreTaskGuard();
   fs.unlinkSync(f.sessionFile);

@@ -35,6 +35,10 @@ def validate_request(operation,request):
                                   "control_paths":"path list","baseline":"EvidencePointer","review":"EvidencePointer"},
         "redeliver":{"report":"EvidencePointer","supersedes":"EvidencePointer","correction_reason":"nonblank string"},
         "index-result":{"return":"EvidencePointer","acceptance":"EvidencePointer","ordinary_evidence":"EvidencePointer"},
+        "finalize-return":{"boundary":"EvidencePointer","return":"EvidencePointer","ordinary_evidence":"EvidencePointer"},
+        "record-indexed-hold":{"boundary":"EvidencePointer","reason":"nonblank string"},
+        "record-finalization-hold":{"boundary":"EvidencePointer","reason":"nonblank string"},
+        "request-stop":{"boundary":"EvidencePointer","confirmation":"EvidencePointer"},
         "bind":{"plan_check":"EvidencePointer","baseline":"EvidencePointer","intent":"EvidencePointer"},
         "claim":{"boundary":"EvidencePointer","claim":"EvidencePointer"},
         "complete":{"completion":"EvidencePointer"},
@@ -78,6 +82,14 @@ def validate_request(operation,request):
 
     if not isinstance(request,dict):
         reject("request_field_invalid","request","object","inspect_operation_request")
+    if operation in ("record-indexed-hold","record-finalization-hold") and set(request)!={"boundary","reason"}:
+        reject("request_field_invalid","request","boundary and reason only","inspect_operation_request")
+    if operation=="finalize-return":
+        required={"boundary","return","ordinary_evidence"}
+        optional={"acceptance","review_report","context_observation"}
+        if not required<=set(request) or set(request)-required-optional:
+            reject("request_field_invalid","request","boundary, return, ordinary_evidence and optional original acceptance/review report/context observation only","inspect_operation_request")
+        fields={**fields,**{key:"EvidencePointer" for key in optional if key in request}}
     if operation=="enroll-recovery-authority":
         if set(request)=={"mode","trust_choice"} and request.get("mode")=="local_operator_cooperative":
             fields={"mode":"nonblank string","trust_choice":"EvidencePointer"}
@@ -96,6 +108,8 @@ def validate_request(operation,request):
         fields={**fields,"cessation":"EvidencePointer"}
     if operation in ("interrupted","core-interrupted") and "infrastructure_evidence" in request:
         fields={**fields,"infrastructure_evidence":"EvidencePointer"}
+    if operation in ("interrupted","core-interrupted") and "retained_disposition" in request:
+        fields={**fields,"retained_disposition":"EvidencePointer"}
     if operation in ("interrupted","core-interrupted") and "return_unavailable_reason" in request:
         fields={**fields,"return_unavailable_reason":"nonblank string"}
     if operation=="amend-staging-schedule" and set(request)-{"amendment"}:
@@ -119,7 +133,7 @@ def validate_request(operation,request):
             reject("request_field_invalid",field,expected,hint)
 
 BUILD_OPERATIONS=frozenset(("transition-publish","ordinary-publish","activation-plan",
-                            "activation-intent","core-prepare","core-review-prepare","amend-staging-schedule"))
+                            "activation-intent","core-prepare","core-review-prepare","amend-staging-schedule","finalize-return"))
 
 
 def build_request(root,state,operation,source):
@@ -131,6 +145,10 @@ def build_request(root,state,operation,source):
     if not isinstance(fields,dict) or not isinstance(refs,dict) or set(fields)&set(refs):
         raise CheckError("request_builder_invalid","Request fields and evidence refs must be disjoint objects")
     request=copy.deepcopy(fields)
+    if operation=="finalize-return" and "acceptance" in refs:
+        raise CheckError("request_builder_invalid","Original indexed acceptance requires retained explicit pointer, not a rehashed alias")
+    if operation=="finalize-return" and "acceptance" in fields and refs:
+        raise CheckError("request_builder_invalid","Indexed reconciliation requires all original evidence pointers, not alias rehashing")
     from knowledge_core import pointer
     for key,ref in refs.items():
         if not isinstance(ref,str) or not ref:

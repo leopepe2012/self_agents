@@ -119,9 +119,9 @@ class CandidateRoutingTests(unittest.TestCase):
             ref = ".agents/orchestration/runtime/w.json"
             target = root / ref
             target.parent.mkdir(parents=True)
-            boundary = {"ref": "boundary"}
+            boundary = {"ref": "boundary", "sha256": "a"*64}
             k = {"outstanding_boundary": boundary}
-            raw = canonical_bytes({"execution": {"project_knowledge": k}})
+            raw = canonical_bytes({"workflow_id":"w","execution": {"project_knowledge": k}})
             target.write_bytes(raw)
             with patch.object(activation, "candidate", return_value=(k, "w")), \
                     patch.object(activation, "ignored_runtime_ref"), \

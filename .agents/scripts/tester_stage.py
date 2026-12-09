@@ -204,6 +204,10 @@ def commit_candidate(staged: Path, state_path: Path, expected_sha: str, *, befor
         candidate=json.loads(staged.read_text(encoding="utf-8"))
         operation="tester-stage" if requires_default(candidate) else None
         with state_lock(state_path, expected_sha,operation=operation):
+            if operation:
+                from knowledge_finalization import require_unprepared
+                current=json.loads(state_path.read_text(encoding="utf-8"))
+                require_unprepared(state_path.parents[3],current,"tester stage publication")
             if before_replace is not None:
                 before_replace()
             replace_locked(staged, state_path, expected_sha)

@@ -42,7 +42,8 @@ class IndexedReturnRoutingTests(unittest.TestCase):
         state = {"workflow_id": "w", "execution": {"project_knowledge": {
                     "contract_profile": "knowledge-core/b2-v1"}},
                  "metadata": {"raw_context": {"agent_outputs": [{**dispatch, "candidate": ref}]}}}
-        boundary = {"dispatch_id": "d1", "dispatch": {"ref": "dispatch.json"}}
+        boundary = {"dispatch_id": "d1", "dispatch": {"ref": "dispatch.json"},
+                    "role":"tester","state":"PRE_IMPLEMENT_TESTING","contract":core.MUTATION}
         request = {key: {"ref": key + ".json", "sha256": "c"*64}
                    for key in ("return", "ordinary_evidence", "acceptance")}
         with patch.object(recovery, "pointer", return_value=dispatch), \
@@ -50,6 +51,9 @@ class IndexedReturnRoutingTests(unittest.TestCase):
                 patch.object(lineage, "selected_candidate", return_value=ref):
             status = recovery.indexed_return_status(Path("."), state, active, boundary)
             self.assertEqual(status["request"], request)
+            self.assertEqual(status["operation"],"finalize-return")
+            self.assertEqual(status["boundary"],active)
+            self.assertFalse(status["completed_review_requires_original_review_report"])
             self.assertFalse(status["transition_authorized"])
         with patch.object(recovery, "pointer", return_value=dispatch), \
                 patch.object(lineage, "verified_record", side_effect=CheckError("evidence_unusable", "changed")):

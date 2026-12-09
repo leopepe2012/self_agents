@@ -19,7 +19,7 @@ from runtime_state_publication import (LOCK_CONTRACT,lock_path,guard_path,
 import knowledge_worktree as worktree
 
 PREFIX=".agents/orchestration/runtime/"
-OPERATIONS={"bind","arm","review-arm","claim","commit","review-commit","complete",
+OPERATIONS={"bind","arm","review-arm","claim","commit","review-commit","complete","request-stop","finalize-return","record-indexed-hold","record-finalization-hold",
             "no-start","interrupted","record-partial","recover-parent","recover-writer",
             "recover-lease","recover-orphan-arm","recover-binding","bootstrap-publish",
             "transition-publish","ordinary-publish","tester-stage","enroll-recovery-authority","recover-owner","recover-owner-cleanup",
@@ -161,6 +161,8 @@ def retained_binding(root,state,request,*,under_lock=False):
     if strict_json(evidence_bytes(root,ref),ref,"core_control_recovery_invalid")!=state:
         reject("Runtime state changed during binding recovery")
     historical(root,state)
+    from knowledge_recovery import verify_retained_workspace
+    verify_retained_workspace(root,state)
     worktree.require_parent_idle(root,workflow)
     if (optional_regular_path(root,PREFIX+workflow+"-bootstrap.lock") is not None
             or (not under_lock and optional_regular_path(root,PREFIX+workflow+"-core-update.lock") is not None)):

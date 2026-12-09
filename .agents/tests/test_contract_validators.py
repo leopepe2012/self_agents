@@ -779,6 +779,20 @@ class ContractValidatorTests(unittest.TestCase):
             "implementer-owned IMPLEMENTATION may not transition directly to CODE_REVIEW",
         )
 
+    def test_workflow_validator_rejects_implementation_cancel_without_exact_guard(self) -> None:
+        root = self.make_fixture()
+        path = root / ".agents/orchestration/wf_feature_development/state-model.md"
+        self.replace_once(
+            path,
+            "| `IMPLEMENTATION` | `cancelled` | `user_cancelled_at_idle_frontier` | `CANCELLED` |",
+            "| `IMPLEMENTATION` | `cancelled` | `user_cancelled` | `CANCELLED` |",
+        )
+        self.assert_validator_fails(
+            "validate_workflow_contracts.py",
+            root,
+            "IMPLEMENTATION/cancelled requires the exact idle-frontier user cancellation guard and CANCELLED target",
+        )
+
     def test_workflow_validator_rejects_tests_bypassing_reviewer(self) -> None:
         root = self.make_fixture()
         path = root / ".agents/orchestration/wf_feature_development/state-model.md"

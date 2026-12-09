@@ -349,7 +349,7 @@ class DefaultActivationTests(unittest.TestCase):
         integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,b2_profile=True,reject_review=True)
 
     def test_b2_profile_protected_index_lifecycle(self):
-        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,b2_profile=True)
+        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,b2_profile=True,closure_unindexed=True)
 
     def test_b1_profile_preparation_lifecycle(self):
         integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,preparation=True,active_v6=True,b1_profile=True)

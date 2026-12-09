@@ -500,6 +500,8 @@ def observe(root,state,request,*,_locked=False):
     if not _locked and optional_regular_path(root,ROOT+workflow+"-core-update.lock") is not None:
         reject("Retained publication lock requires core-recover-lock")
     closed(root,workflow,k)
+    from knowledge_finalization import require_unprepared
+    require_unprepared(root,state,"owner retirement")
     if k.get("plan_control_window"):
         reject("Resolve exact planner window before owner transfer")
     if k.get("partial_recovery"):

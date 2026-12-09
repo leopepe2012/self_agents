@@ -199,6 +199,15 @@ const SHA = /^[a-f0-9]{64}$/;
 const ID = /^[A-Za-z0-9_-]{1,80}$/;
 const DISPATCH = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const MARKER = 'KNOWLEDGE_CORE_BOUNDARY ';
+const stopFenceRef = workflow => ROOT+workflow+'-evidence/core-stop-fence-'+hash(workflow)+'.json';
+const STAGE_ARTIFACT_NAMES = {
+  PREPARE_CODEBASE:['codebase-preparation.json','compile-validation.json','reconciliation-report.json'],
+  PRE_IMPLEMENT_TESTING:['pre-test-report.md','base-spec-test-manifest.json'],
+  IMPLEMENTATION:['implementation-report.json'],
+  TESTING:['test-report.json'],
+  CODE_REVIEW:['review-report.json'],
+  REMEDIATION:['remediation-report.json','implementation-report.json'],
+};
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const fail = reason => ({ block: true, reason: 'Knowledge core candidate: ' + reason });
 
@@ -217,6 +226,55 @@ function safeFile(root, ref, missing = false) {
       throw new Error('unsafe runtime entry');
   }
   return file;
+}
+
+function requireDispatchArtifactAllocation(root,owner,ref,ctx) {
+  const state=read(root,owner.state_ref).value;
+  const workflow=owner.workflow_id, k=state.execution?.project_knowledge;
+  const active=k?.outstanding_boundary||k?.expected_review;
+  if(!active || !k?.dispatch_claim || state.status!=='running')
+    throw new Error('runtime artifact write requires an active claimed dispatch');
+  // Native first-level execution identity, not merely the workflow owner or
+  // a descendant of the parent ID, grants the dispatch's output allocation.
+  const {record,boundary}=liveParent(root,owner,state);
+  if(ctx.agent?.kind!=='sub' || ctx.agent.depth!==1 ||
+     ctx.agent.id!==record.id || ctx.agent.name!==record.role ||
+     sessionPathDigest(ctx.sessionManager?.getSessionFile?.())!==record.session_sha256)
+    throw new Error('runtime artifact write requires exact live dispatch actor');
+  const claim=evidence(root,workflow,k.dispatch_claim);
+  if(claim.contract!=='knowledge-core-dispatch-claim/v1' ||
+     claim.workflow_id!==workflow || !samePointer(claim.boundary,active) ||
+     claim.dispatch_id!==boundary.dispatch_id || boundary.state!==state.current_state ||
+     boundary.role!==state.active_agent || boundary.native_owner!==owner.session_sha256)
+    throw new Error('artifact dispatch/claim/owner identity differs');
+  const prefix=ROOT+workflow+'-evidence/';
+  const names=STAGE_ARTIFACT_NAMES[boundary.state];
+  if(!names) throw new Error('unknown artifact stage');
+  const expected=names.map(name=>prefix+name).sort();
+  const scratch=prefix+'dispatch-'+hash(Buffer.from(boundary.dispatch_id))+'/';
+  const a=boundary.artifact_allocation;
+  if(!a || a.contract!=='knowledge-core-dispatch-artifact-allocation/v1' ||
+     a.workflow_id!==workflow || a.dispatch_id!==boundary.dispatch_id ||
+     a.state!==boundary.state || a.role!==boundary.role ||
+     !Array.isArray(a.exact_paths) || JSON.stringify(a.exact_paths)!==JSON.stringify(expected) ||
+     a.scratch_namespace!==scratch ||
+     Object.keys(a).sort().join(',')!=='contract,dispatch_id,exact_paths,role,scratch_namespace,state,workflow_id')
+    throw new Error('missing or mismatched immutable artifact allocation');
+  if(!expected.includes(ref) && !ref.startsWith(scratch))
+    throw new Error('runtime artifact not allocated to active dispatch');
+}
+
+function requireRuntimeArtifactMembership(root,workflow,ref) {
+  // Path ownership and Git membership only: not authorization to mutate any
+  // particular artifact. Existing role, correction and protected-write checks
+  // remain authoritative. Use literal pathspec for tracked membership.
+  if(!ref.startsWith(ROOT+workflow+'-evidence/'))
+    throw new Error('runtime artifact must belong to the bound workflow');
+  safeFile(root,ref,true);
+  const ignored=spawnSync('git',['check-ignore','-q','--',ref],{cwd:root,windowsHide:true});
+  const tracked=spawnSync('git',['ls-files','-z','--',':(literal)'+ref],{cwd:root,encoding:'utf8',windowsHide:true});
+  if(ignored.status!==0 || tracked.status!==0 || tracked.stdout!=='')
+    throw new Error('runtime artifact storage must be ignored and untracked: '+ref);
 }
 
 function read(root, ref, missing = false) {
@@ -872,6 +930,8 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
       if(!['write','edit'].includes(event?.toolName) || typeof event.input?.path!=='string')
         return undefined;
       const ref=path.relative(root,path.resolve(root,event.input.path)).split(path.sep).join('/');
+      if(owner && read(root,stopFenceRef(owner.workflow_id),true) && !ref.startsWith(ROOT+owner.workflow_id+'-evidence/'))
+        return fail('durable stop fence prohibits new source mutation');
       const occupant=occupantOwner(root);
       if(occupant && owner?.workflow_id!==occupant.workflow_id)
         return fail('occupied worktree; use a separate linked worktree');
@@ -883,8 +943,9 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
         if(unavailable && ref.startsWith(ROOT)) {
           const tail=ref.slice(ROOT.length),workflow=tail.split('/')[0].replace(/-evidence$/,'').replace(/\.json$/,'');
           if(ID.test(workflow) && liveCandidate(read(root,ROOT+workflow+'.json',true)?.value) &&
-             (tail===workflow+'.json' || tail.startsWith(workflow+'-evidence/core-')))
-            return fail('session file unavailable; protected runtime write refused');
+             (tail===workflow+'.json' || tail.startsWith(workflow+'-evidence/core-') ||
+              (ctx.agent?.kind==='sub' && tail.startsWith(workflow+'-evidence/'))))
+            return fail('session or live dispatch identity unavailable; protected runtime write refused');
         }
         return undefined;
       }
@@ -895,6 +956,8 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
          ref.startsWith(ROOT+owner.workflow_id+'-evidence/core-intent-provenance-') ||
          ref.startsWith(ROOT+owner.workflow_id+'-evidence/core-publication-rejected-') ||
          ref.startsWith(ROOT+owner.workflow_id+'-evidence/core-artifact-') ||
+         ref.startsWith(ROOT+owner.workflow_id+'-evidence/core-finalization-') ||
+         ref.startsWith(ROOT+owner.workflow_id+'-evidence/core-stop-fence-') ||
          ref.startsWith(ROOT+owner.workflow_id+'-evidence/core-correction-') ||
          ref.startsWith(ROOT+owner.workflow_id+'-evidence/core-worktree-') ||
          ref.startsWith(ROOT+owner.workflow_id+'-evidence/core-admission-refusal-') ||
@@ -903,6 +966,14 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
          ref.startsWith(ROOT+owner.workflow_id+'-evidence/core-operator-') ||
          ref.startsWith(ROOT+owner.workflow_id+'-evidence/core-owner-'))
         return fail('bound runtime writes must use guarded publication, not direct write/edit');
+      if(ref.toLowerCase().startsWith(ROOT.toLowerCase())) {
+        // The selected main owns preparation/transition/recovery requests
+        // before, during and after claims. Do not impose child output slots on
+        // it; keep the protected-path and ignored/untracked membership checks.
+        if(ctx.agent?.kind!=='main')
+          requireDispatchArtifactAllocation(root,owner,ref,ctx);
+        requireRuntimeArtifactMembership(root,owner.workflow_id,ref);
+      }
     } catch(error) {return fail(error.message);}
     return undefined;
   }
@@ -938,6 +1009,8 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
       if (!liveCandidate(boundState) || boundState.workflow_id !== owner.workflow_id || boundState.status !== 'running')
         return fail('bound workflow is not running; explicit terminal/recovery review required');
       const boundKnowledge = pinnedPolicy(ctx.cwd,owner.workflow_id,boundState);
+      if(read(ctx.cwd,stopFenceRef(owner.workflow_id),true))
+        return fail("durable stop fence prohibits new task admission; reconcile exact boundary");
       const session=sessionIdentity(ctx);
       verifiedOnce(event,'owner',root,owner.workflow_id,boundState,session,()=>requireCurrentOwner(root,owner.workflow_id,boundState,session));
       if(boundKnowledge.recovery_authority || boundKnowledge.contract_profile==='knowledge-core/harness-v1')

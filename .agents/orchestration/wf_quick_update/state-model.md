@@ -108,7 +108,7 @@ Build only the approved production surfaces when a neutral scaffold is valid for
 - **Agent:** `implementer`
 - **Approval required:** no
 - **Expected outputs:** `codebase_preparation_manifest`, `compile_validation`
-- **Allowed events:** `codebase_prepared`, `preparation_blocked`
+- **Allowed events:** `codebase_prepared`, `preparation_blocked`, `cancelled`
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `constraints`, `notes`
 
@@ -119,7 +119,7 @@ Create or normalize the minimal spec-first test baseline from the approved `veri
 - **Agent:** `tester`
 - **Approval required:** no
 - **Expected outputs:** `pre_test_report`, `base_spec_test_manifest`, `test_artifacts`
-- **Allowed events:** `baseline_ready`, `test_artifact_failure`, `pre_testing_blocked`, `spec_or_scope_change_required`
+- **Allowed events:** `baseline_ready`, `test_artifact_failure`, `pre_testing_blocked`, `spec_or_scope_change_required`, `cancelled`
 - The PRE source is `IMPLEMENTATION` for the initial implementation only. Review remediation proceeds directly to `REMEDIATION`, then final `TESTING`.
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `constraints`, `notes`
@@ -131,7 +131,7 @@ Apply only the approved production/runtime change and complete documentation/com
 - **Agent:** `implementer`
 - **Approval required:** no
 - **Expected outputs:** `changed_files`, `implementation_report`, `documentation_updates`, `comment_coverage`, `compile_validation`
-- **Allowed events:** `implementation_ready`, `compile_failed`, `blocked`
+- **Allowed events:** `implementation_ready`, `compile_failed`, `blocked`, `cancelled`
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `constraints`, `notes`
 
@@ -142,7 +142,7 @@ Final post-implementation/remediation gate: update approved test-only artifacts 
 - **Agent:** `tester`
 - **Approval required:** no
 - **Expected outputs:** `test_report`, `test_artifacts`, `test_execution_summary`, `failure_classification`, `verification_coverage`
-- **Allowed events:** `tests_passed`, `production_failure`, `test_artifact_failure`, `testing_blocked`
+- **Allowed events:** `tests_passed`, `production_failure`, `test_artifact_failure`, `testing_blocked`, `cancelled`
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `constraints`, `notes`
 
@@ -153,7 +153,7 @@ Review changed code against the approved quick execution brief, expected behavio
 - **Agent:** `code_reviewer`
 - **Approval required:** no
 - **Expected outputs:** `review_report`, `review_findings`, `review_summary`, `documentation_comment_findings`
-- **Allowed events:** `review_accepted`, `findings_found`, `blocked`
+- **Allowed events:** `review_accepted`, `findings_found`, `blocked`, `cancelled`
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `constraints`, `notes`
 
@@ -175,7 +175,7 @@ Address accepted production/runtime review findings within the approved remediat
 - **Agent:** `implementer`
 - **Approval required:** no
 - **Expected outputs:** `remediated_findings`, `remediation_report`, `documentation_updates`, `comment_coverage`, `compile_validation`
-- **Allowed events:** `remediation_ready`, `compile_failed`, `blocked`
+- **Allowed events:** `remediation_ready`, `compile_failed`, `blocked`, `cancelled`
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `constraints`, `notes`
 
@@ -222,6 +222,8 @@ Record user cancellation or rejection without further mutation.
 - **Metadata · additional context:** `constraints`, `notes`
 
 ## Transitions
+
+The `cancelled` edges from core execution phases are orchestrator-only user decisions, not agent result events. Require the recorded idle-frontier cancellation confirmation in the runtime contract; reconcile outstanding work before cancellation, and retain all partial delivery evidence.
 
 | From | Event | Guard | To |
 |---|---|---|---|
@@ -290,6 +292,12 @@ Record user cancellation or rejection without further mutation.
 | `BLOCKED` | `resume_codebase_preparation` | `preparation_blocker_resolved_and_resume_target_is_prepare_codebase` | `PREPARE_CODEBASE` |
 | `BLOCKED` | `resume_remediation_approval` | `scope_expansion_decision_ready_for_user_approval` | `REMEDIATION_APPROVAL` |
 | `BLOCKED` | `escalate_to_standard` | `blocker_resolution_establishes_non_quick_scope_or_risk_and_handoff_target_recorded` | `DEFERRED` |
+| `PREPARE_CODEBASE` | `cancelled` | `user_cancelled_at_idle_frontier` | `CANCELLED` |
+| `PRE_IMPLEMENT_TESTING` | `cancelled` | `user_cancelled_at_idle_frontier` | `CANCELLED` |
+| `IMPLEMENTATION` | `cancelled` | `user_cancelled_at_idle_frontier` | `CANCELLED` |
+| `TESTING` | `cancelled` | `user_cancelled_at_idle_frontier` | `CANCELLED` |
+| `CODE_REVIEW` | `cancelled` | `user_cancelled_at_idle_frontier` | `CANCELLED` |
+| `REMEDIATION` | `cancelled` | `user_cancelled_at_idle_frontier` | `CANCELLED` |
 | `BLOCKED` | `cancelled` | `user_cancelled` | `CANCELLED` |
 
 ## Runtime state template

@@ -615,8 +615,10 @@ class HarnessAdmissionTests(NativeEvidenceFixture):
                     verify_admission_refusal(self.root, altered, ref, {})
         altered = copy.deepcopy(state)
         self.knowledge(altered).pop("contract_profile")
-        with self.assertRaisesRegex(CheckError, "harness mutating stage"):
-            verify_admission_refusal(self.root, altered, ref, {})
+        # Default v6 now has narrow pending-refusal authority, but an altered
+        # in-memory profile cannot reinterpret a persisted harness record.
+        self.assert_code("core_admission_uncertain",verify_admission_refusal,
+                         self.root,altered,ref,{})
         self.records.clear()
         with self.assertRaisesRegex(CheckError, "not reproducible"):
             verify_admission_refusal(self.root, state, ref, {})

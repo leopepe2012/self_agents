@@ -434,12 +434,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--state", required=True)
     parser.add_argument("--core-request")
     parser.add_argument("--expected-state-sha256", type=sha_arg)
-    parser.add_argument("--publish-operation", choices=("amend-staging-schedule", "correction-arm", "correction-claim", "correction-commit", "uncorrectable", "recover-occupant", "recover-plan-controls", "register-supplied-plan", "declare-plan-controls", "register-plan-controls", "extend-retry-budget", "index-result", "redeliver", "reject-return", "bind", "arm", "commit", "review-arm", "review-commit", "no-start", "interrupted", "record-partial", "recover-parent", "recover-writer", "recover-lease", "recover-lock", "recover-binding", "recover-orphan-arm", "enroll-recovery-authority", "recover-owner", "recover-owner-cleanup", "claim", "complete"))
+    parser.add_argument("--publish-operation", choices=("amend-staging-schedule", "correction-arm", "correction-claim", "correction-commit", "uncorrectable", "recover-occupant", "recover-plan-controls", "register-supplied-plan", "declare-plan-controls", "register-plan-controls", "extend-retry-budget", "index-result", "finalize-return", "record-indexed-hold", "record-finalization-hold", "request-stop", "redeliver", "reject-return", "bind", "arm", "commit", "review-arm", "review-commit", "no-start", "interrupted", "record-partial", "recover-parent", "recover-writer", "recover-lease", "recover-lock", "recover-binding", "recover-orphan-arm", "enroll-recovery-authority", "recover-owner", "recover-owner-cleanup", "claim", "complete"))
     parser.add_argument("--phase", choices=("bootstrap", "bootstrap-publish", "scope-plan", "plan", "preflight", "result", "review", "complete", "verify", "native-enrollment-check",
                                          "core-correction-prepare", "core-correction-resolve", "core-uncorrectable", "core-admission-refusal", "core-recover-occupant", "core-prepare", "core-arm", "core-resolve", "core-commit",
                                          "core-review-prepare", "core-review-arm", "core-review-resolve",
                                          "core-review-commit", "core-complete", "core-no-start", "core-recovery-status", "core-interrupted", "core-record-partial", "core-recover-parent", "core-recover-writer", "core-recover-lock", "core-recover-binding", "core-recover-orphan-arm", "core-observe-owner-recovery", "core-history", "core-reject-return", "core-request-build", "core-request-preflight", "activation-plan", "activation-intent", "activation-publish", "transition-publish", "ordinary-publish"), required=True)
-    parser.add_argument("--preflight-operation",choices=("transition-publish","ordinary-publish","activation-plan","activation-intent","core-prepare","core-review-prepare","amend-staging-schedule"))
+    parser.add_argument("--preflight-operation",choices=("transition-publish","ordinary-publish","activation-plan","activation-intent","core-prepare","core-review-prepare","amend-staging-schedule","finalize-return"))
     parser.add_argument("--implementation-plan")
     parser.add_argument("--planned-path", action="append", default=[])
     parser.add_argument("--control-path", action="append", default=[])
@@ -541,6 +541,21 @@ def main(argv: list[str] | None = None) -> int:
             elif operation=="amend-staging-schedule":
                 from knowledge_staging_schedule import proposal
                 output.update(proposal(root,state,request))
+            elif operation=="finalize-return":
+                # Shape and pinned bytes only; no acceptance, journal or
+                # candidate is created by preflight. Live CAS revalidates all.
+                from knowledge_core import pointer, context
+                k,_,workflow=context(root,state)
+                active=k.get("outstanding_boundary") or k.get("expected_review")
+                if active!=request["boundary"] or (k.get("outstanding_boundary") and k.get("expected_review")):
+                    refuse("Finalization preflight requires exact outstanding boundary")
+                from knowledge_finalization import supports_finalization, check_prepared
+                if not supports_finalization(pointer(root,workflow,active)):
+                    refuse("Unsupported finalization boundary")
+                for ref in request.values():
+                    pointer(root,workflow,ref,json=False)
+                check_prepared(root,workflow,active,request,digest_bytes(raw))
+                output.update(outcome="preflight_checked",validation_scope="request_and_pinned_bytes_only")
             else:
                 from knowledge_core import prepare
                 prepare(root,state,request,review=operation=="core-review-prepare")

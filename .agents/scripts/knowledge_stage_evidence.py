@@ -25,6 +25,48 @@ LOGICAL_CYCLE_SLOTS=frozenset(slot for plan,report,_ in CYCLE_SLOTS.values() for
 LOGICAL_REPORT_SLOTS=frozenset(report for _,report,_ in CYCLE_SLOTS.values())
 
 
+# Protect canonical stage evidence slots during an armed dispatch. This is
+# publication authority, not a filesystem sandbox or an arbitrary report list.
+STAGE_OUTPUT_SLOTS={
+    "PREPARE_CODEBASE": frozenset(("codebase_preparation_manifest",)),
+    "PRE_IMPLEMENT_TESTING": frozenset(("pre_test_report","base_spec_test_manifest")),
+    "IMPLEMENTATION": frozenset(("implementation_report",)),
+    "TESTING": frozenset(("test_report",)),
+    "CODE_REVIEW": frozenset(("review_report",)),
+    "REMEDIATION": frozenset(("remediation_report","implementation_report")),
+}
+PROTECTED_STAGE_SLOTS=(frozenset().union(*STAGE_OUTPUT_SLOTS.values()) |
+                       LOGICAL_CYCLE_SLOTS | LOGICAL_PLAN_SLOTS | frozenset(("spec","tasks")))
+
+
+def verify_stage_artifact_update(root,state,updated,boundary):
+    """An outstanding boundary grants only its phase's output slot projection."""
+    if boundary.get("state")!=state["current_state"] or boundary.get("role")!=state["active_agent"]:
+        reject("Artifact allocation differs from outstanding dispatch identity")
+    allowed=STAGE_OUTPUT_SLOTS.get(boundary["state"],frozenset())
+    old=state["artifacts"]
+    new=updated["artifacts"]
+    for slot in sorted(PROTECTED_STAGE_SLOTS):
+        if old.get(slot)==new.get(slot):
+            continue
+        if slot not in allowed:
+            reject("Outstanding dispatch cannot change artifact slot: "+slot)
+        ref=new.get(slot)
+        if ref is None:
+            reject("Outstanding dispatch cannot clear artifact slot: "+slot)
+        # Implementation/remediation reports retain their legacy physical
+        # contract; only the canonical evidence slots use runtime membership.
+        if slot in ("implementation_report","remediation_report"):
+            local_legacy_ref(state,ref)
+            evidence_bytes(root,ref)
+        else:
+            preparation_artifact_pointer(root,state,ref)
+        if any(isinstance(v,str) and v.casefold()==ref.casefold()
+               for other,v in new.items() if other!=slot and other in PROTECTED_STAGE_SLOTS
+               and not ({slot,other}=={"implementation_report","remediation_report"})):
+            reject("Artifact output aliases another protected slot: "+slot)
+
+
 def logical_reference(value):
     """Validate the bounded D08 reference shape; not a historical resolver."""
     from check_knowledge_targets import relative_posix, valid_workflow_id
@@ -948,6 +990,7 @@ def verify_preparation(root,state,payload):
         reject("Prepared result requires approved preparation targets")
     _,intent,workflow=context(root,state)
     manifest_ref=artifact_pointer(root,state,"codebase_preparation_manifest")
+    preparation_artifact_pointer(root,state,manifest_ref["ref"])
     manifest=pointer(root,workflow,manifest_ref)
     plan_identity={"path":intent["plan_ref"],"sha256":intent["plan_digest"]}
     if manifest.get("workflow_id")!=workflow or manifest.get("implementation_plan_ref")!=plan_identity:
@@ -976,10 +1019,22 @@ def verify_preparation(root,state,payload):
     if not isinstance(compile_ref,dict) or compile_ref.get("plan_snapshot_ref")!=plan_identity:
         reject("Compile evidence differs from approved preparation plan")
     ref=compile_ref.get("path")
-    actual=strict_json(evidence_bytes(root,ref),ref,"candidate_stage_evidence_invalid")
+    compile_pointer=preparation_artifact_pointer(root,state,ref)
+    actual=strict_json(evidence_bytes(root,ref,compile_pointer["sha256"]),ref,"candidate_stage_evidence_invalid")
     declared=payload["result"]["compile_validation"]
     if actual!=declared or actual.get("mode")!="executed" or actual.get("result")!="passed" or not actual.get("commands"):
         reject("Preparation compile evidence differs from actual passed return")
+
+
+def preparation_artifact_pointer(root,state,ref):
+    """Preparation outputs are evidence, never delivery or core-control paths."""
+    workflow=state["workflow_id"]
+    prefix=f".agents/orchestration/runtime/{workflow}-evidence/"
+    if (not isinstance(ref,str) or not ref.startswith(prefix)
+            or ref[len(prefix):].split("/")[0].casefold().startswith("core-")):
+        reject("Preparation output must be canonical workflow artifact evidence")
+    ignored_runtime_ref(root,workflow,ref)
+    return dependency_pointer(root,ref)
 
 
 def dependency_pointer(root,ref):
@@ -1020,9 +1075,10 @@ def dependent_evidence(root,state,payload,phase=None):
     if phase=="PREPARE_CODEBASE":
         manifest=artifact_pointer(root,state,"codebase_preparation_manifest")
         data=pointer(root,state["workflow_id"],manifest)
-        refs={"manifest":manifest,"compile":dependency_pointer(root,data["compile_validation_ref"]["path"])}
+        refs={"manifest":preparation_artifact_pointer(root,state,manifest["ref"]),
+              "compile":preparation_artifact_pointer(root,state,data["compile_validation_ref"]["path"])}
         if data.get("reconciliation_report_ref"):
-            refs["reconciliation"]=dependency_pointer(root,data["reconciliation_report_ref"]["path"])
+            refs["reconciliation"]=preparation_artifact_pointer(root,state,data["reconciliation_report_ref"]["path"])
         return refs
     refs=tester_inputs(root,state,phase)
     if state["execution"].get("dispatch_return",{}).get("inputs")!=refs:
