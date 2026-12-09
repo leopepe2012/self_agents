@@ -109,3 +109,86 @@ def require_legacy_execution(plan):
     if "execution_unit_projection" in plan:
         raise CheckError("execution_units_not_enabled",
                          "Explicit execution units require integrated W04 dispatch and stage guards")
+
+
+def projection_receipt(raw, planned_paths, workflow):
+    """Review-time receipt; the content-addressed snapshot is not written here."""
+    from knowledge_delivery_revision import snapshot_ref
+    value = projection(raw, planned_paths)
+    if value is not None:
+        value["source_snapshot"] = snapshot_ref(workflow, value["plan_digest"])
+    return value
+
+
+def verify_identity(plan, scope):
+    """Verify the receipt header against the exact checked plan and scope."""
+    from knowledge_delivery_revision import snapshot_ref
+    if "execution_unit_projection" not in plan:
+        return None
+    value = plan["execution_unit_projection"]
+    paths = plan.get("planned_paths")
+    if (not isinstance(value, dict)
+            or set(value) != {"contract", "plan_digest", "scope_digest", "units",
+                              "units_digest", "source_snapshot"}
+            or value["contract"] != CONTRACT
+            or not isinstance(paths, list)
+            or any(not isinstance(p, str) for p in paths)
+            or paths != scope.get("planned_paths")
+            or value["scope_digest"] != canonical_digest(sorted(paths))
+            or value["plan_digest"] != plan.get("plan_digest")
+            or value["plan_digest"] != scope.get("plan_digest")
+            or plan.get("workflow_id") != scope.get("workflow_id")
+            or not isinstance(plan.get("workflow_id"), str)
+            or not isinstance(value["plan_digest"], str)
+            or not re.fullmatch(r"[0-9a-f]{64}", value["plan_digest"])
+            or not isinstance(value["units"], list) or not value["units"]
+            or value["units_digest"] != canonical_digest(value["units"])
+            or value["source_snapshot"] != snapshot_ref(plan["workflow_id"], value["plan_digest"])):
+        reject("Execution unit receipt differs from checked plan or scope")
+    return value
+
+
+def verify_source(plan, raw):
+    """Recompute the normalized mapping from original bytes, not mutable aliases."""
+    expected = projection_receipt(raw, plan["planned_paths"], plan["workflow_id"])
+    if expected != plan.get("execution_unit_projection"):
+        reject("Execution unit projection differs from original plan bytes")
+    return expected
+
+
+def verify_approved_scope(value, approval):
+    """Only the recorded implementer approval can authorize these paths."""
+    if value is None:
+        return
+    role_paths = approval.get("approved_scope", [])
+    if not isinstance(role_paths, list) or any(not isinstance(p, str) for p in role_paths):
+        reject("Invalid role-specific approval")
+    for unit in value["units"]:
+        if not set(unit["paths"]) <= set(role_paths):
+            reject("Unit path exceeds recorded implementation approval: " + unit["unit_id"])
+
+
+def retain_source(root, plan, approval):
+    """Use the existing immutable artifact store; caller owns the state CAS."""
+    if "execution_unit_projection" not in plan:
+        return
+    from check_knowledge_targets import evidence_bytes
+    from knowledge_artifact_history import retain_bytes
+    value = verify_source(plan, evidence_bytes(root, plan["plan_ref"], plan["plan_digest"]))
+    verify_approved_scope(value, approval)
+    raw = evidence_bytes(root, plan["plan_ref"], plan["plan_digest"])
+    if retain_bytes(root, plan["workflow_id"], raw) != value["source_snapshot"]:
+        reject("Execution unit source snapshot differs from reviewed bytes")
+
+
+def verify_retained(root, plan, approval, *, historical=False):
+    """Validate retained evidence without reconstructing original plan hashes."""
+    if "execution_unit_projection" not in plan:
+        return None
+    from knowledge_core import pointer
+    raw = pointer(root, plan["workflow_id"],
+                  plan["execution_unit_projection"]["source_snapshot"],
+                  json=False, historical=historical)
+    value = verify_source(plan, raw)
+    verify_approved_scope(value, approval)
+    return value

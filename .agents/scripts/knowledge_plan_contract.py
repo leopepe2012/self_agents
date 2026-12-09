@@ -117,6 +117,8 @@ def verify_bound_verification(root,state,plan,*,retain=False):
 
 
 def verify_plan_contract(knowledge,plan,scope):
+    from knowledge_execution_units import verify_identity
+    verify_identity(plan, scope)
     from workflow_definition import b4_profile
     expected_scope="knowledge-scope-check/v2" if b4_profile(knowledge) else "knowledge-scope-check/v1"
     if (b4_profile(knowledge) and scope.get("contract")!=expected_scope

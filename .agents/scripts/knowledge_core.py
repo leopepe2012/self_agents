@@ -549,6 +549,9 @@ def reconcile(root, workflow, k, intent, phase, *, boundary=None, pending=False,
 
 def dispatch_identity(root, workflow, state, request, *, review=False):
     dispatch = pointer(root, workflow, request["dispatch"])
+    if "execution_unit_id" in dispatch:
+        raise CheckError("execution_units_not_enabled",
+                         "Explicit unit dispatch requires integrated W04 authority")
     role = "code_reviewer" if review else ROLES.get(state["current_state"])
     if (not role or state.get("active_agent") != role or dispatch_problems(dispatch)
             or dispatch.get("invocation_kind") != "workflow" or dispatch.get("workflow_id") != workflow
@@ -572,7 +575,7 @@ def dispatch_identity(root, workflow, state, request, *, review=False):
     return dispatch, role, ownership
 
 
-def logical_slot(state, intent_digest):
+def logical_slot(state, intent_digest, *, execution_unit_id=None, role=None):
     """Derive the stage slot from persisted entry history, not a caller-chosen name.
 
     Self-loops and BLOCKED resumes retain the originating stage entry.
@@ -594,6 +597,18 @@ def logical_slot(state, intent_digest):
             entry = index
     if previous != stage or entry is None:
         reject("No persisted entry into current dispatch stage")
+    if execution_unit_id is not None:
+        from knowledge_execution_units import IDENTIFIER
+        if (stage != "IMPLEMENTATION" or role != "implementer"
+                or not isinstance(execution_unit_id, str) or not IDENTIFIER.fullmatch(execution_unit_id)):
+            reject("Invalid explicit unit slot identity")
+        # Intent is pinned separately in the boundary. It must not reset
+        # success or the attempt budget within the originating stage entry.
+        return canonical_digest({"workflow_id": state["workflow_id"],
+                                 "state_entry_sequence": entry,
+                                 "role": role, "execution_unit_id": execution_unit_id})
+    if role is not None:
+        reject("Explicit slot role requires execution unit identity")
     return canonical_digest({"workflow_id": state["workflow_id"], "state": stage,
                              "entry_sequence": entry, "intent_digest": intent_digest})
 
@@ -637,7 +652,8 @@ def check_retry_predecessor(k, boundary, prior, *, historical=False):
         raise CheckError("slot_attempts_exhausted", "Historical slot attempt or retry lineage differs" if historical
                          else "Logical stage slot exhausted its bounded attempts")
     if prior and (prior[-1][1]["outcome"] == "accepted" or any(
-            prior[-1][0][field] != boundary[field] for field in ("state", "role", "intent_digest"))):
+            prior[-1][0][field] != boundary[field] for field in ("state", "role", "intent_digest"))
+            or prior[-1][0].get("execution_unit_id") != boundary.get("execution_unit_id")):
         raise CheckError("retry_predecessor_invalid", "Historical slot attempt or retry lineage differs" if historical
                          else "Retry requires resolved unsuccessful predecessor under same intent and role")
 

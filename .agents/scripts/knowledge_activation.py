@@ -174,11 +174,11 @@ def plan_check(root, state, request, *, retained_receipt=None):
     if preparation_issue:
         output["findings"].append(preparation_issue)
         output["outcome"]="failed"
-    from knowledge_execution_units import projection
+    from knowledge_execution_units import projection_receipt
     unit_projection=None
     try:
-        unit_projection=projection(evidence_bytes(root,checked["plan_ref"],checked["plan_digest"]),
-                                   checked["planned_paths"])
+        unit_projection=projection_receipt(evidence_bytes(root,checked["plan_ref"],checked["plan_digest"]),
+                                           checked["planned_paths"], workflow)
     except CheckError as exc:
         output["findings"].append({"code":exc.code,"detail":str(exc),"path":checked["plan_ref"]})
         output["outcome"]="failed"
@@ -311,8 +311,7 @@ def bind_checked(root, state, request):
         reject("Semantic plan receipt is stale or inconsistent")
     if plan["findings"] or plan["outcome"] not in {"passed", "not_enabled", "enabled_no_capture_required"}:
         reject("Semantic plan has not passed")
-    from knowledge_execution_units import require_legacy_execution
-    require_legacy_execution(plan)
+    from knowledge_execution_units import require_legacy_execution, verify_approved_scope
     approval = state["approval"]
     approval_ref = approval.get("knowledge_approval_ref")
     if not isinstance(approval_ref, str) or not approval_ref.strip() or approval_ref == "candidate-only":
@@ -322,6 +321,8 @@ def bind_checked(root, state, request):
     approved = approved_scope(state)
     if approved != set(plan["planned_paths"]):
         reject("Approval scope differs from checked plan")
+    verify_approved_scope(plan.get("execution_unit_projection"), approval)
+    require_legacy_execution(plan)
     from knowledge_stage_evidence import preparation_targets
     preparation_targets(root,state)
     checked = read_scope_check(root, workflow, plan["scope_check"]["ref"], plan["scope_check"]["sha256"])
@@ -395,6 +396,8 @@ def bind_fragment(root, state, request):
     from workflow_definition import b4_profile
     plan_snapshot=None
     plan=pointer(root,workflow,request["plan_check"])
+    from knowledge_execution_units import retain_source
+    retain_source(root, plan, state["approval"])
     if plan.get("verification_revision_identity"):
         from knowledge_artifact_history import retain_bytes
         from knowledge_plan_contract import revision_identity,retained_revision_identity

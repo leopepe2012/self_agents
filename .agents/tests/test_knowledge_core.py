@@ -612,10 +612,6 @@ class Incident20261208CharacterizationTests(unittest.TestCase):
             self.assertNotIn(ignored,changed)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class W04ExecutionUnitProjectionTests(unittest.TestCase):
     def declaration(self):
         return """```yaml
@@ -681,3 +677,81 @@ execution_units:
             with self.subTest(raw=raw), self.assertRaises(CheckError) as failure:
                 projection(raw.encode(), paths)
             self.assertEqual(failure.exception.code, "execution_unit_projection_invalid")
+
+
+    def test_w04a_review_and_retained_source_identity(self):
+        from copy import deepcopy
+        from knowledge_execution_units import (projection_receipt, verify_identity,
+            verify_source, verify_approved_scope, retain_source, verify_retained)
+        raw = self.declaration().encode()
+        paths = ["src/A.java", "src/B.java", "test/Test.java"]
+        value = projection_receipt(raw, paths, "w")
+        plan = {"workflow_id": "w", "plan_digest": value["plan_digest"],
+                "plan_ref": "plan.md", "planned_paths": paths,
+                "execution_unit_projection": value}
+        scope = {k: plan[k] for k in ("workflow_id", "plan_digest", "planned_paths")}
+        approval = {"approved_scope": paths[:2], "approved_verification_scope": paths[2:]}
+        self.assertEqual(verify_identity(plan, scope), value)
+        self.assertEqual(verify_source(plan, raw), value)
+        verify_approved_scope(value, approval)
+        with self.assertRaises(CheckError):
+            verify_approved_scope(value, {"approved_scope": paths[:1],
+                                          "approved_verification_scope": paths[1:]})
+        with self.assertRaises(CheckError):
+            verify_source(plan, raw + b"\n")
+        altered = deepcopy(plan)
+        altered["execution_unit_projection"]["source_snapshot"]["sha256"] = "f" * 64
+        with self.assertRaises(CheckError):
+            verify_identity(altered, scope)
+        with patch("check_knowledge_targets.evidence_bytes", return_value=raw), \
+                patch("knowledge_artifact_history.retain_bytes", return_value=value["source_snapshot"]) as store:
+            retain_source(Path("."), plan, approval)
+            store.assert_called_once_with(Path("."), "w", raw)
+        with patch.object(core, "pointer", return_value=raw) as read:
+            self.assertEqual(verify_retained(Path("."), plan, approval, historical=True), value)
+            read.assert_called_once_with(Path("."), "w", value["source_snapshot"], json=False, historical=True)
+        with patch.object(core, "pointer", return_value=raw + b"\n"):
+            with self.assertRaises(CheckError):
+                verify_retained(Path("."), plan, approval, historical=True)
+
+    def test_w04b_slot_v2_independent_attempts_and_intent_stability(self):
+        from check_knowledge_targets import canonical_digest
+        state = {"workflow_id": "w", "current_state": "IMPLEMENTATION",
+                 "history": [{"sequence": 1, "from_state": "PRE_IMPLEMENT_TESTING",
+                              "to_state": "IMPLEMENTATION"}]}
+        intent = "a" * 64
+        def slot(unit, digest=intent):
+            return core.logical_slot(state, digest, execution_unit_id=unit, role="implementer")
+        a, b = slot("TASK-001"), slot("TASK-002")
+        self.assertNotEqual(a, b)
+        self.assertEqual(a, slot("TASK-001", "b" * 64))
+        self.assertEqual(a, canonical_digest({"workflow_id": "w", "state_entry_sequence": 1,
+                                               "role": "implementer", "execution_unit_id": "TASK-001"}))
+        self.assertEqual(core.logical_slot(state, intent), canonical_digest(
+            {"workflow_id": "w", "state": "IMPLEMENTATION", "entry_sequence": 1, "intent_digest": intent}))
+        first = {"dispatch_id": "impl-01", "state": "IMPLEMENTATION", "role": "implementer",
+                 "intent_digest": intent, "execution_unit_id": "TASK-001", "slot_id": a, "attempt": 1}
+        second = {**first, "dispatch_id": "impl-02", "execution_unit_id": "TASK-002", "slot_id": b}
+        records = [(first, {"outcome": "accepted"})]
+        core.check_retry_predecessor({}, second, [(x,y) for x,y in records if x["slot_id"]==b])
+        retry = {**first, "dispatch_id": "impl-03", "attempt": 2}
+        for historical in (False, True):
+            with self.assertRaises(CheckError):
+                core.check_retry_predecessor({}, retry, records, historical=historical)
+            failed = [(first, {"outcome": "failed"})]
+            core.check_retry_predecessor({}, retry, failed, historical=historical)
+            with self.assertRaises(CheckError):
+                core.check_retry_predecessor({}, {**retry, "execution_unit_id": "TASK-002"},
+                                             failed, historical=historical)
+            with self.assertRaises(CheckError):
+                core.check_retry_predecessor({}, {**retry, "intent_digest": "b" * 64},
+                                             failed, historical=historical)
+        state["history"] += [{"sequence": 2, "from_state": "IMPLEMENTATION", "to_state": "BLOCKED"},
+                             {"sequence": 3, "from_state": "BLOCKED", "to_state": "IMPLEMENTATION"}]
+        self.assertEqual(a, slot("TASK-001"))
+        with self.assertRaises(CheckError):
+            core.logical_slot(state, intent, execution_unit_id="TASK-001", role="tester")
+
+
+if __name__ == "__main__":
+    unittest.main()
