@@ -1787,12 +1787,16 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                         ["pre_implement_testing-1-2"] if schedule_retry else [])})["ref"]
                 if logical_staging:
                     from knowledge_staging_schedule import UNIT_SCHEDULE_CONTRACT, UNIT_DEADLINE
+                    plan_text=plan_text.replace("tasks: [TASK-001]", "tasks: [TASK-002]")
                     plan_text+="\n"+fence("execution_units:\n"
                         "  - unit_id: TASK-001\n    state: IMPLEMENTATION\n    role: implementer\n"
                         "    required: true\n    dependencies: []\n    change_ids: [CHG-001]\n"
-                        f"    paths: [{source}, {INDEX}, {doc}]\n")
+                        f"    paths: [{source}]\n"
+                        "  - unit_id: TASK-002\n    state: IMPLEMENTATION\n    role: implementer\n"
+                        "    required: true\n    dependencies: [TASK-001]\n    change_ids: [CHG-002]\n"
+                        f"    paths: [{expanded_source}, {INDEX}, {doc}]\n")
                     staging=save(folder+"logical-staging.json",{"contract":UNIT_SCHEDULE_CONTRACT,
-                        "writer_unit_id":"TASK-001","allowed_before_writer_units":[],
+                        "writer_unit_id":"TASK-002","allowed_before_writer_units":["TASK-001"],
                         "allowed_before_writer_checkpoints":["PRE_IMPLEMENT_TESTING"],
                         "must_reconcile_by":UNIT_DEADLINE})["ref"]
                 semantic_outcome="passed"
@@ -1839,7 +1843,7 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
         state = {"workflow_id": workflow, "workflow_name": name, "workflow_definition_version": 6,
                  "current_state": "PLAN_REVIEW", "artifacts": artifacts,
                  "approval": {"status": "approved", "knowledge_approval_ref": "fixture-approval",
-                              "approved_scope": [source]+knowledge_paths, "approved_verification_scope": [verification]},
+                              "approved_scope": [source]+([expanded_source] if logical_staging else [])+knowledge_paths, "approved_verification_scope": [verification]},
                  "execution": {"project_knowledge": fragment(policy)}}
         if harness_lifecycle:
             identity = harness_worktree.identity_pointer(root, workflow)
@@ -1983,7 +1987,8 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
             finally:
                 ws.write(plan,plan_text)
         scope = save(folder+"scope.json", make_scope_check(root, workflow, plan, policy["sha256"],
-                     [source, verification]+knowledge_paths, artifacts, [plan], staging,registration=registration))
+                     [source, verification]+([expanded_source] if logical_staging else [])+knowledge_paths,
+                     artifacts, [plan], staging,registration=registration))
         semantic = plan_check(root, state, {"scope_check": scope})
         self.assertEqual(semantic["outcome"], semantic_outcome)
         if b1_profile:
@@ -2576,12 +2581,15 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                     self.fail("testing_blocked published without a blocker")
                 attempts=(1,2) if full_matrix else ((1,2,3) if b3_infrastructure and stage=="PREPARE_CODEBASE" else ((2,) if lifecycle and resume and stage=="IMPLEMENTATION" and visits[stage]==2 else ((1,) if lifecycle else (1,2))))
                 if logical_staging and stage=="IMPLEMENTATION":
-                    attempts=(1,2)
+                    attempts=(0,1,2)
                 for attempt in attempts:
-                    success = (attempt == 2) if full_matrix or (logical_staging and stage=="IMPLEMENTATION") else (lifecycle or attempt == 2)
+                    early_unit=logical_staging and stage=="IMPLEMENTATION" and attempt==0
+                    if early_unit:
+                        attempt=1
+                    success = early_unit or ((attempt == 2) if full_matrix or (logical_staging and stage=="IMPLEMENTATION") else (lifecycle or attempt == 2))
                     if harness_post_retry and stage=="TESTING":
                         attempt=visits[stage]
-                    did = f"{stage.lower()}-{visits[stage]}-{attempt}"
+                    did = f"{stage.lower()}-{visits[stage]}-{'early-' if early_unit else ''}{attempt}"
                     prefix = folder+did+"-"
                     event = passed_event if success else failed_event
                     if lifecycle and event in ("blocked","spec_or_scope_change_required"):
@@ -2595,7 +2603,7 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                             "baseline_required": not review})
                     dispatch["agent_config"]["repository_root"] = str(root)
                     if logical_staging and stage=="IMPLEMENTATION":
-                        dispatch["execution_unit_id"]="TASK-001"
+                        dispatch["execution_unit_id"]="TASK-001" if early_unit else "TASK-002"
                     if harness_lifecycle:
                         dispatch["receipt_policy"]="model-gate/v1"
                         dispatch["agent_config"]["model"]=MODEL
@@ -2605,7 +2613,9 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                     if not review:
                         request["allowed_paths"] = [verification if agent == "tester" else (
                             expanded_source if expand_scope and stage=="REMEDIATION" else source)]
-                        if capture=="greenfield" and stage=="IMPLEMENTATION":
+                        if logical_staging and stage=="IMPLEMENTATION" and not early_unit:
+                            request["allowed_paths"]=[expanded_source]
+                        if capture=="greenfield" and stage=="IMPLEMENTATION" and not early_unit:
                             request["allowed_paths"]+=knowledge_paths
                             # Real prepare uses actual pending registry/doc debt.
                             # Keep the same dispatch identity and omit one path.
@@ -2851,8 +2861,21 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                         exhausted["execution"]["review_cycle"]=exhausted["execution"]["max_review_cycles"]
                         with self.assertRaisesRegex(CheckError,"Review cycle limit exhausted"):
                             prepare(root,exhausted,request,review=True)
+                    if logical_staging and early_unit:
+                        writer_dispatch={**dispatch,"dispatch_id":did+"-premature-writer","execution_unit_id":"TASK-002"}
+                        with self.assertRaises(CheckError):
+                            prepare(root,persisted,{"dispatch":save(prefix+"premature-writer.json",writer_dispatch),
+                                                   "allowed_paths":[expanded_source]+knowledge_paths})
                     proposal = prepare(root, persisted, request, review=review)
                     self.assertEqual(proposal["boundary"]["attempt"], attempt)
+                    if logical_staging and stage=="IMPLEMENTATION":
+                        if early_unit:
+                            early_slot=proposal["boundary"]["slot_id"]
+                        elif attempt==1:
+                            writer_slot=proposal["boundary"]["slot_id"]
+                            self.assertNotEqual(writer_slot,early_slot)
+                        else:
+                            self.assertEqual(proposal["boundary"]["slot_id"],writer_slot)
                     if harness_post_retry and stage=="TESTING":
                         if attempt==1:
                             first_post=(proposal["boundary"]["slot_id"],persisted["testing"]["cycle"])
@@ -3539,9 +3562,11 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                     if success and not review and not static_reuse and not (stage=="TESTING" and (reject_artifact in (True,"dependency","projection") or sealed_recovery or owner_recovery=="sealed")):
                         target = verification if agent == "tester" else (
                             expanded_source if expand_scope and stage=="REMEDIATION" else source)
+                        if logical_staging and stage=="IMPLEMENTATION" and not early_unit:
+                            target=expanded_source
                         ws.write(target, did+"\n")
                         changed = [target]
-                        if capture=="greenfield" and stage=="IMPLEMENTATION":
+                        if capture=="greenfield" and stage=="IMPLEMENTATION" and not early_unit:
                             ws.write(INDEX,INDEX_HEAD+f"| {REFUND} | {doc} | {sources} |\n")
                             ws.write(doc,f"# Refund fixture\n\nChange {workflow}. [history](../../../.agents/plans/b07/)\n")
                             changed+=knowledge_paths
@@ -4340,6 +4365,19 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                             self.assertEqual(committed["unit_debt"]["disposition"],"deferred")
                             self.assertTrue(committed["pending"])
                         elif stage=="IMPLEMENTATION":
+                            if early_unit:
+                                self.assertEqual(committed["unit_debt"]["disposition"],"deferred")
+                                self.assertTrue(committed["pending"])
+                                self.assertIn("execution_unit_completion",committed)
+                                before=(root/state_ref).read_bytes()
+                                with self.assertRaises(CheckError):
+                                    advance("implementation_ready","TESTING")
+                                self.assertEqual((root/state_ref).read_bytes(),before)
+                                retry={**dispatch,"dispatch_id":did+"-redispatch"}
+                                with self.assertRaises(CheckError):
+                                    prepare(root,persisted,{"dispatch":save(prefix+"redispatch.json",retry),
+                                                           "allowed_paths":[source]})
+                                continue
                             self.assertEqual(committed["unit_debt"]["disposition"],
                                              "reconciled" if success else "writer_failed_pending")
                             self.assertEqual(bool(committed["pending"]),not success)
@@ -4698,6 +4736,8 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                                 manifest.write_bytes(original)
                         advance(passed_event,target)
         expected_count=2*len(stages) if full_matrix else (len(stages) if lifecycle else 12)
+        if logical_staging:
+            expected_count+=2
         self.assertEqual(len(persisted["execution"]["project_knowledge"]["boundary_history"]),expected_count)
         self.assertIsNotNone(persisted["execution"]["project_knowledge"]["review"])
         if lifecycle:

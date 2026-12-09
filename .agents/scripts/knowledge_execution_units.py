@@ -55,6 +55,7 @@ def projection(raw, planned_paths):
             raise ValueError("Explicit execution_units must be nonempty")
         units = {}
         owners = {}
+        change_owners = {}
         approved = set(planned_paths)
         for row in rows:
             if set(row) != FIELDS:
@@ -70,6 +71,11 @@ def projection(raw, planned_paths):
                 raise ValueError("required must be true or false")
             deps = _ids(row["dependencies"], empty=True)
             changes = _ids(row["change_ids"])
+            for change in changes:
+                key=change.casefold()
+                if key in change_owners:
+                    raise ValueError("Change ID requires one accountable unit or explicit approved partition: " + change)
+                change_owners[key]=uid
             paths = sorted(flow_values(row["paths"]))
             for path in paths:
                 if (not relative_posix(path) or re.search(r"[?*\[\]]", path)

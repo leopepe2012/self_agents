@@ -308,32 +308,28 @@ Before dispatch, the main agent reads the relevant current artifacts and provide
 The orchestrator may maintain those coordination fields in the task artifact, but planner owns solution/specification changes. A scope, acceptance, or approved-plan change follows the existing planner and approval path. On resume, reconcile task status and artifact references with current runtime state and evidence; documents cannot bypass runtime guards. Derive the final report from spec requirement IDs matched to tasks and verification/review evidence, and never mark an open or partial requirement `completed`.
 
 
-### Sequential execution unit projection (initial scoped implementation)
+### Sequential execution unit projection
 
-An optional, dedicated fenced YAML `execution_units` list in the checked implementation plan
-declares the minimal executable mapping from stable task IDs to exact delivery paths and CHG IDs.
-Use `unit_id`, `state`, `role`, `required`, `dependencies`, `change_ids`, and `paths`.
-For this staged implementation, only IMPLEMENTATION / implementer entries with nonempty,
-disjoint exact checked paths are supported. Dependencies must refer to declared units and be acyclic.
-The core derives a normalized, digest-pinned projection in the plan-check receipt;
-the task checklist is not execution authority. Explicit execution currently requires a fresh,
-unprofiled, knowledge-disabled intent without a staging schedule. For each IMPLEMENTATION dispatch,
-the orchestrator supplies the exact declared `execution_unit_id` in the ordinary dispatch envelope
-and the full declared unit scope in the prepare request. The core derives the stable v2 slot,
-verifies retained dependency receipts and current file identity, and preserves the existing
-single-boundary, retry and finalization authority. Success requires a substantive verified
-delivery delta and passed compile validation; no-op completion is not inferred. The implementation
-stage can advance only after all mandatory units and their dependencies are satisfied. Revisions,
-shared ownership and staged knowledge require their corresponding adapters before activation.
-Existing plans without this declaration retain legacy behavior.
+An optional, dedicated fenced YAML `execution_units` list in the checked implementation
+plan declares the executable mapping from stable task IDs to exact delivery paths and CHG IDs.
+Each entry uses `unit_id`, `state`, `role`, `required`, `dependencies`, `change_ids` and `paths`.
+The current supported lane is fresh unprofiled IMPLEMENTATION / implementer plans
+with nonempty, disjoint exact checked paths. Dependencies refer to declared units and are acyclic.
+The core derives and retains a normalized, digest-pinned projection from approved plan bytes.
+Task checklists and natural-language inference cannot authorize mutation.
 
+Each IMPLEMENTATION dispatch supplies the declared `execution_unit_id` and full exact unit scope.
+The core derives the stable v2 logical slot, checks dependency receipts and current file identity,
+and preserves the existing single-boundary, retry and finalization authority. A substantive
+verified delivery delta and passed compile validation are required; no-op completion is not
+inferred. All mandatory units and their dependency closure must be satisfied before stage exit.
+Legacy plans without the declaration retain existing behavior. Unsupported explicit intent
+revisions, shared paths, and profiled execution fail closed.
 
-### Logical knowledge staging v2 (planning-only reader)
+### Logical knowledge staging v2
 
-A fresh explicit-unit plan with declared knowledge obligations may submit a
-versioned JSON schedule via the existing workflow-owned staging evidence reference.
-The reader preserves the exact original legacy physical dispatch-ID format; no
-historical schedule is converted.
+A fresh checked explicit-unit plan with declared knowledge obligations can submit
+a versioned JSON schedule through the workflow-owned staging evidence reference.
 
 ```json
 {
@@ -345,48 +341,30 @@ historical schedule is converted.
 }
 ```
 
-The initial format has one mandatory implementation writer for the existing
-aggregate knowledge gate. Earlier checkpoints must match the required PRE route
-(including PREPARE_CODEBASE if declared), all writer dependencies must be authorized
-before the writer, and the writer's exact scope must cover declared knowledge
-document and registry obligations. Earlier units cannot depend on the writer or
-on unapproved earlier units. No physical retry IDs are reserved in this format.
-Candidate feasibility returns a diagnostic proof, not a passed plan or approval.
-**Activation and reconciliation refuse v2 until the live/retry/debt and historical
-adapters are integrated.** A valid candidate must not be used to authorize dispatch.
+The format has one mandatory implementation writer for the existing aggregate
+knowledge gate. Earlier checkpoints must match the required PRE route (including
+PREPARE_CODEBASE if declared). All writer dependencies must be approved before the
+writer; earlier units cannot depend on it or on unapproved earlier units. Its exact
+scope must cover every declared knowledge document and registry obligation.
+Feasibility is a non-authorizing plan diagnostic; binding and live/historical
+readers rederive it from original checked plan bytes. The standalone checker
+cannot directly bind or authorize logical pending results.
 
-The shared staging selector derives v2 authority from verified boundary unit or
-checkpoint identity, independent of physical dispatch attempts. Prepare, claim,
-result eligibility and historical review/order checks use the same selector.
-A writer attempt closes the earlier frontier even when unsuccessful; retry of
-the designated writer retains its identity but is never deferral-eligible.
-Later work requires an accepted writer. These checks are not sufficient for
-activation: pending-obligation receipt lineage, rollback/deadline reconciliation,
-aggregate unit success with authorized pending debt and complete replay still
-must be integrated. Low-level reconciliation also explicitly refuses v2.
+The core uses approved unit/checkpoint identities rather than physical attempt IDs.
+An unsuccessful writer closes the earlier frontier, not the debt. A writer retry
+uses the original slot and bounded retry policy; only earlier units/checkpoints
+have deferral authority. Writer admission requires satisfied, fresh receipts for
+all required earlier work, including optional ancestors of mandatory units.
 
-Logical staging writer admission also checks the required earlier-unit closure,
-including optional earlier units needed by mandatory work. It uses existing
-committed unit receipts and freshness checks, not dispatch counts. The
-`knowledge-unit-debt/v1` receipt projection binds actual preflight and result
-obligations to the exact schedule, intent, boundary and previous committed
-result. Only recognized pending doc/registry obligations in approved paths
-may survive; fulfilled obligations cannot reopen. A failed writer with
-remaining debt is distinguishable from an authorized earlier deferral and
-cannot imply successful unit completion. The same proof is rederived by the
-historical reader. This is a receipt-lineage foundation only: runtime v2
-activation and reconciliation still refuse, and failed-writer closure,
-pending-aware unit acceptance and the aggregate exit gate remain to be
-integrated before staged execution is enabled.
+The `knowledge-unit-debt/v1` receipt binds actual preflight/result obligations to
+the exact schedule, intent, boundary and previous committed result. Only recognized
+pending doc/registry obligations in approved paths may survive; fulfilled obligations
+cannot reopen. A failed writer with remaining debt can settle only as a failed
+ordinary result, not as a satisfied unit or authorized deferral. Earlier units may
+satisfy their own substantive delivery while retaining approved debt.
 
-Fresh unprofiled explicit IMPLEMENTATION plans with a checked logical staging
-schedule may now bind through the existing core facade. The standalone
-checker still cannot authorize logical deferral or direct binding. An
-unsuccessful designated writer may settle a checked result with outstanding
-debt (not unit satisfaction); retry uses the original slot and budget.
-Earlier accepted units may satisfy their own delivery while retaining
-approved debt. IMPLEMENTATION exit requires mandatory unit closure, a
-successful writer receipt, a nonpending latest result and a fresh actual
-preflight; historical replay rederives the retained aggregate and debt.
-Logical revisions, shared ownership, and profiled execution remain
-fail-closed until their dedicated lineage adapters are verified.
+IMPLEMENTATION exit requires mandatory unit closure, an accepted nonpending writer
+receipt, a nonpending latest result, and fresh actual preflight. Historical replay
+rederives retained debt and aggregate proof without current Git. Existing legacy
+physical-ID schedules remain readable and unchanged. Logical revisions/amendments
+and unverified profile adapters remain fail-closed; no automatic migration.
