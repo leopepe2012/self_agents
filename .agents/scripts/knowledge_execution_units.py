@@ -440,6 +440,13 @@ def _file_identity(entry):
             and type(entry["mode"]) is int and 0 <= entry["mode"] <= 0o7777)
 
 
+def verify_handover_baseline(plan, boundary, baseline):
+    """Do not arm a successor that cannot produce a retained file identity."""
+    paths=by_id(plan).get(boundary.get("execution_unit_id"),{}).get("handover_paths",[])
+    if paths and any(not _file_identity(baseline["entries"].get(path)) for path in paths):
+        reject("Shared handover requires all transferred files in the pinned dispatch baseline")
+
+
 def handover_checkpoint(root, plan, boundary, receipt, actual, *, historical=False):
     """Verify the exact successor baseline/result chain, including failed returns.
 
@@ -457,8 +464,9 @@ def handover_checkpoint(root, plan, boundary, receipt, actual, *, historical=Fal
     workflow = boundary["workflow_id"]
     predecessors = {path: boundary["unit_dependency_receipts"][handover_owners(plan)[path][0]]
                     for path in paths}
-    baseline = pointer(root,workflow,boundary["baseline"],historical=historical)["entries"]
-    before = {path: baseline.get(path) for path in paths}
+    baseline = pointer(root,workflow,boundary["baseline"],historical=historical)
+    verify_handover_baseline(plan,boundary,baseline)
+    before = {path: baseline["entries"][path] for path in paths}
     value = receipt.get("unit_handover")
     if historical and not isinstance(value,dict):
         reject("Missing retained shared handover proof")
@@ -589,36 +597,79 @@ def verify_completion(root, boundary, receipt, payload, actual, *, historical=Fa
     return value
 
 
-def satisfied_receipts(root, state, plan, records, intent_digest, ids, *, historical=False,
-                       target_unit=None, active_boundary=None):
-    """Resolve mandatory/dependency closure from committed immutable results only."""
-    from knowledge_core import logical_slot, pointer
-    from knowledge_result_lineage import committed_pointer
-    from check_result_contract import extract_payload
-    units = by_id(plan)
-    wanted = set(ids)
-    pending = list(wanted)
+def dependency_closure(units, ids):
+    wanted=set(ids)
+    pending=list(wanted)
     while pending:
-        uid = pending.pop()
+        uid=pending.pop()
         if uid not in units:
-            reject("Unknown dependency unit: " + uid)
+            reject("Unknown dependency unit: "+uid)
         for dep in units[uid]["dependencies"]:
             if dep not in wanted:
                 wanted.add(dep)
                 pending.append(dep)
+    return wanted
+
+
+def completion_record(state, plan, records, intent_digest, uid):
+    """Select current evidence, or a prior completion on an actual POST repair entry.
+
+    Only disjoint, unstaged units under the same intent and mapping can be
+    carried forward. Any new attempt shadows the prior completion, even if
+    unsuccessful. This is evidence reuse, not a retry slot or stage authority.
+    """
+    from knowledge_core import logical_slot
+    unit=by_id(plan)[uid]
+    slot=logical_slot(state,intent_digest,execution_unit_id=uid,role=unit["role"])
+    matches=[(b,e) for b,e in records if b["slot_id"]==slot]
+    if not matches and not plan.get("unit_staging_candidate") and not handover_owners(plan):
+        entry=next((item for item in reversed(state["history"])
+                    if item["to_state"]=="IMPLEMENTATION"
+                    and item["from_state"] not in ("IMPLEMENTATION","BLOCKED")),None)
+        if entry and entry["from_state"]=="TESTING" and entry.get("event")=="production_failure":
+            matches=[(b,e) for b,e in records
+                     if b.get("execution_unit_id")==uid and b.get("intent_digest")==intent_digest
+                     and b.get("state")=="IMPLEMENTATION" and b.get("role")==unit["role"]
+                     and type(b.get("entry_sequence")) is int
+                     and 1<=b["entry_sequence"]<entry["sequence"]]
+            if matches:
+                b,_=matches[-1]
+                original={**state,"history":state["history"][:b["entry_sequence"]],
+                          "current_state":"IMPLEMENTATION"}
+                if b["slot_id"]!=logical_slot(original,intent_digest,execution_unit_id=uid,role=unit["role"]):
+                    reject("Carried unit completion differs from original logical entry")
+    if not matches or matches[-1][1]["outcome"]!="accepted":
+        reject("Required execution unit is not satisfied: "+uid)
+    return matches[-1]
+
+
+def verify_dependency_lineage(units, selected, result):
+    """A new dependency receipt invalidates prior dependent satisfaction."""
+    for uid,boundary in selected.items():
+        expected={dep:result[dep] for dep in sorted(dependency_closure(units,units[uid]["dependencies"]))}
+        if boundary.get("unit_dependency_receipts")!=expected:
+            reject("Accepted execution unit dependency evidence was superseded: "+uid)
+
+
+def satisfied_receipts(root, state, plan, records, intent_digest, ids, *, historical=False,
+                       target_unit=None, active_boundary=None):
+    """Resolve mandatory/dependency closure from committed immutable results only."""
+    from knowledge_core import pointer
+    from knowledge_result_lineage import committed_pointer
+    from check_result_contract import extract_payload
+    units=by_id(plan)
+    wanted=dependency_closure(units,ids)
     workflow = state["workflow_id"]
     schedule = None
     if plan.get("unit_staging_candidate"):
         scope = pointer(root,workflow,plan["scope_check"],historical=historical)
         schedule = scope["staging_schedule"]
     result = {}
+    selected = {}
     for uid in sorted(wanted):
         unit = units[uid]
-        slot = logical_slot(state, intent_digest, execution_unit_id=uid, role=unit["role"])
-        matches = [(b, e) for b, e in records if b["slot_id"] == slot]
-        if not matches or matches[-1][1]["outcome"] != "accepted":
-            reject("Required execution unit is not satisfied: " + uid)
-        b, e = matches[-1]
+        b,e=completion_record(state,plan,records,intent_digest,uid)
+        selected[uid]=b
         if (b.get("execution_unit_id") != uid or b.get("intent_digest") != intent_digest
                 or b.get("execution_unit_projection_digest") != plan["execution_unit_projection"]["units_digest"]
                 or b.get("execution_unit_scope_digest") != canonical_digest(unit["paths"])
@@ -667,6 +718,7 @@ def satisfied_receipts(root, state, plan, records, intent_digest, ids, *, histor
                 if unit_snapshot(root,live_paths)!={path:expected[path] for path in live_paths}:
                     reject("Accepted execution unit evidence is stale: " + uid)
         result[uid] = e["receipt"]
+    verify_dependency_lineage(units,selected,result)
     return result
 
 
@@ -676,7 +728,8 @@ def dispatch_fields(root, state, plan, dispatch, scope, records, intent_digest, 
     if dispatch.get("agent") != "code_reviewer":
         verify_writable_paths(plan, scope)
     if not units or state["current_state"] != "IMPLEMENTATION":
-        if isinstance(scope,list) and set(scope)&set(handover_owners(plan)):
+        if isinstance(scope,list) and {p.casefold() for p in scope if isinstance(p,str)} & {
+                p.casefold() for p in handover_owners(plan)}:
             reject("Shared implementation path requires its approved implementation owner")
         if "execution_unit_id" in dispatch:
             reject("Explicit dispatch unit has no approved implementation mapping")

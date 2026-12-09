@@ -313,8 +313,8 @@ The orchestrator may maintain those coordination fields in the task artifact, bu
 An optional, dedicated fenced YAML `execution_units` list in the checked implementation
 plan declares the executable mapping from stable task IDs to exact delivery paths and CHG IDs.
 Each entry uses `unit_id`, `state`, `role`, `required`, `dependencies`, `change_ids` and `paths`.
-The current supported lane is fresh unprofiled IMPLEMENTATION / implementer plans
-with nonempty exact checked paths. Dependencies refer to declared units and are acyclic.
+The current supported lanes are fresh or explicitly reapproved PRE-stage
+unprofiled IMPLEMENTATION / implementer plans with nonempty exact checked paths. Dependencies refer to declared units and are acyclic.
 The core derives and retains a normalized, digest-pinned projection from approved plan bytes.
 Task checklists and natural-language inference cannot authorize mutation.
 
@@ -422,3 +422,21 @@ there are no prior implementation allocations. Revisions with outstanding
 logical knowledge debt or existing accepted implementation units remain
 unsupported until their dedicated retained dependency/debt lineage is
 integrated; no implicit migration or widening of mutation authority.
+
+#### POST production-failure re-entry
+
+For a genuine TESTING `production_failure` transition back to IMPLEMENTATION,
+disjoint non-staged units may carry a committed prior completion under the
+same exact intent and projection. The original slot and retained receipt are
+verified; current file freshness and the entire dependency-receipt closure
+remain mandatory. Any attempt in the new entry shadows prior completion.
+A newer dependency receipt invalidates downstream completion using an older
+dependency receipt, requiring a new eligible delivery. Attempt accounting
+remains per approved stage entry and unit; no failed current attempt can be
+hidden by falling back to old success. The normal current-entry stage guard
+still needs an actual successful return before aggregate advancement.
+Shared and logical-staged re-entry inheritance remains fail-closed; their
+ownership/debt carry-forward requires a dedicated lineage policy.
+Shared successors also require all transferred paths to have regular-file
+identities in the pinned sparse dispatch baseline before arm (rather than
+discovering a missing file identity after mutation).

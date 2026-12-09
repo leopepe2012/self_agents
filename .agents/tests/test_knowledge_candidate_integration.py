@@ -2335,7 +2335,8 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                 self.assertNotEqual(proof["prior_projection_digest"],proof["projection_digest"])
                 advance("plan_ready","PLAN_REVIEW")
                 stale_approval=copy.deepcopy(persisted)
-                stale_approval["approval"].update(status="approved",required=True)
+                stale_approval["approval"].update(status="approved",required=True,
+                    knowledge_approval_ref=json.loads((root/previous["ref"]).read_bytes())["approval_ref"])
                 with self.assertRaisesRegex(CheckError,"new explicit approval"):
                     bind_checked(root,stale_approval,req)
                 approved=copy.deepcopy(persisted)

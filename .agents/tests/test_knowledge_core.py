@@ -741,6 +741,68 @@ execution_units:
             "change_ids: [CHG-002]","change_ids: [CHG-002]\n    task_ids: [TASK-002, TASK-003]")
         self.assertEqual(projection(grouped.encode(),paths)["units"][0]["task_ids"],["TASK-002","TASK-003"])
 
+    def test_w04b_post_failure_entry_carries_only_current_dependency_receipts(self):
+        from knowledge_execution_units import (projection,completion_record,verify_dependency_lineage,
+                                                by_id,dependency_closure)
+        digest="a"*64
+        plan={"execution_unit_projection":projection(self.declaration().encode(),["src/A.java","src/B.java"])}
+        history=[{"sequence":1,"from_state":"PRE_IMPLEMENT_TESTING","to_state":"IMPLEMENTATION","event":"baseline_ready"},
+                 {"sequence":2,"from_state":"IMPLEMENTATION","to_state":"TESTING","event":"implementation_ready"},
+                 {"sequence":3,"from_state":"TESTING","to_state":"IMPLEMENTATION","event":"production_failure"}]
+        state={"workflow_id":"w","current_state":"IMPLEMENTATION","history":history}
+        def record(uid,entry,outcome,receipt,deps):
+            old={**state,"history":history[:entry]}
+            b={"execution_unit_id":uid,"state":"IMPLEMENTATION","role":"implementer",
+               "intent_digest":digest,"entry_sequence":entry,
+               "slot_id":core.logical_slot(old,digest,execution_unit_id=uid,role="implementer"),
+               "unit_dependency_receipts":deps}
+            return b,{"outcome":outcome,"receipt":receipt}
+        a1=record("TASK-001",1,"accepted",{"ref":"a1"}, {})
+        b1=record("TASK-002",1,"accepted",{"ref":"b1"},{"TASK-001":a1[1]["receipt"]})
+        records=[a1,b1]
+        self.assertEqual(completion_record(state,plan,records,digest,"TASK-001"),a1)
+        self.assertEqual(completion_record(state,plan,records,digest,"TASK-002"),b1)
+        units=by_id(plan)
+        self.assertEqual(dependency_closure(units,["TASK-002"]),{"TASK-001","TASK-002"})
+        self.assertEqual(dependency_closure(units,[]),set())
+        verify_dependency_lineage(units,{"TASK-001":a1[0],"TASK-002":b1[0]},
+                                  {"TASK-001":a1[1]["receipt"],"TASK-002":b1[1]["receipt"]})
+        failed=record("TASK-001",3,"failed",{"ref":"failed"}, {})
+        with self.assertRaises(CheckError):
+            completion_record(state,plan,records+[failed],digest,"TASK-001")
+        a2=record("TASK-001",3,"accepted",{"ref":"a2"}, {})
+        self.assertNotEqual(a1[0]["slot_id"],a2[0]["slot_id"])
+        self.assertEqual(completion_record(state,plan,records+[failed,a2],digest,"TASK-001"),a2)
+        with self.assertRaisesRegex(CheckError,"dependency evidence was superseded"):
+            verify_dependency_lineage(units,{"TASK-001":a2[0],"TASK-002":b1[0]},
+                                      {"TASK-001":a2[1]["receipt"],"TASK-002":b1[1]["receipt"]})
+        b2=record("TASK-002",3,"accepted",{"ref":"b2"},{"TASK-001":a2[1]["receipt"]})
+        verify_dependency_lineage(units,{"TASK-001":a2[0],"TASK-002":b2[0]},
+                                  {"TASK-001":a2[1]["receipt"],"TASK-002":b2[1]["receipt"]})
+        for unsupported in ({**plan,"unit_staging_candidate":{"diagnostic":True}},
+            {"execution_unit_projection":projection(self.declaration().replace("paths: [src/B.java]",
+                "paths: [src/A.java, src/B.java]\n    handover_paths: [src/A.java]").encode(),
+                ["src/A.java","src/B.java"])}):
+            with self.assertRaises(CheckError):
+                completion_record(state,unsupported,records,digest,"TASK-001")
+        with self.assertRaises(CheckError):
+            completion_record(state,plan,records,"b"*64,"TASK-001")
+        wrong_route={**state,"history":[*history[:2],{**history[2],"event":"unapproved"}]}
+        with self.assertRaises(CheckError):
+            completion_record(wrong_route,plan,records,digest,"TASK-001")
+
+    def test_w04c_handover_requires_pinned_regular_file_baseline(self):
+        from knowledge_execution_units import projection,verify_handover_baseline
+        raw=self.declaration().replace("paths: [src/B.java]",
+            "paths: [src/A.java, src/B.java]\n    handover_paths: [src/A.java]")
+        plan={"execution_unit_projection":projection(raw.encode(),["src/A.java","src/B.java"])}
+        boundary={"execution_unit_id":"TASK-002"}
+        for invalid in ({},{"src/A.java":None},{"src/A.java":{"sha256":"bad","mode":420}}):
+            with self.assertRaises(CheckError):
+                verify_handover_baseline(plan,boundary,{"entries":invalid})
+        verify_handover_baseline(plan,boundary,{"entries":{"src/A.java":{"sha256":"a"*64,"mode":420}}})
+        verify_handover_baseline(plan,{"execution_unit_id":"TASK-001"},{"entries":{}})
+
     def test_w04a_review_and_retained_source_identity(self):
         from copy import deepcopy
         from knowledge_execution_units import (projection_receipt, verify_identity,

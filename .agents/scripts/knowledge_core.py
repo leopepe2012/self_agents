@@ -804,6 +804,8 @@ def prepare(root, state, request, *, review=False):
     controls=trusted_controls(root,intent)
     strict_v6_git_boundary(root,controls)
     baseline = capture_v2_baseline(root,controls=controls)
+    from knowledge_execution_units import verify_handover_baseline
+    verify_handover_baseline(plan,common,baseline)
     return {"boundary": {**common, "contract": MUTATION, "ownership": ownership,
                          "approval_ref": intent["approval_ref"], "scope_digest": canonical_digest(sorted(intent["planned_paths"])),
                          "allowed_paths": sorted(scope), "staging_slot": staging_slot(schedule, allocation)},
