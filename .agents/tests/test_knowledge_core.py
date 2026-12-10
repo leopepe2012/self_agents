@@ -9,6 +9,126 @@ import knowledge_core as core
 from check_knowledge_targets import CheckError
 
 
+class NormalizedFinalizationCompatibilityTests(unittest.TestCase):
+    def test_w05a2b_live_normalization_requires_fresh_protected_implementation(self):
+        from knowledge_core import finalization_normalizes, MUTATION
+        from knowledge_finalization import CONTRACT, CONTRACT_V2
+        from workflow_definition import B1_CONTRACT_PROFILE, B2_CONTRACT_PROFILE, HARNESS_CONTRACT_PROFILE
+        root=Path(".")
+        workflow="wf-fixture"
+        boundary={"contract":MUTATION,"state":"IMPLEMENTATION","role":"implementer",
+                  "dispatch":{"ref":"dispatch","sha256":"a"*64}}
+        knowledge={"contract_profile":B2_CONTRACT_PROFILE}
+        with patch("knowledge_core.pointer",return_value={"variant":"implementer.change"}):
+            self.assertTrue(finalization_normalizes(root,workflow,knowledge,boundary,{},None))
+            self.assertTrue(finalization_normalizes(root,workflow,knowledge,boundary,{},({},{"contract":CONTRACT_V2})))
+            self.assertFalse(finalization_normalizes(root,workflow,knowledge,boundary,{},({},{"contract":CONTRACT})))
+            self.assertFalse(finalization_normalizes(root,workflow,knowledge,boundary,{"acceptance":{}},None))
+            for profile in (None,B1_CONTRACT_PROFILE,HARNESS_CONTRACT_PROFILE):
+                k={} if profile is None else {"contract_profile":profile}
+                self.assertFalse(finalization_normalizes(root,workflow,k,boundary,{},None))
+            self.assertTrue(finalization_normalizes(root,workflow,knowledge,{**boundary,"state":"REMEDIATION"},{},None))
+            for other in ({"state":"PREPARE_CODEBASE"},{"role":"tester","state":"TESTING"},
+                          {"role":"code_reviewer","state":"CODE_REVIEW"}):
+                self.assertFalse(finalization_normalizes(root,workflow,knowledge,{**boundary,**other},{},None))
+        with patch("knowledge_core.pointer",return_value={"variant":"implementer.prepare"}):
+            self.assertFalse(finalization_normalizes(root,workflow,knowledge,boundary,{},None))
+
+    def test_w05a2b3_nonprotected_only_omission_or_reference_changes_journal(self):
+        import json
+        from knowledge_core import finalization_normalizes, MUTATION
+        from knowledge_finalization import CONTRACT, CONTRACT_V4
+        from workflow_definition import B1_CONTRACT_PROFILE,HARNESS_CONTRACT_PROFILE
+        dispatch={"result_contract":"result-contract/v1","variant":"implementer.change",
+                  "invocation_kind":"workflow","dispatch_id":"fixture","agent":"implementer",
+                  "workflow_id":"wf-fixture","current_state":"IMPLEMENTATION"}
+        full={**dispatch,"executor_agent":"implementer","result":{}}
+        short={"result":{}}
+        boundary={"contract":MUTATION,"state":"IMPLEMENTATION","role":"implementer","dispatch":{},"dispatch_id":"fixture"}
+        request={"return":{}}
+        for profile in (None,B1_CONTRACT_PROFILE,HARNESS_CONTRACT_PROFILE):
+            k={} if profile is None else {"contract_profile":profile}
+            def decide(raw,prepared=None,knowledge=k,req=request):
+                with patch("knowledge_core.pointer",side_effect=lambda *args,**kwargs:json.dumps(raw).encode() if kwargs.get("json") is False else dispatch):
+                    return finalization_normalizes(Path("."),"wf-fixture",knowledge,boundary,req,prepared)
+            self.assertFalse(decide(full))
+            self.assertTrue(decide(short))
+            self.assertFalse(decide(short,({},{"contract":CONTRACT})))
+            self.assertTrue(decide(short,({},{"contract":CONTRACT_V4})))
+            self.assertFalse(decide(short,req={**request,"acceptance":{}}))
+            self.assertFalse(decide(short,knowledge={**k,"correction_lineage":{"fixture":[{}]}}))
+            self.assertFalse(decide({**short,"dispatch_id":"foreign"}))
+
+    def test_w05a2b2_exact_protected_stage_variant_matrix(self):
+        from knowledge_core import finalization_normalizes, MUTATION, REVIEW
+        from workflow_definition import B2_CONTRACT_PROFILE
+        knowledge={"contract_profile":B2_CONTRACT_PROFILE}
+        for contract,stage,role,variant in (
+                (MUTATION,"PREPARE_CODEBASE","implementer","implementer.prepare"),
+                (MUTATION,"PRE_IMPLEMENT_TESTING","tester","tester.pre"),
+                (MUTATION,"IMPLEMENTATION","implementer","implementer.change"),
+                (MUTATION,"REMEDIATION","implementer","implementer.change"),
+                (MUTATION,"TESTING","tester","tester.verify"),
+                (REVIEW,"CODE_REVIEW","code_reviewer","reviewer.review")):
+            boundary={"contract":contract,"state":stage,"role":role,"dispatch":{}}
+            with self.subTest(stage=stage):
+                with patch("knowledge_core.pointer",return_value={"variant":variant}):
+                    self.assertTrue(finalization_normalizes(Path("."),"wf-fixture",knowledge,boundary,{},None))
+                    self.assertFalse(finalization_normalizes(Path("."),"wf-fixture",knowledge,{**boundary,"role":"planner"},{},None))
+                with patch("knowledge_core.pointer",return_value={"variant":"foreign.variant"}):
+                    self.assertFalse(finalization_normalizes(Path("."),"wf-fixture",knowledge,boundary,{},None))
+
+
+    def test_w05b_preparation_approved_shape_and_compile_consistency(self):
+        from knowledge_stage_evidence import verify_preparation
+        state={"execution":{"project_knowledge":{}}}
+        manifest_ref={"ref":"manifest","sha256":"a"*64}
+        compile_ref={"ref":"compile","sha256":"b"*64}
+        targets={"surface":{"path":"src/a.py","approved_shape":"expected shape"}}
+        actual={"commands":["compile"],"result":"passed","mode":"executed"}
+        payload={"result":{"compile_validation":actual}}
+        manifest={"entries":[{"surface_id":"surface","path":"src/a.py","signature":"expected shape"}],"gaps":[]}
+        with patch("knowledge_stage_evidence.preparation_targets",return_value=targets), \
+                patch("knowledge_stage_evidence.preparation_inputs",return_value=(manifest_ref,manifest,compile_ref,actual)), \
+                patch("knowledge_stage_evidence.evidence_bytes",return_value=b"source"):
+            self.assertEqual(verify_preparation(Path("."),state,payload),{"manifest":manifest_ref,"compile":compile_ref})
+            manifest["entries"][0]["signature"]="different shape"
+            with self.assertRaisesRegex(CheckError,"Prepared signature differs.*surface.*expected shape"):
+                verify_preparation(Path("."),state,payload)
+            manifest["entries"][0]["signature"]="expected shape"
+            manifest["gaps"].append({"surface_id":"surface","reason":"duplicate"})
+            with self.assertRaisesRegex(CheckError,r"duplicate surface_id.*entries\[0\].*gaps\[0\]"):
+                verify_preparation(Path("."),state,payload)
+            manifest["gaps"].clear()
+            with self.assertRaisesRegex(CheckError,"differing fields commands"):
+                verify_preparation(Path("."),state,{"result":{"compile_validation":{**actual,"commands":["other"]}}})
+            self.assertEqual(verify_preparation(Path("."),state,payload),{"manifest":manifest_ref,"compile":compile_ref})
+
+    def test_w05a2a_prepared_v1_replay_preserves_original_encoding(self):
+        from knowledge_finalization import CONTRACT, record, prepare
+        workflow="wf-fixture"
+        active={"ref":"boundary","sha256":"a"*64}
+        boundary={"intent_digest":"b"*64}
+        source="c"*64
+        resolution={"boundary":active,"claim":{"ref":"claim","sha256":"d"*64},
+                    "return":{"ref":"return","sha256":"e"*64},
+                    "diagnostic":{"ref":"ordinary","sha256":"f"*64},
+                    "receipt":{"ref":"receipt","sha256":"1"*64},
+                    "result_candidate":{"ref":"candidate","sha256":"2"*64}}
+        entry={"candidate":resolution["result_candidate"]}
+        old=record(workflow,boundary,resolution,entry,source)
+        self.assertEqual(old["contract"],CONTRACT)
+        self.assertNotIn("normalized_return",old)
+        original_pointer={"ref":"journal","sha256":"3"*64}
+        with patch("runtime_state_publication.read_expected_state"), \
+                patch("knowledge_finalization.check_prepared",return_value=(original_pointer,old)), \
+                patch("knowledge_finalization.normalized_return_v1",side_effect=AssertionError("v1 cannot be rewritten")), \
+                patch("knowledge_provenance.store",return_value=original_pointer) as store:
+            result=prepare(Path("."),workflow,boundary,old["request"],resolution,entry,source)
+        self.assertEqual(result,original_pointer)
+        store.assert_called_once_with(Path("."),workflow,"finalization-journal",old,identity=active["sha256"])
+
+
 class CanonicalStateModelTests(unittest.TestCase):
     def test_four_models_match_runtime_and_contract_readers(self):
         from knowledge_transition import model, transition_edge
@@ -498,12 +618,18 @@ class Incident20261208CharacterizationTests(unittest.TestCase):
         with patch.object(transition, "context", return_value=(k, {}, "synthetic-w00")), \
                 patch.object(transition, "closed", return_value=[(boundary, resolution)]), \
                 patch.object(transition, "logical_slot", return_value="slot"), \
-                patch("knowledge_result_lineage.committed_pointer", side_effect=["raw", "acceptance", "raw", "acceptance"]), \
-                patch.object(transition, "pointer", side_effect=[b"raw", acceptance, b"raw", acceptance]), \
-                patch.object(transition, "extract_payload", return_value=(payload, [])):
+                patch("knowledge_result_lineage.committed_pointer", return_value="acceptance") as committed_pointer, \
+                patch.object(transition, "pointer", return_value=acceptance) as read_acceptance, \
+                patch("knowledge_result_lineage.committed_payload", return_value=(payload, [])) as committed_payload:
             self.assertEqual(transition.current_return(Path("."), state, "implementation_ready")[1], resolution)
             with self.assertRaisesRegex(CheckError, "Ordinary accepted return differs from proposed event"):
                 transition.current_return(Path("."), state, "blocked")
+            self.assertEqual(committed_payload.call_count, 2)
+            committed_payload.assert_called_with(Path("."), "synthetic-w00", boundary, resolution)
+            self.assertEqual(committed_pointer.call_count, 2)
+            committed_pointer.assert_called_with(Path("."), "synthetic-w00", boundary, resolution, "acceptance")
+            self.assertEqual(read_acceptance.call_count, 2)
+            read_acceptance.assert_called_with(Path("."), "synthetic-w00", "acceptance")
 
     def test_w01a_core_cancellation_edges_are_user_only(self):
         from knowledge_transition import transition_edge, CORE

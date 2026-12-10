@@ -6,6 +6,9 @@ from check_knowledge_targets import (CheckError, canonical_digest, digest_bytes,
     ignored_runtime_ref, optional_regular_path, strict_json, valid_workflow_id)
 
 CONTRACT = "knowledge-core-finalization-journal/v1"
+CONTRACT_V2 = "knowledge-core-finalization-journal/v2"
+CONTRACT_V3 = "knowledge-core-finalization-journal/v3"
+CONTRACT_V4 = "knowledge-core-finalization-journal/v4"
 SHA = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -45,7 +48,7 @@ def read_prepared(root, workflow, active):
     ignored_runtime_ref(root, workflow, ref)
     raw = evidence_bytes(root, ref)
     value = strict_json(raw, ref, "core_finalization_conflict")
-    if (not isinstance(value, dict) or value.get("contract") != CONTRACT
+    if (not isinstance(value, dict) or value.get("contract") not in (CONTRACT, CONTRACT_V2, CONTRACT_V3, CONTRACT_V4)
             or value.get("workflow_id") != workflow or value.get("boundary") != active
             or not SHA.fullmatch(value.get("source_state_sha256", ""))):
         reject("Prepared journal identity is invalid")
@@ -59,7 +62,133 @@ def check_prepared(root, workflow, active, request, expected):
     return found
 
 
-def record(workflow, boundary, base_resolution, entry, source_sha, *, indexed=False, indexed_hold=None, profile=None):
+def normalized_return_v1(root, workflow, boundary, resolution, *, historical=False):
+    """Replay deterministic identity from exact retained ordinary bytes, not aliases.
+
+    The existing ordinary checker, claim/lifecycle fences and candidate ingestion
+    remain mandatory. This projection never substitutes for the original return.
+    """
+    from knowledge_core import CLAIM, pointer
+    from knowledge_result_lineage import verify_committed_candidate
+    from check_result_contract import extract_payload, normalize_envelope_v1, Refusal
+    candidate = verify_committed_candidate(root, workflow, boundary, resolution, historical=historical)
+    claim = pointer(root, workflow, resolution["claim"], historical=historical)
+    if claim != {"contract": CLAIM, "workflow_id": workflow, "boundary": resolution["boundary"],
+                 "dispatch_id": boundary["dispatch_id"], "intent_digest": boundary["intent_digest"]}:
+        reject("Normalized return claim differs from exact boundary")
+    dispatch = pointer(root, workflow, boundary["dispatch"], historical=historical)
+    raw = pointer(root, workflow, candidate["raw_snapshot"], json=False, historical=historical)
+    try:
+        payload, errors = extract_payload(raw.decode("utf-8-sig"))
+        envelope, errors = normalize_envelope_v1(dispatch, payload, errors)
+    except (UnicodeError, Refusal, KeyError, TypeError) as exc:
+        reject("Retained return normalization refused: " + str(exc))
+    if errors or not isinstance(envelope, dict):
+        reject("Retained return normalization invalid")
+    return {"contract": "knowledge-normalized-return/v1", "dispatch": boundary["dispatch"],
+            "claim": resolution["claim"], "raw_return": resolution["return"],
+            "raw_snapshot": candidate["raw_snapshot"], "envelope": envelope}
+
+
+def normalized_preparation_v2(root,workflow,boundary,resolution,projection,*,historical=False):
+    """Replay explicit preparation compile reference from retained exact bytes."""
+    from knowledge_core import pointer
+    from knowledge_delivery_revision import snapshot_ref
+    from knowledge_stage_evidence import project_preparation_compile
+    if boundary.get("state")!="PREPARE_CODEBASE" or resolution.get("outcome")!="accepted":
+        reject("Compile reference projection requires accepted preparation")
+    receipt=pointer(root,workflow,resolution["receipt"],historical=historical)
+    dependencies=receipt.get("stage_dependencies",{})
+    def retained(slot):
+        original=dependencies.get(slot)
+        if not isinstance(original,dict) or set(original)!={"ref","sha256"}:
+            reject("Preparation reference projection lacks exact "+slot+" dependency")
+        saved=snapshot_ref(workflow,original["sha256"])
+        if {"original":original,"snapshot":saved} not in resolution.get("artifact_snapshots",[]):
+            reject("Preparation reference projection lacks retained "+slot+" snapshot")
+        return original,saved,pointer(root,workflow,saved,historical=historical)
+    manifest,_,manifest_data=retained("manifest")
+    compile_pointer,compile_snapshot,actual=retained("compile")
+    payload=projection["envelope"]
+    provenance=pointer(root,workflow,boundary["intent_provenance"],historical=historical)
+    intent_pointer=provenance["intent"]
+    if intent_pointer["sha256"]!=boundary["intent_digest"]:
+        reject("Retained preparation intent differs from boundary")
+    intent=pointer(root,workflow,intent_pointer,historical=historical)
+    plan_identity={"path":intent["plan_ref"],"sha256":intent["plan_digest"]}
+    declaration=manifest_data.get("compile_validation_ref")
+    if (manifest_data.get("workflow_id")!=workflow
+            or payload["result"].get("codebase_preparation_manifest_ref")!=manifest["ref"]
+            or not isinstance(declaration,dict) or declaration.get("path")!=compile_pointer["ref"]
+            or manifest_data.get("implementation_plan_ref")!=plan_identity
+            or declaration.get("plan_snapshot_ref")!=plan_identity):
+        reject("Retained compile reference differs from pinned preparation manifest")
+    envelope=project_preparation_compile(payload,compile_pointer,actual)
+    return {**projection,"contract":"knowledge-normalized-return/v2","envelope":envelope,
+            "compile_evidence":{"original":compile_pointer,"snapshot":compile_snapshot}}
+
+
+def normalized_nonprotected_v3(root,workflow,boundary,resolution,*,historical=False,stage=False):
+    """Retain exact ordinary inputs without creating a B2 candidate or index shape."""
+    from knowledge_core import CLAIM, pointer, check_pointer_identity, normalized_variant
+    from knowledge_artifact_history import retain_bytes, publish
+    from knowledge_delivery_revision import snapshot_ref
+    from knowledge_lifecycle import verify_retained
+    from check_result_contract import extract_payload, normalize_envelope_v1, Refusal
+    from knowledge_stage_evidence import has_preparation_compile_reference
+    if resolution.get("result_candidate") is not None or resolution.get("correction_lineage"):
+        reject("Non-protected normalized journal cannot reinterpret candidate or correction history")
+    lifecycle=resolution.get("native_lifecycle")
+    if not isinstance(lifecycle,dict) or lifecycle.get("status") not in ("completed","failed","aborted"):
+        reject("Non-protected normalized journal requires actual terminal lifecycle")
+    claim=pointer(root,workflow,resolution["claim"],historical=historical)
+    if claim!={"contract":CLAIM,"workflow_id":workflow,"boundary":resolution["boundary"],
+              "dispatch_id":boundary["dispatch_id"],"intent_digest":boundary["intent_digest"]}:
+        reject("Normalized return claim differs from exact boundary")
+    verify_retained(root,workflow,resolution["boundary"],boundary,resolution["claim"],lifecycle,historical=historical)
+    dispatch=pointer(root,workflow,boundary["dispatch"],historical=historical)
+    if not normalized_variant(boundary,dispatch):
+        reject("Non-protected journal has unsupported dispatch variant")
+    snapshots={}
+    for field,name in (("return","raw_snapshot"),("diagnostic","ordinary_snapshot"),("acceptance","acceptance_snapshot")):
+        original=resolution[field]
+        check_pointer_identity(root,workflow,original,historical=historical)
+        saved=snapshot_ref(workflow,original["sha256"])
+        if stage and retain_bytes(root,workflow,pointer(root,workflow,original,json=False))!=saved:
+            reject("Normalized ordinary input snapshot differs: "+field)
+        pointer(root,workflow,saved,json=False,historical=historical)
+        snapshots[name]=saved
+    try:
+        raw=pointer(root,workflow,snapshots["raw_snapshot"],json=False,historical=historical)
+        payload,errors=extract_payload(raw.decode("utf-8-sig"))
+        envelope,errors=normalize_envelope_v1(dispatch,payload,errors)
+    except (UnicodeError,Refusal,KeyError,TypeError) as exc:
+        reject("Retained return normalization refused: "+str(exc))
+    if errors or not isinstance(envelope,dict):
+        reject("Retained return normalization invalid")
+    projection={"contract":"knowledge-normalized-return/v3","dispatch":boundary["dispatch"],
+                "claim":resolution["claim"],"raw_return":resolution["return"],**snapshots,"envelope":envelope}
+    if has_preparation_compile_reference(envelope):
+        if stage:
+            receipt=pointer(root,workflow,resolution["receipt"])
+            publish(root,workflow,boundary,resolution,receipt)
+        projection=normalized_preparation_v2(root,workflow,boundary,resolution,projection,historical=historical)
+        projection["contract"]="knowledge-normalized-return/v3"
+    elif payload==envelope:
+        reject("Non-protected normalized journal requires an actual omitted identity or compile reference")
+    report=pointer(root,workflow,snapshots["acceptance_snapshot"],historical=historical)
+    event=projection["envelope"].get("proposed_event")
+    if (report.get("result_contract")!="result-contract/v1" or report.get("dispatch_id")!=boundary["dispatch_id"]
+            or report.get("variant")!=dispatch["variant"] or report.get("schema")!={"outcome":"valid","errors":[]}
+            or report.get("dispatch_boundary")!={"outcome":"verified","reasons":[]}
+            or report.get("transition")!={"outcome":"not_evaluated","proposed_event":event,"in_allowed_events":True}
+            or event not in dispatch["allowed_events"] or report.get("transition_authorized") is not False):
+        reject("Normalized journal acceptance differs from retained ordinary return")
+    return projection
+
+
+def record(workflow, boundary, base_resolution, entry, source_sha, *, indexed=False, indexed_hold=None, profile=None,
+           normalized_return=None):
     active = base_resolution["boundary"]
     request = {"boundary": active, "return": base_resolution["return"],
                "ordinary_evidence": base_resolution["diagnostic"]}
@@ -69,7 +198,13 @@ def record(workflow, boundary, base_resolution, entry, source_sha, *, indexed=Fa
         request["review_report"]=base_resolution["review_report"]
     if "context_observation" in base_resolution:
         request["context_observation"]=base_resolution["context_observation"]
-    operation = {"contract": CONTRACT, "workflow_id": workflow, "boundary": active,
+    version=CONTRACT
+    if normalized_return is not None:
+        version={"knowledge-normalized-return/v1":CONTRACT_V2,
+                 "knowledge-normalized-return/v2":CONTRACT_V3,
+                 "knowledge-normalized-return/v3":CONTRACT_V4}[normalized_return["contract"]]
+    operation = {"contract": version,
+                 "workflow_id": workflow, "boundary": active,
                  "claim": base_resolution["claim"], "raw_return_sha256": request["return"]["sha256"]}
     value = {**operation, "operation_id": canonical_digest(operation),
             "source_state_sha256": source_sha, "request": request,
@@ -77,6 +212,8 @@ def record(workflow, boundary, base_resolution, entry, source_sha, *, indexed=Fa
             "owner_epoch": boundary.get("owner_epoch"), "native_lifecycle": base_resolution.get("native_lifecycle"),
             "index_entry": entry, "receipt": base_resolution["receipt"],
             "resolution_digest": canonical_digest(base_resolution)}
+    if normalized_return is not None:
+        value["normalized_return"]=normalized_return
     if indexed_hold is not None:
         value["indexed_hold"]=indexed_hold
     if profile is not None:
@@ -84,7 +221,7 @@ def record(workflow, boundary, base_resolution, entry, source_sha, *, indexed=Fa
     return value
 
 
-def prepare(root, workflow, boundary, request, base_resolution, entry, expected, *, profile=None):
+def prepare(root, workflow, boundary, request, base_resolution, entry, expected, *, profile=None,normalize=False):
     from knowledge_provenance import store
     from runtime_state_publication import read_expected_state
     active = request["boundary"]
@@ -103,7 +240,24 @@ def prepare(root, workflow, boundary, request, base_resolution, entry, expected,
                 hold=observation[0]
         if hold is not None:
             verify_bound_hold(root,workflow,boundary,base_resolution,entry,hold)
-    value = record(workflow, boundary, base_resolution, entry, expected,indexed=indexed,indexed_hold=hold,profile=profile)
+    # New protected finalizations retain a versioned projection. Prepared v1
+    # journals and previously indexed returns preserve their original encoding.
+    normalized = None
+    if not indexed and "result_candidate" in base_resolution and (not found or found[1]["contract"] in (CONTRACT_V2, CONTRACT_V3)):
+        normalized = normalized_return_v1(root, workflow, boundary, base_resolution)
+        from knowledge_stage_evidence import has_preparation_compile_reference
+        if has_preparation_compile_reference(normalized["envelope"]):
+            # Stage exact dependency snapshots before journal preparation, but
+            # only the existing state CAS can publish authoritative resolution.
+            from knowledge_core import pointer
+            from knowledge_artifact_history import publish
+            receipt=pointer(root,workflow,base_resolution["receipt"])
+            publish(root,workflow,boundary,base_resolution,receipt)
+            normalized=normalized_preparation_v2(root,workflow,boundary,base_resolution,normalized)
+    elif not indexed and "result_candidate" not in base_resolution and normalize and (not found or found[1]["contract"]==CONTRACT_V4):
+        normalized=normalized_nonprotected_v3(root,workflow,boundary,base_resolution,stage=True)
+    value = record(workflow, boundary, base_resolution, entry, expected,indexed=indexed,indexed_hold=hold,
+                   profile=profile,normalized_return=normalized)
     if value["request"] != request:
         reject("Prepared journal differs from finalization request")
     if found and found[1] != value:
@@ -133,8 +287,25 @@ def verify_committed(root, workflow, boundary, resolution, *, historical=False):
         entry["candidate"]=base["result_candidate"]
     indexed="acceptance" in value.get("request",{})
     hold=value.get("indexed_hold")
+    normalized = None
+    if value.get("contract") in (CONTRACT_V2, CONTRACT_V3):
+        if indexed or "result_candidate" not in base:
+            reject("Normalized journal requires a fresh protected return")
+        normalized = normalized_return_v1(root, workflow, boundary, base, historical=historical)
+        if value["contract"]==CONTRACT_V3:
+            normalized=normalized_preparation_v2(root,workflow,boundary,base,normalized,historical=historical)
+        else:
+            from knowledge_stage_evidence import has_preparation_compile_reference
+            if has_preparation_compile_reference(normalized["envelope"]):
+                reject("Preparation compile reference requires versioned journal v3")
+    elif value.get("contract")==CONTRACT_V4:
+        from workflow_definition import B1_CONTRACT_PROFILE,HARNESS_CONTRACT_PROFILE
+        if indexed or "result_candidate" in base or value.get("contract_profile") not in (None,B1_CONTRACT_PROFILE,HARNESS_CONTRACT_PROFILE):
+            reject("Non-protected normalized journal differs from supported fresh profile")
+        normalized=normalized_nonprotected_v3(root,workflow,boundary,base,historical=historical)
     if value != record(workflow, boundary, base, entry, value["source_state_sha256"],
-                       indexed=indexed,indexed_hold=hold,profile=value.get("contract_profile")):
+                       indexed=indexed,indexed_hold=hold,profile=value.get("contract_profile"),
+                       normalized_return=normalized):
         reject("Committed resolution differs from prepared finalization journal")
     if hold is not None:
         if not indexed:

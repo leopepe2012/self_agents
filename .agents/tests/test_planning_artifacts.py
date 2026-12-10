@@ -117,6 +117,111 @@ class PlanningArtifactValidationTests(unittest.TestCase):
         )}
         self.assertEqual(module.validate(files, profile="legacy"), [])
 
+    def test_w05d_explicit_trace_dispositions_and_mandatory_coverage(self):
+        import json
+        from copy import deepcopy
+        from check_knowledge_targets import CheckError
+        from knowledge_plan_trace import projection
+        docs={
+            "spec":{"requirements":[{"id":"REQ-001","disposition":"change_required"},
+                                    {"id":"REQ-002","disposition":"regression_only"}]},
+            "implementation_plan":{"change_map":[{"id":"CHG-001","action":"modify","requirement_refs":["REQ-001"],"paths":["src/a.py"]}]},
+            "tasks":{"tasks":[
+                {"id":"TASK-001","state":"IMPLEMENTATION","role":"implementer","paths":["src/a.py"],
+                 "change_refs":["CHG-001"],"verification_refs":[],"pre_obligation_refs":[]},
+                {"id":"TASK-002","state":"PRE_IMPLEMENT_TESTING","role":"tester","paths":["tests/a.py"],
+                 "change_refs":[],"verification_refs":[],"pre_obligation_refs":["PRE-O-001"]},
+                {"id":"TASK-003","state":"TESTING","role":"tester","paths":["tests/a.py"],
+                 "change_refs":[],"verification_refs":["VP-001"],"pre_obligation_refs":[]}]},
+            "verification_plan":{"verification_plan":{"cases":[
+                {"id":"VP-001","mandatory":True,"requirement_refs":["REQ-001","REQ-002"]}],
+                "verification_mapping":[{"pre_obligation_id":"PRE-O-001","requirement_or_case_ids":["REQ-001","VP-001"],
+                                         "expected_result":"fixture"}]}}}
+        def encode(value):
+            return {slot:("\x60\x60\x60json\n"+json.dumps({"planning_trace_version":1,**doc})+"\n\x60\x60\x60\n").encode()
+                    for slot,doc in value.items()}
+        for disposition in ("regression_only","unchanged","verification_only"):
+            valid=deepcopy(docs)
+            valid["spec"]["requirements"][1]["disposition"]=disposition
+            encoded=encode(valid)
+            graph=projection(encoded)
+            self.assertEqual(graph["requirements"]["REQ-002"],disposition)
+            self.assertEqual(module.validate({slot:raw.decode() for slot,raw in encoded.items()}),[])
+        self.assertIsNone(projection({slot:text.encode() for slot,text in package().items()}))
+        for label,slot,mutate in (
+            ("orphan","spec",lambda d:d["requirements"].append({"id":"REQ-003","disposition":"regression_only"})),
+            ("missing change","implementation_plan",lambda d:d["change_map"].clear()),
+            ("contradictory mutation","implementation_plan",lambda d:d["change_map"][0]["requirement_refs"].append("REQ-002")),
+            ("unknown REQ","implementation_plan",lambda d:d["change_map"][0]["requirement_refs"].append("REQ-999")),
+            ("unknown CHG","tasks",lambda d:d["tasks"][0]["change_refs"].append("CHG-999")),
+            ("unknown VP","tasks",lambda d:d["tasks"][0]["verification_refs"].append("VP-999")),
+            ("optional only","verification_plan",lambda d:d["verification_plan"]["cases"][0].update(mandatory=False)),
+            ("unowned case","tasks",lambda d:d["tasks"].pop(2)),
+            ("wrong role","tasks",lambda d:d["tasks"][0].update(role="tester")),
+            ("wrong phase","tasks",lambda d:d["tasks"][0].update(state="CODE_REVIEW")),
+            ("wrong path","tasks",lambda d:d["tasks"][0].update(paths=["src/b.py"])),
+            ("duplicate PRE owner","tasks",lambda d:d["tasks"].append({**d["tasks"][1],"id":"TASK-004"})),
+            ("unknown PRE","verification_plan",lambda d:d["verification_plan"]["verification_mapping"][0]["requirement_or_case_ids"].append("VP-999")),
+            ("duplicate","spec",lambda d:d["requirements"].append(d["requirements"][0])),
+        ):
+            invalid=deepcopy(docs)
+            mutate(invalid[slot])
+            with self.subTest(label=label),self.assertRaises(CheckError):
+                projection(encode(invalid))
+            self.assertTrue(module.validate({slot:raw.decode() for slot,raw in encode(invalid).items()}))
+        from knowledge_plan_trace import verify_context,verify_dispatch,verify_tester_selection,verify_preparation_trace
+        graph=projection(encode(docs))
+        sources={slot:{"original":{"ref":"plans/"+slot+".md"}} for slot in docs}
+        plan={"planning_trace":{"sources":sources},"planned_paths":["src/a.py","tests/a.py"],
+              "execution_unit_projection":{"units":[{"unit_id":"TASK-001","change_ids":["CHG-001"],
+                                                       "paths":["src/a.py"],"required":True}]}}
+        approval={"approved_scope":["src/a.py"],"approved_verification_scope":["tests/a.py"]}
+        verify_context(graph,plan,approval=approval)
+        verify_dispatch(graph,plan,"IMPLEMENTATION","implementer",["src/a.py"],unit_id="TASK-001")
+        verify_preparation_trace(graph,encode(docs)["implementation_plan"],plan["planned_paths"])
+        prep=deepcopy(docs)
+        prep["tasks"]["tasks"].append({"id":"TASK-004","state":"PREPARE_CODEBASE","role":"implementer",
+                                      "paths":["src/a.py"],"change_refs":["CHG-001"],"verification_refs":[],
+                                      "pre_obligation_refs":[]})
+        prep_raw=encode(prep)
+        prep_raw["implementation_plan"]+=b"\n```yaml\npreparation_targets:\n  - surface_id: fixture\n    path: src/a.py\n    kind: file\n    signature: fixture surface\n    task_ids: [TASK-004]\n    obligation_ids: [VP-001]\n```\n"
+        prep_graph=projection(prep_raw)
+        verify_preparation_trace(prep_graph,prep_raw["implementation_plan"],plan["planned_paths"])
+        with self.assertRaises(CheckError):
+            verify_preparation_trace(prep_graph,prep_raw["implementation_plan"].replace(b"task_ids: [TASK-004]",b"task_ids: [TASK-001]"),plan["planned_paths"])
+        with self.assertRaises(CheckError):
+            verify_preparation_trace(prep_graph,encode(prep)["implementation_plan"],plan["planned_paths"])
+        for bad in ({"approved_scope":["tests/a.py"],"approved_verification_scope":["src/a.py"]},
+                    {"approved_scope":[],"approved_verification_scope":["tests/a.py"]}):
+            with self.assertRaises(CheckError):
+                verify_context(graph,plan,approval=bad)
+        for key,val in (("change_ids",["CHG-999"]),("paths",["tests/a.py"]),("required",False),
+                        ("task_ids",["TASK-002"])):
+            bad=deepcopy(plan)
+            bad["execution_unit_projection"]["units"][0][key]=val
+            with self.subTest(key=key),self.assertRaises(CheckError):
+                verify_context(graph,bad,approval=approval)
+        with self.assertRaises(CheckError):
+            verify_dispatch(graph,plan,"TESTING","tester",["src/a.py"])
+        with self.assertRaises(CheckError):
+            verify_dispatch(graph,plan,"IMPLEMENTATION","implementer",[])
+        pre={"verification_plan_ref":"plans/verification_plan.md","obligations":[
+            {"pre_obligation_id":"PRE-O-001","requirement_or_case_ids":["REQ-001","VP-001"],"expected_result":"fixture"}]}
+        post={"verification_plan_ref":"plans/verification_plan.md","selected_cases":{"direct":["VP-001"]}}
+        verify_tester_selection(graph,"PRE_IMPLEMENT_TESTING",pre,pre["verification_plan_ref"])
+        verify_tester_selection(graph,"TESTING",post,post["verification_plan_ref"])
+        for phase,value in (("PRE_IMPLEMENT_TESTING",{**pre,"obligations":[]}),
+                            ("PRE_IMPLEMENT_TESTING",{**pre,"obligations":[{**pre["obligations"][0],"expected_result":"changed"}]}),
+                            ("TESTING",{**post,"selected_cases":{"direct":[]}}),
+                            ("TESTING",{**post,"selected_cases":{"direct":["VP-999"]}}),
+                            ("TESTING",{**post,"excluded_cases":[{"case_id":"VP-001"}]})):
+            with self.subTest(phase=phase,value=value),self.assertRaises(CheckError):
+                verify_tester_selection(graph,phase,value,"plans/verification_plan.md")
+        incomplete=encode(docs)
+        incomplete.pop("tasks")
+        with self.assertRaisesRegex(CheckError,"all four"):
+            projection(incomplete)
+
     def test_cli_profiles_are_opt_in(self) -> None:
         files = package()
         with tempfile.TemporaryDirectory() as tmp:

@@ -272,8 +272,7 @@ def pre_unit_revision(root, workflow, previous_ref, previous_plan_ref, old_inten
     remain authoritative through the existing intent binder.
     """
     from knowledge_core import pointer
-    from knowledge_result_lineage import committed_pointer
-    from check_result_contract import extract_payload
+    from knowledge_result_lineage import committed_payload
     if ("execution_unit_projection" not in old_plan or "execution_unit_projection" not in plan
             or old_intent.get("staging_schedule") is not None or scope.get("staging_schedule") is not None
             or plan.get("previous_intent_digest")!=previous_ref["sha256"]
@@ -291,9 +290,7 @@ def pre_unit_revision(root, workflow, previous_ref, previous_plan_ref, old_inten
         reject("Unit revision requires the latest reconciled PRE scope-change return")
     previous_result=resolution["receipt"]
     receipt=pointer(root,workflow,previous_result,historical=historical)
-    raw=pointer(root,workflow,committed_pointer(root,workflow,boundary,resolution,"return",historical=historical),
-                json=False,historical=historical)
-    payload,issues=extract_payload(raw.decode("utf-8-sig"))
+    payload,issues=committed_payload(root,workflow,boundary,resolution,historical=historical)
     if (issues or payload.get("proposed_event")!="spec_or_scope_change_required"
             or payload.get("dispatch_id")!=boundary["dispatch_id"]
             or receipt.get("intent_digest")!=previous_ref["sha256"]
@@ -737,8 +734,7 @@ def satisfied_receipts(root, state, plan, records, intent_digest, ids, *, histor
                        target_unit=None, active_boundary=None):
     """Resolve mandatory/dependency closure from committed immutable results only."""
     from knowledge_core import pointer
-    from knowledge_result_lineage import committed_pointer
-    from check_result_contract import extract_payload
+    from knowledge_result_lineage import committed_pointer, committed_payload
     units=by_id(plan)
     wanted=dependency_closure(units,ids)
     workflow = state["workflow_id"]
@@ -774,9 +770,7 @@ def satisfied_receipts(root, state, plan, records, intent_digest, ids, *, histor
                                          previous_ref, previous, ordinary_success=True)
             if receipt.get("unit_debt") != proof:
                 reject("Accepted unit debt lineage differs from committed checkpoints")
-        raw = pointer(root, workflow, committed_pointer(root, workflow, b, e, "return", historical=historical),
-                      json=False, historical=historical)
-        payload, errors = extract_payload(raw.decode("utf-8-sig"))
+        payload, errors = committed_payload(root,workflow,b,e,historical=historical)
         evidence = pointer(root, workflow, committed_pointer(root, workflow, b, e, "diagnostic", historical=historical),
                            historical=historical)
         if errors or not isinstance(payload, dict):
@@ -813,6 +807,12 @@ def satisfied_receipts(root, state, plan, records, intent_digest, ids, *, histor
 def dispatch_fields(root, state, plan, dispatch, scope, records, intent_digest, *, historical=False,
                     active_boundary=None):
     units = by_id(plan)
+    if plan.get("planning_trace"):
+        from knowledge_plan_trace import verify_retained,verify_dispatch
+        graph=verify_retained(root,plan,historical=historical,
+                              state=None if historical else state,approval=state["approval"])
+        verify_dispatch(graph,plan,state["current_state"],dispatch.get("agent"),scope,
+                        unit_id=dispatch.get("execution_unit_id"))
     if dispatch.get("agent") != "code_reviewer":
         verify_writable_paths(plan, scope)
     if not units or state["current_state"] != "IMPLEMENTATION":

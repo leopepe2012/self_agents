@@ -1573,6 +1573,17 @@ def make_scope_check(root: Path, workflow: str, plan: str, policy_digest: str,
         if revision_state is None:
             scope_error("Verification revision requires authoritative runtime context")
         verification=verification_revision_details(root,revision_state,verification_revision)
+    # Authoritative planning inputs do not become delivery mutation paths
+    # merely by omitting them from --control-path. References to these files
+    # remain legal reads; no extra baseline exemption is granted. Preserve
+    # the existing separately approved verification-revision control route.
+    revision_path=verification["path"] if verification else None
+    protected={ref.casefold():slot for slot in (*CONTROL_SLOTS,"verification_plan")
+               if isinstance(ref:=artifacts.get(slot),str) and ref}
+    for path in sorted(approved):
+        slot=protected.get(path.casefold())
+        if slot is not None and not (slot=="verification_plan" and path==revision_path):
+            scope_error("Protected planning artifact is a read-only reference, not a writable delivery path: "+slot,path)
     pinned=scope_controls(root,workflow,approved,artifacts,controls,registration=registration,verification=verification)
     if retained_controls is not None:
         if set(pinned)!=set(retained_controls):

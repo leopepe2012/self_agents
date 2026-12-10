@@ -8,6 +8,7 @@ and codes come from the spec's frozen literals. No test imports the script.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import shutil
 import subprocess
@@ -202,6 +203,108 @@ class CheckResultContractTests(unittest.TestCase):
         result = self.r1(changed_paths="src/a.py")
         del result["result"]["compile_validation"]
         return result
+
+    def test_w05e_dispatch_description_uses_canonical_schema_and_registry(self):
+        dispatches=[self.d1(),self.d1(current_state="REMEDIATION"),self.d2(),self.d3(),self.d4()]
+        for variant,agent,state in (("implementer.prepare","implementer","PREPARE_CODEBASE"),
+            ("tester.pre","tester","PRE_IMPLEMENT_TESTING"),("tester.verify","tester","TESTING"),
+            ("reviewer.review","code_reviewer","CODE_REVIEW")):
+            dispatches.append(self.d1(variant=variant,agent=agent,current_state=state))
+        for dispatch in dispatches:
+            with self.subTest(variant=dispatch["variant"],kind=dispatch["invocation_kind"],agent=dispatch["agent"]):
+                ref=self.put("dispatch.json",dispatch)
+                before=(self.w1/ref).read_bytes()
+                names=set((self.w1/"work").iterdir())
+                args=("--dispatch",ref,"--describe-dispatch")
+                proc=self.run_raw(*args)
+                self.assertEqual(proc.returncode,0,proc.stdout+proc.stderr)
+                out=self.parse(proc)
+                self.assertEqual(out["source"]["dispatch_sha256"],hashlib.sha256(before).hexdigest())
+                self.assertEqual(out["identity"]["agent"],dispatch["agent"])
+                self.assertEqual(out["identity"]["executor_agent"],dispatch["agent"])
+                self.assertEqual(out["identity"]["dispatch_id"],dispatch["dispatch_id"])
+                self.assertEqual(out["allowed_events"],dispatch["allowed_events"])
+                for kind,name in (("envelope","envelope.schema.json"),("result",out["registry_row"]["schema"])):
+                    self.assertEqual(out["schemas"][kind],json.loads((self.w1/DATA_REL/name).read_text()))
+                self.assertEqual(set(out["factual_field_template"]["result"]),set(out["schemas"]["result"]["required"]))
+                self.assertIn("gaps",out["factual_field_template"])
+                self.assertEqual("status" in out["required_fields"],dispatch["agent"]=="worker")
+                self.assertEqual("proposed_event" in out["forbidden_fields"],dispatch["agent"]=="worker")
+                self.assertFalse(out["template_is_return"])
+                self.assertFalse(out["transition_authorized"])
+                self.assertEqual(out["dispatch_boundary"]["outcome"],"not_verified")
+                self.assertEqual(self.run_raw(*args).stdout,proc.stdout)
+                self.assertEqual((self.w1/ref).read_bytes(),before)
+                self.assertEqual(set((self.w1/"work").iterdir()),names)
+        ref=self.put("bad-dispatch.json",self.d1(variant="unknown"))
+        proc=self.run_raw("--dispatch",ref,"--describe-dispatch")
+        self.assertEqual(proc.returncode,2)
+        self.assertTrue(self.parse(proc)["refused"])
+        ref=self.put("dispatch.json",self.d1())
+        for extra in (("--build-envelope",),("--validate-registry",),("--output","work/forbidden.json")):
+            proc=self.run_raw("--dispatch",ref,"--describe-dispatch",*extra)
+            self.assertEqual(proc.returncode,2)
+        self.assertFalse((self.w1/"work/forbidden.json").exists())
+
+    def test_w05a_build_envelope_derives_only_identity(self) -> None:
+        for dispatch, complete in ((self.d1(), self.r1()), (self.d3(), self.r3()),
+                                   (self.d4(), self.r4())):
+            with self.subTest(kind=dispatch["invocation_kind"]):
+                facts = {key: value for key, value in complete.items() if key not in
+                         {"result_contract", "variant", "invocation_kind", "dispatch_id",
+                          "agent", "executor_agent", "workflow_id", "current_state", "parent"}}
+                dref = self.put("dispatch.json", dispatch)
+                rref = self.put("raw.txt", self.block(facts))
+                before = (self.w1 / rref).read_bytes()
+                proc = self.run_raw("--dispatch", dref, "--result", rref, "--build-envelope")
+                out = self.parse(proc)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertEqual(out["candidate_envelope"], complete)
+                self.assertEqual(out["source"]["raw_return_sha256"], hashlib.sha256(before).hexdigest())
+                self.assertEqual(out["source"]["dispatch_sha256"],
+                                 hashlib.sha256((self.w1 / dref).read_bytes()).hexdigest())
+                self.assertEqual(out["dispatch_boundary"]["outcome"], "not_verified")
+                self.assertFalse(out["transition_authorized"])
+                self.assertEqual((self.w1 / rref).read_bytes(), before)
+                replay = self.run_raw("--dispatch", dref, "--result", rref, "--build-envelope")
+                self.assertEqual(self.parse(replay), out)
+
+    def test_w05a_build_envelope_rejects_conflicts_and_missing_facts(self) -> None:
+        for result, expected in (
+            (self.r1(dispatch_id="other"), "identity_mismatch"),
+            (self.r1(executor_agent="worker"), "identity_mismatch"),
+            (self.r1(parent={"role": "implementer", "id": "p"}), "identity_field_forbidden"),
+            (self.r1(context_preflight=None), "schema_violation"),
+            (self.r1(gaps=None), "schema_violation"),
+            (self.r1(changed_paths=None), "schema_violation"),
+            (self.r1(extra_field=True), "schema_violation"),
+        ):
+            with self.subTest(expected=expected, keys=list(result)):
+                code, out = self.check(self.d1(), result, None, "--build-envelope")
+                self.assertEqual(code, 1, self.last.stdout + self.last.stderr)
+                self.assertIn(expected, self.error_codes(out))
+                self.assertNotIn("candidate_envelope", out)
+                self.assertFalse(out["transition_authorized"])
+        facts = self.r1()
+        del facts["dispatch_id"]
+        # Existing acceptance semantics must not infer omitted identity.
+        self.assert_invalid(self.d1(), facts, build_evidence(), "schema_violation")
+        code, out = self.check(self.d1(), self.r1(), None, "--build-envelope",
+                               "--output", "work/forbidden.json")
+        self.assertEqual(code, 2, self.last.stdout + self.last.stderr)
+        self.assertFalse((self.w1 / "work/forbidden.json").exists())
+
+    def test_w05a_build_envelope_assurance_identity(self) -> None:
+        assurance = {"bundle_sha256": "a" * 64, "prompt_sha256": "b" * 64}
+        dispatch = self.d1(assurance=assurance)
+        code, out = self.check(dispatch, self.r1(), None, "--build-envelope")
+        self.assertEqual(code, 0, self.last.stdout + self.last.stderr)
+        self.assertEqual(out["candidate_envelope"]["bundle_sha256"], assurance["bundle_sha256"])
+        self.assertEqual(out["candidate_envelope"]["prompt_sha256"], assurance["prompt_sha256"])
+        code, out = self.check(dispatch, self.r1(bundle_sha256="c" * 64), None, "--build-envelope")
+        self.assertEqual(code, 1, self.last.stdout + self.last.stderr)
+        self.assertIn("identity_mismatch", self.error_codes(out))
+        self.assertNotIn("candidate_envelope", out)
 
     # --- VP-001 / PRE-O-001 ---------------------------------------------------------------------
 

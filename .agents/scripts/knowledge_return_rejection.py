@@ -98,7 +98,7 @@ def checker_classification(dispatch,raw,checker,*,allow_artifact=False):
     reject("Return is not eligible for conservative rejection; preserve boundary for review")
 
 
-def checked_rejection(root,workflow,boundary,raw_ref,ordinary_ref,checker_ref):
+def checked_rejection(root,workflow,boundary,raw_ref,ordinary_ref,checker_ref,*,fresh_normalized=False):
     from knowledge_core import pointer
     from check_result_contract import build_report, Refusal
     raw=pointer(root,workflow,raw_ref,json=False)
@@ -109,6 +109,18 @@ def checked_rejection(root,workflow,boundary,raw_ref,ordinary_ref,checker_ref):
     try:
         _,checker,_=build_report(argparse.Namespace(dispatch=boundary["dispatch"]["ref"],
             result=raw_ref["ref"],boundary_evidence=ordinary_ref["ref"]),root)
+        if fresh_normalized and checker["schema"]["outcome"]=="invalid":
+            from knowledge_core import normalized_variant
+            if normalized_variant(boundary,dispatch):
+                from check_result_contract import extract_payload
+                from knowledge_stage_evidence import has_preparation_compile_reference
+                payload,_=extract_payload(raw.decode("utf-8-sig"))
+                if boundary["state"]=="PREPARE_CODEBASE" and has_preparation_compile_reference(payload):
+                    reject("Preparation compile reference requires core finalization or exact evidence review")
+                _,normalized,_=build_report(argparse.Namespace(dispatch=boundary["dispatch"]["ref"],
+                    result=raw_ref["ref"],boundary_evidence=ordinary_ref["ref"]),root,normalize=True)
+                if normalized["schema"]["outcome"]=="valid":
+                    reject("Fresh return has valid normalized schema; use finalize-return or retain boundary for evidence review")
     except Refusal as exc:
         reject("Checker refusal requires explicit evidence review: "+str(exc))
     for ref in (raw_ref,ordinary_ref,boundary["dispatch"]):
@@ -273,7 +285,7 @@ def proposal(root,state,request):
     if not isinstance(reason,str) or not reason.strip():
         reject("Record why evidence-preserving correction is unavailable")
     raw,category,code=checked_rejection(root,workflow,b,request["raw_return"],
-                                request["ordinary_evidence"],request["checker"])
+                                request["ordinary_evidence"],request["checker"],fresh_normalized=not rows)
     from knowledge_core import trusted_controls
     from check_knowledge_targets import baseline_matches
     controls=trusted_controls(root,intent)

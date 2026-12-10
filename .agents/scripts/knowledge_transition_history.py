@@ -3,7 +3,6 @@ from __future__ import annotations
 import copy
 
 from check_knowledge_targets import CheckError, canonical_digest
-from check_result_contract import extract_payload
 from knowledge_core import pointer, ROLES, logical_slot
 from knowledge_provenance import store
 from workflow_definition import profile_history_required, core_contract_profile, b_family_profile
@@ -222,7 +221,7 @@ def verify(root,state,intents,records):
     if not isinstance(refs,list) or len(refs)!=len(entries):
         reject("Historical ordinary transition provenance coverage differs")
     resolutions=k.get("boundary_history",[])
-    from knowledge_result_lineage import committed_evidence_map,committed_pointer
+    from knowledge_result_lineage import committed_evidence_map,committed_payload
     retained=committed_evidence_map(root,workflow,records,historical=True)
     for (i,h),ref in zip(entries,refs):
         d,v=verify_entry(root,state,i,ref,strict=strict,historical=True,retained=retained)
@@ -305,8 +304,7 @@ def verify(root,state,intents,records):
                 continue
             if d.get("recovery_resolution") is not None or e.get("return") is None:
                 reject("Historical ordinary transition substitutes recovery evidence")
-            raw_ref=committed_pointer(root,workflow,b,e,"return",historical=True)
-            payload,issues=extract_payload(pointer(root,workflow,raw_ref,json=False,historical=True).decode("utf-8-sig"))
+            payload,issues=committed_payload(root,workflow,b,e,historical=True)
             advisor_route=source=="CODE_REVIEW" and event=="findings_found" and "advisor_check" in d
             if issues or (payload.get("proposed_event")!=event and not (advisor_route and payload.get("proposed_event")=="review_accepted" and e["outcome"]=="accepted")):
                 reject("Historical core transition differs from ordinary return")

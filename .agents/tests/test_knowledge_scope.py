@@ -95,6 +95,27 @@ class ScopeEvidenceTests(unittest.TestCase):
         with self.assertRaises(CheckError):
             self.check(paths=[self.source, self.source.upper()])
 
+    def test_w05d_protected_planning_refs_are_not_delivery_scope(self):
+        # Real temporary Git. A verification-plan reference in a planning
+        # document is a read, not a delivery path or a control exemption.
+        self.ws.write(self.plan, "# verification input: "+self.verification+"\n")
+        checked=self.check(controls=[self.plan])
+        self.assertEqual(checked["planned_paths"],[self.source])
+        self.assertNotIn(self.verification,checked["controls"])
+        ref,digest=self.pin(checked)
+        self.assertEqual(read_scope_check(self.root,self.workflow,ref,digest),checked)
+        # Even without a declared control, the actual runtime slot remains
+        # protected. Do not infer a broader exemption from a path reference.
+        self.artifacts["tasks"]=".agents/plans/b02/tasks.md"
+        self.ws.write(self.artifacts["tasks"],"# tasks\n")
+        for slot in ("implementation_plan","spec","tasks","verification_plan"):
+            path=self.artifacts[slot]
+            for candidate in (path,path.upper()):
+                with self.subTest(slot=slot,path=candidate),self.assertRaisesRegex(
+                        CheckError,"Protected planning artifact is a read-only reference"):
+                    self.check(controls=[],paths=[self.source,candidate])
+        self.assertEqual(self.check(controls=[self.plan])["planned_paths"],[self.source])
+
     def test_control_mutation_and_schedule_substitution(self):
         checked = self.check()
         ref, digest = self.pin(checked)

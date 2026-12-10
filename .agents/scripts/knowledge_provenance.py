@@ -153,9 +153,13 @@ def verify(root,state,intents,intent_refs,ordered,records):
             raw=pointer(root,workflow,plan["execution_unit_projection"]["source_snapshot"],json=False,historical=True)
             verify_staging_plan(plan,scope,raw)
         verify_retained_verification(root,plan,historical=True)
+        from knowledge_plan_trace import verify_retained as verify_planning_trace
+        trace_graph=verify_planning_trace(root,plan,historical=True,approval=approval)
         if i:
             from knowledge_execution_units import pre_unit_revision
             old_plan=pointer(root,workflow,prior["plan_check"],historical=True)
+            if old_plan.get("planning_trace") and trace_graph is None:
+                reject("Historical reapproval silently drops approved planning trace")
             if "execution_unit_projection" in old_plan or "execution_unit_projection" in plan:
                 previous_intent=intents[ordered[i-1]]
                 prefix=[(b,e) for b,e in records if b["entry_sequence"]<entry]
@@ -203,6 +207,18 @@ def verify(root,state,intents,intent_refs,ordered,records):
                        ("plan_ref","plan_digest","planned_paths","previous_intent_digest"))):
             reject("Historical plan-check provenance differs from intent")
         associated=[(b,e) for b,e in records if b["intent_digest"]==digest]
+        if trace_graph is not None:
+            from knowledge_plan_trace import verify_dispatch,verify_tester_selection
+            for boundary,resolution in associated:
+                verify_dispatch(trace_graph,plan,boundary["state"],boundary["role"],
+                                boundary.get("allowed_paths"),unit_id=boundary.get("execution_unit_id"))
+                if boundary["role"]=="tester" and resolution.get("return") is not None:
+                    tester_ref=boundary.get("tester_plan")
+                    if not tester_ref:
+                        reject("Historical traced tester return lacks execution plan")
+                    actual=pointer(root,workflow,retained_evidence_pointer(tester_ref,retained),historical=True)
+                    verify_tester_selection(trace_graph,boundary["state"],actual,
+                        plan["planning_trace"]["sources"]["verification_plan"]["original"]["ref"])
         first=min((b["entry_sequence"] for b,e in associated),default=len(history)+1)
         if first<=entry:
             reject("Historical dispatch predates intent binding")

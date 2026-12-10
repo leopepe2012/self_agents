@@ -41,6 +41,43 @@ class StatePublicationTests(unittest.TestCase):
                 self.assertFalse(outcome["retry_safe"])
                 self.assertIsNone(outcome["workflow_restart_required"])
 
+    def test_w05e_diagnostics_preserve_recovery_authority(self):
+        from knowledge_diagnostics import guidance,delivery_guidance,PLAN_CORRECTIONS
+        for code,(action,expected,_) in PLAN_CORRECTIONS.items():
+            finding={"code":code,"detail":"actual refusal","path":"$.task","current_state":"PLAN_REVIEW"}
+            outcome=failure_operation_outcome(code,read_only_validation=True)
+            self.assertEqual(outcome["action"],action)
+            self.assertEqual(outcome["recovery_disposition"],"targeted_correction")
+            info=guidance(finding,outcome,operation="activation-plan")
+            self.assertEqual(info["expected"],expected)
+            self.assertEqual(info["observed"],"actual refusal")
+            self.assertEqual(info["field"],"$.task")
+            self.assertFalse(info["retry_safe"])
+            self.assertFalse(info["transition_authorized"])
+            self.assertEqual(outcome["execution_outcome"],"unknown")
+            for inputs,expected_action,retry in (
+                ({"publication_attempted":True},"reconcile_publication","hold_and_reconcile"),
+                ({"publication_attempted":True,"committed_sha":"a"*64},"reconcile_committed_publication","reconcile_committed_only"),
+                ({"publication_requested":True,"stale_precheck":True,"retry_stop":"original_preimage_unavailable"},
+                 "hold_and_reconcile","hold_and_reconcile")):
+                blocked=failure_operation_outcome(code,**inputs)
+                info=guidance(finding,blocked)
+                self.assertEqual(info["action"],expected_action)
+                self.assertEqual(info["retry_type"],retry)
+                self.assertFalse(info["retry_safe"])
+                self.assertFalse(blocked["retry_safe"])
+        for code in ("missing_canonical_report","canonical_report_cycle_mismatch","missing_pre_manifest",
+                     "pre_manifest_ref_mismatch","tester_delivery_invalid"):
+            info=delivery_guidance(code)
+            self.assertTrue(info["expected_constraint"])
+            self.assertFalse(info["retry_safe"])
+            self.assertFalse(info["transition_authorized"])
+        info=guidance({"code":"candidate_stage_evidence_invalid","detail":"original"},
+                      details={"field":"$.artifacts.test_report","expected":"canonical slot","observed":None})
+        self.assertEqual(info["field"],"$.artifacts.test_report")
+        self.assertIsNone(info["observed"])
+        self.assertFalse(info["transition_authorized"])
+
     def test_failed_cleanup_does_not_imply_uncommitted_state(self):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "wf.json"

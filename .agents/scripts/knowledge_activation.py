@@ -13,7 +13,6 @@ from check_knowledge_targets import (
 )
 from knowledge_bootstrap import canonical_bytes, verify_default_policy, _temporary, _sync_dir
 from knowledge_core import arm, commit_resolution, context, latest, pointer, closed, approved_scope, claim_dispatch, complete, same_reconciliation
-from check_result_contract import extract_payload
 from workflow_definition import requires_default, TERMINAL, default_live_enabled
 import knowledge_worktree as worktree
 from runtime_state_publication import state_lock, replace_locked, read_expected_state, observe_state_commit
@@ -243,6 +242,17 @@ def plan_check(root, state, request, *, retained_receipt=None):
         output["verification_revision_identity"]=revision_identity(root,state)
     if revision is not None:
         output["verification_revision"]=revision
+    from knowledge_plan_trace import live_projection
+    try:
+        trace=live_projection(root,state,checked_plan=output)
+        if previous and pointer(root,workflow,k["plan_check"]).get("planning_trace") and trace is None:
+            raise CheckError("planning_trace_invalid","An approved versioned planning trace cannot be silently dropped")
+        if trace is not None:
+            output["planning_trace"]=trace
+    except (CheckError,ValueError,OSError,UnicodeError) as exc:
+        output["findings"].append({"code":"planning_trace_invalid","detail":str(exc)})
+        output["outcome"]="failed"
+        return output
     if preparation is not None:
         output["preparation"]=preparation
         from knowledge_plan_contract import verify_plan_contract
@@ -286,8 +296,9 @@ def authorize_direct_revision(root, state, request, old, checked):
     if not records:
         reject("Direct revision requires resolved PRE return")
     boundary, resolution = records[-1]
-    payload, issues = extract_payload(pointer(root,workflow,resolution["return"],json=False).decode("utf-8-sig"))
-    acceptance = pointer(root,workflow,resolution["acceptance"])
+    from knowledge_result_lineage import committed_payload, committed_pointer
+    payload, issues = committed_payload(root,workflow,boundary,resolution)
+    acceptance = pointer(root,workflow,committed_pointer(root,workflow,boundary,resolution,"acceptance"))
     if (issues or boundary["state"] != "PRE_IMPLEMENT_TESTING"
             or boundary["intent_digest"] != k["intent"]["sha256"] or resolution["outcome"] != "failed"
             or payload.get("dispatch_id") != boundary["dispatch_id"]
@@ -441,6 +452,8 @@ def bind_fragment(root, state, request):
     plan=pointer(root,workflow,request["plan_check"])
     from knowledge_execution_units import retain_source
     retain_source(root, plan, state["approval"])
+    from knowledge_plan_trace import verify_retained as verify_planning_trace
+    verify_planning_trace(root,plan,state=state,retain=True)
     if plan.get("verification_revision_identity"):
         from knowledge_artifact_history import retain_bytes
         from knowledge_plan_contract import revision_identity,retained_revision_identity

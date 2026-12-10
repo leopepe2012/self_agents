@@ -10,6 +10,7 @@ runtime state.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -644,7 +645,7 @@ def boundary_outcome(payload: dict[str, Any], dispatch: dict[str, Any], evidence
 
 # --- driver ---------------------------------------------------------------------------------------------
 
-def build_report(args: argparse.Namespace, root: Path) -> tuple[int, dict[str, Any], dict[str, Any] | None]:
+def build_report(args: argparse.Namespace, root: Path, *, normalize=False, project_payload=None) -> tuple[int, dict[str, Any], dict[str, Any] | None]:
     """Return (exit code, output object, impact handoff to emit)."""
     problems, rows = registry_problems(root)
     if problems:
@@ -656,6 +657,12 @@ def build_report(args: argparse.Namespace, root: Path) -> tuple[int, dict[str, A
         raise Refusal("dispatch_record_invalid", "; ".join(bad))
     row = match_row(dispatch, rows)
     payload, errors = extract_payload(read_text(resolve_inside(root, args.result, "result"), "result"))
+    if normalize:
+        payload, errors = normalize_envelope_v1(dispatch, payload, errors)
+        if not errors and project_payload is not None:
+            payload = project_payload(payload)
+    elif project_payload is not None:
+        raise Refusal("projection_invalid", "Factual reference projection requires core normalization")
     errors = errors or schema_outcome(payload, dispatch, row, root)
     evidence: Any = None
     if args.boundary_evidence:
@@ -697,6 +704,156 @@ def build_report(args: argparse.Namespace, root: Path) -> tuple[int, dict[str, A
     return code, report, emit
 
 
+def normalize_envelope_v1(dispatch, payload, errors=None):
+    """Frozen v1 deterministic identity projection; no schema or acceptance authority.
+
+    Keep historical interpretation independent of the currently installed registry.
+    Callers must validate the live dispatch and factual result separately.
+    """
+    errors = list(errors or [])
+    if not errors and not isinstance(payload, dict):
+        errors = [issue("payload_not_object", "", "the payload must be a JSON object")]
+    identity = {key: dispatch[key] for key in
+                ("result_contract", "variant", "invocation_kind", "dispatch_id", "agent")}
+    identity["executor_agent"] = dispatch["agent"]
+    kind = dispatch["invocation_kind"]
+    if kind == "workflow":
+        identity.update(workflow_id=dispatch["workflow_id"], current_state=dispatch["current_state"])
+    elif kind == "nested":
+        identity["parent"] = {key: dispatch["parent"][key] for key in ("role", "id")}
+    if "assurance" in dispatch:
+        if not isinstance(dispatch["assurance"], dict):
+            raise Refusal("dispatch_record_invalid", "assurance must be an object when present")
+        identity.update({key: dispatch["assurance"][key] for key in ("bundle_sha256", "prompt_sha256")})
+    candidate = None
+    if not errors:
+        # An explicitly supplied identity is evidence, not a value to silently replace.
+        identity_fields = set(identity) | {"workflow_id", "current_state", "parent",
+                                          "bundle_sha256", "prompt_sha256"}
+        for key in sorted(identity_fields & payload.keys()):
+            if key not in identity:
+                errors.append(issue("identity_field_forbidden", key, "not allowed for this dispatch"))
+            elif payload[key] != identity[key]:
+                errors.append(issue("identity_mismatch", key, f"expected dispatch identity {identity[key]!r}"))
+        if not errors:
+            candidate = {**payload, **identity}
+    return candidate, errors
+
+
+def build_envelope(args: argparse.Namespace, root: Path) -> tuple[int, dict[str, Any]]:
+    """Construct a schema-checked candidate, never a boundary acceptance.
+
+    Only deterministic envelope identity is derived. Raw facts and original
+    inputs remain untouched. The exact input-byte hashes are diagnostic pins,
+    not a substitute for native claims, immutable core evidence or a journal.
+    """
+    if any(getattr(args, key, None) for key in
+           ("output", "emit_impact_handoff", "boundary_evidence",
+            "context_observation", "validate_registry")):
+        raise Refusal("envelope_builder_invalid", "--build-envelope is a read-only candidate builder; "
+                      "do not combine it with checker outputs, evidence or registry validation")
+    problems, rows = registry_problems(root)
+    if problems:
+        raise Refusal("registry_invalid", "; ".join(problems))
+    try:
+        dispatch_raw = resolve_inside(root, args.dispatch, "dispatch").read_bytes()
+        result_raw = resolve_inside(root, args.result, "result").read_bytes()
+        dispatch_text = dispatch_raw.decode("utf-8-sig")
+        result_text = result_raw.decode("utf-8-sig")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise Refusal("input_unreadable", f"cannot read envelope builder input: {exc}") from exc
+    try:
+        dispatch = json.loads(dispatch_text)
+    except ValueError as exc:
+        raise Refusal("dispatch_record_invalid", f"dispatch is not valid JSON: {exc}") from exc
+    if not isinstance(dispatch, dict):
+        raise Refusal("dispatch_record_invalid", "dispatch must be a JSON object")
+    bad = dispatch_problems(dispatch)
+    if bad:
+        raise Refusal("dispatch_record_invalid", "; ".join(bad))
+    row = match_row(dispatch, rows)
+    payload, errors = extract_payload(result_text)
+    candidate, errors = normalize_envelope_v1(dispatch, payload, errors)
+    if not errors:
+        errors = schema_outcome(candidate, dispatch, row, root)
+    output = {
+        "operation": "build-envelope",
+        "source": {"dispatch_sha256": hashlib.sha256(dispatch_raw).hexdigest(),
+                   "raw_return_sha256": hashlib.sha256(result_raw).hexdigest()},
+        "schema": {"outcome": "invalid" if errors else "valid", "errors": errors},
+        "dispatch_boundary": {"outcome": "not_verified", "reasons": ["candidate_only"]},
+        "transition_authorized": False,
+    }
+    if not errors:
+        output["candidate_envelope"] = candidate
+    return (EXIT_INVALID if errors else EXIT_VALID), output
+
+
+def describe_dispatch(args: argparse.Namespace, root: Path) -> tuple[int, dict[str, Any]]:
+    """Generate a producer field template from the actual registry and schemas.
+
+    The template is a description, not a valid return or a transport choice.
+    No factual values, success, native claim, or scope authority are inferred.
+    """
+    if any(getattr(args, key, None) for key in
+           ("result", "output", "emit_impact_handoff", "boundary_evidence",
+            "context_observation", "validate_registry", "build_envelope")):
+        raise Refusal("dispatch_description_invalid", "--describe-dispatch is read-only; supply only --dispatch and --root")
+    if not args.dispatch:
+        raise Refusal("dispatch_description_invalid", "--describe-dispatch requires --dispatch")
+    problems, rows = registry_problems(root)
+    if problems:
+        raise Refusal("registry_invalid", "; ".join(problems))
+    try:
+        raw = resolve_inside(root, args.dispatch, "dispatch").read_bytes()
+        dispatch = json.loads(raw.decode("utf-8-sig"))
+    except (OSError, UnicodeError, ValueError) as exc:
+        raise Refusal("dispatch_record_invalid", f"cannot read dispatch description input: {exc}") from exc
+    if not isinstance(dispatch, dict):
+        raise Refusal("dispatch_record_invalid", "dispatch must be a JSON object")
+    bad = dispatch_problems(dispatch)
+    if bad:
+        raise Refusal("dispatch_record_invalid", "; ".join(bad))
+    row = match_row(dispatch, rows)
+    identity, errors = normalize_envelope_v1(dispatch, {})
+    if errors:
+        raise Refusal("dispatch_record_invalid", "cannot derive exact dispatch identity")
+    envelope = load_schema(root, ENVELOPE_SCHEMA)
+    result_schema = load_schema(root, row["schema"])
+    conditional = {"workflow_id", "current_state", "parent", "bundle_sha256", "prompt_sha256"}
+    forbidden = conditional - identity.keys()
+    required = set(envelope["required"]) | identity.keys()
+    for key, allowed in (("status", row["status"] is not None),
+                         ("proposed_event", row["proposed_event"] == "required")):
+        (required if allowed else forbidden).add(key)
+    def shape(schema):
+        # Only required fields; never populate actual observations or values.
+        if schema.get("type") == "object":
+            return {key:shape(schema.get("properties",{}).get(key,{}))
+                    for key in schema.get("required",[])}
+        if schema.get("type") == "array":
+            return {"$actual_array_items":shape(schema.get("items",{}))}
+        return {"$actual_value":True}
+    facts = {key:shape(result_schema if key=="result" else envelope["properties"][key])
+             for key in sorted(required - identity.keys())}
+    return EXIT_VALID, {
+        "operation":"describe-dispatch",
+        "source":{"dispatch_sha256":hashlib.sha256(raw).hexdigest()},
+        "registry_row":row,
+        "schemas":{"envelope":envelope,"result":result_schema},
+        "identity":identity,
+        "required_fields":sorted(required),
+        "forbidden_fields":sorted(forbidden),
+        "allowed_events":dispatch["allowed_events"],
+        "factual_field_template":facts,
+        "template_is_return":False,
+        "transport":"complete envelope unless the orchestrator explicitly selects an eligible fresh core-finalization lane",
+        "preparation_compile_reference":"core-only; canonical compile_validation_ref replaces inline compile_validation only under the existing fresh successful preparation guard" if dispatch["variant"]=="implementer.prepare" else None,
+        "dispatch_boundary":{"outcome":"not_verified","reasons":["description_only"]},
+        "transition_authorized":False,
+    }
+
+
 def write_file(path: Path, text: str) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -709,6 +866,12 @@ def run(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     root = Path(os.path.realpath(args.root))
     if not root.is_dir():
         raise Refusal("input_unreadable", f"root is not a directory: {args.root}")
+    if getattr(args, "describe_dispatch", False):
+        return describe_dispatch(args, root)
+    if getattr(args, "build_envelope", False):
+        if not (args.dispatch and args.result):
+            raise Refusal("input_unreadable", "--dispatch and --result are required")
+        return build_envelope(args, root)
     if args.validate_registry:
         problems, _ = registry_problems(root)
         return (EXIT_INVALID if problems else EXIT_VALID), {
@@ -739,6 +902,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output")
     parser.add_argument("--emit-impact-handoff")
     parser.add_argument("--validate-registry", action="store_true")
+    parser.add_argument("--build-envelope", action="store_true",
+                        help="derive deterministic identity for a schema-checked candidate; no acceptance or write")
+    parser.add_argument("--describe-dispatch", action="store_true",
+                        help="derive producer field template and constraints from a named dispatch and canonical schemas; no return or authorization")
     try:
         code, report = run(parser.parse_args(argv))
     except Refusal as refusal:

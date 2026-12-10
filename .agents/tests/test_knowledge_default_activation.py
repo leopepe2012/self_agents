@@ -351,6 +351,46 @@ class DefaultActivationTests(unittest.TestCase):
     def test_b2_profile_protected_index_lifecycle(self):
         integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,b2_profile=True,closure_unindexed=True)
 
+    def test_w05a2b3_b1_normalized_lifecycle(self):
+        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,b1_profile=True,
+                                                          closure_unindexed="default")
+
+    def test_w05a2b3_default_normalized_lifecycle(self):
+        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,
+                                                          preparation=True,remediation="production",closure_unindexed="default")
+
+    def test_w05a2b2_protected_all_stage_normalized_lifecycle(self):
+        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,b2_profile=True,
+                                                          preparation=True,remediation="production",closure_unindexed="all")
+
+    def test_w05c_nonprotected_tester_delivery_lifecycle(self):
+        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,
+            closure_unindexed="default",tester_facade=True)
+
+    def test_w05c_protected_tester_delivery_lifecycle(self):
+        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,b2_profile=True,
+            closure_unindexed="all",tester_facade=True)
+
+    def test_w05d_explicit_planning_trace_lifecycle(self):
+        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,
+            closure_unindexed="default",planning_trace=True)
+
+    def test_w05d_explicit_planning_trace_protected_lifecycle(self):
+        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,
+            b2_profile=True,closure_unindexed="all",planning_trace=True)
+
+    def test_w05d_explicit_planning_trace_unit_lifecycle(self):
+        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,
+            closure_unindexed="default",planning_trace=True,trace_units=True)
+
+    def test_w05c_b1_tester_delivery_lifecycle(self):
+        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,b1_profile=True,
+            closure_unindexed="default",tester_facade=True)
+
+    def test_w05c_legacy_sealed_tester_lifecycle(self):
+        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,
+            closure_unindexed="default",legacy_tester_seal=True)
+
     def test_b1_profile_preparation_lifecycle(self):
         integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,preparation=True,active_v6=True,b1_profile=True)
 

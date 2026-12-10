@@ -89,7 +89,7 @@ Testing and verification:
 - Never claim a check was executed unless it actually ran successfully; a reused pass must retain its original evidence reference, command/check identity, scope, input snapshot, environment/toolchain profile, and invalidation assessment. A failure invalidates any earlier pass for the repaired check until it is run again.
 
 Result contract:
-- When the dispatch declares `result-contract/v1`, return one `implementer.change` payload (or `implementer.prepare` for a declared core v6 PREPARE_CODEBASE dispatch) as defined in `.agents/orchestration/contracts/RESULT_CONTRACT.md`: echo identity from the dispatch verbatim, never invent it, omit `status`, and set `proposed_event` to one of the dispatch's allowed events. Without a declaration keep the legacy handoff.
+- When the dispatch declares `result-contract/v1`, return one `implementer.change` payload (or `implementer.prepare` for a declared core v6 PREPARE_CODEBASE dispatch) as defined in `.agents/orchestration/contracts/RESULT_CONTRACT.md`: echo identity verbatim unless the orchestrator explicitly selects the supported fresh core-finalization transport (which derives omitted deterministic fields); never invent identity, omit `status`, and set `proposed_event` to one of the dispatch's allowed events. Successful preparation on that transport may use the exact canonical compile evidence pointer instead of repeating compile facts; all other factual fields and gaps remain required. Without a declaration keep the legacy handoff. When the exact dispatch record is available, use the schema-derived producer description in that contract; its symbolic template is not a return or evidence.
 
 Change discipline:
 - Keep the diff focused and reviewable.

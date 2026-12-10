@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Optional, read-only ID/reference check for a four-file planning package.
 
+Versioned owner declarations (planning_trace_version: 1) use the same
+canonical trace projection as activation-plan. This CLI does not approve
+scope, check a native claim, or authorize any mutation.
+
 Example:
   python .agents/scripts/validate_planning_artifacts.py \
     --spec spec.md --implementation-plan implementation-plan.md \
@@ -30,6 +34,23 @@ def validate(files: dict[str, str], *, profile: str = "new") -> list[str]:
     if profile not in {"new", "legacy"}:
         return [f"unknown profile: {profile}"]
     if profile == "legacy":
+        return []
+
+    # Share the runtime trace validator for explicitly versioned packages.
+    # Do not demand redundant prose REQ mentions when an accountable task
+    # already traces via exact CHG/VP edges.
+    from knowledge_plan_trace import projection
+    from check_knowledge_targets import CheckError
+    try:
+        trace = projection({name: value.encode("utf-8") for name, value in files.items()})
+    except (CheckError,ValueError,UnicodeError) as exc:
+        return [str(exc)]
+    if trace is not None:
+        from knowledge_stage_evidence import parse_preparation_declaration
+        try:
+            parse_preparation_declaration(files["implementation_plan"].encode("utf-8"),projection=True)
+        except (CheckError,ValueError) as exc:
+            return [f"implementation_plan: {exc}"]
         return []
 
     found: dict[str, dict[str, set[str]]] = {}
@@ -79,7 +100,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     for flag in ("spec", "implementation-plan", "tasks", "verification-plan"):
         parser.add_argument("--" + flag, type=Path, required=True)
-    parser.add_argument("--profile", choices=("new", "legacy"), default="new")
+    parser.add_argument("--profile", choices=("new", "legacy"), default="new",
+                        help="new: versioned trace or canonical ID checks; legacy: readability only (no approval)")
     args = parser.parse_args()
     paths = {
         "spec": args.spec,

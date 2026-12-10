@@ -125,15 +125,46 @@ COMMITTED_FIELDS={"return":("return","raw_snapshot"),
                   "diagnostic":("ordinary_evidence","ordinary_snapshot")}
 
 
+def nonprotected_journal_projection(root,workflow,boundary,resolution,*,historical=False):
+    from knowledge_core import pointer
+    from knowledge_finalization import CONTRACT_V4, verify_committed
+    if "finalization_journal" not in resolution or "result_candidate" in resolution:
+        return None
+    value=pointer(root,workflow,resolution["finalization_journal"],historical=historical)
+    if value.get("contract")!=CONTRACT_V4:
+        return None
+    return verify_committed(root,workflow,boundary,resolution,historical=historical)["normalized_return"]
+
+
 def committed_pointer(root,workflow,boundary,resolution,field,*,historical=False):
     """Resolve only an exact committed ordinary-evidence pointer, never an arbitrary alias."""
     if "result_candidate" not in resolution:
-        return resolution[field]
+        projection=nonprotected_journal_projection(root,workflow,boundary,resolution,historical=historical)
+        return projection[COMMITTED_FIELDS[field][1]] if projection is not None else resolution[field]
     record=verify_committed_candidate(root,workflow,boundary,resolution,historical=historical)
     original,snapshot=COMMITTED_FIELDS[field]
     if record[original]!=resolution[field]:
         reject("Committed evidence pointer differs from candidate")
     return record[snapshot]
+
+
+def committed_payload(root,workflow,boundary,resolution,*,historical=False):
+    """Versioned committed payload; never reinterpret a legacy raw return."""
+    from knowledge_core import pointer, normalized_variant
+    from check_result_contract import extract_payload
+    from workflow_definition import B2_CONTRACT_PROFILE, B3_CONTRACT_PROFILE, B4_CONTRACT_PROFILE
+    if "finalization_journal" in resolution:
+        from knowledge_finalization import verify_committed, CONTRACT_V2, CONTRACT_V3, CONTRACT_V4
+        journal=verify_committed(root,workflow,boundary,resolution,historical=historical)
+        if journal["contract"]==CONTRACT_V4:
+            return journal["normalized_return"]["envelope"], []
+        if (journal["contract"] in (CONTRACT_V2, CONTRACT_V3)
+                and journal.get("contract_profile") in (B2_CONTRACT_PROFILE,B3_CONTRACT_PROFILE,B4_CONTRACT_PROFILE)
+                and normalized_variant(boundary,journal["normalized_return"]["envelope"])):
+            return journal["normalized_return"]["envelope"], []
+    raw=pointer(root,workflow,committed_pointer(root,workflow,boundary,resolution,"return",historical=historical),
+                json=False,historical=historical)
+    return extract_payload(raw.decode("utf-8-sig"))
 
 
 def committed_evidence_map(root,workflow,records,*,historical):
@@ -158,6 +189,11 @@ def committed_evidence_map(root,workflow,records,*,historical):
                 reject("Stage artifact snapshot bytes differ")
             retained[(original["ref"],original["sha256"])]=saved
         if "result_candidate" not in resolution:
+            projection=nonprotected_journal_projection(root,workflow,boundary,resolution,historical=historical)
+            if projection is not None:
+                for field,(_,snapshot) in COMMITTED_FIELDS.items():
+                    p=resolution[field]
+                    retained[(p["ref"],p["sha256"])]=projection[snapshot]
             continue
         record=verify_committed_candidate(root,workflow,boundary,resolution,historical=historical)
         for original,snapshot in COMMITTED_FIELDS.values():
@@ -174,7 +210,7 @@ def retained_evidence_pointer(ref,retained):
     return ref
 
 
-def ingest(root,state,request):
+def ingest(root,state,request,*,normalize=False):
     from knowledge_core import context, pointer, require_claim, actual_return, closed
     from knowledge_lifecycle import for_resolution
     from knowledge_provenance import store
@@ -195,7 +231,7 @@ def ingest(root,state,request):
     lifecycle=for_resolution(root,workflow,active,boundary,claim)
     if not lifecycle:
         reject("Protected indexing requires actual terminal lifecycle")
-    payload,_,report=actual_return(root,state,workflow,boundary,request,require_index=False)
+    payload,_,report=actual_return(root,state,workflow,boundary,request,require_index=False,normalize=normalize)
     if (report["dispatch_boundary"]["outcome"]!="verified" or report["transition"]["in_allowed_events"] is not True
             or pointer(root,workflow,request["acceptance"])!=report):
         reject("Invalid checker result cannot enter protected index")

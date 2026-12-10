@@ -6,6 +6,8 @@ Markdown plan's sha256; a mismatch is a refusal), the changed paths, an optional
 impact handoff, an optional trigger evaluation, and the declared profile file.
 The builder decides only what those inputs decide:
 
+- Explicit versioned planning trace binds the projection to approved case rows;
+  mandatory cases cannot be excluded by impact or triggers.
 - ``always`` and policy-less cases are selected as direct;
 - an ``impact_based`` case is selected when one of its ``impact_paths`` globs
   matches a changed path, excluded only when nothing matches and the handoff is
@@ -276,6 +278,8 @@ def build(args: argparse.Namespace, root: Path) -> dict[str, Any]:
     except (CheckError,OSError,ValueError) as exc:
         raise BuilderError(2,f"Approved verification input changed or is unsafe: {exc}") from exc
     try:
+        from knowledge_plan_trace import approved_verification_projection
+        mandatory=approved_verification_projection(approved_raw,cases,mapping)
         declarations=approved_evidence_requirements(approved_raw)
         reuse_policies=approved_evidence_requirements(approved_raw,reuse_policies=True)
         declared={case:requirement for (phase,case),requirement in declarations.items() if phase=="TESTING"}
@@ -333,6 +337,8 @@ def build(args: argparse.Namespace, root: Path) -> dict[str, Any]:
     snapshot_globs: list[str] = []
     for case in cases:
         bucket, reason = classify(case, frontier, completeness, has_gaps, triggers_evaluated)
+        if case["id"] in mandatory and bucket in ("excluded","unresolved"):
+            bucket,reason="direct","approved mandatory verification; "+reason
         if bucket == "excluded":
             excluded.append({"case_id": case["id"], "reason": reason})
             continue

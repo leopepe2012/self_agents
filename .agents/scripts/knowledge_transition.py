@@ -8,7 +8,6 @@ import copy
 from datetime import datetime, timezone
 
 from check_knowledge_targets import CheckError, digest_bytes, evidence_bytes, ignored_runtime_ref, strict_json
-from check_result_contract import extract_payload
 from knowledge_bootstrap import canonical_bytes, _temporary, _sync_dir
 from knowledge_candidate_validation import candidate_errors
 from knowledge_core import context, closed, pointer, logical_slot, ROLES, PASS, complete, same_reconciliation
@@ -62,9 +61,8 @@ def current_return(root, state, event, *, advisor_route=False):
             or boundary["intent_digest"] != k["intent"]["sha256"]
             or resolution["outcome"] in ("not_started","interrupted") or resolution.get("return_disposition")=="rejected"):
         reject("Latest resolution does not belong to current stage slot")
-    from knowledge_result_lineage import committed_pointer
-    raw = pointer(root, workflow, committed_pointer(root,workflow,boundary,resolution,"return"), json=False)
-    payload, issues = extract_payload(raw.decode("utf-8-sig"))
+    from knowledge_result_lineage import committed_pointer, committed_payload
+    payload, issues = committed_payload(root,workflow,boundary,resolution)
     report = pointer(root, workflow, committed_pointer(root,workflow,boundary,resolution,"acceptance"))
     matches_event = payload.get("proposed_event") == event or (
         advisor_route and state["current_state"] == "CODE_REVIEW" and event == "findings_found"
@@ -113,9 +111,8 @@ def final_test(root, state):
     if not mutations or mutations[-1][0]["state"] != "TESTING" or mutations[-1][1]["outcome"] != "accepted":
         reject("Completion requires current successful final test before reviewer")
     test = mutations[-1][1]
-    from knowledge_result_lineage import committed_pointer
-    raw_ref=committed_pointer(root,workflow,mutations[-1][0],test,"return")
-    payload, issues = extract_payload(pointer(root, workflow, raw_ref, json=False).decode("utf-8-sig"))
+    from knowledge_result_lineage import committed_payload
+    payload, issues = committed_payload(root,workflow,mutations[-1][0],test)
     if issues or payload.get("proposed_event") != "tests_passed":
         reject("Completion requires actual final test pass")
     report = state["execution"].get("dispatch_return", {}).get("delivered_report")
@@ -141,16 +138,17 @@ def final_test(root, state):
     verify_final_report(root,state,pointer(root,workflow,plan_ref),data)
     from knowledge_stage_evidence import dependent_evidence,validate_tester_delivery
     from workflow_definition import b2_profile
-    if b2_profile(k):
-        from knowledge_delivery_revision import verify_live
+    if b2_profile(k) or "delivery_dependencies" in state["execution"]["dispatch_return"]:
         # Validation view only: the workflow is still in CODE_REVIEW.
         test_state={**state,"current_state":"TESTING"}
         dependencies=validate_tester_delivery(root,test_state,pointer(root,workflow,report,json=False),
                                               result=projected,event="tests_passed")
-        revision=test.get("delivery_revision")
-        if state["execution"]["dispatch_return"].get("delivery_revision")!=revision or not revision:
-            reject("Completion requires exact committed final delivery revision")
-        verify_live(root,test_state,mutations[-1][0],revision,report,dependencies)
+        if b2_profile(k):
+            from knowledge_delivery_revision import verify_live
+            revision=test.get("delivery_revision")
+            if state["execution"]["dispatch_return"].get("delivery_revision")!=revision or not revision:
+                reject("Completion requires exact committed final delivery revision")
+            verify_live(root,test_state,mutations[-1][0],revision,report,dependencies)
     else:
         dependencies=dependent_evidence(root,state,payload,phase="TESTING")
     if test_receipt.get("stage_dependencies")!=dependencies:
@@ -440,10 +438,10 @@ def proposal(root, state, request, *, audit=None):
                         reject("Implementation exit has live outstanding logical knowledge debt")
                 audit["execution_unit_aggregate"]=proof
         if source=="PREPARE_CODEBASE" and event=="codebase_prepared":
-            from knowledge_stage_evidence import verify_preparation, dependent_evidence
-            verify_preparation(root,state,payload)
+            from knowledge_stage_evidence import verify_preparation
+            dependencies=verify_preparation(root,state,payload)
             receipt=pointer(root,workflow,resolution["receipt"])
-            if receipt.get("stage_dependencies")!=dependent_evidence(root,state,payload):
+            if receipt.get("stage_dependencies")!=dependencies:
                 reject("Preparation dependencies changed since resolution")
         if source=="CODE_REVIEW" and event in ("review_accepted","findings_found") and not advisor_route:
             audit["advisor"]=verify_advisor_after_review(root,state,allow_outstanding=event=="findings_found")
@@ -455,7 +453,8 @@ def proposal(root, state, request, *, audit=None):
                 delivered=delivered_report(root,state,payload)
                 from knowledge_stage_evidence import tester_plan,dependent_evidence,validate_tester_delivery
                 from workflow_definition import b2_profile
-                if resolution["outcome"]=="accepted" and not b2_profile(k):
+                if (resolution["outcome"]=="accepted" and not b2_profile(k)
+                        and "delivery_dependencies" not in state["execution"]["dispatch_return"]):
                     dependencies=dependent_evidence(root,state,payload)
                 else:
                     projection=payload["result"]["pre_test_report" if source=="PRE_IMPLEMENT_TESTING" else "test_report"]

@@ -432,8 +432,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--root", type=Path, default=Path("."))
     parser.add_argument("--state", required=True)
-    parser.add_argument("--core-request")
-    parser.add_argument("--expected-state-sha256", type=sha_arg)
+    parser.add_argument("--core-request",help="immutable request/source evidence; use core-request-build and core-request-preflight for non-authorizing previews")
+    parser.add_argument("--expected-state-sha256", type=sha_arg,help="exact canonical state preimage; conflict requires reload/reconciliation, not blind retry")
     parser.add_argument("--publish-operation", choices=("amend-staging-schedule", "correction-arm", "correction-claim", "correction-commit", "uncorrectable", "recover-occupant", "recover-plan-controls", "register-supplied-plan", "declare-plan-controls", "register-plan-controls", "extend-retry-budget", "index-result", "finalize-return", "record-indexed-hold", "record-finalization-hold", "request-stop", "redeliver", "reject-return", "bind", "arm", "commit", "review-arm", "review-commit", "no-start", "interrupted", "record-partial", "recover-parent", "recover-writer", "recover-lease", "recover-lock", "recover-binding", "recover-orphan-arm", "enroll-recovery-authority", "recover-owner", "recover-owner-cleanup", "claim", "complete"))
     parser.add_argument("--phase", choices=("bootstrap", "bootstrap-publish", "scope-plan", "plan", "preflight", "result", "review", "complete", "verify", "native-enrollment-check",
                                          "core-correction-prepare", "core-correction-resolve", "core-uncorrectable", "core-admission-refusal", "core-recover-occupant", "core-prepare", "core-arm", "core-resolve", "core-commit",
@@ -458,6 +458,7 @@ def main(argv: list[str] | None = None) -> int:
     publication_attempted=False
     publication_requested=False
     stale_precheck=False
+    diagnostic_details=None
     from knowledge_request_validation import validate_request, publication_observation
     try:
         args = parser.parse_args(argv)
@@ -739,6 +740,7 @@ def main(argv: list[str] | None = None) -> int:
                                                     "core-request-build","core-request-preflight"))
     except (CheckError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         code = exc.exit_code if isinstance(exc, CheckError) else 2
+        diagnostic_details=getattr(exc,"diagnostic_details",None)
         from runtime_state_publication import StateConflictError, failure_operation_outcome
         conflict=isinstance(exc,StateConflictError)
         finding={"code":exc.code if isinstance(exc,CheckError) else
@@ -799,6 +801,14 @@ def main(argv: list[str] | None = None) -> int:
             output["operation_outcome"].update(action="successor_reapproval",
                 conflict_kind="initial_registry", retry_safe=False,
                 successor_requires_explicit_approval=True)
+    if output.get("findings"):
+        from knowledge_diagnostics import guidance
+        operation=(args.publish_operation or args.preflight_operation or args.phase) if args is not None else None
+        # Presentation only: do not modify the original finding list, checker
+        # receipt, immutable journal or publication outcome.
+        output["diagnostics"]=[guidance(finding,output.get("operation_outcome"),
+            operation=operation,details=diagnostic_details if index==0 else None)
+            for index,finding in enumerate(output["findings"])]
     print(json.dumps(output, sort_keys=True))
     return code
 

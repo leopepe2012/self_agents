@@ -45,7 +45,7 @@ Existing workflow-specific plan artifact names, such as `quick_execution_brief`,
 
 ### Canonical planning IDs (new packages only)
 
-Use stable, package-local `<TYPE>-NNN` IDs starting at `001`: `REQ-001` in spec, `CHG-001` for each implementation change, `TASK-001` in tasks, and `VP-001` for verification cases. Use `DEC-001` only when a technical decision needs its own reference. Cross-reference IDs instead of copying artifact content; ensure references resolve within the planning package. Do not renumber existing IDs during revisions. Preserve approved, supplied, in-flight, and historical IDs (for example `R-BOOT-01` and `T0`), their approval/evidence references, and source traceability; do not retroactively migrate them.
+Use stable, package-local `<TYPE>-NNN` IDs starting at `001`: `REQ-001` in spec, `CHG-001` for each implementation change, `TASK-001` in tasks, and `VP-001` for verification cases. Use `DEC-001` only when a technical decision needs its own reference. Cross-reference IDs instead of copying artifact content; ensure references resolve within the planning package. For newly authored packages use `planning_trace_version: 1` and the four owner declarations in [RUNTIME_CONTRACT.md](../orchestration/contracts/RUNTIME_CONTRACT.md#content-controls-and-explicitly-approved-revisions); keep each declaration as the authoritative machine-readable content rather than duplicating IDs/edges in a second trace matrix. Use exact paths, role/stage ownership, mandatory VP and stable PRE obligations; regression-only/unchanged/verification-only require explicit disposition, not artificial production changes. Supplied and in-flight unversioned packages retain their existing IDs and approved content; do not silently drop a previously approved trace. Do not renumber existing IDs during revisions. Preserve approved, supplied, in-flight, and historical IDs (for example `R-BOOT-01` and `T0`), their approval/evidence references, and source traceability; do not retroactively migrate them.
 
 ## Planning granularity contract
 
@@ -93,7 +93,7 @@ Before producing the brief:
 - Never compensate for missing requirement or repository context with assumptions; return a clarification or targeted-exploration need.
 - Escalate when evidence reveals a new capability, broad/cross-module scope, public contract or compatibility impact, schema/data migration, dependency change, security boundary, transaction/concurrency behavior, messaging/cache/distributed state, infrastructure/deployment impact, or another material risk inconsistent with quick delivery.
 
-Write the same four first-class planning artifacts as standard planning, keeping the first three concise. The implementation-plan artifact contains this compact brief; the verification-plan artifact contains the verification contract below. Include any blocker or escalation note in the spec.
+Write the same four first-class planning artifacts as standard planning, keeping the first three concise. For versioned packages the JSON owner declaration holds the authoritative change_map; the YAML example below describes quick-brief content, not a second independent change list. The implementation-plan artifact contains this compact brief; the verification-plan artifact contains the verification contract below. Include any blocker or escalation note in the spec.
 
 ```yaml
 quick_execution_brief:
@@ -142,7 +142,7 @@ These are content requirements, not exact Markdown headings. Preserve equivalent
 
 Preserve approved decisions and IDs when revising supplied/legacy plans.
 
-Verification plan contract for code-changing work:
+Verification plan contract for code-changing work (the YAML below describes field shape; in a new versioned package, put these fields inside the single authoritative JSON owner declaration, add requirement_refs to every case and do not duplicate the case list in YAML):
 ```yaml
 verification_plan:
   objective: <what the verification proves>

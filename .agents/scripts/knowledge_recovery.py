@@ -8,7 +8,6 @@ from knowledge_bootstrap import _sync_dir
 from knowledge_lifecycle import current_binding, inspect_lifecycle, lifecycle_ref
 from knowledge_core import (pointer, closed, context, reconcile, same_reconciliation, MUTATION, REVIEW,
                             RESOLUTION, PASS, ROLES)
-from check_result_contract import extract_payload
 from check_knowledge_targets import canonical_digest, RECONCILE_CONTRACT
 from knowledge_bootstrap import verify_default_policy
 from workflow_definition import requires_default, TERMINAL, harness_profile
@@ -963,11 +962,10 @@ def historical_stage(root,state,intent,boundary,resolution,previous,*,prior_reco
         if matches != ([indexed] if indexed is not None else []):
             reject("Historical recovery contradicts ordinary result index")
         return
-    from knowledge_result_lineage import committed_pointer
+    from knowledge_result_lineage import committed_pointer, committed_payload
     def ordinary(field,*,json=True):
         return read(committed_pointer(root,workflow,boundary,resolution,field,historical=True),json=json)
-    raw=ordinary("return",json=False)
-    payload,errors=extract_payload(raw.decode("utf-8-sig"))
+    payload,errors=committed_payload(root,workflow,boundary,resolution,historical=True)
     if (errors or not isinstance(payload,dict) or any(payload.get(key)!=dispatch.get(key)
             for key in ("result_contract","variant","invocation_kind","workflow_id","current_state","agent","dispatch_id"))
             or payload.get("executor_agent")!=role):

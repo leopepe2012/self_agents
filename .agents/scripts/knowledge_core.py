@@ -87,6 +87,8 @@ def context(root, state):
     plan = pointer(root, workflow, k["plan_check"])
     from knowledge_plan_contract import verify_live_plan
     verify_live_plan(root,k,plan,checked)
+    from knowledge_plan_trace import verify_retained as verify_planning_trace
+    verify_planning_trace(root,plan,state=state)
     verification=plan.get("verification_revision_identity")
     if verification and verification["original"]["ref"]!=state["artifacts"].get("verification_plan"):
         reject("Approved verification identity differs from authoritative artifact")
@@ -161,8 +163,12 @@ def _closed(root, workflow, k, *, historical=False):
             reject("Retry reservation requires pinned B3 profile")
         if entry.get("outcome") not in (("accepted", "failed", "not_started", "interrupted", "uncorrectable_return") if harness_profile(k) else ("accepted", "failed", "not_started", "interrupted")):
             reject("Invalid boundary resolution outcome")
+        normalized_ordinary=None
+        if not profiled and entry.get("return") is not None:
+            from knowledge_result_lineage import nonprotected_journal_projection
+            normalized_ordinary=nonprotected_journal_projection(root,workflow,boundary,entry,historical=historical)
         if not (profiled and entry.get("return_disposition")=="accepted"):
-            read(entry["diagnostic"])
+            read(normalized_ordinary["ordinary_snapshot"] if normalized_ordinary else entry["diagnostic"])
         if "infrastructure_evidence" in entry and (not b3_profile(k) or entry["outcome"]!="interrupted"):
             reject("Infrastructure evidence requires a B3 interrupted resolution")
         if entry.get("partial_recovery") is not None and entry["outcome"]!="interrupted":
@@ -340,8 +346,8 @@ def _closed(root, workflow, k, *, historical=False):
             if entry.get("acceptance") is None:
                 reject("Actual return lacks ordinary acceptance evidence")
             if not profiled:
-                read(entry["return"], json=False)
-                read(entry["acceptance"])
+                read(normalized_ordinary["raw_snapshot"] if normalized_ordinary else entry["return"],json=False)
+                read(normalized_ordinary["acceptance_snapshot"] if normalized_ordinary else entry["acceptance"])
             # B2 verified all three immutable ordinary inputs above; do not
             # reintroduce a dependency on their mutable original aliases.
         if boundary["contract"] == MUTATION:
@@ -987,7 +993,59 @@ def verify_stage_projection(root, state, payload):
             evidence_bytes(root, ref)
 
 
-def actual_return(root, state, workflow, boundary, request, *, require_index=True):
+def normalized_variant(boundary, dispatch):
+    """Exact supported core stage/role/variant combinations, not arbitrary returns."""
+    lanes = {
+        (MUTATION, "PREPARE_CODEBASE", "implementer"): "implementer.prepare",
+        (MUTATION, "IMPLEMENTATION", "implementer"): "implementer.change",
+        (MUTATION, "REMEDIATION", "implementer"): "implementer.change",
+        (MUTATION, "PRE_IMPLEMENT_TESTING", "tester"): "tester.pre",
+        (MUTATION, "TESTING", "tester"): "tester.verify",
+        (REVIEW, "CODE_REVIEW", "code_reviewer"): "reviewer.review",
+    }
+    expected = lanes.get((boundary.get("contract"), boundary.get("state"), boundary.get("role")))
+    return expected is not None and dispatch.get("variant") == expected
+
+
+def supports_normalized_acceptance(k, boundary, dispatch):
+    """Only exact core stages, with no settled harness correction to reinterpret."""
+    from workflow_definition import core_contract_profile
+    core_contract_profile(k)  # reject unsupported pinned profiles
+    return (normalized_variant(boundary,dispatch)
+            and not k.get("correction_boundary")
+            and not k.get("partial_recovery")
+            and not k.get("correction_lineage",{}).get(boundary.get("dispatch_id")))
+
+
+def finalization_normalizes(root, workflow, k, boundary, request, prepared):
+    from workflow_definition import b2_profile
+    from knowledge_finalization import CONTRACT_V2, CONTRACT_V3, CONTRACT_V4
+    if "acceptance" in request:
+        return False
+    protected=b2_profile(k)
+    versions=(CONTRACT_V2,CONTRACT_V3) if protected else (CONTRACT_V4,)
+    if prepared and prepared[1]["contract"] not in versions:
+        return False
+    dispatch=pointer(root,workflow,boundary["dispatch"])
+    if not supports_normalized_acceptance(k,boundary,dispatch):
+        return False
+    if protected or prepared:
+        return True
+    # For the non-protected lanes, retain byte-identical v1 semantics for a
+    # complete original envelope. Only a real omission/reference uses v4.
+    if "return" not in request:
+        return False
+    from check_result_contract import normalize_envelope_v1
+    from knowledge_stage_evidence import has_preparation_compile_reference
+    try:
+        raw,errors=extract_payload(pointer(root,workflow,request["return"],json=False).decode("utf-8-sig"))
+        candidate,errors=normalize_envelope_v1(dispatch,raw,errors)
+    except (UnicodeError,Refusal,KeyError,TypeError):
+        return False
+    return not errors and (candidate!=raw or has_preparation_compile_reference(candidate))
+
+
+def actual_return(root, state, workflow, boundary, request, *, require_index=True, normalize=False):
     dispatch = pointer(root, workflow, boundary["dispatch"])
     raw = pointer(root, workflow, request["return"], json=False)
     evidence = pointer(root, workflow, request["ordinary_evidence"])
@@ -997,16 +1055,34 @@ def actual_return(root, state, workflow, boundary, request, *, require_index=Tru
         corrected_selection(root, workflow, k.get("correction_lineage", {}).get(boundary["dispatch_id"], []),
                             k.get("outstanding_boundary") or k.get("expected_review"), [request["return"]])
     payload, errors = extract_payload(raw.decode("utf-8-sig"))
-    if errors or not isinstance(payload, dict) or any(payload.get(key) != dispatch.get(key)
-            for key in ("dispatch_id", "agent", "workflow_id", "current_state", "invocation_kind")):
-        reject("Actual ordinary return identity mismatch")
+    project_payload=None
     try:
+        if normalize:
+            from check_result_contract import normalize_envelope_v1
+            from knowledge_lifecycle import for_resolution
+            active = k.get("expected_review" if boundary["contract"] == REVIEW else "outstanding_boundary")
+            if (not supports_normalized_acceptance(k, boundary, dispatch) or not active
+                    or (k.get("expected_review") and k.get("outstanding_boundary"))
+                    or pointer(root, workflow, active) != boundary):
+                reject("Normalized acceptance requires the exact supported core boundary")
+            claim = require_claim(root, workflow, k, active, boundary)
+            if not for_resolution(root, workflow, active, boundary, claim):
+                reject("Normalized acceptance requires actual terminal lifecycle")
+            payload, errors = normalize_envelope_v1(dispatch, payload, errors)
+            if not errors:
+                from knowledge_stage_evidence import has_preparation_compile_reference, live_preparation_compile
+                if has_preparation_compile_reference(payload):
+                    project_payload=lambda value: live_preparation_compile(root,state,value)
+                    payload=project_payload(payload)
+        if errors or not isinstance(payload, dict) or any(payload.get(key) != dispatch.get(key)
+                for key in ("dispatch_id", "agent", "workflow_id", "current_state", "invocation_kind")):
+            reject("Actual ordinary return identity mismatch")
         context_observation = request.get("context_observation")
         if context_observation is not None:
             pointer(root, workflow, context_observation)
         _, report, _ = build_report(argparse.Namespace(dispatch=boundary["dispatch"]["ref"],
             result=request["return"]["ref"], boundary_evidence=request["ordinary_evidence"]["ref"],
-            context_observation=(context_observation or {}).get("ref")), root)
+            context_observation=(context_observation or {}).get("ref")), root, normalize=normalize,project_payload=project_payload)
     except Refusal as exc:
         reject("Ordinary result contract refused: " + str(exc))
     if report["schema"]["outcome"] != "valid":
@@ -1045,8 +1121,8 @@ def completed_blocked_review(root,state,boundary):
     return marker["state"]=="pending"
 
 
-def resolve(root,state,request,*,review=False):
-    proposal=_resolve(root,state,request,review=review)
+def resolve(root,state,request,*,review=False,normalize=False):
+    proposal=_resolve(root,state,request,review=review,normalize=normalize)
     workflow=state["workflow_id"]
     k = state["execution"]["project_knowledge"]
     if harness_profile(k):
@@ -1093,7 +1169,7 @@ def resolve(root,state,request,*,review=False):
     return proposal
 
 
-def _resolve(root, state, request, *, review=False):
+def _resolve(root, state, request, *, review=False, normalize=False):
     k, intent, workflow = context(root, state)
     worktree.verify_identity(root, state)
     worktree.require_parent_idle(root,workflow)
@@ -1122,7 +1198,7 @@ def _resolve(root, state, request, *, review=False):
                     pointer(root, workflow, boundary["dispatch"]), boundary, records, settling=True)
     if boundary["slot_id"] != logical_slot(state, k["intent"]["sha256"], **slot_arguments(boundary)):
         reject("Outstanding boundary logical slot differs")
-    payload, ordinary, report = actual_return(root, state, workflow, boundary, request)
+    payload, ordinary, report = actual_return(root, state, workflow, boundary, request, normalize=normalize)
     verified = (report["dispatch_boundary"]["outcome"] == "verified"
                 and report["transition"]["in_allowed_events"] is True)
     if not verified:
@@ -1222,9 +1298,8 @@ def _resolve(root, state, request, *, review=False):
         except ImpactError as exc:
             reject(str(exc))
     if boundary["state"]=="PREPARE_CODEBASE" and success and state.get("execution",{}).get("max_review_cycles") is not None:
-        from knowledge_stage_evidence import verify_preparation, dependent_evidence
-        verify_preparation(root,state,payload)
-        receipt["stage_dependencies"]=dependent_evidence(root,state,payload)
+        from knowledge_stage_evidence import verify_preparation
+        receipt["stage_dependencies"]=verify_preparation(root,state,payload)
     if boundary["role"] == "tester" and state["execution"].get("stage_clock"):
         from knowledge_stage_evidence import tester_plan, dependent_evidence
         if tester_plan(root, state) != boundary.get("tester_plan"):
@@ -1237,8 +1312,9 @@ def _resolve(root, state, request, *, review=False):
             receipt["tester_delivery"]=delivered_report(root,state,payload)
             raw=pointer(root,workflow,receipt["tester_delivery"],json=False)
             from workflow_definition import b2_profile
-            if success and not b2_profile(k):
-                # Keep existing success receipt shape for legacy readers.
+            if (success and not b2_profile(k)
+                    and "delivery_dependencies" not in state["execution"]["dispatch_return"]):
+                # Keep existing success receipt shape for legacy sealed cycles.
                 receipt["stage_dependencies"]=dependent_evidence(root,state,payload)
             else:
                 receipt["stage_dependencies"]=validate_tester_delivery(root,state,raw,
@@ -1250,8 +1326,10 @@ def _resolve(root, state, request, *, review=False):
                            **lifecycle_fields}}
 
 
-def commit_resolution(root, state, request, *, review=False, finalization_journal=None):
-    proposal = resolve(root, state, request, review=review)
+def commit_resolution(root, state, request, *, review=False, finalization_journal=None, normalize=False):
+    if normalize and finalization_journal is None:
+        reject("Normalized return requires prepared finalization journal")
+    proposal = resolve(root, state, request, review=review, normalize=normalize)
     k, _, workflow = context(root, state)
     resolution = proposal["resolution"]
     updated = copy.deepcopy(k)
@@ -1308,7 +1386,8 @@ def verify_finalization_before_cas(root,state,request,proposal,expected_sha):
         reject("Original ordinary index changed before CAS")
     candidate=copy.deepcopy(state)
     candidate["metadata"]["raw_context"]["agent_outputs"]=proposal["agent_outputs"]
-    fresh=resolve(root,candidate,{**request,"acceptance":proposal["acceptance"]},review=review)
+    normalize=finalization_normalizes(root,workflow,k,boundary,request,prepared)
+    fresh=resolve(root,candidate,{**request,"acceptance":proposal["acceptance"]},review=review,normalize=normalize)
     resolution=pointer(root,workflow,proposal["resolution"])
     if review:
         if (fresh["resolution"]["receipt"]!=proposal["receipt"]
@@ -1370,7 +1449,8 @@ def finalize_return(root, state, request, *, expected_sha):
     review=boundary["contract"]==REVIEW
     if not review and "review_report" in request:
         reject("Review report pointer is only valid for a reviewer boundary")
-    check_prepared(root,workflow,active,request,expected_sha)
+    prepared=check_prepared(root,workflow,active,request,expected_sha)
+    normalize=finalization_normalizes(root,workflow,k,boundary,request,prepared)
     if k.get("correction_boundary") or k.get("partial_recovery"):
         reject("Unsettled correction or partial recovery blocks finalization")
     previous=matches(state,boundary["dispatch_id"])
@@ -1395,7 +1475,7 @@ def finalize_return(root, state, request, *, expected_sha):
         return for_resolution(root, workflow, active, boundary, claim)
 
     lifecycle = fence()
-    payload, _, report = actual_return(root, state, workflow, boundary, request, require_index=False)
+    payload, _, report = actual_return(root, state, workflow, boundary, request, require_index=False,normalize=normalize)
     if (report["dispatch_boundary"]["outcome"] != "verified"
             or report["transition"]["in_allowed_events"] is not True):
         reject("Ordinary boundary or allowed event unverified; retain outstanding boundary")
@@ -1417,7 +1497,7 @@ def finalize_return(root, state, request, *, expected_sha):
         # Reuse protected candidate ingestion on a private copy, not a
         # separate state publication. Existing candidate identity is exact.
         from knowledge_result_lineage import ingest
-        projection=ingest(root,state,{**request,"acceptance":acceptance})
+        projection=ingest(root,state,{**request,"acceptance":acceptance},normalize=normalize)
         candidate["metadata"]["raw_context"]["agent_outputs"]=projection["agent_outputs"]
         entry={**entry,"candidate":projection["candidate"]}
         if indexed and previous!=[entry]:
@@ -1431,7 +1511,7 @@ def finalize_return(root, state, request, *, expected_sha):
     # published acceptance. Existing live delta, reconciliation and evidence
     # validators still run, including a second check in commit_resolution.
     resolution_request = {**request, "acceptance": acceptance}
-    proposal = resolve(root, candidate, resolution_request,review=review)
+    proposal = resolve(root, candidate, resolution_request,review=review,normalize=normalize)
     if review:
         base_resolution=proposal["resolution"]
         receipt=base_resolution["receipt"]
@@ -1441,12 +1521,12 @@ def finalize_return(root, state, request, *, expected_sha):
         receipt = store(root, workflow, "finalization-receipt", proposal["receipt"])
         base_resolution = {**proposal["resolution"], "receipt": receipt}
     journal = prepare_journal(root,workflow,boundary,request,base_resolution,entry,expected_sha,
-                              profile=k.get("contract_profile"))
+                              profile=k.get("contract_profile"),normalize=normalize)
     resolution = store(root, workflow, "finalization-journaled-resolution",
                        {**base_resolution, "finalization_journal": journal})
     committed = commit_resolution(root, candidate,
         {**resolution_request, "receipt": receipt, "resolution": resolution},
-        review=review,finalization_journal=journal)
+        review=review,finalization_journal=journal,normalize=normalize)
     if fence() != lifecycle:
         reject("Native lifecycle changed during finalization")
     return {**committed, "outcome": "finalized", "agent_outputs": index(candidate),

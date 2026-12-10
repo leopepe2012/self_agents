@@ -358,7 +358,11 @@ def approved_plan_pointer(root,state,slot):
 def artifact_pointer(root,state,slot):
     ref=state["artifacts"].get(slot)
     if not isinstance(ref,str) or not ref.startswith(f".agents/orchestration/runtime/{state['workflow_id']}-evidence/"):
-        reject("Expected canonical workflow evidence: "+slot)
+        error=CheckError("candidate_stage_evidence_invalid","Expected canonical workflow evidence: "+slot)
+        error.diagnostic_details={"field":"$.artifacts."+slot,
+            "expected":f"canonical workflow evidence under .agents/orchestration/runtime/{state['workflow_id']}-evidence/",
+            "observed":ref}
+        raise error
     ignored_runtime_ref(root,state["workflow_id"],ref)
     return {"ref":ref,"sha256":digest_bytes(evidence_bytes(root,ref))}
 
@@ -832,6 +836,17 @@ def validate_tester_delivery(root,state,raw,*,result=None,event=None):
         for path in paths-reuse_paths:
             local_legacy_ref(state,path)
     refs["report_evidence"]=[dependency_pointer(root,ref) for ref in sorted(paths)]
+    # New non-protected closes pin the exact output dependencies as well as
+    # the report. An absent pin on an already sealed legacy cycle retains its
+    # original semantics; protected profiles continue to use delivery_revision.
+    if "delivery_dependencies" in block:
+        from workflow_definition import b2_profile
+        if (b2_profile(state["execution"]["project_knowledge"])
+                or block.get("last_verdict")!="delivered"
+                or not isinstance(block.get("delivered_report"),dict)
+                or block["delivered_report"].get("sha256")!=digest_bytes(raw)
+                or block["delivery_dependencies"]!=refs):
+            reject("Tester evidence differs: delivery dependencies changed after seal; retain exact report and claim")
     return refs
 
 
@@ -927,7 +942,11 @@ def parse_preparation_declaration(raw,allowed_paths=None,*,projection=False):
             kind=checked("kind",yaml_scalar,row.get("kind",""))
             if kind is not None and kind not in ("file","class","method","dto","route","schema"):
                 errors.append(f"preparation_targets[{index}].kind: invalid preparation target kind")
-            checked("signature",yaml_scalar,row.get("signature") or row.get("approved_shape",""))
+            signature=checked("signature",yaml_scalar,row["signature"] if "signature" in row else row.get("approved_shape",""))
+            if "signature" in row and "approved_shape" in row:
+                shape=checked("approved_shape",yaml_scalar,row["approved_shape"])
+                if signature is not None and shape is not None and signature!=shape:
+                    errors.append(f"preparation_targets[{index}].signature: conflicts with approved_shape")
             for field,value in (("task_ids",row.get("task_ids","")),
                                 ("obligation_ids",row.get("obligation_ids") or row.get("requirement_or_case_ids",""))):
                 ids=checked(field,yaml_ids,value)
@@ -969,7 +988,7 @@ def verify_preparation_accounting(root,targets,manifest,ids,*,profiled=False):
     reconciliation=manifest.get("reconciliation_report_ref")
     if (not isinstance(reconciliation,dict) or not reconciliation.get("path")
             or not reconciliation.get("fragment")):
-        reject("Preparation targets not fully accounted for")
+        reject("Preparation targets not fully accounted for: missing surface_id(s) "+", ".join(sorted(missing)))
     for sid in sorted(missing):
         target=targets[sid]
         if "disposition" not in target:
@@ -983,47 +1002,125 @@ def verify_preparation_accounting(root,targets,manifest,ids,*,profiled=False):
     evidence_bytes(root,reconciliation["path"])
 
 
-def verify_preparation(root,state,payload):
+def preparation_inputs(root,state):
+    """Read exact live manifest and compile evidence, scoped to approved plan."""
     from knowledge_core import pointer, context
+    _,intent,workflow=context(root,state)
+    manifest_ref=artifact_pointer(root,state,"codebase_preparation_manifest")
+    if preparation_artifact_pointer(root,state,manifest_ref["ref"])!=manifest_ref:
+        reject("Preparation manifest changed while capturing its exact pointer")
+    manifest=pointer(root,workflow,manifest_ref)
+    plan_identity={"path":intent["plan_ref"],"sha256":intent["plan_digest"]}
+    if (not isinstance(manifest,dict) or manifest.get("workflow_id")!=workflow
+            or manifest.get("implementation_plan_ref")!=plan_identity):
+        reject("Preparation manifest differs from approved plan identity: expected "+repr(plan_identity))
+    compile_ref=manifest.get("compile_validation_ref")
+    if not isinstance(compile_ref,dict) or compile_ref.get("plan_snapshot_ref")!=plan_identity:
+        reject("Compile evidence differs from approved preparation plan: expected "+repr(plan_identity))
+    compile_pointer=preparation_artifact_pointer(root,state,compile_ref.get("path"))
+    actual=pointer(root,workflow,compile_pointer)
+    verify_preparation_compile_value(compile_pointer,actual)
+    return manifest_ref,manifest,compile_pointer,actual
+
+
+def verify_preparation_compile_value(compile_pointer,actual):
+    if (not isinstance(actual,dict) or actual.get("mode")!="executed"
+            or actual.get("result")!="passed" or not isinstance(actual.get("commands"),list)
+            or not actual["commands"] or any(not isinstance(command,str) or not command.strip() for command in actual["commands"])):
+        reject("Preparation compile evidence requires executed passed compile with nonempty commands: "+compile_pointer["ref"])
+
+
+def has_preparation_compile_reference(payload):
+    return (isinstance(payload,dict) and isinstance(payload.get("result"),dict)
+            and "compile_validation_ref" in payload["result"])
+
+
+def project_preparation_compile(payload, compile_pointer, actual):
+    """Resolve the explicitly reported compile fact reference, never invent facts.
+
+    Pure projection shared with the versioned historical journal reader. Caller
+    must first verify the exact manifest/receipt and the pinned compile bytes.
+    """
+    if (payload.get("variant")!="implementer.prepare" or payload.get("proposed_event")!="codebase_prepared"
+            or not has_preparation_compile_reference(payload)):
+        reject("Compile reference transport is only supported for successful preparation")
+    result=payload["result"]
+    if "compile_validation" in result:
+        reject("Preparation return must supply either compile_validation_ref or inline compile_validation, not both")
+    if result["compile_validation_ref"]!=compile_pointer:
+        reject("Preparation compile_validation_ref differs from canonical manifest evidence: expected "+repr(compile_pointer))
+    verify_preparation_compile_value(compile_pointer,actual)
+    return {**payload,"result":{**{k:v for k,v in result.items() if k!="compile_validation_ref"},
+                                "compile_validation":actual}}
+
+
+def live_preparation_compile(root,state,payload):
+    if not has_preparation_compile_reference(payload):
+        return payload
+    if state["current_state"]!="PREPARE_CODEBASE" or payload.get("variant")!="implementer.prepare":
+        reject("Compile reference transport requires current preparation boundary")
+    manifest_ref,_,compile_pointer,actual=preparation_inputs(root,state)
+    if payload["result"].get("codebase_preparation_manifest_ref")!=manifest_ref["ref"]:
+        reject("Preparation return differs from canonical manifest slot: expected "+manifest_ref["ref"])
+    return project_preparation_compile(payload,compile_pointer,actual)
+
+
+def verify_preparation(root,state,payload):
     targets=preparation_targets(root,state)
     if not targets:
         reject("Prepared result requires approved preparation targets")
-    _,intent,workflow=context(root,state)
-    manifest_ref=artifact_pointer(root,state,"codebase_preparation_manifest")
-    preparation_artifact_pointer(root,state,manifest_ref["ref"])
-    manifest=pointer(root,workflow,manifest_ref)
-    plan_identity={"path":intent["plan_ref"],"sha256":intent["plan_digest"]}
-    if manifest.get("workflow_id")!=workflow or manifest.get("implementation_plan_ref")!=plan_identity:
-        reject("Preparation manifest differs from approved plan identity")
+    manifest_ref,manifest,compile_pointer,actual=preparation_inputs(root,state)
     entries=manifest.get("entries")
     gaps=manifest.get("gaps")
     if not isinstance(entries,list) or not isinstance(gaps,list) or any(not isinstance(x,dict) for x in entries+gaps):
         reject("Preparation manifest requires entries and gaps")
-    ids=string_ids([x.get("surface_id") for x in entries+gaps],"preparation manifest")
-    if set(ids)-set(targets):
-        reject("Preparation manifest contains unapproved target")
+    ids=[]
+    positions={}
+    for section,rows in (("entries",entries),("gaps",gaps)):
+        for index,row in enumerate(rows):
+            sid=row.get("surface_id")
+            location=f"{section}[{index}].surface_id"
+            if not isinstance(sid,str) or not sid.strip():
+                reject("Preparation manifest "+location+": expected nonempty approved surface_id")
+            if sid in positions:
+                reject(f"Preparation manifest duplicate surface_id {sid!r}: {positions[sid]} and {location}; exactly one entry or gap required")
+            positions[sid]=location
+            ids.append(sid)
+    unknown=set(ids)-set(targets)
+    if unknown:
+        reject("Preparation manifest contains unapproved target: "+", ".join(sorted(unknown)))
     for row in entries:
-        target=targets[row["surface_id"]]
-        if row.get("path")!=yaml_scalar(target["path"]) or not row.get("signature"):
-            reject("Prepared surface differs from approved target")
-        if "signature" in target and row["signature"]!=yaml_scalar(target["signature"]):
-            reject("Prepared signature differs from approved target")
+        sid=row["surface_id"]
+        target=targets[sid]
+        expected_path=yaml_scalar(target["path"])
+        if row.get("path")!=expected_path or not isinstance(row.get("signature"),str) or not row["signature"].strip():
+            reject(f"Prepared surface differs from approved target {sid!r}: expected path {expected_path!r} and nonempty signature")
+        expected_signature=target.get("signature") or target.get("approved_shape")
+        if expected_signature is not None and row["signature"]!=yaml_scalar(expected_signature):
+            reject(f"Prepared signature differs from approved target {sid!r}: expected {yaml_scalar(expected_signature)!r}, observed {row['signature']!r}")
         evidence_bytes(root,row["path"])
     for row in gaps:
-        if not row.get("reason"):
-            reject("Preparation gap lacks reason")
+        if not isinstance(row.get("reason"),str) or not row["reason"].strip():
+            reject("Preparation gap lacks reason: "+row["surface_id"])
+        if "blocking" in row and row["blocking"] is not False:
+            reject("Prepared success cannot carry a blocking or invalid gap: "+row["surface_id"])
     from workflow_definition import b_family_profile
     verify_preparation_accounting(root,targets,manifest,ids,
         profiled=bool(b_family_profile(state["execution"]["project_knowledge"])))
-    compile_ref=manifest.get("compile_validation_ref")
-    if not isinstance(compile_ref,dict) or compile_ref.get("plan_snapshot_ref")!=plan_identity:
-        reject("Compile evidence differs from approved preparation plan")
-    ref=compile_ref.get("path")
-    compile_pointer=preparation_artifact_pointer(root,state,ref)
-    actual=strict_json(evidence_bytes(root,ref,compile_pointer["sha256"]),ref,"candidate_stage_evidence_invalid")
     declared=payload["result"]["compile_validation"]
-    if actual!=declared or actual.get("mode")!="executed" or actual.get("result")!="passed" or not actual.get("commands"):
-        reject("Preparation compile evidence differs from actual passed return")
+    if actual!=declared:
+        fields=sorted(set(actual)|set(declared)) if isinstance(declared,dict) else []
+        differing=[key for key in fields if key not in actual or key not in declared or actual[key]!=declared[key]]
+        reject("Preparation compile evidence differs from actual passed return: "+compile_pointer["ref"]+
+               ("; differing fields "+", ".join(differing) if differing else ""))
+    refs={"manifest":manifest_ref,"compile":compile_pointer}
+    if manifest.get("reconciliation_report_ref"):
+        reconciliation=manifest["reconciliation_report_ref"]
+        if not isinstance(reconciliation,dict):
+            reject("Preparation reconciliation_report_ref requires a canonical reference object")
+        refs["reconciliation"]=preparation_artifact_pointer(root,state,reconciliation.get("path"))
+    # Use the exact validated pointers, not a second unbound capture.
+    return refs
 
 
 def preparation_artifact_pointer(root,state,ref):
@@ -1039,8 +1136,15 @@ def preparation_artifact_pointer(root,state,ref):
 
 def dependency_pointer(root,ref):
     if not isinstance(ref,str) or not ref.strip():
-        reject("Missing critical stage evidence reference")
-    return {"ref":ref,"sha256":digest_bytes(evidence_bytes(root,ref))}
+        error=CheckError("candidate_stage_evidence_invalid","Missing critical stage evidence reference")
+        error.diagnostic_details={"field":"stage evidence reference","expected":"nonempty canonical evidence reference","observed":ref}
+        raise error
+    try:
+        return {"ref":ref,"sha256":digest_bytes(evidence_bytes(root,ref))}
+    except CheckError as error:
+        error.diagnostic_details={"field":ref,"expected":"readable exact permitted evidence bytes",
+                                  "observed":str(error)}
+        raise
 
 
 def tester_inputs(root,state,phase=None):
@@ -1050,6 +1154,15 @@ def tester_inputs(root,state,phase=None):
     plan=pointer(root,state["workflow_id"],artifact_pointer(root,state,slot))
     key="source_snapshot_ref" if phase=="PRE_IMPLEMENT_TESTING" else "source_change_ref"
     verification=dependency_pointer(root,state["artifacts"]["verification_plan"])
+    k=state.get("execution",{}).get("project_knowledge",{})
+    if k.get("plan_check"):
+        checked=pointer(root,state["workflow_id"],k["plan_check"])
+        if checked.get("planning_trace"):
+            from knowledge_plan_trace import verify_retained,verify_tester_selection
+            graph=verify_retained(root,checked,state=state)
+            if verification!=checked["planning_trace"]["sources"]["verification_plan"]["original"]:
+                reject("Tester verification input differs from approved planning trace")
+            verify_tester_selection(graph,phase,plan,verification["ref"])
     from workflow_definition import b4_profile
     if b4_profile(state.get("execution",{}).get("project_knowledge",{})):
         if verification!=approved_plan_pointer(root,state,"verification_plan"):

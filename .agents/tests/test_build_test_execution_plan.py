@@ -111,6 +111,35 @@ class BuilderTests(unittest.TestCase):
         self.write_projection(cases)
         self.parsed(self.vp009(),1)
 
+    def test_w05d_mandatory_approved_cases_cannot_be_excluded(self):
+        # Source-owned mandatory case and optional regression have the same
+        # nonmatching impact rule. Only the optional case can be excluded.
+        plan={"cases":[
+            {"id":"VP-001","mandatory":True,"requirement_refs":["REQ-001"],
+             "selection_policy":"impact_based","impact_paths":["never/**"]},
+            {"id":"VP-002","mandatory":False,"requirement_refs":["REQ-001"],
+             "selection_policy":"impact_based","impact_paths":["never/**"]},
+            {"id":"VP-003","mandatory":True,"requirement_refs":["REQ-001"],
+             "selection_policy":"trigger_based","triggers":["unreported"]}],
+             "verification_mapping":[]}
+        declaration={"planning_trace_version":1,"verification_plan":plan}
+        self.plan_md.write_text("\x60\x60\x60json\n"+json.dumps(declaration)+"\n\x60\x60\x60\n",encoding="utf-8")
+        self.write_projection(plan)
+        draft=self.parsed(self.vp009())
+        self.assertEqual(draft["selected_cases"]["direct"],["VP-001","VP-003"])
+        self.assertEqual([row["case_id"] for row in draft["excluded_cases"]],["VP-002"])
+        self.assertTrue(draft["draft"])
+        for kind in ("missing","changed","invented"):
+            bad=copy.deepcopy(plan)
+            if kind=="missing":
+                bad["cases"].pop(0)
+            elif kind=="changed":
+                bad["cases"][0]["mandatory"]=False
+            else:
+                bad["cases"].append({**bad["cases"][0],"id":"VP-999"})
+            self.write_projection(bad)
+            self.parsed(self.vp009(),1)
+
     def test_unknown_current_mutation_cannot_use_caller_delta_or_exclude(self):
         from impact_handoff_normalization import normalize,ImpactError
         source={"identity":None,"baseline":None,"changed_paths":None,"mutation_lineage":[],

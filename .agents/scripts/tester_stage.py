@@ -655,6 +655,10 @@ def open_stage(args: argparse.Namespace) -> int:
                 from knowledge_stage_evidence import tester_cycle_bindings
                 envelope["artifact_bindings"] = tester_cycle_bindings(root,state,token)
         except (CheckError, OSError, ValueError, TypeError, KeyError) as exc:
+            from knowledge_diagnostics import guidance
+            output["validation_diagnostic"]=guidance(
+                {"code":getattr(exc,"code","input_unreadable"),"detail":str(exc),"current_state":phase,
+                 "path":getattr(exc,"path",None)},operation="tester-open",details=getattr(exc,"diagnostic_details",None))
             return failed([str(exc)])
     candidate["metadata"]["updated_at"] = now
     staged, errors = stage_candidate(root, state_path, candidate, candidate_v6=args.candidate_v6)
@@ -797,13 +801,33 @@ def close_stage(args: argparse.Namespace) -> int:
     delivered = return_code == 0 and stage_return.get("verdict") == "delivered"
     report_pointer = None
     revision_pointer = None
+    delivery_dependencies = None
     seal_check = None
-    if core_stage and delivered:
-        from check_knowledge_targets import evidence_bytes, ignored_runtime_ref, CheckError
+    if core_stage:
         filename = "pre-test-report.md" if phase == PRE_STATE else "test-report.json"
         slot = "pre_test_report" if phase == PRE_STATE else "test_report"
         ref = f"{RUNTIME_REL}/{args.workflow_id}-evidence/{filename}"
-        if stage_return.get("report", {}).get("delivered_by") != filename or state["artifacts"].get(slot) != ref:
+        kind = "md" if phase == PRE_STATE else "json"
+        observed = stage_return.get("report", {})
+        def delivery_diagnostic(code, **details):
+            from knowledge_diagnostics import delivery_guidance
+            output["delivery_diagnostic"] = {
+                "code": code, "artifact_slot": slot, "expected_ref": ref,
+                "expected_cycle_token": token, "observed_cycle_token": observed.get(kind + "_token"),
+                **delivery_guidance(code), **details,
+            }
+        if not delivered:
+            # A missing/stale artifact is a waiting observation, never a
+            # completed delivery or a new authorization to dispatch.
+            delivery_diagnostic("missing_canonical_report" if not observed.get(kind + "_path")
+                                else "canonical_report_cycle_mismatch")
+    if core_stage and delivered:
+        from check_knowledge_targets import evidence_bytes, ignored_runtime_ref, CheckError
+        if observed.get("delivered_by") != filename:
+            delivery_diagnostic("canonical_report_phase_mismatch", observed_report=observed.get("delivered_by"))
+            return failed(["Staged tester delivery must match the current phase and canonical report slot"])
+        if state["artifacts"].get(slot) != ref:
+            delivery_diagnostic("canonical_report_slot_mismatch", observed_ref=state["artifacts"].get(slot))
             return failed(["Staged tester delivery must match the current phase and canonical report slot"])
         try:
             ignored_runtime_ref(root, args.workflow_id, ref)
@@ -817,6 +841,27 @@ def close_stage(args: argparse.Namespace) -> int:
                 dependencies=validate_tester_delivery(root,state,raw)
             except (CheckError, ValueError) as validation_error:
                 if phase == PRE_STATE:
+                    # Diagnostics only: use the same constrained PRE parser
+                    # as the validator. Do not adopt a report-declared alias,
+                    # infer a missing manifest, or bypass existing recovery.
+                    from knowledge_stage_evidence import pre_projection
+                    from check_knowledge_targets import optional_regular_path
+                    try:
+                        pre = pre_projection(raw)
+                        declared = pre.get("manifest_ref")
+                        pinned = state["artifacts"].get("base_spec_test_manifest")
+                        if declared is None and pre.get("status") == "ready":
+                            delivery_diagnostic("missing_pre_manifest_ref", manifest_slot="base_spec_test_manifest",
+                                                expected_manifest_ref=pinned, observed_manifest_ref=declared)
+                        elif declared != pinned:
+                            delivery_diagnostic("pre_manifest_ref_mismatch", manifest_slot="base_spec_test_manifest",
+                                                expected_manifest_ref=pinned, observed_manifest_ref=declared)
+                        elif declared is not None and optional_regular_path(root, declared) is None:
+                            delivery_diagnostic("missing_pre_manifest", manifest_slot="base_spec_test_manifest",
+                                                expected_manifest_ref=pinned)
+                    except (CheckError, OSError, ValueError, TypeError, KeyError, AttributeError):
+                        # Keep the original validation and recovery diagnostic.
+                        pass
                     from knowledge_return_correction import retain_preseal_failure
                     try:
                         output["preseal_recovery"]=retain_preseal_failure(root,state,report_pointer,raw,expected_sha)
@@ -829,6 +874,12 @@ def close_stage(args: argparse.Namespace) -> int:
             if profiled:
                 from knowledge_delivery_revision import seal
                 revision_pointer=seal(root,state,report_pointer,raw,dependencies)
+            elif (not block(state, "dispatch_return").get("delivered_report")
+                    or "delivery_dependencies" in block(state, "dispatch_return")):
+                # Fresh ordinary core delivery pins the same dependency set
+                # as the protected validator, without changing index/profile
+                # semantics. Never retrofit an already sealed legacy cycle.
+                delivery_dependencies = dependencies
 
             def seal_check():
                 # Exact state CAS, exact validated report bytes and dependency
@@ -838,14 +889,22 @@ def close_stage(args: argparse.Namespace) -> int:
                 if validate_tester_delivery(root,state,current)!=dependencies:
                     raise CheckError("tester_delivery_changed","Tester report dependencies changed before seal")
                 retain_bytes(root,args.workflow_id,current)
+                if delivery_dependencies is not None:
+                    from knowledge_delivery_revision import flatten
+                    for dependency in flatten(delivery_dependencies):
+                        retain_bytes(root,args.workflow_id,evidence_bytes(root,dependency["ref"],dependency["sha256"]))
                 if profiled:
                     from knowledge_delivery_revision import active_boundary,verify_live
                     _,boundary,_=active_boundary(root,state)
                     verify_live(root,state,boundary,revision_pointer,report_pointer,dependencies)
         except (CheckError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            if "delivery_diagnostic" not in output:
+                delivery_diagnostic("tester_delivery_invalid",detail=str(exc))
+            from knowledge_diagnostics import guidance
+            output["validation_diagnostic"]=guidance(
+                {"code":getattr(exc,"code","input_unreadable"),"detail":str(exc),"current_state":phase,
+                 "path":getattr(exc,"path",None)},operation="tester-close",details=getattr(exc,"diagnostic_details",None))
             return failed([str(exc)])
-    output["delivered"] = delivered
-
     candidate = copy.deepcopy(state)
     execution = candidate["execution"]
     if not isinstance(execution.get("stage_clock"), dict):
@@ -876,6 +935,8 @@ def close_stage(args: argparse.Namespace) -> int:
             execution["dispatch_return"]["delivered_report"] = report_pointer
             if revision_pointer is not None:
                 execution["dispatch_return"]["delivery_revision"]=revision_pointer
+            if delivery_dependencies is not None:
+                execution["dispatch_return"]["delivery_dependencies"]=delivery_dependencies
     if not isinstance(candidate.get("metadata"), dict):
         return failed(["runtime state requires a metadata object"])
     candidate["metadata"]["updated_at"] = now
@@ -885,7 +946,12 @@ def close_stage(args: argparse.Namespace) -> int:
     errors = commit_candidate(staged, state_path, expected_sha,before_replace=seal_check)
     if errors:
         return failed(errors)
+    # The nested checker verdict is an observation; the top-level
+    # delivered flag acknowledges publication only after the state CAS
+    # returns successfully. A lost acknowledgement requires reconciliation,
+    # not a claim that the state definitely did not commit.
     output["runtime_updated"] = True
+    output["delivered"] = delivered
 
     if delivered:
         evidence_dir = root / RUNTIME_REL / f"{args.workflow_id}-evidence"

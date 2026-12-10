@@ -142,6 +142,10 @@ def failure_operation_outcome(code, *, publication_requested=False,
     elif read_only_validation and not publication_requested:
         result.update(failure_boundary="validation", publication_outcome="not_required",
                       cleanup_outcome="not_required")
+        from knowledge_diagnostics import plan_correction_action
+        action = plan_correction_action(code)
+        if action:
+            result.update(action=action,recovery_disposition="targeted_correction")
     if code=="state_precondition_mismatch":
         result["conflict_kind"]="state_cas"
     elif code=="evidence_unusable":

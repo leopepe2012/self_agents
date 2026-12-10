@@ -1444,6 +1444,10 @@ class CandidateIntegrationTests(unittest.TestCase):
     def test_candidate_approval_to_atomic_completion_with_actual_tester_open_close(self):
         self.run_stages(lifecycle=True,active_v6=True,incident_close=True)
 
+    def test_w05a2b3_harness_normalized_lifecycle(self):
+        self.run_stages(lifecycle=True,active_v6=True,capture="greenfield",harness_lifecycle=True,
+                        closure_unindexed="default")
+
     def test_vp031_vp032_vp040_harness_full_correction_and_drain(self):
         self.run_stages(lifecycle=True, active_v6=True, capture="greenfield", harness_lifecycle=True,
                         revision_debt_probe=True)
@@ -1922,7 +1926,7 @@ class CandidateIntegrationTests(unittest.TestCase):
     def run_stages(self, *, lifecycle, preparation=False, remediation=None, workflow_name="wf_feature_development", advisor_only=False,
                    resume=False, revision=False, expand_scope=False,recovery_cancel=False,owner_recovery=False,active_v6=False,supplied_plan=False,capture=None,b1_profile=False,b2_profile=False,reject_review=False,reject_mutation=False,reject_artifact=False,sealed_recovery=False,b3_infrastructure=False,b3_delivery=False,b4_planning=False,static_reuse=False,reuse_origin=None,shared_workspace=None,incident_close=False,local_operator=False,schedule_retry=False,blocker_preflight=False,index_refusal=False,foreign_scope=False,
                    harness_lifecycle=False,harness_post_retry=False,harness_indexed_uncorrectable=False,
-harness_correction_exhausted=False,full_matrix=False,open_capture=None,implementation_refusal_stop=False,idle_cancel_stage=None,idle_operational_stage=None,revision_debt_probe=False,closure_unindexed=False,stop_fence=False,stop_claimed=False,stop_native_terminal=False,stop_indexed=False,stop_partial=False,logical_staging=False,unit_revision=False):
+harness_correction_exhausted=False,full_matrix=False,open_capture=None,implementation_refusal_stop=False,idle_cancel_stage=None,idle_operational_stage=None,revision_debt_probe=False,closure_unindexed=False,stop_fence=False,stop_claimed=False,stop_native_terminal=False,stop_indexed=False,stop_partial=False,logical_staging=False,unit_revision=False,tester_facade=False,legacy_tester_seal=False,planning_trace=False,trace_units=False):
         b2_profile=b2_profile or b3_delivery or b4_planning
         # Real Git and checker; fixture child returns (not installed agents).
         if full_matrix:
@@ -2024,6 +2028,13 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                         f"    paths: [{source}]\n```\n")
         if preparation:
             plan_text+="\n\x60\x60\x60yaml\npreparation_targets:\n  - surface_id: fixture-surface\n    path: "+source+"\n    kind: file\n    signature: fixture surface\n    task_ids: [TASK-001]\n    obligation_ids: [VP-001]\n\x60\x60\x60\n"
+        if trace_units:
+            self.assertTrue(planning_trace and not unit_revision and not logical_staging)
+            plan_text+="\n```yaml\nexecution_units:\n  - unit_id: TASK-001\n    state: IMPLEMENTATION\n    role: implementer\n    required: true\n    dependencies: []\n    change_ids: [CHG-001]\n    paths: ["+source+"]\n```\n"
+        if planning_trace:
+            def trace_doc(value):
+                return "\n\x60\x60\x60json\n"+json.dumps({"planning_trace_version":1,**value})+"\n\x60\x60\x60\n"
+            plan_text+=trace_doc({"change_map":[{"id":"CHG-001","action":"modify","requirement_refs":["REQ-001"],"paths":[source]}]})
         if not b4_planning or supplied_plan:
             ws.write(plan,plan_text)
         if lifecycle:
@@ -2032,6 +2043,21 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
             shutil.copy2(REPO_ROOT / ".agents/orchestration/runtime-state.common.schema.json", orch)
             for slot in ("spec", "tasks", "verification_plan"):
                 ws.write(f".agents/plans/b07/{slot}.md", "REQ-001 VP-001 TASK-001\n")
+            if planning_trace:
+                ws.write(".agents/plans/b07/spec.md",trace_doc({"requirements":[
+                    {"id":"REQ-001","disposition":"change_required"},
+                    {"id":"REQ-002","disposition":"regression_only"}]}))
+                ws.write(".agents/plans/b07/tasks.md",trace_doc({"tasks":[
+                    {"id":"TASK-001","state":"IMPLEMENTATION","role":"implementer","paths":[source],
+                     "change_refs":["CHG-001"],"verification_refs":[],"pre_obligation_refs":[]},
+                    {"id":"TASK-002","state":"PRE_IMPLEMENT_TESTING","role":"tester","paths":[verification],
+                     "change_refs":[],"verification_refs":[],"pre_obligation_refs":["PRE-O-001"]},
+                    {"id":"TASK-003","state":"TESTING","role":"tester","paths":[verification],
+                     "change_refs":[],"verification_refs":["VP-001"],"pre_obligation_refs":[]}]}))
+                ws.write(".agents/plans/b07/verification_plan.md",trace_doc({"verification_plan":{"cases":[
+                    {"id":"VP-001","mandatory":True,"requirement_refs":["REQ-001","REQ-002"]}],
+                    "verification_mapping":[{"pre_obligation_id":"PRE-O-001",
+                        "requirement_or_case_ids":["REQ-001","VP-001"],"expected_result":"fixture"}]}}))
             if b4_planning:
                 declarations={"evidence_requirements":[
                     {"phase":"PRE_IMPLEMENT_TESTING","evidence_requirement":{"artifact_slot":"pre_test_report","binding":"current_cycle","case_id":"VP-001"}},
@@ -2095,6 +2121,13 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                 "obligations":[{"requirement_or_case_ids":["REQ-001","VP-001"],"expected_result":"fixture"}]})
             save(folder+"test-plan.json",{"selected_cases":{"direct":["VP-001"],"impacted_regression":[],"conditional":[]},"unresolved_cases":[],
                 "source_change_ref":template["artifacts"]["implementation_report"]})
+            if planning_trace:
+                pre_plan=json.loads((root/template["artifacts"]["pre_test_execution_plan"]).read_text(encoding="utf-8"))
+                pre_plan["obligations"][0]["pre_obligation_id"]="PRE-O-001"
+                save(template["artifacts"]["pre_test_execution_plan"],pre_plan)
+                final_plan=json.loads((root/template["artifacts"]["test_execution_plan"]).read_text(encoding="utf-8"))
+                final_plan["verification_plan_ref"]=template["artifacts"]["verification_plan"]
+                save(template["artifacts"]["test_execution_plan"],final_plan)
             if b4_planning:
                 pre_plan=json.loads((root/template["artifacts"]["pre_test_execution_plan"]).read_text(encoding="utf-8"))
                 pre_plan["obligations"][0]["evidence_requirement"]={
@@ -2201,11 +2234,70 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                 self.assertNotIn("contract",invalid)
             finally:
                 ws.write(plan,plan_text)
+        if active_v6 and lifecycle:
+            # W05d: attempt to smuggle an authoritative read-only plan input
+            # into the checked mutable union. This runs at the real scope
+            # builder before semantic approval, including B4 registration.
+            for protected_slot in ("spec","tasks","verification_plan"):
+                protected_path=artifacts[protected_slot]
+                with self.subTest(protected_slot=protected_slot),self.assertRaisesRegex(
+                        CheckError,"Protected planning artifact is a read-only reference"):
+                    make_scope_check(root,workflow,plan,policy["sha256"],
+                        [source,verification]+knowledge_paths+[protected_path],
+                        artifacts,[plan],staging,registration=registration)
         scope = save(folder+"scope.json", make_scope_check(root, workflow, plan, policy["sha256"],
                      [source, verification]+([expanded_source] if logical_staging else [])+knowledge_paths,
                      artifacts, [plan], staging,registration=registration))
         semantic = plan_check(root, state, {"scope_check": scope})
         self.assertEqual(semantic["outcome"], semantic_outcome)
+        if planning_trace:
+            trace=semantic["planning_trace"]
+            self.assertEqual(trace["contract"],"knowledge-planning-trace/v1")
+            self.assertEqual(set(trace["sources"]),{"spec","implementation_plan","tasks","verification_plan"})
+            self.assertTrue(all(not (root/pair["snapshot"]["ref"]).exists() for pair in trace["sources"].values()))
+            spec_path=root/artifacts["spec"]
+            original_spec=spec_path.read_bytes()
+            try:
+                spec_path.write_bytes(original_spec.replace(b'"regression_only"',b'"change_required"'))
+                refused=plan_check(root,state,{"scope_check":scope})
+                self.assertEqual(refused["outcome"],"failed")
+                self.assertTrue(any(f["code"]=="planning_trace_invalid" for f in refused["findings"]))
+                if not trace_units and not b2_profile:
+                    # Actual CLI returned-finding path, not just a unit projection.
+                    request_ref=save(folder+"w05e-trace-preflight.json",{"scope_check":scope})
+                    state_bytes=(root/state_ref).read_bytes()
+                    proc=subprocess.run([sys.executable,str(REPO_ROOT/".agents/scripts/knowledge_runtime.py"),
+                        "--root",str(root),"--state",state_ref,"--phase","core-request-preflight",
+                        "--preflight-operation","activation-plan","--core-request",request_ref["ref"],
+                        "--expected-state-sha256",sha256(state_bytes)],cwd=root,capture_output=True,text=True,encoding="utf-8")
+                    self.assertEqual(proc.returncode,1,proc.stdout+proc.stderr)
+                    refusal=json.loads(proc.stdout)
+                    self.assertEqual(refusal["findings"],refused["findings"])
+                    self.assertEqual(refusal["operation_outcome"]["action"],"correct_planning_trace")
+                    self.assertEqual(refusal["operation_outcome"]["recovery_disposition"],"targeted_correction")
+                    info=refusal["diagnostics"][0]
+                    self.assertEqual(info["code"],"planning_trace_invalid")
+                    self.assertEqual(info["operation"],"activation-plan")
+                    self.assertFalse(info["retry_safe"])
+                    self.assertFalse(info["transition_authorized"])
+                    self.assertFalse(refusal["state_mutated"])
+                    self.assertEqual((root/state_ref).read_bytes(),state_bytes)
+            finally:
+                spec_path.write_bytes(original_spec)
+            self.assertEqual(plan_check(root,state,{"scope_check":scope}),semantic)
+            if trace_units:
+                plan_path=root/plan
+                original_plan=plan_path.read_bytes()
+                try:
+                    plan_path.write_bytes(original_plan.replace(b"change_ids: [CHG-001]",b"change_ids: [CHG-999]"))
+                    wrong_scope=save(folder+"wrong-trace-unit-scope.json",make_scope_check(
+                        root,workflow,plan,policy["sha256"],[source,verification],artifacts,[plan],staging))
+                    wrong=plan_check(root,state,{"scope_check":wrong_scope})
+                    self.assertEqual(wrong["outcome"],"failed")
+                    self.assertTrue(any(f["code"]=="planning_trace_invalid" for f in wrong["findings"]),wrong)
+                finally:
+                    plan_path.write_bytes(original_plan)
+                self.assertEqual(plan_check(root,state,{"scope_check":scope}),semantic)
         if b1_profile:
             self.assertEqual(semantic["contract"],"knowledge-plan-check/v3")
             self.assertEqual(semantic["preparation"]["declaration"]["kind"],"targets" if preparation else "absent")
@@ -2255,6 +2347,14 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                     bind_checked(root,state,req)
             finally:
                 verification_path.write_bytes(verification_bytes)
+        if planning_trace:
+            # A different but structurally valid graph cannot reuse review.
+            spec_path.write_bytes(original_spec.replace(b'"regression_only"',b'"unchanged"'))
+            try:
+                with self.assertRaisesRegex(CheckError,"Semantic plan receipt is stale"):
+                    bind_checked(root,state,req)
+            finally:
+                spec_path.write_bytes(original_spec)
         intent = bind_checked(root, state, req)
         self.assertEqual(intent["outcome"], intent_outcome)
         req["intent"] = save(folder+"intent.json", intent["knowledge_intent"])
@@ -2265,6 +2365,16 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
         persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
         self.assertEqual(persisted["current_state"], "PLAN_REVIEW")
         self.assertEqual(context(root, persisted)[1], intent["knowledge_intent"])
+        if planning_trace:
+            for pair in trace["sources"].values():
+                self.assertEqual((root/pair["snapshot"]["ref"]).read_bytes(),
+                                 (root/pair["original"]["ref"]).read_bytes())
+            spec_path.write_bytes(original_spec.replace(b'"regression_only"',b'"unchanged"'))
+            try:
+                with self.assertRaisesRegex(CheckError,"Live planning trace differs"):
+                    context(root,persisted)
+            finally:
+                spec_path.write_bytes(original_spec)
         if b4_planning:
             pinned=semantic["verification_plan"]
             self.assertEqual((root/pinned["snapshot"]["ref"]).read_bytes(),verification_bytes)
@@ -2300,11 +2410,11 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                 "approval_ref":persisted["approval"].get("remediation_approval_ref") if source_state=="REMEDIATION_APPROVAL" else persisted["approval"].get("knowledge_approval_ref")}
             if target=="PLAN_REVIEW":
                 decision_value["plan_check"]=checked
-            if b2_profile and source_state in ("PREPARE_CODEBASE","PRE_IMPLEMENT_TESTING","IMPLEMENTATION","TESTING","REMEDIATION","CODE_REVIEW") and recovery_resolution is None:
+            if (b2_profile or closure_unindexed=="default") and source_state in ("PREPARE_CODEBASE","PRE_IMPLEMENT_TESTING","IMPLEMENTATION","TESTING","REMEDIATION","CODE_REVIEW") and recovery_resolution is None:
                 refs=persisted["execution"]["project_knowledge"]["boundary_history"]
                 if refs:
                     selected=json.loads((root/refs[-1]["ref"]).read_text(encoding="utf-8"))
-                    if selected.get("result_candidate"):
+                    if selected.get("result_candidate") or (closure_unindexed=="default" and selected.get("finalization_journal")):
                         decision_value["evidence"].extend(selected[field] for field in ("return","acceptance","diagnostic"))
             if recovery_resolution is not None:
                 decision_value["recovery_resolution"]=recovery_resolution
@@ -2377,6 +2487,12 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                 self.assertEqual(refused["operation_outcome"]["action"],"hold_and_reconcile")
                 self.assertEqual(refused["publication_retry_stop"],"original_preimage_unavailable")
                 self.assertFalse(refused["operation_outcome"]["retry_budget_verified"])
+                info=refused["diagnostics"][0]
+                self.assertEqual(info["code"],"state_precondition_mismatch")
+                self.assertEqual(info["action"],"hold_and_reconcile")
+                self.assertEqual(info["retry_type"],"hold_and_reconcile")
+                self.assertFalse(info["retry_safe"])
+                self.assertFalse(info["transition_authorized"])
                 self.assertEqual(sha256((root/state_ref).read_bytes()),before["sha256"])
             if active_v6 and event=="approved" and source_state in ("PLAN_REVIEW","REMEDIATION_APPROVAL"):
                 from knowledge_transition import build_decision
@@ -2841,6 +2957,8 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                         dispatch["execution_unit_id"]="TASK-001" if early_unit else "TASK-002"
                     if unit_revision and stage=="IMPLEMENTATION":
                         dispatch["execution_unit_id"]="TASK-002"
+                    if trace_units and stage=="IMPLEMENTATION":
+                        dispatch["execution_unit_id"]="TASK-001"
                     if harness_lifecycle:
                         dispatch["receipt_policy"]="model-gate/v1"
                         dispatch["agent_config"]["model"]=MODEL
@@ -3056,6 +3174,48 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                                     (root/plan_ref).write_bytes(plan_raw)
                             if static_reuse and stage=="TESTING":
                                 extra+=["--case-id",reuse_case]
+                            if planning_trace:
+                                slot="pre_test_execution_plan" if stage=="PRE_IMPLEMENT_TESTING" else "test_execution_plan"
+                                path=root/persisted["artifacts"][slot]
+                                original_plan=path.read_bytes()
+                                bad_plan=json.loads(original_plan)
+                                if stage=="PRE_IMPLEMENT_TESTING":
+                                    bad_plan["obligations"][0]["expected_result"]="unapproved expectation"
+                                    reason="omits or changes approved obligations"
+                                else:
+                                    bad_plan["selected_cases"]["direct"]=[]
+                                    reason="omits mandatory verification"
+                                before_open=(root/state_ref).read_bytes()
+                                try:
+                                    path.write_bytes(canonical_bytes(bad_plan))
+                                    if stage=="TESTING":
+                                        # Existing dispatch-envelope membership guard runs
+                                        # before the core trace guard. Exercise that refusal
+                                        # separately, then leave the VP ID in the excluded
+                                        # list to reach the actual mandatory-selection guard.
+                                        denied=stage_tool("open","--case-id","VP-001","--requirement-id","REQ-001",*extra,expected=1)
+                                        self.assertFalse(denied["dispatch_authorized"],denied)
+                                        self.assertIsNone(denied["cycle_token"])
+                                        self.assertTrue(any("case ID VP-001: not present in test_execution_plan" in e
+                                                            for e in denied["errors"]),denied)
+                                        self.assertEqual((root/state_ref).read_bytes(),before_open)
+                                        bad_plan["excluded_cases"]=[{"case_id":"VP-001","reason":"fixture impact exclusion"}]
+                                        path.write_bytes(canonical_bytes(bad_plan))
+                                    from knowledge_stage_evidence import tester_inputs
+                                    with self.assertRaisesRegex(CheckError,reason):
+                                        tester_inputs(root,persisted)
+                                    denied=stage_tool("open","--case-id","VP-001","--requirement-id","REQ-001",*extra,expected=1)
+                                    self.assertFalse(denied["dispatch_authorized"],denied)
+                                    self.assertIsNone(denied["cycle_token"])
+                                    self.assertTrue(any(reason in e for e in denied["errors"]),denied)
+                                    info=denied["validation_diagnostic"]
+                                    self.assertEqual(info["code"],"planning_trace_invalid")
+                                    self.assertEqual(info["operation"],"tester-open")
+                                    self.assertFalse(info["retry_safe"])
+                                    self.assertFalse(info["transition_authorized"])
+                                    self.assertEqual((root/state_ref).read_bytes(),before_open)
+                                finally:
+                                    path.write_bytes(original_plan)
                             if open_capture is not None:
                                 open_capture("pre_open", stage, root)
                             opened=stage_tool("open","--case-id","VP-001","--requirement-id","REQ-001",*extra)
@@ -3103,8 +3263,16 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                         with self.assertRaises(CheckError):
                             prepare(root,persisted,{"dispatch":save(prefix+"premature-writer.json",writer_dispatch),
                                                    "allowed_paths":[expanded_source]+knowledge_paths})
+                    if planning_trace and not review:
+                        denied={**request,"allowed_paths":request["allowed_paths"]+[source if agent=="tester" else verification]}
+                        state_bytes=(root/state_ref).read_bytes()
+                        with self.assertRaisesRegex(CheckError,"dispatch scope exceeds declared task ownership"):
+                            prepare(root,persisted,denied)
+                        self.assertEqual((root/state_ref).read_bytes(),state_bytes)
                     proposal = prepare(root, persisted, request, review=review)
                     self.assertEqual(proposal["boundary"]["attempt"], attempt)
+                    if trace_units and stage=="IMPLEMENTATION":
+                        self.assertEqual(proposal["boundary"]["execution_unit_id"],"TASK-001")
                     if logical_staging and stage=="IMPLEMENTATION":
                         if early_unit:
                             early_slot=proposal["boundary"]["slot_id"]
@@ -3847,6 +4015,11 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                         # canonical implementation report or final report case rows.
                         case_results=[{"case_id":"VP-001","result":"passed","evidence_mode":"executed",
                                        "evidence_refs":[persisted["artifacts"]["implementation_report"]]}] if lifecycle else []
+                        if tester_facade and success:
+                            # Separate case evidence from the input/source-change
+                            # pin, so POST probes exercise output dependencies.
+                            post_case_evidence=save(prefix+"case-evidence.json",{"case_id":"VP-001","result":"passed"})
+                            case_results[0]["evidence_refs"]=[post_case_evidence["ref"]]
                         if static_reuse:
                             if reuse_origin:
                                 log=reuse_origin["log"]["ref"]
@@ -3957,7 +4130,7 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                         self.assertEqual(recover_binding(root,state_ref,expected,{"diagnostic":diagnostic})["outcome"],"binding_recovered")
                         self.assertIsNone(harness_worktree.occupant_pointer(root))
                         return
-                    if harness_lifecycle and not harness_post_retry and stage=="IMPLEMENTATION":
+                    if harness_lifecycle and not harness_post_retry and closure_unindexed!="default" and stage=="IMPLEMENTATION":
                         malformed=copy.deepcopy(payload)
                         malformed.pop("executor_agent")
                         original=save(ret["ref"],malformed)
@@ -3972,7 +4145,7 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                     persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
                     index_entry={"result_contract":"result-contract/v1","dispatch_id":did,"agent":agent,
                                  "variant":variant,"result_ref":ret["ref"],"acceptance_ref":acceptance["ref"]}
-                    if harness_lifecycle and not harness_post_retry and not harness_indexed_uncorrectable and stage=="PRE_IMPLEMENT_TESTING":
+                    if harness_lifecycle and not harness_post_retry and not harness_indexed_uncorrectable and closure_unindexed!="default" and stage=="PRE_IMPLEMENT_TESTING":
                         # Artifact slots are orchestrator-owned; publish them
                         # before correction but do not index the ordinary return.
                         candidate=copy.deepcopy(persisted)
@@ -4003,8 +4176,11 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                             (root/artifact).write_bytes(correct)
                     # Exercise unindexed positive tester settlement without a
                     # preliminary ordinary index CAS; failed returns stay indexed.
-                    unindexed_b2=(closure_unindexed and b2_profile and stage=="IMPLEMENTATION" and success)
-                    unindexed_finalization=(full_matrix and (agent=="tester" or review) and success) or unindexed_b2
+                    unindexed_b2=(closure_unindexed and b2_profile and success
+                                  and (stage=="IMPLEMENTATION" or closure_unindexed=="all"))
+                    unindexed_plain=(closure_unindexed=="default" and not b2_profile and success)
+                    shortened_lane=unindexed_b2 or unindexed_plain
+                    unindexed_finalization=(full_matrix and (agent=="tester" or review) and success) or shortened_lane
                     if not b2_profile and not unindexed_finalization:
                         persisted["metadata"]["raw_context"]["agent_outputs"].append(index_entry)
                     resolution_request = {"return": ret, "ordinary_evidence": ordinary, "acceptance": acceptance}
@@ -4051,6 +4227,101 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                         if success:
                             report_path=root/payload["result"]["pre_test_report" if variant=="tester.pre" else "test_report"]["report_ref"]
                             raw_report=report_path.read_bytes()
+                            if tester_facade:
+                                # The actual close publisher must retain the
+                                # exact claim/boundary and never mark absent
+                                # or stale report evidence as delivered.
+                                original_knowledge=copy.deepcopy(persisted["execution"]["project_knowledge"])
+                                original_outputs=copy.deepcopy(persisted["metadata"]["raw_context"]["agent_outputs"])
+                                for missing in (True,False):
+                                    try:
+                                        if missing:
+                                            report_path.unlink()
+                                        else:
+                                            report_path.write_bytes(raw_report.replace(token.encode(),b"superseded-fixture-token"))
+                                        waiting=stage_tool("close",expected=3)
+                                        self.assertFalse(waiting["delivered"],waiting)
+                                        self.assertEqual(waiting["delivery_diagnostic"]["code"],
+                                            "missing_canonical_report" if missing else "canonical_report_cycle_mismatch")
+                                        self.assertEqual(waiting["delivery_diagnostic"]["expected_cycle_token"],token)
+                                        self.assertFalse(waiting["delivery_diagnostic"]["retry_safe"])
+                                        self.assertFalse(waiting["delivery_diagnostic"]["transition_authorized"])
+                                        self.assertTrue(waiting["delivery_diagnostic"]["expected_constraint"])
+                                        persisted=json.loads((root/state_ref).read_bytes())
+                                        self.assertEqual(persisted["execution"]["project_knowledge"],original_knowledge)
+                                        self.assertEqual(persisted["metadata"]["raw_context"]["agent_outputs"],original_outputs)
+                                        self.assertNotIn("delivered_report",persisted["execution"]["dispatch_return"])
+                                    finally:
+                                        report_path.write_bytes(raw_report)
+                                before=save(state_ref,persisted)
+                                # A current token in the other phase's report
+                                # is not delivery of the canonical phase slot.
+                                other=root/(folder+("test-report.json" if variant=="tester.pre" else "pre-test-report.md"))
+                                prior_other=other.read_bytes() if other.exists() else None
+                                try:
+                                    report_path.unlink()
+                                    other.write_bytes(canonical_bytes({"cycle_token":token}) if variant=="tester.pre"
+                                        else ("\x60\x60\x60yaml\npre_test_report:\n  cycle_token: "+token+"\n\x60\x60\x60\n").encode())
+                                    refused=stage_tool("close",expected=1)
+                                    self.assertFalse(refused["runtime_updated"],refused)
+                                    self.assertFalse(refused["delivered"],refused)
+                                    self.assertEqual(refused["delivery_diagnostic"]["code"],"canonical_report_phase_mismatch")
+                                    self.assertEqual((root/state_ref).read_bytes(),canonical_bytes(persisted))
+                                finally:
+                                    report_path.write_bytes(raw_report)
+                                    if prior_other is None:
+                                        other.unlink(missing_ok=True)
+                                    else:
+                                        other.write_bytes(prior_other)
+                                if variant=="tester.pre":
+                                    manifest_path=root/manifest["ref"]
+                                    original_manifest_bytes=manifest_path.read_bytes()
+                                    try:
+                                        manifest_path.unlink()
+                                        refused=stage_tool("close",expected=1)
+                                        self.assertFalse(refused["runtime_updated"],refused)
+                                        self.assertEqual(refused["delivery_diagnostic"]["code"],"missing_pre_manifest")
+                                        self.assertFalse(refused["delivery_diagnostic"]["retry_safe"])
+                                        self.assertFalse(refused["validation_diagnostic"]["transition_authorized"])
+                                        self.assertEqual((root/state_ref).read_bytes(),canonical_bytes(persisted))
+                                    finally:
+                                        manifest_path.write_bytes(original_manifest_bytes)
+                                    try:
+                                        report_path.write_bytes(raw_report.replace(manifest["ref"].encode(),
+                                            (folder+"foreign-manifest.json").encode()))
+                                        refused=stage_tool("close",expected=1)
+                                        self.assertFalse(refused["runtime_updated"],refused)
+                                        self.assertEqual(refused["delivery_diagnostic"]["code"],"pre_manifest_ref_mismatch")
+                                        self.assertEqual((root/state_ref).read_bytes(),canonical_bytes(persisted))
+                                    finally:
+                                        report_path.write_bytes(raw_report)
+                                    # A required but omitted/null manifest reference
+                                    # is distinct from a non-null foreign alias.
+                                    for absent in (b"", b"  manifest_ref: null\n"):
+                                        try:
+                                            report_path.write_bytes(raw_report.replace(
+                                                ("  manifest_ref: "+manifest["ref"]+"\n").encode(),absent))
+                                            refused=stage_tool("close",expected=1)
+                                            self.assertFalse(refused["runtime_updated"],refused)
+                                            self.assertFalse(refused["delivered"],refused)
+                                            self.assertEqual(refused["delivery_diagnostic"]["code"],"missing_pre_manifest_ref")
+                                            self.assertEqual(refused["delivery_diagnostic"]["expected_manifest_ref"],manifest["ref"])
+                                            self.assertEqual((root/state_ref).read_bytes(),canonical_bytes(persisted))
+                                        finally:
+                                            report_path.write_bytes(raw_report)
+                                else:
+                                    # Missing POST output evidence is a refusal,
+                                    # not proof of successful case execution.
+                                    case_path=root/post_case_evidence["ref"]
+                                    case_bytes=case_path.read_bytes()
+                                    try:
+                                        case_path.unlink()
+                                        refused=stage_tool("close",expected=1)
+                                        self.assertFalse(refused["runtime_updated"],refused)
+                                        self.assertFalse(refused["delivered"],refused)
+                                        self.assertEqual((root/state_ref).read_bytes(),canonical_bytes(persisted))
+                                    finally:
+                                        case_path.write_bytes(case_bytes)
                             if variant=="tester.pre":
                                 invalid=raw_report.replace(b"blockers: []",b"blockers:\n    - classification: unknown\n      detail: fixture blocker")
                             else:
@@ -4068,9 +4339,91 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                                 # Own subTest: a red diagnostic must not abort the rest of the lifecycle.
                                 with self.subTest(obligation="PRE-O-014 incident close"):
                                     CandidateIntegrationTests.close_refuses_incident_fixture(self,root,state_ref,folder,report_path,raw_report,stage_tool)
+                        if tester_facade and success:
+                            # Use the real close implementation and state
+                            # publication, injecting faults only at its CAS.
+                            import tester_stage as close_impl
+                            import io as close_io
+                            from contextlib import redirect_stdout as close_stdout
+                            def actual_close():
+                                buffer=close_io.StringIO()
+                                with close_stdout(buffer):
+                                    code=close_impl.main(["close","--root",str(root),"--workflow-id",workflow,
+                                        *(() if active_v6 else ("--candidate-v6",))])
+                                return code,json.loads(buffer.getvalue())
+                            original_state_bytes=(root/state_ref).read_bytes()
+                            original_commit=close_impl.commit_candidate
+                            fault_path=root/(manifest["ref"] if variant=="tester.pre" else post_case_evidence["ref"])
+                            fault_bytes=fault_path.read_bytes()
+                            def drift_before_seal(*args,**kwargs):
+                                fault_path.write_bytes(fault_bytes+b" ")
+                                return original_commit(*args,**kwargs)
+                            try:
+                                with patch.object(close_impl,"commit_candidate",side_effect=drift_before_seal):
+                                    code,refused=actual_close()
+                                self.assertEqual(code,1,refused)
+                                self.assertFalse(refused["runtime_updated"])
+                                self.assertFalse(refused["delivered"],refused)
+                                self.assertEqual(refused["stage_return"]["verdict"],"delivered")
+                                self.assertEqual((root/state_ref).read_bytes(),original_state_bytes)
+                            finally:
+                                fault_path.write_bytes(fault_bytes)
+                            with patch.object(close_impl,"replace_locked",side_effect=OSError("tester close pre-CAS fault")):
+                                code,refused=actual_close()
+                            self.assertEqual(code,1,refused)
+                            self.assertFalse(refused["runtime_updated"],refused)
+                            self.assertFalse(refused["delivered"],refused)
+                            self.assertEqual((root/state_ref).read_bytes(),original_state_bytes)
+                            original_replace=close_impl.replace_locked
+                            def lost_ack(*args,**kwargs):
+                                original_replace(*args,**kwargs)
+                                raise OSError("tester close post-CAS acknowledgement fault")
+                            with patch.object(close_impl,"replace_locked",side_effect=lost_ack):
+                                code,refused=actual_close()
+                            self.assertEqual(code,1,refused)
+                            # No acknowledgement in the response, but actual
+                            # persisted state is authoritative after lost ack.
+                            self.assertFalse(refused["runtime_updated"],refused)
+                            self.assertFalse(refused["delivered"],refused)
+                            self.assertEqual(refused["stage_return"]["verdict"],"delivered")
+                            committed_close=json.loads((root/state_ref).read_bytes())
+                            self.assertEqual(committed_close["execution"]["project_knowledge"],original_knowledge)
+                            self.assertEqual(committed_close["execution"]["dispatch_return"]["last_verdict"],"delivered")
+                            close_pin=copy.deepcopy(committed_close["execution"]["dispatch_return"])
+                            returned_at=committed_close["execution"]["stage_clock"]["returned_at"]
                         closed_stage=stage_tool("close")
                         self.assertTrue(closed_stage["delivered"])
                         persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
+                        if tester_facade:
+                            delivery=persisted["execution"]["dispatch_return"]
+                            if b2_profile:
+                                self.assertIn("delivery_revision",delivery)
+                                self.assertNotIn("delivery_dependencies",delivery)
+                            else:
+                                self.assertNotIn("delivery_revision",delivery)
+                                self.assertIn("delivery_dependencies",delivery)
+                                self.assertEqual(delivery["delivery_dependencies"]["plan"],delivery["plan"])
+                            if success:
+                                self.assertEqual(delivery["delivered_report"],close_pin["delivered_report"])
+                                for key in ("delivery_dependencies","delivery_revision"):
+                                    self.assertEqual(delivery.get(key),close_pin.get(key))
+                                self.assertEqual(persisted["execution"]["stage_clock"]["returned_at"],returned_at)
+                        if legacy_tester_seal:
+                            # Simulate a persisted pre-upgrade close in the
+                            # isolated fixture, not a live API that drops pins.
+                            self.assertFalse(b2_profile)
+                            delivery=persisted["execution"]["dispatch_return"]
+                            self.assertIn("delivery_dependencies",delivery)
+                            delivery.pop("delivery_dependencies")
+                            saved_report=copy.deepcopy(delivery["delivered_report"])
+                            saved_returned=persisted["execution"]["stage_clock"]["returned_at"]
+                            save(state_ref,persisted)
+                            repeated=stage_tool("close")
+                            self.assertTrue(repeated["delivered"],repeated)
+                            persisted=json.loads((root/state_ref).read_bytes())
+                            self.assertNotIn("delivery_dependencies",persisted["execution"]["dispatch_return"])
+                            self.assertEqual(persisted["execution"]["dispatch_return"]["delivered_report"],saved_report)
+                            self.assertEqual(persisted["execution"]["stage_clock"]["returned_at"],saved_returned)
                         if harness_lifecycle:
                             # VP-026: real close telemetry must append exactly one
                             # record per transport token without affecting the seal.
@@ -4387,7 +4740,12 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                         if unindexed_finalization:
                             # Isolate the report-projection guard on a private
                             # comparison state; never publish this index.
-                            wrong["metadata"]["raw_context"]["agent_outputs"].append(index_entry)
+                            if unindexed_b2:
+                                from knowledge_result_lineage import ingest
+                                wrong["metadata"]["raw_context"]["agent_outputs"]=ingest(root,persisted,resolution_request)["agent_outputs"]
+                            else:
+                                wrong["metadata"]["raw_context"]["agent_outputs"].append(index_entry)
+                        review_comparison=copy.deepcopy(wrong)
                         wrong["artifacts"]["review_report"]=bad["ref"]
                         expected_error=("Reviewer report slot changed after provisional indexing"
                                         if b2_profile else "differs from actual structured return")
@@ -4402,7 +4760,7 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                                 original_path.write_bytes((root/bad["ref"]).read_bytes())
                                 bad_same_slot={"ref":report_ptr["ref"],"sha256":sha256(original_path.read_bytes())}
                                 with self.assertRaisesRegex(CheckError,"differs from actual structured return"):
-                                    resolve(root,persisted,{**resolution_request,"review_report":bad_same_slot},review=True)
+                                    resolve(root,review_comparison,{**resolution_request,"review_report":bad_same_slot},review=True)
                             finally:
                                 original_path.write_bytes(original_raw)
                     if foreign_scope and stage=="IMPLEMENTATION":
@@ -4441,9 +4799,39 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                     old_cycle=persisted["execution"]["review_cycle"]
                     profile_finalization=(success and stage=="IMPLEMENTATION"
                                           and (b1_profile or b2_profile or harness_lifecycle))
-                    if (full_matrix and (agent=="tester" or review)) or profile_finalization or (advisor_only and review) or (stop_indexed and stage=="IMPLEMENTATION"):
+                    if shortened_lane or (full_matrix and (agent=="tester" or review)) or profile_finalization or (advisor_only and review) or (stop_indexed and stage=="IMPLEMENTATION"):
                         # W03e: tester close and review artifact validation remain
                         # independent of the single index/resolution CAS.
+                        if shortened_lane:
+                            # W05a.2b: the actual native return omits only identity.
+                            # Keep the original complete fixture for comparison above.
+                            identity_fields=("result_contract","variant","invocation_kind","dispatch_id",
+                                             "agent","executor_agent","workflow_id","current_state",
+                                             "bundle_sha256","prompt_sha256")
+                            shortened={k:v for k,v in payload.items() if k not in identity_fields}
+                            ret=save(ret["ref"],shortened)
+                            legacy_code,legacy_report,_=build_report(argparse.Namespace(dispatch=dispatch_ref["ref"],
+                                result=ret["ref"],boundary_evidence=ordinary["ref"],
+                                context_observation=observation["ref"] if observation else None),root)
+                            self.assertNotEqual(legacy_code,0)
+                            state_before=(root/state_ref).read_bytes()
+                            if unindexed_b2:
+                                with self.assertRaises(CheckError):
+                                    publish_update(root,state_ref,before["sha256"],"index-result",
+                                                   {"return":ret,"ordinary_evidence":ordinary,"acceptance":acceptance})
+                                self.assertEqual((root/state_ref).read_bytes(),state_before)
+                                from knowledge_return_rejection import checked_rejection
+                                legacy_ref=save(prefix+"strict-shortened-checker.json",legacy_report)
+                                with self.assertRaisesRegex(CheckError,"valid normalized schema"):
+                                    checked_rejection(root,workflow,boundary,ret,ordinary,legacy_ref,fresh_normalized=True)
+                                self.assertEqual((root/state_ref).read_bytes(),state_before)
+                            if stage=="PREPARE_CODEBASE" and closure_unindexed in ("all","default"):
+                                # W05b: raw reference only, exact canonical compile
+                                # facts from the approved manifest; no inline duplicate.
+                                shortened["result"]={k:v for k,v in shortened["result"].items()
+                                                     if k!="compile_validation"}
+                                shortened["result"]["compile_validation_ref"]=compile
+                                ret=save(ret["ref"],shortened)
                         final_request={"boundary":active,"return":ret,"ordinary_evidence":ordinary}
                         if not unindexed_finalization:
                             final_request["acceptance"]=acceptance
@@ -4453,19 +4841,105 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                             final_request["context_observation"]=resolution_request["context_observation"]
                         original_state=(root/state_ref).read_bytes()
                         original_index=copy.deepcopy(persisted["metadata"]["raw_context"]["agent_outputs"])
-                        original_history=copy.deepcopy(persisted["execution"]["project_knowledge"]["boundary_history"])
-                        original_delivery=copy.deepcopy(persisted["execution"]["dispatch_return"])
+                        # Before the first resolution the history key is absent;
+                        # preparation may also precede any tester delivery.
+                        original_history=copy.deepcopy(persisted["execution"]["project_knowledge"].get("boundary_history",[]))
+                        original_delivery_present="dispatch_return" in persisted["execution"]
+                        original_delivery=copy.deepcopy(persisted["execution"].get("dispatch_return"))
                         original_advisor=copy.deepcopy(persisted["execution"].get("advisor_reconciliation"))
                         if unindexed_finalization:
                             self.assertFalse(any(e.get("dispatch_id")==did for e in original_index))
-                        if unindexed_b2:
+                        if tester_facade and agent=="tester" and success:
+                            # Semantically unchanged JSON is still a different
+                            # dependency revision. Neither close retry nor
+                            # core finalization may silently adopt it.
+                            dependency_path=root/(manifest["ref"] if variant=="tester.pre" else post_case_evidence["ref"])
+                            dependency_bytes=dependency_path.read_bytes()
+                            try:
+                                dependency_path.write_bytes(dependency_bytes+b" ")
+                                refused=stage_tool("close",expected=1)
+                                self.assertFalse(refused["runtime_updated"],refused)
+                                self.assertEqual((root/state_ref).read_bytes(),original_state)
+                                with self.assertRaisesRegex(CheckError,"dependenc|changed after seal"):
+                                    publish_update(root,state_ref,before["sha256"],"finalize-return",final_request)
+                                self.assertEqual((root/state_ref).read_bytes(),original_state)
+                                from knowledge_finalization import journal_ref
+                                self.assertFalse((root/journal_ref(workflow,active)).exists())
+                            finally:
+                                dependency_path.write_bytes(dependency_bytes)
+                        if shortened_lane:
                             malformed=save(prefix+"closure-invalid-return.json",{})
                             with self.assertRaises(CheckError):
                                 publish_update(root,state_ref,before["sha256"],"finalize-return",{**final_request,"return":malformed})
                             self.assertEqual((root/state_ref).read_bytes(),original_state)
+                            bad_payloads=[{**shortened,"dispatch_id":"foreign-dispatch"},
+                                          {k:v for k,v in shortened.items() if k!="result"},
+                                          {k:v for k,v in shortened.items() if k!="context_preflight"},
+                                          {k:v for k,v in shortened.items() if k!="proposed_event"}]
+                            if "compile_validation" in shortened["result"]:
+                                bad_payloads.append({**shortened,"result":{k:v for k,v in shortened["result"].items()
+                                                                         if k!="compile_validation"}})
+                            if "compile_validation_ref" in shortened["result"]:
+                                bad_payloads.extend([
+                                    {**shortened,"result":{k:v for k,v in shortened["result"].items() if k!="compile_validation_ref"}},
+                                    {**shortened,"result":{**shortened["result"],"compile_validation":payload["result"]["compile_validation"]}},
+                                    {**shortened,"result":{**shortened["result"],"compile_validation_ref":{**compile,"sha256":"0"*64}}}])
+                            for bad_payload in bad_payloads:
+                                invalid_return=save(prefix+"closure-invalid-normalized.json",bad_payload)
+                                with self.assertRaises(CheckError):
+                                    publish_update(root,state_ref,before["sha256"],"finalize-return",
+                                                   {**final_request,"return":invalid_return})
+                                self.assertEqual((root/state_ref).read_bytes(),original_state)
+                        if shortened_lane and stage=="PREPARE_CODEBASE" and closure_unindexed in ("all","default"):
+                            # RT-25: manifest repair must happen before journal
+                            # preparation, under the same original claim and CAS.
+                            manifest_path=root/manifest["ref"]
+                            manifest_bytes=manifest_path.read_bytes()
+                            original_manifest=json.loads(manifest_bytes)
+                            surface=original_manifest["entries"][0]
+                            bad_manifests=[
+                                ({**original_manifest,"gaps":[{"surface_id":surface["surface_id"],"reason":"duplicate"}]},"duplicate surface_id"),
+                                ({**original_manifest,"entries":[{**surface,"signature":"different signature"}]},"Prepared signature differs"),
+                                ({**original_manifest,"entries":[]},"missing surface_id"),
+                                ({**original_manifest,"entries":[{**surface,"surface_id":"foreign"}]},"unapproved target")]
+                            for invalid_manifest,message in bad_manifests:
+                                try:
+                                    manifest_path.write_bytes(canonical_bytes(invalid_manifest))
+                                    with self.assertRaisesRegex(CheckError,message):
+                                        publish_update(root,state_ref,before["sha256"],"finalize-return",final_request)
+                                    self.assertEqual((root/state_ref).read_bytes(),original_state)
+                                finally:
+                                    manifest_path.write_bytes(manifest_bytes)
+                            compile_path=root/compile["ref"]
+                            compile_bytes=compile_path.read_bytes()
+                            try:
+                                compile_path.write_bytes(canonical_bytes({**payload["result"]["compile_validation"],"commands":["another command"]}))
+                                with self.assertRaisesRegex(CheckError,"compile_validation_ref differs"):
+                                    publish_update(root,state_ref,before["sha256"],"finalize-return",final_request)
+                                self.assertEqual((root/state_ref).read_bytes(),original_state)
+                                # The full inline legacy transport must still
+                                # enforce exact equality, never prefer stale facts.
+                                inline=save(prefix+"legacy-inline-preparation.json",payload)
+                                with self.assertRaisesRegex(CheckError,"differing fields commands"):
+                                    publish_update(root,state_ref,before["sha256"],"finalize-return",{**final_request,"return":inline})
+                                self.assertEqual((root/state_ref).read_bytes(),original_state)
+                            finally:
+                                compile_path.write_bytes(compile_bytes)
+                            from knowledge_finalization import journal_ref
+                            self.assertFalse((root/journal_ref(workflow,active)).exists())
                         with self.assertRaises(CheckError):
                             publish_update(root,state_ref,"0"*64,"finalize-return",final_request)
                         self.assertEqual((root/state_ref).read_bytes(),original_state)
+                        if shortened_lane and stage=="IMPLEMENTATION":
+                            from knowledge_finalization import journal_ref, CONTRACT_V2, CONTRACT_V4
+                            with patch("knowledge_activation.replace_locked",side_effect=OSError("normalized return pre-CAS fault")):
+                                with self.assertRaises(OSError):
+                                    publish_update(root,state_ref,before["sha256"],"finalize-return",final_request)
+                            self.assertEqual((root/state_ref).read_bytes(),original_state)
+                            normalized_journal_path=root/journal_ref(workflow,active)
+                            normalized_journal_bytes=normalized_journal_path.read_bytes()
+                            self.assertEqual(json.loads(normalized_journal_bytes)["contract"],CONTRACT_V2 if b2_profile else CONTRACT_V4)
+                            self.assertEqual(recovery_status(root,persisted)["finalization"]["status"],"prepared")
                         if stop_indexed and stage=="IMPLEMENTATION":
                             from knowledge_finalization import journal_ref
                             from check_knowledge_targets import canonical_digest as indexed_stop_digest
@@ -4562,11 +5036,17 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                             new_entry["candidate"]=json.loads((root/result["journal"]["ref"]).read_bytes())["index_entry"]["candidate"]
                         expected_index=original_index+([new_entry] if unindexed_finalization else [])
                         self.assertEqual(published["metadata"]["raw_context"]["agent_outputs"],expected_index)
-                        self.assertEqual(published["execution"]["dispatch_return"],original_delivery)
+                        self.assertEqual("dispatch_return" in published["execution"],original_delivery_present)
+                        self.assertEqual(published["execution"].get("dispatch_return"),original_delivery)
                         self.assertEqual(published["execution"].get("advisor_reconciliation"),original_advisor)
                         if review:
                             self.assertEqual(published["execution"]["review_cycle"],old_cycle+(1 if event!="blocked" else 0))
-                            self.assertEqual(published["execution"]["project_knowledge"]["review"],resolved["review"])
+                            expected_review=copy.deepcopy(resolved["review"])
+                            if expected_review is not None and shortened_lane:
+                                # The comparison used the full envelope; the
+                                # committed review must pin the actual raw bytes.
+                                expected_review["return"]=final_request["return"]
+                            self.assertEqual(published["execution"]["project_knowledge"]["review"],expected_review)
                         self.assertEqual(published["execution"]["project_knowledge"]["boundary_history"],
                                          original_history+[result["resolution"]])
                         if unindexed_finalization:
@@ -4580,7 +5060,18 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                         self.assertEqual(replay["resolution"],result["resolution"])
                         self.assertEqual((root/state_ref).read_bytes(),after)
                         resolution_request.update(acceptance=result["acceptance"],receipt=result["receipt"],resolution=result["resolution"])
+                        resolution_request["return"]=final_request["return"]
                         resolution=json.loads((root/result["resolution"]["ref"]).read_bytes())
+                        if legacy_tester_seal and agent=="tester" and success:
+                            receipt=json.loads((root/result["receipt"]["ref"]).read_bytes())
+                            deps=receipt["stage_dependencies"]
+                            self.assertNotIn("plan",deps)
+                            self.assertNotIn("report_evidence",deps)
+                            self.assertIn("manifest" if variant=="tester.pre" else "case_evidence",deps)
+                        if tester_facade and agent=="tester" and success and variant=="tester.verify":
+                            self.assertIn({"original":post_case_evidence,"snapshot":{
+                                "ref":folder+"core-artifact-"+post_case_evidence["sha256"]+".bin",
+                                "sha256":post_case_evidence["sha256"]}},resolution["artifact_snapshots"])
                         if profile_finalization:
                             journal=json.loads((root/result["journal"]["ref"]).read_bytes())
                             self.assertEqual(journal["contract_profile"],persisted["execution"]["project_knowledge"]["contract_profile"])
@@ -4588,6 +5079,56 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                                 self.assertEqual(journal["index_entry"]["candidate"],resolution["result_candidate"])
                             if harness_lifecycle:
                                 self.assertEqual(journal["request"]["context_observation"],resolution["context_observation"])
+                        journal=json.loads((root/result["journal"]["ref"]).read_bytes())
+                        # W05a.2a: actual fresh protected finalization and
+                        # replay retain deterministic metadata, not new facts.
+                        from knowledge_finalization import CONTRACT, CONTRACT_V2, CONTRACT_V3, CONTRACT_V4, verify_committed
+                        if (b2_profile and unindexed_finalization) or unindexed_plain:
+                            from check_result_contract import extract_payload
+                            from knowledge_core import pointer as original_pointer
+                            from knowledge_delivery_revision import snapshot_ref
+                            raw_snapshot=snapshot_ref(workflow,resolution["return"]["sha256"])
+                            if b2_profile:
+                                candidate_record=original_pointer(root,workflow,resolution["result_candidate"])
+                                self.assertEqual(candidate_record["raw_snapshot"],raw_snapshot)
+                            saved_raw=original_pointer(root,workflow,raw_snapshot,json=False)
+                            raw_payload,raw_errors=extract_payload(saved_raw.decode("utf-8-sig"))
+                            self.assertFalse(raw_errors)
+                            ref_only=shortened_lane and stage=="PREPARE_CODEBASE" and closure_unindexed in ("all","default")
+                            self.assertEqual(journal["contract"],CONTRACT_V4 if unindexed_plain else CONTRACT_V3 if ref_only else CONTRACT_V2)
+                            if shortened_lane and stage=="IMPLEMENTATION":
+                                self.assertEqual(normalized_journal_path.read_bytes(),normalized_journal_bytes)
+                            expected_projection={
+                                "contract":"knowledge-normalized-return/v3" if unindexed_plain else "knowledge-normalized-return/v2" if ref_only else "knowledge-normalized-return/v1",
+                                "dispatch":boundary["dispatch"],
+                                "claim":resolution["claim"],"raw_return":resolution["return"],
+                                "raw_snapshot":raw_snapshot,
+                                "envelope":{**(payload if shortened_lane else raw_payload),"executor_agent":dispatch["agent"]}}
+                            if unindexed_plain:
+                                expected_projection.update(ordinary_snapshot=snapshot_ref(workflow,resolution["diagnostic"]["sha256"]),
+                                                           acceptance_snapshot=snapshot_ref(workflow,resolution["acceptance"]["sha256"]))
+                            if ref_only:
+                                expected_projection["compile_evidence"]={"original":compile,"snapshot":snapshot_ref(workflow,compile["sha256"])}
+                            self.assertEqual(journal["normalized_return"],expected_projection)
+                            if shortened_lane:
+                                self.assertEqual(raw_payload,shortened)
+                                self.assertNotIn("dispatch_id",raw_payload)
+                                self.assertEqual(journal["normalized_return"]["envelope"]["dispatch_id"],did)
+                            self.assertEqual((root/final_request["return"]["ref"]).read_bytes(),saved_raw)
+                            self.assertEqual(verify_committed(root,workflow,boundary,resolution,historical=True),journal)
+                            forged=copy.deepcopy(journal)
+                            forged["normalized_return"]["envelope"]["dispatch_id"]="forged"
+                            def forged_pointer(*args,**kwargs):
+                                if args[2]==resolution["finalization_journal"]:
+                                    return forged
+                                return original_pointer(*args,**kwargs)
+                            with patch("knowledge_core.pointer",side_effect=forged_pointer):
+                                with self.assertRaisesRegex(CheckError,"differs from prepared finalization journal"):
+                                    verify_committed(root,workflow,boundary,resolution,historical=True)
+                            self.assertEqual((root/state_ref).read_bytes(),after)
+                        else:
+                            self.assertEqual(journal["contract"],CONTRACT)
+                            self.assertNotIn("normalized_return",journal)
                     else:
                         result = publish_update(root, state_ref, before["sha256"],
                             "review-commit" if review else "commit", resolution_request)
@@ -4960,8 +5501,30 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                             self.assertEqual(persisted["testing"]["source_state"],"TEST_REMEDIATION")
                     elif review:
                         completion=save(folder+"completion.json",complete(root,persisted))
+                        if tester_facade:
+                            dependency_path=root/post_case_evidence["ref"]
+                            dependency_bytes=dependency_path.read_bytes()
+                            before_completion=(root/state_ref).read_bytes()
+                            try:
+                                dependency_path.write_bytes(dependency_bytes+b" ")
+                                with self.assertRaises(CheckError):
+                                    advance(passed_event,target,completion)
+                                self.assertEqual((root/state_ref).read_bytes(),before_completion)
+                            finally:
+                                dependency_path.write_bytes(dependency_bytes)
                         advance(passed_event,target,completion)
                     else:
+                        if tester_facade and stage=="TESTING":
+                            dependency_path=root/post_case_evidence["ref"]
+                            dependency_bytes=dependency_path.read_bytes()
+                            before_transition=(root/state_ref).read_bytes()
+                            try:
+                                dependency_path.write_bytes(dependency_bytes+b" ")
+                                with self.assertRaises(CheckError):
+                                    advance(passed_event,target)
+                                self.assertEqual((root/state_ref).read_bytes(),before_transition)
+                            finally:
+                                dependency_path.write_bytes(dependency_bytes)
                         if stage=="PRE_IMPLEMENT_TESTING":
                             manifest=root/persisted["artifacts"]["base_spec_test_manifest"]
                             original=manifest.read_bytes()
@@ -4991,6 +5554,36 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
             self.assertEqual(persisted["current_state"],"COMPLETED")
             self.assertEqual(persisted["execution"]["project_knowledge"]["completion"],completion)
             self.assertEqual(historical(root,persisted)["resolution_count"],expected_count)
+            if planning_trace:
+                # Historical replay consumes the exact approved source snapshot,
+                # not a new projection derived from mutable planning aliases.
+                pair=trace["sources"]["spec"]
+                snapshot_path=root/pair["snapshot"]["ref"]
+                original=snapshot_path.read_bytes()
+                try:
+                    snapshot_path.write_bytes(original+b" ")
+                    with self.assertRaises(CheckError):
+                        historical(root,persisted)
+                finally:
+                    snapshot_path.write_bytes(original)
+                self.assertEqual(historical(root,persisted)["resolution_count"],expected_count)
+            if tester_facade:
+                # Historical verification must use the retained snapshot,
+                # not the mutable POST case evidence alias.
+                dependency_path=root/post_case_evidence["ref"]
+                dependency_bytes=dependency_path.read_bytes()
+                snapshot=root/(folder+"core-artifact-"+post_case_evidence["sha256"]+".bin")
+                snapshot_bytes=snapshot.read_bytes()
+                try:
+                    dependency_path.unlink()
+                    self.assertEqual(historical(root,persisted)["resolution_count"],expected_count)
+                    snapshot.write_bytes(snapshot_bytes+b" ")
+                    with self.assertRaises(CheckError):
+                        historical(root,persisted)
+                finally:
+                    snapshot.write_bytes(snapshot_bytes)
+                    dependency_path.write_bytes(dependency_bytes)
+                self.assertEqual(historical(root,persisted)["resolution_count"],expected_count)
             if logical_staging:
                 # The terminal reader must accept the exact approved v2
                 # schedule, but not a later edit to the immutable schedule.
@@ -5037,16 +5630,27 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                 item=json.loads((root/ptr["ref"]).read_text(encoding="utf-8"))
                 snapshots.extend(item.get("artifact_snapshots",[]))
             self.assertTrue(snapshots)
-            if b2_profile:
+            if b2_profile or closure_unindexed=="default":
                 # All committed raw inputs must remain verifiable without
                 # original aliases, including pointers in ordinary decisions.
                 records=[json.loads((root/ptr["ref"]).read_text(encoding="utf-8")) for ptr in history]
-                candidate=json.loads((root/records[0]["result_candidate"]["ref"]).read_text(encoding="utf-8"))
+                candidate=(json.loads((root/records[0]["result_candidate"]["ref"]).read_text(encoding="utf-8"))
+                           if b2_profile else json.loads((root/records[0]["finalization_journal"]["ref"]).read_text(encoding="utf-8"))["normalized_return"])
                 aliases={}
                 for item in records:
                     for field in ("return","acceptance","diagnostic"):
                         original=root/item[field]["ref"]
                         aliases[original]=original.read_bytes()
+                compile_snapshots=[]
+                if closure_unindexed in ("all","default") and preparation:
+                    for item in records:
+                        j=json.loads((root/item["finalization_journal"]["ref"]).read_bytes())
+                        compile_evidence=j.get("normalized_return",{}).get("compile_evidence")
+                        if compile_evidence:
+                            compile_path=root/compile_evidence["original"]["ref"]
+                            aliases[compile_path]=compile_path.read_bytes()
+                            compile_snapshots.append(root/compile_evidence["snapshot"]["ref"])
+                    self.assertTrue(compile_snapshots)
                 try:
                     for i,original in enumerate(aliases):
                         if i%2:
@@ -5059,6 +5663,14 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                         content=target.read_bytes()
                         try:
                             target.write_bytes(b"tampered committed snapshot")
+                            with self.assertRaises(CheckError):
+                                historical(root,persisted)
+                        finally:
+                            target.write_bytes(content)
+                    for target in compile_snapshots:
+                        content=target.read_bytes()
+                        try:
+                            target.write_bytes(b"tampered compile snapshot")
                             with self.assertRaises(CheckError):
                                 historical(root,persisted)
                         finally:
@@ -5144,7 +5756,8 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                         historical(root,altered)
                     self.assertEqual(historical(root,persisted)["resolution_count"],expected_count)
                 else:
-                    self.assertEqual([len(e.get("correction_lineage",[])) for b,e in records],[1,1,0,0])
+                    self.assertEqual([len(e.get("correction_lineage",[])) for b,e in records],
+                                     [0]*len(records) if closure_unindexed=="default" else [1,1,0,0])
                 expected=sha256((root/state_ref).read_bytes())
                 if harness_post_retry:
                     diagnostic=save(folder+"terminal-binding-recovery.json",retained_binding(root,persisted,{})["diagnostic"])
