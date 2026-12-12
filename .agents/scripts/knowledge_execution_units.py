@@ -260,26 +260,50 @@ def verify_retained(root, plan, approval, *, historical=False):
 
 
 UNIT_REVISION_CONTRACT = "knowledge-pre-unit-revision/v1"
+POST_UNIT_REVISION_CONTRACT = "knowledge-post-unit-remediation/v1"
 
 
 def pre_unit_revision(root, workflow, previous_ref, previous_plan_ref, old_intent, old_plan,
                       plan, scope, records, *, historical=False):
-    """Narrow existing PRE -> planning -> new approval route.
+    """Existing PRE reapproval route, with independently checked ancestors."""
+    from knowledge_staging_schedule import unit_schedule
+    if unit_schedule(old_intent.get("staging_schedule")) and old_intent.get("previous_intent_digest"):
+        verify_pre_migration_chain(root,workflow,previous_ref,old_intent,old_plan,records)
+    return _derive_pre_unit_revision(root,workflow,previous_ref,previous_plan_ref,old_intent,
+                                     old_plan,plan,scope,records,historical=historical)
 
-    No implementation allocation may predate this revision. A genuinely
-    changed unit mapping is a new checked plan, not a retry or inherited
-    success. The old PRE receipt/history and original aggregate baseline
-    remain authoritative through the existing intent binder.
+
+def _derive_pre_unit_revision(root, workflow, previous_ref, previous_plan_ref, old_intent, old_plan,
+                              plan, scope, records, *, historical=False):
+    """No implementation allocation may predate a PRE revision.
+
+    A changed unallocated mapping is checked under a new approval, not an
+    inherited success or an implementation retry. Retain every prior result.
     """
     from knowledge_core import pointer
     from knowledge_result_lineage import committed_payload
+    from knowledge_staging_schedule import (unit_schedule, LOGICAL_MIGRATION_CONTRACT, _debt_keys,
+                                            logical_migration,split_migration_prefix,validate_migration)
+    schedule=old_intent.get("staging_schedule")
+    prior_migration=logical_migration(old_plan)
+    logical=(unit_schedule(schedule) and schedule==scope.get("staging_schedule")
+             and old_intent.get("enabled") is True
+             and old_plan.get("outcome")=="passed" and plan.get("outcome")=="passed"
+             and bool(old_plan.get("unit_staging_candidate")) and bool(plan.get("unit_staging_candidate")))
+    if logical:
+        validate_migration(old_intent,schedule,prior_migration)
+        if prior_migration is not None:
+            _,current=split_migration_prefix(prior_migration,records,previous_ref["sha256"])
+            logical=bool(current)
+        else:
+            logical=all(b.get("intent_digest")==previous_ref["sha256"] for b,_ in records)
     if ("execution_unit_projection" not in old_plan or "execution_unit_projection" not in plan
-            or old_intent.get("staging_schedule") is not None or scope.get("staging_schedule") is not None
+            or (not logical and (schedule is not None or scope.get("staging_schedule") is not None))
             or plan.get("previous_intent_digest")!=previous_ref["sha256"]
             or old_plan.get("plan_digest")!=old_intent.get("plan_digest")
             or old_plan.get("workflow_id")!=workflow or plan.get("workflow_id")!=workflow
-            or plan.get("outcome") not in ("not_enabled","enabled_no_capture_required")
-            or old_plan.get("outcome") not in ("not_enabled","enabled_no_capture_required")
+            or (not logical and (plan.get("outcome") not in ("not_enabled","enabled_no_capture_required")
+                or old_plan.get("outcome") not in ("not_enabled","enabled_no_capture_required")))
             or not records or any(b.get("state") not in ("PREPARE_CODEBASE","PRE_IMPLEMENT_TESTING")
                                   or b.get("execution_unit_id") for b,_ in records)):
         raise CheckError("execution_unit_revision_unsupported",
@@ -294,17 +318,293 @@ def pre_unit_revision(root, workflow, previous_ref, previous_plan_ref, old_inten
     if (issues or payload.get("proposed_event")!="spec_or_scope_change_required"
             or payload.get("dispatch_id")!=boundary["dispatch_id"]
             or receipt.get("intent_digest")!=previous_ref["sha256"]
-            or receipt.get("findings")!=[] or receipt.get("pending")!=[]
-            or receipt.get("outcome") not in ("not_enabled","enabled_no_capture_required")
+            or receipt.get("findings")!=[]
+            or (not logical and (receipt.get("pending")!=[]
+                or receipt.get("outcome") not in ("not_enabled","enabled_no_capture_required")))
             or receipt.get("ordinary_success") is not False
             or boundary.get("approval_snapshot",{}).get("knowledge_approval_ref")!=old_intent["approval_ref"]):
         reject("Unit revision requires exact reconciled debt-free PRE evidence")
     verify_retained(root,old_plan,boundary["approval_snapshot"],historical=historical)
+    migration={}
+    if logical:
+        provenance=pointer(root,workflow,boundary["intent_provenance"],historical=historical)
+        if provenance.get("intent")!=previous_ref or provenance.get("plan_check")!=previous_plan_ref:
+            reject("Logical PRE revision differs from retained predecessor plan approval")
+        debt=verify_retained_unit_debt(root,workflow,records,len(records)-1,receipt,schedule,historical=historical)
+        pending=_debt_keys(receipt.get("pending"),set(old_intent["planned_paths"]))
+        if not pending or debt["disposition"]!="deferred" or receipt.get("outcome")!="pending":
+            reject("Logical PRE revision requires retained outstanding debt on a reconciled scope-change return")
+        declaration=old_intent["declaration"]
+        migration={"logical_debt_migration":{
+            "contract":LOGICAL_MIGRATION_CONTRACT,"schedule_digest":canonical_digest(schedule),
+            "declaration_digest":old_intent["declaration_digest"],
+            "planned_paths":old_intent["planned_paths"],
+            "pending":[list(key) for key in sorted(pending)],
+            "registry_identity":canonical_digest(receipt["actual_registry"]),
+            "registry_digest":receipt["registry_digest"],"snapshot_digest":receipt["snapshot_digest"],
+            "fulfilled_docs":sorted(set(old_intent["fulfilled_docs"]) |
+                {target["doc"] for cap,target in declaration["targets"].items()
+                 if ("target_doc_pending",cap,target["doc"]) not in pending})}}
+        if prior_migration is not None:
+            migration["previous_migration_digest"]=canonical_digest(prior_migration)
     return {"contract":UNIT_REVISION_CONTRACT,"previous_intent":previous_ref,
             "previous_plan_check":previous_plan_ref,"previous_result":previous_result,
             "prior_projection_digest":old_plan["execution_unit_projection"]["units_digest"],
             "projection_digest":plan["execution_unit_projection"]["units_digest"],
-            "closed_count":len(records),"closed_digest":canonical_digest(records)}
+            "closed_count":len(records),"closed_digest":canonical_digest(records),**migration}
+
+
+def verify_pre_migration_chain(root,workflow,intent_ref,intent,plan,records):
+    """Iteratively rederive each retained PRE debt migration, without trusting
+    a claimed predecessor digest or recursively replaying an unbounded chain.
+    Only the current intent may have later implementation allocations.
+    """
+    from knowledge_core import pointer
+    from knowledge_staging_schedule import logical_migration,split_migration_prefix,validate_migration
+    seen=set()
+    while intent.get("previous_intent_digest") is not None:
+        digest=intent_ref["sha256"]
+        if digest in seen:
+            reject("Logical PRE migration contains a predecessor cycle")
+        seen.add(digest)
+        proof=logical_migration(plan)
+        validate_migration(intent,intent.get("staging_schedule"),proof)
+        prefix,_=split_migration_prefix(proof,records,digest)
+        predecessor_ref=proof["previous_intent"]
+        predecessor_plan_ref=proof["previous_plan_check"]
+        predecessor=pointer(root,workflow,predecessor_ref,historical=True)
+        predecessor_plan=pointer(root,workflow,predecessor_plan_ref,historical=True)
+        scope=pointer(root,workflow,plan["scope_check"],historical=True)
+        expected=_derive_pre_unit_revision(root,workflow,predecessor_ref,predecessor_plan_ref,
+                    predecessor,predecessor_plan,plan,scope,prefix,historical=True)
+        verify_pre_migration_intent(predecessor,intent,plan)
+        if proof!=expected or intent["approval_ref"]==predecessor["approval_ref"]:
+            reject("Logical PRE migration ancestor differs from exact approved lineage")
+        intent_ref,intent,plan,records=predecessor_ref,predecessor,predecessor_plan,prefix
+    validate_migration(intent,intent.get("staging_schedule"),logical_migration(plan))
+    if any(b.get("intent_digest")!=intent_ref["sha256"] for b,_ in records):
+        reject("Logical PRE migration origin differs from retained first intent")
+
+
+def verify_pre_migration_intent(previous,intent,plan):
+    from knowledge_staging_schedule import logical_migration,validate_migration
+    proof=logical_migration(plan)
+    if proof is None:
+        return
+    anchor=validate_migration(intent,intent.get("staging_schedule"),proof)
+    if (intent.get("enabled") is not True or intent.get("staging_schedule")!=previous.get("staging_schedule")
+            or intent.get("declaration")!=previous.get("declaration")
+            or intent.get("prospective_registry")!=previous.get("prospective_registry")
+            or intent.get("accuracy_docs")!=previous.get("accuracy_docs")
+            or intent.get("superseded_rationales")!=[]
+            or anchor["planned_paths"]!=previous.get("planned_paths")):
+        reject("Logical PRE revision must retain exact declaration, schedule and migrated obligations")
+
+
+def debt_free_unit_intent(intent, outcome):
+    """Only disabled or enabled no-capture intents qualify for this lane."""
+    if outcome=="not_enabled":
+        return intent.get("enabled") is False
+    declaration=intent.get("declaration")
+    return (outcome=="enabled_no_capture_required" and intent.get("enabled") is True
+            and isinstance(declaration,dict) and declaration.get("targets")=={}
+            and declaration.get("changes")=={} and not declaration.get("bootstrap"))
+
+
+SETTLED_CAPTURE_REVISION_CONTRACT = "knowledge-settled-capture-revision/v1"
+
+
+def verify_post_unit_intent(previous, intent, plan):
+    """Verify the new intent against retained debt-free authority, not today's declarations."""
+    proof = plan.get("unit_revision", {}).get("settled_capture")
+    if proof is None:
+        if not debt_free_unit_intent(intent, plan.get("outcome")):
+            reject("Post-unit revision cannot introduce knowledge capture debt")
+        return
+    if (not isinstance(proof,dict) or proof.get("contract") != SETTLED_CAPTURE_REVISION_CONTRACT
+            or plan.get("outcome") != "passed" or intent.get("enabled") is not True
+            or intent.get("staging_schedule") is not None
+            or intent.get("staging_ref") is not None or intent.get("staging_digest") is not None
+            or intent.get("declaration") != previous.get("declaration")
+            or intent.get("declaration_digest") != proof.get("declaration_digest")
+            or previous.get("declaration_digest") != proof.get("declaration_digest")
+            or canonical_digest(previous.get("staging_schedule")) != proof.get("schedule_digest")
+            or intent.get("prospective_registry") != previous.get("prospective_registry")
+            or intent.get("transition_registry") != previous.get("prospective_registry")
+            or intent.get("transition_registry_digest") != proof.get("registry_digest")
+            or intent.get("accuracy_docs") != previous.get("accuracy_docs")
+            or intent.get("fulfilled_docs") != proof.get("fulfilled_docs")
+            or intent.get("superseded_rationales") != []):
+        reject("Settled capture revision must preserve fulfilled obligations and exact knowledge declaration")
+
+
+def post_unit_revision(root, state, previous_ref, previous_plan_ref, old_intent,
+                       old_plan, plan, scope, records, *, entry, historical=False):
+    """Retain an already completed implementation across a first remediation approval.
+
+    No prior unit is re-enrolled or declared successful under the new intent.
+    Only a debt-free scope extension with unchanged unit mapping is supported.
+    A previously staged capture may retire its schedule only after the exact
+    writer and final testing have reconciled all obligations.
+    Original aggregate proof and review route remain authoritative.
+    """
+    from knowledge_core import pointer
+    from knowledge_result_lineage import committed_payload, committed_evidence_map
+    from knowledge_transition_history import verify_entry
+    workflow = state["workflow_id"]
+    k = state["execution"]["project_knowledge"]
+    history = state["history"]
+    old_projection = old_plan.get("execution_unit_projection")
+    projection = plan.get("execution_unit_projection")
+    from knowledge_staging_schedule import unit_schedule,logical_migration,split_migration_prefix
+    from check_knowledge_targets import INDEX, is_domain_doc
+    declaration = old_intent.get("declaration")
+    settled_capture = (old_plan.get("outcome") == "passed"
+                       and old_intent.get("enabled") is True
+                       and unit_schedule(old_intent.get("staging_schedule"))
+                       and bool(old_plan.get("unit_staging_candidate"))
+                       and isinstance(declaration, dict)
+                       and bool(declaration.get("targets") or declaration.get("changes")))
+    migrated_capture=settled_capture and logical_migration(old_plan) is not None
+    current_records=records
+    if migrated_capture:
+        verify_pre_migration_chain(root,workflow,previous_ref,old_intent,old_plan,records)
+        _,current_records=split_migration_prefix(logical_migration(old_plan),records,previous_ref["sha256"])
+    if ("contract_profile" in k or not old_projection or not projection
+            or (old_intent.get("previous_intent_digest") is not None and not migrated_capture)
+            or scope.get("staging_schedule") is not None
+            or (not settled_capture and (old_intent.get("staging_schedule") is not None
+                or not debt_free_unit_intent(old_intent,old_plan.get("outcome"))))
+            or (settled_capture and any(path.casefold()==INDEX.casefold() or is_domain_doc(path)
+                for path in set(plan["planned_paths"])-set(old_plan["planned_paths"])))
+            or plan.get("outcome") != old_plan.get("outcome")
+            or plan.get("previous_intent_digest") != previous_ref["sha256"]
+            or old_plan.get("plan_digest") != old_intent.get("plan_digest")
+            or old_plan.get("workflow_id") != workflow or plan.get("workflow_id") != workflow
+            or projection["units"] != old_projection["units"]
+            or (handover_owners(old_plan) and not settled_capture) or reuse_only_paths(old_plan)
+            or any(not unit["required"] or unit.get("allow_dependency_revalidation")
+                   for unit in by_id(old_plan).values())
+            or not set(old_plan["planned_paths"]) < set(plan["planned_paths"])
+            or {p.casefold() for p in set(plan["planned_paths"])-set(old_plan["planned_paths"])}
+                & {p.casefold() for p in old_plan["planned_paths"]}
+            or not current_records or any(b["intent_digest"] != previous_ref["sha256"] for b,_ in current_records)
+            or type(entry) is not int or not 0 < entry <= len(history)
+            or any(b["entry_sequence"] >= entry for b,_ in records)):
+        raise CheckError("execution_unit_revision_unsupported",
+                         "Post-allocation reapproval requires first debt-free disjoint remediation scope extension and unchanged unit mapping")
+    route = history[entry-1]
+    if (route.get("from_state"),route.get("event"),route.get("to_state")) != (
+            "CODE_REVIEW","findings_found","REMEDIATION_APPROVAL"):
+        reject("Post-unit revision requires actual review scope-expansion route")
+    boundary,resolution = records[-1]
+    if (boundary.get("state") != "CODE_REVIEW" or resolution.get("outcome") != "failed"
+            or not resolution.get("completed_review_cycle") or not resolution.get("return")):
+        reject("Post-unit revision requires latest completed scope-expanding review")
+    payload,issues = committed_payload(root,workflow,boundary,resolution,historical=True)
+    if issues or not isinstance(payload,dict) or payload.get("proposed_event") != "findings_found":
+        reject("Post-unit revision review does not request findings remediation")
+    transitions = [i for i,h in enumerate(history[:entry]) if h.get("ordinary_decision")]
+    refs = k.get("transition_provenance",[])
+    if not transitions or len(refs) < len(transitions) or transitions[-1] != entry-1:
+        reject("Post-unit revision lacks retained ordinary transition provenance")
+    retained = committed_evidence_map(root,workflow,records,historical=True)
+    def checked_transition(i):
+        ref = refs[transitions.index(i)]
+        _,value = verify_entry(root,state,i,ref,strict=True,historical=True,retained=retained)
+        if value.get("intent") != previous_ref or value.get("plan_check") != previous_plan_ref:
+            reject("Post-unit revision transition differs from predecessor intent or plan")
+        return ref,value
+    review_ref,review = checked_transition(entry-1)
+    if review.get("resolution") != k["boundary_history"][len(records)-1]:
+        reject("Post-unit revision review transition does not use latest resolution")
+    exit_index = next((i for i in reversed(transitions[:-1])
+                       if history[i].get("from_state") == "IMPLEMENTATION"
+                       and history[i].get("to_state") == "TESTING"),None)
+    if exit_index is None:
+        reject("Post-unit revision lacks an implementation aggregate transition")
+    exit_ref,exit_value = checked_transition(exit_index)
+    prefix = [(b,e) for b,e in records if b["entry_sequence"] <= exit_index]
+    if not prefix or exit_value.get("resolution") != k["boundary_history"][len(prefix)-1]:
+        reject("Post-unit revision aggregate uses a different resolution frontier")
+    aggregate_proof = aggregate(root,{**state,"history":history[:exit_index],"current_state":"IMPLEMENTATION"},
+                                old_plan,prefix,previous_ref["sha256"],historical=True)
+    if not aggregate_proof or exit_value.get("execution_unit_aggregate") != aggregate_proof:
+        reject("Post-unit revision implementation aggregate differs from retained evidence")
+    if not historical:
+        original_state={**state,"history":history[:exit_index],"current_state":"IMPLEMENTATION"}
+        for uid, ref in aggregate_proof["unit_receipts"].items():
+            snapshot=pointer(root,workflow,ref,historical=True)["execution_unit_completion"]["snapshot"]
+            if settled_capture and handover_owners(old_plan):
+                owner, unit_resolution=completion_record(original_state,old_plan,prefix,previous_ref["sha256"],uid)
+                if unit_resolution["receipt"] != ref:
+                    reject("Post-unit revision retained owner differs from aggregate")
+                snapshot=_handover_frontier(root,original_state,old_plan,prefix,owner,unit_resolution,snapshot,
+                                            historical=True,target_unit=None)
+            if unit_snapshot(root,snapshot)!=snapshot:
+                reject("Post-unit revision retained implementation snapshot is stale")
+    if any(b.get("state") == "IMPLEMENTATION" for b,_ in records[len(prefix):]):
+        reject("Post-unit revision has unaccounted implementation allocations")
+    result_boundary,result = records[-2] if len(records) >= 2 else ({},{})
+    previous_result = result.get("receipt")
+    if (result_boundary.get("state") != "TESTING" or result.get("outcome") != "accepted"
+            or not previous_result):
+        reject("Post-unit revision requires accepted final testing before review")
+    receipt = pointer(root,workflow,previous_result,historical=True)
+    if (receipt.get("intent_digest") != previous_ref["sha256"]
+            or receipt.get("pending") != [] or receipt.get("findings") != []
+            or receipt.get("ordinary_success") is not True
+            or receipt.get("outcome") != old_plan["outcome"]):
+        reject("Post-unit revision cannot migrate unresolved knowledge debt")
+    readiness=pointer(root,workflow,boundary["readiness"],historical=True)
+    if (resolution.get("receipt")!=boundary["readiness"]
+            or readiness.get("intent_digest")!=previous_ref["sha256"]
+            or readiness.get("latest_result_sha256")!=previous_result["sha256"]
+            or readiness.get("pending")!=[] or readiness.get("findings")!=[]):
+        reject("Post-unit revision review does not retain the debt-free final test result")
+    verify_retained(root,old_plan,exit_value["approval"],historical=True)
+    capture_proof={}
+    if settled_capture:
+        schedule=old_intent["staging_schedule"]
+        debt=verify_retained_unit_debt(root,workflow,records,len(records)-2,receipt,schedule,historical=True)
+        if (debt["disposition"]!="reconciled" or receipt.get("staging_schedule") != schedule
+                or receipt.get("unit_debt",{}).get("disposition") != "reconciled"
+                or not aggregate_proof.get("knowledge_writer_receipt")
+                or receipt.get("actual_registry") != old_intent["prospective_registry"]
+                or not isinstance(receipt.get("registry_digest"),str)
+                or receipt.get("unit_debt",{}).get("pending_after") != []):
+            reject("Post-unit capture revision requires exact settled writer and final debt proof")
+        capture_proof={"settled_capture":{
+            "contract":SETTLED_CAPTURE_REVISION_CONTRACT,
+            "schedule_digest":canonical_digest(schedule),
+            "declaration_digest":old_intent["declaration_digest"],
+            "registry_digest":receipt["registry_digest"],
+            "fulfilled_docs":sorted(set(old_intent["fulfilled_docs"]) |
+                                    {target["doc"] for target in declaration["targets"].values()})}}
+    return {"contract":POST_UNIT_REVISION_CONTRACT,"previous_intent":previous_ref,
+            "previous_plan_check":previous_plan_ref,"previous_result":previous_result,
+            "prior_projection_digest":old_projection["units_digest"],"projection_digest":projection["units_digest"],
+            "closed_count":len(records),"closed_digest":canonical_digest(records),"entry_sequence":entry,
+            "aggregate_transition":exit_ref,"review_transition":review_ref,"aggregate":aggregate_proof,
+            **capture_proof}
+
+
+def unit_revision_approval(root, workflow, plan, approval, *, historical=False):
+    """A remediation approval may extend scope, never reset implementation authority."""
+    proof=plan.get("unit_revision",{})
+    if proof.get("contract") != POST_UNIT_REVISION_CONTRACT:
+        return
+    from knowledge_core import pointer
+    prior=pointer(root,workflow,proof["aggregate_transition"],historical=historical)["approval"]
+    old_plan=pointer(root,workflow,proof["previous_plan_check"],historical=historical)
+    added=set(plan["planned_paths"])-set(old_plan["planned_paths"])
+    if (approval.get("remediation_status") not in ("approved","granted")
+            or approval.get("knowledge_approval_ref") != approval.get("remediation_approval_ref")
+            or any(sorted(approval.get(key,[])) != sorted(prior.get(key,[]))
+                   for key in ("approved_scope","approved_verification_scope"))
+            or set(approval.get("approved_remediation_scope",[])) != added
+            or approval.get("approved_remediation_verification_scope",[])):
+        reject("Post-unit revision approval must retain original role scope and authorize only the disjoint production extension")
 
 
 def verify_live_unit_revision(root,state,plan,intent,scope):
@@ -328,32 +628,71 @@ def verify_live_unit_revision(root,state,plan,intent,scope):
         reject("Unit revision lacks exact predecessor plan provenance")
     records=closed(root,workflow,k)
     prefix=[(b,e) for b,e in records if b["intent_digest"]!=k["intent"]["sha256"]]
-    expected=pre_unit_revision(root,workflow,previous_ref,proof["previous_plan_check"],
-                               previous,prior_plan,plan,scope,prefix)
+    if proof.get("contract")==POST_UNIT_REVISION_CONTRACT:
+        current=next((item for item in chain if item.get("intent")==k["intent"]),None)
+        entry=current["entry_sequence"] if current else len(state["history"])
+        if (current and current.get("source_state")!="REMEDIATION_APPROVAL"
+                or current is None and state["current_state"]!="REMEDIATION_APPROVAL"):
+            reject("Post-unit revision requires explicit remediation approval provenance")
+        expected=post_unit_revision(root,state,previous_ref,proof["previous_plan_check"],
+                                    previous,prior_plan,plan,scope,prefix,entry=entry)
+        unit_revision_approval(root,workflow,plan,state["approval"])
+        verify_post_unit_intent(previous,intent,plan)
+        from knowledge_plan_trace import verify_post_unit_trace_revision
+        verify_post_unit_trace_revision(root,prior_plan,plan)
+    else:
+        expected=pre_unit_revision(root,workflow,previous_ref,proof["previous_plan_check"],
+                                   previous,prior_plan,plan,scope,prefix)
+        verify_pre_migration_intent(previous,intent,plan)
     if proof!=expected or intent["approval_ref"]==previous["approval_ref"]:
         reject("Unit revision requires retained predecessor and new explicit approval")
 
 
 def require_supported_execution(knowledge, plan, scope):
-    """Fresh sequential units and narrow checked PRE reapproval; other lanes fail closed."""
+    """Fresh sequential units and narrow checked PRE/remediation reapproval; other lanes fail closed."""
     from knowledge_staging_schedule import unit_schedule
     schedule = scope.get("staging_schedule")
     revalidation = any(unit.get("allow_dependency_revalidation") for unit in by_id(plan).values())
-    if revalidation and (schedule is not None or handover_owners(plan)):
+    if revalidation and ((schedule is not None and not staged_repair_enabled(plan))
+                         or (handover_owners(plan) and not shared_repair_enabled(plan))):
         raise CheckError("execution_unit_revalidation_unsupported",
-                         "Dependency revalidation requires disjoint units without knowledge staging")
+                         "Dependency revalidation requires a supported disjoint or ordered two-owner POST repair plan")
     if unit_schedule(schedule):
-        if any(unit.get("handover_paths") for unit in by_id(plan).values()):
-            raise CheckError("unit_staging_not_enabled",
-                             "Shared handover with logical knowledge staging is not enabled")
+        from knowledge_staging_schedule import logical_migration, LOGICAL_MIGRATION_CONTRACT
         proof = plan.get("unit_staging_candidate")
         projection = plan.get("execution_unit_projection")
-        if ("contract_profile" in knowledge or plan.get("previous_intent_digest") is not None
+        revision=logical_migration(plan)
+        previous=plan.get("previous_intent_digest")
+        migrated=(previous is not None and revision is not None
+                  and revision.get("contract")==UNIT_REVISION_CONTRACT
+                  and revision.get("previous_intent",{}).get("sha256")==previous
+                  and revision.get("logical_debt_migration",{}).get("contract")==LOGICAL_MIGRATION_CONTRACT
+                  and revision.get("logical_debt_migration",{}).get("schedule_digest")==canonical_digest(schedule))
+        if ("contract_profile" in knowledge or (previous is not None and not migrated)
+                or (previous is None and revision is not None)
                 or plan.get("outcome") != "passed" or not isinstance(projection, dict)
                 or not isinstance(proof, dict) or proof.get("schedule_digest") != canonical_digest(schedule)
                 or proof.get("projection_digest") != projection.get("units_digest")):
             raise CheckError("unit_staging_not_enabled",
                              "Logical staging requires fresh unprofiled checked enabled unit plan")
+        # A shared production path may transfer forward (or on the same
+        # side) in the checked stage frontier. A direct earlier-to-later
+        # handover does not bypass the writer: check_unit_frontier and
+        # reconciliation still require an accepted debt-free writer before
+        # the later unit, even if the writer is not a declared dependency.
+        # Projection independently requires a mandatory direct dependency.
+        # Knowledge obligation paths never transfer.
+        from check_knowledge_targets import INDEX, is_domain_doc
+        earlier = set(schedule["allowed_before_writer_units"])
+        writer = schedule["writer_unit_id"]
+        def frontier(uid):
+            return 0 if uid in earlier else 1 if uid==writer else 2
+        for path, (first, successor) in handover_owners(plan).items():
+            if (frontier(successor) < frontier(first)
+                    or path == INDEX or is_domain_doc(path)
+                    or path in proof["required_writer_paths"]):
+                raise CheckError("unit_staging_not_enabled",
+                                 "Logical staging handover requires ordered production paths within the approved writer frontier")
         return
     if "unit_staging_candidate" in plan:
         reject("Unexpected logical staging proof")
@@ -363,15 +702,20 @@ def require_supported_execution(knowledge, plan, scope):
         return
     proof=plan.get("unit_revision")
     previous=plan.get("previous_intent_digest")
-    revision_ok=(isinstance(proof,dict) and proof.get("contract")==UNIT_REVISION_CONTRACT
+    revision_ok=(isinstance(proof,dict) and proof.get("contract") in (UNIT_REVISION_CONTRACT,POST_UNIT_REVISION_CONTRACT)
                  and isinstance(proof.get("previous_intent"),dict)
                  and proof["previous_intent"].get("sha256")==previous
                  and proof.get("projection_digest")==plan["execution_unit_projection"]["units_digest"])
-    if ("contract_profile" in knowledge or plan.get("outcome") not in ("not_enabled","enabled_no_capture_required")
+    settled_capture=(revision_ok and proof.get("contract")==POST_UNIT_REVISION_CONTRACT
+                     and isinstance(proof.get("settled_capture"),dict)
+                     and proof["settled_capture"].get("contract")==SETTLED_CAPTURE_REVISION_CONTRACT
+                     and plan.get("outcome")=="passed")
+    if ("contract_profile" in knowledge
+            or (plan.get("outcome") not in ("not_enabled","enabled_no_capture_required") and not settled_capture)
             or (previous is not None and not revision_ok) or (previous is None and proof is not None)
             or schedule is not None or plan.get("opt_in_proposal")):
         raise CheckError("execution_units_not_enabled",
-                         "Explicit units require fresh or checked PRE reapproval without staging debt or unverified profile")
+                         "Explicit units require fresh or checked PRE/remediation reapproval without staging debt or unverified profile")
 
 
 def verify_staging_plan(plan, scope, raw):
@@ -391,7 +735,7 @@ def verify_staging_plan(plan, scope, raw):
 
 
 BOUNDARY_FIELDS = {"execution_unit_id", "slot_version", "execution_unit_projection_digest",
-                   "execution_unit_scope_digest", "unit_dependency_receipts"}
+                   "execution_unit_scope_digest", "unit_dependency_receipts", "unit_post_repair"}
 
 
 def slot_arguments(boundary):
@@ -504,8 +848,11 @@ def _handover_frontier(root,state,plan,records,boundary,resolution,snapshot,*,hi
     paths = {path for path,(first,_) in pairs.items() if first==uid}
     if not paths:
         return result
+    schedule = None
+    if plan.get("unit_staging_candidate"):
+        schedule = pointer(root,workflow,plan["scope_check"],historical=historical)["staging_schedule"]
     start = next(i for i,(b,e) in enumerate(records) if b==boundary and e==resolution)
-    for later,closed in records[start+1:]:
+    for position,(later,closed) in enumerate(records[start+1:],start+1):
         successor = later.get("execution_unit_id")
         transferred = sorted(path for path in paths if pairs[path][1]==successor)
         if not transferred:
@@ -525,9 +872,21 @@ def _handover_frontier(root,state,plan,records,boundary,resolution,snapshot,*,hi
         evidence=pointer(root,workflow,committed_pointer(root,workflow,later,closed,"diagnostic",historical=historical),
                          historical=historical)
         if (receipt.get("intent_digest")!=boundary["intent_digest"]
-                or receipt.get("findings")!=[] or receipt.get("pending")!=[]
+                or receipt.get("findings")!=[]
                 or receipt.get("ordinary_success")!=(closed["outcome"]=="accepted")):
             reject("Shared successor receipt is not a reconciled ordinary outcome")
+        if schedule is not None:
+            if receipt.get("staging_schedule")!=schedule:
+                reject("Shared successor differs from approved staging schedule")
+            debt=verify_retained_unit_debt(root,workflow,records,position,receipt,schedule,
+                                           historical=historical)
+            # A pre-writer successor may retain explicitly approved debt.
+            # Re-derivation above validates its exact slot, predecessor,
+            # allowed deferral and monotonic debt; a later unit may not defer.
+            if receipt.get("pending") and debt["disposition"] not in ("deferred","writer_failed_pending"):
+                reject("Shared successor cannot defer writer obligations")
+        elif receipt.get("pending")!=[]:
+            reject("Shared successor receipt has unresolved knowledge")
         proof=handover_checkpoint(root,plan,later,receipt,evidence.get("actual_changed_paths",[]),historical=True)
         for path in transferred:
             if proof["before"][path]!=result[path]:
@@ -556,6 +915,126 @@ def post_repair_entry(state):
     return None
 
 
+def repair_intent_eligible(plan):
+    """Admit fresh plans or the checked PRE-only logical migration lane.
+
+    This predicate selects a supported combination, not dispatch authority.
+    The normal bind/context and staged_repair_proof independently verify the
+    complete immutable migration chain before any repair allocation.
+    """
+    previous=plan.get("previous_intent_digest")
+    if previous is None:
+        return plan.get("unit_revision") is None
+    from knowledge_staging_schedule import logical_migration,LOGICAL_MIGRATION_CONTRACT
+    proof=logical_migration(plan)
+    anchor=(proof or {}).get("logical_debt_migration")
+    candidate=plan.get("unit_staging_candidate")
+    projection=plan.get("execution_unit_projection")
+    projection_digest=projection.get("units_digest") if isinstance(projection,dict) else None
+    schedule_digest=candidate.get("schedule_digest") if isinstance(candidate,dict) else None
+    return (isinstance(previous,str) and bool(re.fullmatch(r"[0-9a-f]{64}",previous))
+            and isinstance(projection_digest,str) and bool(re.fullmatch(r"[0-9a-f]{64}",projection_digest))
+            and isinstance(schedule_digest,str) and bool(re.fullmatch(r"[0-9a-f]{64}",schedule_digest))
+            and isinstance(candidate,dict) and isinstance(projection,dict)
+            and isinstance(proof,dict) and proof.get("contract")==UNIT_REVISION_CONTRACT
+            and isinstance(proof.get("previous_intent"),dict)
+            and proof["previous_intent"].get("sha256")==previous
+            and proof.get("projection_digest")==projection.get("units_digest")
+            and candidate.get("projection_digest")==projection.get("units_digest")
+            and isinstance(anchor,dict) and anchor.get("contract")==LOGICAL_MIGRATION_CONTRACT
+            and anchor.get("schedule_digest")==candidate.get("schedule_digest"))
+
+
+def staged_repair_enabled(plan):
+    """Checked logical staging with opt-in; shared repair must be the bounded pair."""
+    return (bool(plan.get("unit_staging_candidate"))
+            and repair_intent_eligible(plan)
+            and (not handover_owners(plan) or shared_repair_enabled(plan))
+            and any(unit.get("allow_dependency_revalidation") for unit in by_id(plan).values()))
+
+
+def shared_repair_enabled(plan):
+    """Bound shared repair to one ordered two-owner pair."""
+    pairs=set(handover_owners(plan).values())
+    units=by_id(plan)
+    return (repair_intent_eligible(plan) and len(units)==2 and len(pairs)==1
+            and all(unit["required"] for unit in units.values())
+            and all(units[successor].get("allow_dependency_revalidation") for _,successor in pairs))
+
+
+def staged_repair_proof(root,state,plan,records,intent_digest,*,historical=False):
+    """Pin the actual failed POST transition and preceding debt-free aggregate.
+
+    The new execution entry may repair units but never revive the old deferral
+    deadline. Both transition provenance and aggregate are recomputed from the
+    exact earlier prefix; a caller-supplied repair flag is not authority.
+    """
+    entry=post_repair_entry(state)
+    if not staged_repair_enabled(plan) or not entry:
+        return None
+    from knowledge_core import pointer
+    from knowledge_result_lineage import committed_payload,committed_evidence_map
+    from knowledge_transition_history import verify_entry
+    workflow=state["workflow_id"]
+    history=state["history"]
+    k=state["execution"]["project_knowledge"]
+    index=entry["sequence"]-1
+    transitions=[i for i,h in enumerate(history[:index+1]) if h.get("ordinary_decision")]
+    refs=k.get("transition_provenance",[])
+    exit_index=next((i for i in reversed(transitions) if i<index
+                     and history[i]["from_state"]=="IMPLEMENTATION"
+                     and history[i]["to_state"]=="TESTING"),None)
+    prefix=[(b,e) for b,e in records if b["entry_sequence"]<=index]
+    if not prefix or not transitions or transitions[-1]!=index or len(refs)<len(transitions) or exit_index is None:
+        reject("Logical POST repair lacks retained aggregate and failure transition")
+    retained=committed_evidence_map(root,workflow,prefix,historical=True)
+    def checked(i):
+        ref=refs[transitions.index(i)]
+        _,value=verify_entry(root,state,i,ref,strict=True,historical=True,retained=retained)
+        if (value.get("intent",{}).get("sha256")!=intent_digest
+                or pointer(root,workflow,value["plan_check"],historical=True)!=plan):
+            reject("Logical POST repair differs from approved intent or plan")
+        return ref,value
+    exit_ref,exit_value=checked(exit_index)
+    failure_ref,failure=checked(index)
+    if failure.get("intent")!=exit_value.get("intent"):
+        reject("Logical POST repair cannot cross the settled implementation intent")
+    intent_ref=exit_value["intent"]
+    intent=pointer(root,workflow,intent_ref,historical=True)
+    if intent.get("previous_intent_digest")!=plan.get("previous_intent_digest"):
+        reject("Logical POST repair intent differs from checked migration identity")
+    if intent.get("previous_intent_digest") is not None:
+        verify_pre_migration_chain(root,workflow,intent_ref,intent,plan,prefix)
+    b,e=prefix[-1]
+    if (b["state"]!="TESTING" or b["intent_digest"]!=intent_digest
+            or e["outcome"]!="failed" or not e.get("receipt") or not e.get("return")
+            or failure.get("resolution")!=k["boundary_history"][len(prefix)-1]):
+        reject("Logical POST repair requires actual latest failed final test")
+    payload,issues=committed_payload(root,workflow,b,e,historical=True)
+    receipt=pointer(root,workflow,e["receipt"],historical=True)
+    if (issues or not isinstance(payload,dict) or payload.get("proposed_event")!="production_failure"
+            or receipt.get("pending")!=[] or receipt.get("findings")!=[]
+            or receipt.get("ordinary_success") is not False or receipt.get("outcome")!="passed"):
+        reject("Logical POST repair requires debt-free reconciled production failure")
+    schedule=pointer(root,workflow,plan["scope_check"],historical=True)["staging_schedule"]
+    debt=verify_retained_unit_debt(root,workflow,prefix,len(prefix)-1,receipt,schedule,historical=True)
+    if debt["disposition"]!="reconciled":
+        reject("Logical POST repair cannot revive knowledge debt")
+    original=[(old,res) for old,res in prefix if old["entry_sequence"]<=exit_index]
+    if not original or exit_value.get("resolution")!=k["boundary_history"][len(original)-1]:
+        reject("Logical POST repair aggregate uses a different resolution frontier")
+    prior_state={**state,"history":history[:exit_index],"current_state":"IMPLEMENTATION"}
+    proof=aggregate(root,prior_state,plan,original,intent_digest,historical=True)
+    if not proof or proof!=exit_value.get("execution_unit_aggregate") or not proof.get("knowledge_writer_receipt"):
+        reject("Logical POST repair aggregate differs from retained writer proof")
+    from knowledge_staging_schedule import logical_migration
+    migration=logical_migration(plan)
+    return {"contract":"knowledge-unit-post-repair/v1","entry_sequence":entry["sequence"],
+            "aggregate_transition":exit_ref,"failure_transition":failure_ref,
+            "writer_receipt":proof["knowledge_writer_receipt"],"failure_receipt":e["receipt"],
+            **({"migration_digest":canonical_digest(migration)} if migration is not None else {})}
+
+
 def dependency_revalidation(root, state, plan, records, boundary, snapshot, *, historical=False):
     """Authorize zero delta only against a prior completion and changed dependency receipts.
 
@@ -568,7 +1047,9 @@ def dependency_revalidation(root, state, plan, records, boundary, snapshot, *, h
     unit = by_id(plan).get(uid, {})
     entry = post_repair_entry(state)
     if (not entry or not unit.get("allow_dependency_revalidation")
-            or plan.get("unit_staging_candidate") or handover_owners(plan)
+            or (plan.get("unit_staging_candidate") and
+                (not staged_repair_enabled(plan) or not boundary.get("unit_post_repair")))
+            or (handover_owners(plan) and not shared_repair_enabled(plan))
             or boundary["slot_id"] != logical_slot(state, boundary["intent_digest"],
                                                     execution_unit_id=uid, role="implementer")):
         reject("Explicit unit success requires a delivery delta or approved POST dependency revalidation")
@@ -596,21 +1077,56 @@ def dependency_revalidation(root, state, plan, records, boundary, snapshot, *, h
     prior = pointer(root, workflow, resolution["receipt"], historical=historical)
     completion = prior.get("execution_unit_completion", {})
     baseline = pointer(root, workflow, boundary["baseline"], historical=historical)
+    schedule=None
+    if staged_repair_enabled(plan):
+        schedule=pointer(root,workflow,plan["scope_check"],historical=historical)["staging_schedule"]
+        position=next(i for i,(b,e) in enumerate(records) if b==old and e==resolution)
+        debt=verify_retained_unit_debt(root,workflow,records,position,prior,schedule,historical=historical)
+        if debt["disposition"] not in ("deferred","reconciled"):
+            reject("Dependency revalidation lacks accepted logical debt lineage")
+    expected=dict(completion.get("snapshot",{}))
+    shared_snapshot={}
+    if shared_repair_enabled(plan):
+        # Shared paths now belong to the current predecessor until the
+        # successor revalidates. All other old successor bytes must be unchanged.
+        for path,(first,successor) in handover_owners(plan).items():
+            if successor!=uid:
+                continue
+            if deps.get(first)==prior_deps.get(first) or first not in deps:
+                reject("Shared revalidation requires the superseding direct predecessor")
+            owner,accepted=completion_record(state,plan,records,boundary["intent_digest"],first)
+            if (accepted.get("receipt")!=deps[first] or owner.get("execution_unit_projection_digest")!=
+                    boundary["execution_unit_projection_digest"]):
+                reject("Shared revalidation predecessor differs from current approved completion")
+            predecessor=pointer(root,workflow,deps[first],historical=historical)
+            identity=predecessor.get("execution_unit_completion",{}).get("snapshot",{}).get(path)
+            if (predecessor.get("intent_digest")!=boundary["intent_digest"]
+                    or predecessor.get("ordinary_success") is not True
+                    or predecessor.get("findings")!=[] or predecessor.get("pending")!=[]
+                    or predecessor.get("execution_unit_completion",{}).get("unit_id")!=first
+                    or not _file_identity(identity)):
+                reject("Shared revalidation lacks current accepted predecessor snapshot")
+            expected[path]=identity
+            shared_snapshot[path]=identity
+        handover_checkpoint(root,plan,old,prior,completion.get("actual_paths",[]),historical=True)
     if (prior.get("intent_digest") != boundary["intent_digest"]
             or prior.get("ordinary_success") is not True or prior.get("findings") != []
-            or prior.get("pending") != [] or prior.get("staging_schedule") is not None
+            or (schedule is None and prior.get("pending") != [])
+            or prior.get("staging_schedule") != schedule
             or completion.get("unit_id") != uid
             or completion.get("scope_digest") != boundary["execution_unit_scope_digest"]
             or completion.get("projection_digest") != boundary["execution_unit_projection_digest"]
             or set(snapshot) != set(boundary["allowed_paths"])
-            or completion.get("snapshot") != snapshot
+            or expected != snapshot
             or any(not _file_identity(value) or baseline["entries"].get(path) != value
                    for path, value in snapshot.items())):
         reject("Dependency revalidation requires unchanged prior regular-file snapshot and pinned baseline")
     return {"contract": "knowledge-unit-dependency-revalidation/v1",
             "previous_receipt": resolution["receipt"], "previous_slot": old["slot_id"],
             "previous_dependencies": prior_deps, "current_dependencies": deps,
-            "repair_entry": entry["sequence"]}
+            "repair_entry": entry["sequence"],
+            **({"shared_predecessor_snapshot":shared_snapshot} if shared_snapshot else {}),
+            **({"post_repair":boundary["unit_post_repair"]} if schedule is not None else {})}
 
 
 def make_completion(root, boundary, actual, *, state=None, plan=None, records=()):
@@ -695,15 +1211,16 @@ def dependency_closure(units, ids):
 def completion_record(state, plan, records, intent_digest, uid):
     """Select current evidence, or a prior completion on an actual POST repair entry.
 
-    Only disjoint, unstaged units under the same intent and mapping can be
-    carried forward. Any new attempt shadows the prior completion, even if
-    unsuccessful. This is evidence reuse, not a retry slot or stage authority.
+    Only disjoint units under the same intent and mapping may carry on the
+    existing unstaged or explicitly enabled debt-free staged POST route.
+    Shared owners must rerun. Any new attempt shadows the prior completion,
+    even if unsuccessful. This is evidence reuse, not retry or stage authority.
     """
     from knowledge_core import logical_slot
     unit=by_id(plan)[uid]
     slot=logical_slot(state,intent_digest,execution_unit_id=uid,role=unit["role"])
     matches=[(b,e) for b,e in records if b["slot_id"]==slot]
-    if not matches and not plan.get("unit_staging_candidate") and not handover_owners(plan):
+    if not matches and (not plan.get("unit_staging_candidate") or staged_repair_enabled(plan)) and not handover_owners(plan):
         entry=post_repair_entry(state)
         if entry:
             matches=[(b,e) for b,e in records
@@ -730,6 +1247,27 @@ def verify_dependency_lineage(units, selected, result):
             reject("Accepted execution unit dependency evidence was superseded: "+uid)
 
 
+def verify_retained_unit_debt(root,workflow,records,position,receipt,schedule,*,historical=False):
+    """Re-derive debt from the exact receipt prefix, including failed writer attempts."""
+    from knowledge_core import pointer
+    from knowledge_staging_schedule import unit_debt_checkpoint
+    b,e=records[position]
+    previous_ref=next((entry["receipt"] for old,entry in reversed(records[:position])
+        if old["intent_digest"]==b["intent_digest"] and entry.get("receipt")
+        and old.get("contract")=="knowledge-core-boundary/v1"),None)
+    provenance=pointer(root,workflow,b["intent_provenance"],historical=historical)
+    intent=pointer(root,workflow,provenance["intent"],historical=historical)
+    preflight=pointer(root,workflow,b["preflight"],historical=historical)
+    previous=pointer(root,workflow,previous_ref,historical=historical) if previous_ref else None
+    from knowledge_staging_schedule import logical_migration
+    plan=pointer(root,workflow,provenance["plan_check"],historical=historical)
+    proof=unit_debt_checkpoint(intent,schedule,b,preflight,receipt,previous_ref,previous,
+                               ordinary_success=e["outcome"]=="accepted",migration=logical_migration(plan))
+    if receipt.get("unit_debt")!=proof:
+        reject("Unit debt lineage differs from committed checkpoints")
+    return proof
+
+
 def satisfied_receipts(root, state, plan, records, intent_digest, ids, *, historical=False,
                        target_unit=None, active_boundary=None):
     """Resolve mandatory/dependency closure from committed immutable results only."""
@@ -744,6 +1282,7 @@ def satisfied_receipts(root, state, plan, records, intent_digest, ids, *, histor
         schedule = scope["staging_schedule"]
     result = {}
     selected = {}
+    repair_proofs = {}
     for uid in sorted(wanted):
         unit = units[uid]
         b,e=completion_record(state,plan,records,intent_digest,uid)
@@ -754,22 +1293,12 @@ def satisfied_receipts(root, state, plan, records, intent_digest, ids, *, histor
                 or b.get("allowed_paths") != unit["paths"] or not e.get("receipt") or not e.get("return")):
             reject("Accepted unit differs from approved identity: " + uid)
         receipt = pointer(root, workflow, e["receipt"], historical=historical)
-        from knowledge_staging_schedule import unit_schedule, unit_debt_checkpoint
+        from knowledge_staging_schedule import unit_schedule
         if receipt.get("intent_digest") != intent_digest or receipt.get("staging_schedule") != schedule:
             reject("Accepted unit reconciliation differs from approved intent or schedule")
         if unit_schedule(schedule):
             position = next(i for i,(old,entry) in enumerate(records) if old == b and entry == e)
-            previous_ref = next((entry["receipt"] for old,entry in reversed(records[:position])
-                if old["intent_digest"] == intent_digest and entry.get("receipt")
-                and old.get("contract") == "knowledge-core-boundary/v1"), None)
-            provenance = pointer(root,workflow,b["intent_provenance"],historical=historical)
-            intent = pointer(root,workflow,provenance["intent"],historical=historical)
-            preflight = pointer(root,workflow,b["preflight"],historical=historical)
-            previous = pointer(root,workflow,previous_ref,historical=historical) if previous_ref else None
-            proof = unit_debt_checkpoint(intent, schedule, b, preflight, receipt,
-                                         previous_ref, previous, ordinary_success=True)
-            if receipt.get("unit_debt") != proof:
-                reject("Accepted unit debt lineage differs from committed checkpoints")
+            verify_retained_unit_debt(root,workflow,records,position,receipt,schedule,historical=historical)
         payload, errors = committed_payload(root,workflow,b,e,historical=historical)
         evidence = pointer(root, workflow, committed_pointer(root, workflow, b, e, "diagnostic", historical=historical),
                            historical=historical)
@@ -782,6 +1311,17 @@ def satisfied_receipts(root, state, plan, records, intent_digest, ids, *, histor
         position = next(i for i, (old, entry) in enumerate(records) if old == b and entry == e)
         boundary_state = {**state, "history": state["history"][:b["entry_sequence"]],
                           "current_state": "IMPLEMENTATION"}
+        if staged_repair_enabled(plan):
+            entry=post_repair_entry(boundary_state)
+            if entry:
+                sequence=entry["sequence"]
+                if sequence not in repair_proofs:
+                    repair_proofs[sequence]=staged_repair_proof(root,boundary_state,plan,
+                        records[:position],intent_digest,historical=historical)
+                if b.get("unit_post_repair")!=repair_proofs[sequence]:
+                    reject("Accepted logical POST repair differs from retained entry proof")
+            elif "unit_post_repair" in b:
+                reject("Unexpected POST repair proof on original implementation entry")
         completion = verify_completion(root,b,receipt,payload,actual,historical=historical or bool(shared),
                                        state=boundary_state,plan=plan,records=records[:position])
         if shared:
@@ -807,6 +1347,12 @@ def satisfied_receipts(root, state, plan, records, intent_digest, ids, *, histor
 def dispatch_fields(root, state, plan, dispatch, scope, records, intent_digest, *, historical=False,
                     active_boundary=None):
     units = by_id(plan)
+    if plan.get("unit_revision",{}).get("contract")==POST_UNIT_REVISION_CONTRACT:
+        if state["current_state"]=="IMPLEMENTATION":
+            reject("Post-unit remediation intent cannot allocate implementation units again")
+        if isinstance(scope,list) and {path.casefold() for path in scope if isinstance(path,str)} & {
+                path.casefold() for unit in units.values() for path in unit["paths"]}:
+            reject("Post-unit remediation cannot mutate retained implementation ownership")
     if plan.get("planning_trace"):
         from knowledge_plan_trace import verify_retained,verify_dispatch
         graph=verify_retained(root,plan,historical=historical,
@@ -831,12 +1377,26 @@ def dispatch_fields(root, state, plan, dispatch, scope, records, intent_digest, 
             or any(not isinstance(p, str) for p in scope)
             or sorted(scope) != unit["paths"]):
         reject("Dispatch scope must equal the exact approved unit paths")
+    repair=staged_repair_proof(root,state,plan,records,intent_digest,historical=historical)
+    if repair:
+        from knowledge_core import pointer
+        schedule=pointer(root,state["workflow_id"],plan["scope_check"],historical=historical)["staging_schedule"]
+        earlier=set(schedule["allowed_before_writer_units"])
+        writer=schedule["writer_unit_id"]
+        def rank(unit_id):
+            return 0 if unit_id in earlier else 1 if unit_id==writer else 2
+        for old,_ in records:
+            other=old.get("execution_unit_id")
+            if (other in units and other!=uid and old.get("intent_digest")==intent_digest
+                    and old.get("entry_sequence",0)>=repair["entry_sequence"]
+                    and (rank(other)>rank(uid) or uid in dependency_closure(units,units[other]["dependencies"]))):
+                reject("Logical POST repair cannot supersede an allocated dependent or later frontier")
     deps = satisfied_receipts(root, state, plan, records, intent_digest, unit["dependencies"],
                               historical=historical, target_unit=uid, active_boundary=active_boundary)
     return {"execution_unit_id": uid, "slot_version": 2,
             "execution_unit_projection_digest": plan["execution_unit_projection"]["units_digest"],
             "execution_unit_scope_digest": canonical_digest(unit["paths"]),
-            "unit_dependency_receipts": deps}
+            "unit_dependency_receipts": deps, **({"unit_post_repair":repair} if repair else {})}
 
 
 def verify_boundary(root, state, plan, dispatch, boundary, records, *, historical=False, settling=False):
@@ -845,6 +1405,133 @@ def verify_boundary(root, state, plan, dispatch, boundary, records, *, historica
                                active_boundary=boundary if settling or historical else None)
     if {k: boundary[k] for k in BOUNDARY_FIELDS if k in boundary} != expected:
         reject("Boundary differs from approved execution unit identity or dependencies")
+
+
+PARTIAL_UNIT_FRONTIER_CONTRACT = "knowledge-partial-unit-frontier/v1"
+
+
+def partial_unit_attempts(units, slots, records, intent_digest, projection_digest):
+    """Derive consumed attempts; never translate them into a new allocation."""
+    if not units or set(slots)!=set(units) or len(set(slots.values()))!=len(slots):
+        reject("Partial unit frontier lacks unique approved slots")
+    ledger={uid:{"slot_id":slots[uid],"attempts":[],"status":"unallocated",
+                 "consumed_attempts":0,"remaining_original_attempts":2}
+            for uid in sorted(units)}
+    seen=set()
+    for b,e in records:
+        if b.get("state")!="IMPLEMENTATION":
+            continue
+        uid=b.get("execution_unit_id")
+        if (uid not in ledger or b.get("intent_digest")!=intent_digest
+                or b.get("role")!="implementer" or b.get("slot_id")!=slots[uid]
+                or b.get("execution_unit_projection_digest")!=projection_digest
+                or b.get("execution_unit_scope_digest")!=canonical_digest(units[uid]["paths"])
+                or b.get("allowed_paths")!=units[uid]["paths"]
+                or not isinstance(b.get("dispatch_id"),str) or not b["dispatch_id"]
+                or b["dispatch_id"] in seen or e.get("dispatch_id")!=b["dispatch_id"]
+                or e.get("outcome") not in ("accepted","failed")
+                or not e.get("receipt") or not e.get("return") or not e.get("boundary")):
+            reject("Partial unit frontier differs from settled approved allocation")
+        row=ledger[uid]
+        attempt=len(row["attempts"])+1
+        if row["status"]=="accepted" or attempt>2 or type(b.get("attempt")) is not int or b["attempt"]!=attempt:
+            reject("Partial unit frontier has invalid consumed attempt lineage")
+        seen.add(b["dispatch_id"])
+        row["attempts"].append({"attempt":attempt,"dispatch_id":b["dispatch_id"],
+                                "boundary":e["boundary"],"receipt":e["receipt"],"outcome":e["outcome"]})
+        row["status"]=e["outcome"]
+        row["consumed_attempts"]=attempt
+        row["remaining_original_attempts"]=0 if row["status"]=="accepted" else 2-attempt
+    return ledger
+
+
+def partial_unit_frontier(root,state):
+    """Read-only P1 evidence for a settled, partial disjoint implementation.
+
+    Deliberately not a plan revision, approval, retry reservation or transition.
+    A future revision route must derive its own authority from exact evidence.
+    Shared, repair-entry, recovery and profile combinations remain excluded.
+    """
+    from knowledge_core import context, pointer, closed, logical_slot, reconcile, latest
+    from knowledge_transition import settled_frontier
+    from knowledge_recovery import stop_fence_status
+    from knowledge_staging_schedule import unit_schedule, logical_migration, _debt_keys
+    from knowledge_result_lineage import committed_payload
+    from check_knowledge_targets import review_snapshot, evidence_bytes, strict_json
+    if state.get("current_state")!="IMPLEMENTATION":
+        reject("Partial unit frontier requires current IMPLEMENTATION")
+    k,intent,workflow=context(root,state)
+    plan=pointer(root,workflow,k["plan_check"])
+    units=by_id(plan)
+    schedule=intent.get("staging_schedule")
+    if ("contract_profile" in k or not units or not unit_schedule(schedule)
+            or not plan.get("unit_staging_candidate") or handover_owners(plan)
+            or post_repair_entry(state) or stop_fence_status(root,workflow) is not None):
+        reject("Partial unit frontier requires unfenced original disjoint logical implementation")
+    state_ref=f".agents/orchestration/runtime/{workflow}.json"
+    state_sha=settled_frontier(root,state)
+    raw=evidence_bytes(root,state_ref,state_sha)
+    if strict_json(raw,state_ref,"execution_unit_projection_invalid")!=state:
+        reject("Partial unit frontier state differs from canonical snapshot")
+    records=closed(root,workflow,k)
+    digest=k["intent"]["sha256"]
+    if logical_migration(plan):
+        verify_pre_migration_chain(root,workflow,k["intent"],intent,plan,records)
+    slots={uid:logical_slot(state,digest,execution_unit_id=uid,role=unit["role"])
+           for uid,unit in units.items()}
+    projection=plan["execution_unit_projection"]["units_digest"]
+    ledger=partial_unit_attempts(units,slots,records,digest,projection)
+    accepted={uid for uid,row in ledger.items() if row["status"]=="accepted"}
+    required={uid for uid,unit in units.items() if unit["required"]}
+    if not accepted or required<=accepted:
+        reject("Partial unit frontier requires accepted units and unfinished mandatory work")
+    if not records or records[-1][0].get("state")!="IMPLEMENTATION":
+        reject("Partial unit frontier requires latest settled implementation return")
+    for position,(b,e) in enumerate(records):
+        if b.get("state")!="IMPLEMENTATION":
+            continue
+        provenance=pointer(root,workflow,b["intent_provenance"])
+        if provenance.get("intent")!=k["intent"] or provenance.get("plan_check")!=k["plan_check"]:
+            reject("Partial unit frontier differs from exact bound plan")
+        original={**state,"history":state["history"][:b["entry_sequence"]],"current_state":"IMPLEMENTATION"}
+        verify_boundary(root,original,plan,pointer(root,workflow,b["dispatch"]),b,records[:position],
+                        historical=True)
+        receipt=pointer(root,workflow,e["receipt"])
+        payload,issues=committed_payload(root,workflow,b,e,historical=True)
+        if (issues or not isinstance(payload,dict) or receipt.get("ordinary_success")!=(e["outcome"]=="accepted")
+                or receipt.get("findings")!=[]
+                or (e["outcome"]=="failed" and "execution_unit_completion" in receipt)):
+            reject("Partial unit frontier requires exact reconciled ordinary outcome")
+        verify_retained_unit_debt(root,workflow,records,position,receipt,schedule,historical=True)
+    evidence=satisfied_receipts(root,state,plan,records,digest,accepted)
+    last,receipt=latest(root,workflow,k)
+    if last!=records[-1][1]["receipt"]:
+        reject("Partial unit frontier latest result differs from closed lineage")
+    preflight=reconcile(root,workflow,k,intent,"preflight",state=state)
+    pending=_debt_keys(receipt["pending"],set(intent["planned_paths"]))
+    if not pending or pending!=_debt_keys(preflight["pending"],set(intent["planned_paths"])):
+        reject("Partial unit frontier requires unchanged actual outstanding debt")
+    snapshot=review_snapshot(root,set(preflight["changed_paths"]),preflight["registry_digest"],intent["accuracy_docs"])
+    if (snapshot!=receipt.get("snapshot_digest") or preflight["actual_registry"]!=receipt.get("actual_registry")
+            or preflight["registry_digest"]!=receipt.get("registry_digest")):
+        reject("Partial unit frontier workspace differs from latest reconciled result")
+    declaration=intent["declaration"]
+    fulfilled=sorted(set(intent["fulfilled_docs"]) |
+                     {target["doc"] for cap,target in declaration["targets"].items()
+                      if ("target_doc_pending",cap,target["doc"]) not in pending})
+    if settled_frontier(root,state)!=state_sha:
+        reject("Partial unit frontier state changed during observation")
+    return {"contract":PARTIAL_UNIT_FRONTIER_CONTRACT,"workflow_id":workflow,
+            "state_sha256":state_sha,"history_digest":canonical_digest(state["history"]),
+            "intent":k["intent"],"plan_check":k["plan_check"],"projection_digest":projection,
+            "schedule_digest":canonical_digest(schedule),"declaration_digest":intent["declaration_digest"],
+            "closed_count":len(records),"closed_digest":canonical_digest(records),"latest_result":last,
+            "snapshot_digest":snapshot,"registry_digest":preflight["registry_digest"],
+            "registry_identity":canonical_digest(preflight["actual_registry"]),
+            "pending":[list(key) for key in sorted(pending)],"fulfilled_docs":fulfilled,
+            "accepted_unit_receipts":evidence,"unfinished_required_units":sorted(required-accepted),
+            "unit_attempts":ledger,"writer_unit_id":schedule["writer_unit_id"],
+            "revision_authorized":False,"transition_authorized":False}
 
 
 def aggregate(root, state, plan, records, intent_digest, *, historical=False):

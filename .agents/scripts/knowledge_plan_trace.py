@@ -360,6 +360,64 @@ def live_projection(root, state, *, checked_plan=None):
     return receipt
 
 
+def verify_same_approval_revision(prior, plan, *, direct=False):
+    """An ordinary same-approval revision is not authority for a new trace.
+
+    Both receipts are independently derived/verified by their callers. Only
+    implementation-plan prose and task coordination prose may differ on the
+    existing content-only direct route; the normalized graph cannot change.
+    """
+    old, new = prior.get("planning_trace"), plan.get("planning_trace")
+    if old is None and new is None:
+        return
+    if (old is None or new is None
+            or old["graph_digest"] != new["graph_digest"]
+            or any(old["sources"][slot]["original"]["ref"] != new["sources"][slot]["original"]["ref"]
+                   for slot in SLOTS)
+            or any(old["sources"][slot] != new["sources"][slot]
+                   for slot in ("spec","verification_plan"))
+            or (not direct and old["sources"]["implementation_plan"] != new["sources"]["implementation_plan"])):
+        reject("Same approval cannot change approved planning trace; new explicit approval required")
+
+
+def verify_post_unit_trace_revision(root, prior, plan, *, preview=False, historical=False):
+    """Completed implementation ownership is not rewritten by remediation approval.
+
+    The first disjoint post-unit route may append new remediation CHG/TASK
+    rows only. All prior graph rows and spec/verification authority stay exact.
+    Preview reads the freshly checked original bytes; replay reads snapshots.
+    """
+    old,new=prior.get("planning_trace"),plan.get("planning_trace")
+    if old is None and new is None:
+        return
+    if (old is None or new is None
+            or any(old["sources"][slot]["original"]["ref"]!=new["sources"][slot]["original"]["ref"]
+                   for slot in SLOTS)
+            or any(old["sources"][slot]!=new["sources"][slot] for slot in ("spec","verification_plan"))):
+        reject("Post-unit remediation must retain approved trace sources and spec/verification identity")
+    before=verify_retained(root,prior,historical=True)
+    if preview:
+        after=projection({slot:evidence_bytes(root,pair["original"]["ref"],pair["original"]["sha256"])
+                          for slot,pair in new["sources"].items()})
+        if after is None or canonical_digest(after)!=new["graph_digest"]:
+            reject("Post-unit remediation trace differs from checked projection")
+    else:
+        after=verify_retained(root,plan,historical=historical)
+    if any(before[key]!=after[key] for key in ("requirements","cases","pre_obligations","zero_obligation_rationale")):
+        reject("Post-unit remediation cannot revise retained requirement or verification authority")
+    for key in ("changes","tasks"):
+        if any(after[key].get(identifier)!=row for identifier,row in before[key].items()):
+            reject("Post-unit remediation cannot rewrite completed trace ownership")
+    added=set(plan["planned_paths"])-set(prior["planned_paths"])
+    new_tasks=[row for tid,row in after["tasks"].items() if tid not in before["tasks"]]
+    new_changes={cid for cid in after["changes"] if cid not in before["changes"]}
+    if (not new_tasks or any(row["state"]!="REMEDIATION" or row["role"]!="implementer"
+                             or not set(row["paths"])<=added for row in new_tasks)
+            or {path for row in new_tasks for path in row["paths"]}!=added
+            or {cid for row in new_tasks for cid in row["change_refs"]}!=new_changes):
+        reject("Post-unit remediation trace must assign exactly the new production scope to new remediation tasks")
+
+
 def verify_retained(root, plan, *, historical=False, state=None, retain=False, approval=None):
     trace = plan.get("planning_trace")
     if trace is None:

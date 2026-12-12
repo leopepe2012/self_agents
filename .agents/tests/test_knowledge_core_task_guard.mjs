@@ -819,6 +819,34 @@ test('F04 bound runtime artifacts require exact claimed dispatch allocation',t=>
   assert.match(check(prefix+'dispatch-other/diagnostic.json')?.reason??'',/not allocated/);
   assert.match(check(prefix+'core-transition-forged.json')?.reason??'',/guarded publication/);
   assert.equal(check('.agents/orchestration/runtime/foreign-evidence/compile-validation.json')?.block,true);
+  assert.equal(check(prefix+'implementation-report.json',{...child,
+    agent:{...child.agent,name:'tester'}})?.block,true);
+  // Re-pin every surrounding pointer so the test reaches the actual immutable
+  // allocation comparison instead of merely failing on a stale boundary hash.
+  const originalParent=JSON.parse(fs.readFileSync(path.join(f.root,parentRef),'utf8'));
+  const originalClaim=JSON.parse(fs.readFileSync(path.join(f.root,claim.ref),'utf8'));
+  for(const altered of [
+    {...allocate,role:'tester'},
+    {...allocate,exact_paths:[...allocate.exact_paths,prefix+'compile-validation.json'].sort()},
+    {...allocate,scratch_namespace:prefix+'dispatch-other/'}
+  ]) {
+    const badBoundary=f.put(f.boundary.ref,{...previous,
+      native_owner:hash(Buffer.from(fs.realpathSync.native(f.sessionFile))),artifact_allocation:altered});
+    const badClaim=f.put(claim.ref,{...originalClaim,boundary:badBoundary});
+    f.state.execution.project_knowledge.outstanding_boundary=badBoundary;
+    f.state.execution.project_knowledge.dispatch_claim=badClaim;
+    f.put(f.stateRef,f.state);
+    f.put(parentRef,{...originalParent,boundary:badBoundary,claim:badClaim});
+    assert.match(check(prefix+'implementation-report.json')?.reason??'',/mismatched immutable artifact allocation/);
+  }
+  f.put(f.boundary.ref,{...previous,
+    native_owner:hash(Buffer.from(fs.realpathSync.native(f.sessionFile))),artifact_allocation:allocate});
+  f.put(claim.ref,originalClaim);
+  f.state.execution.project_knowledge.outstanding_boundary=pinned;
+  f.state.execution.project_knowledge.dispatch_claim=claim;
+  f.put(f.stateRef,f.state);
+  f.put(parentRef,originalParent);
+  assert.equal(check(prefix+'implementation-report.json'),undefined);
   f.put(prefix+'implementation-report.json',{});
   execFileSync('git',['add','-f','--',prefix+'implementation-report.json'],{cwd:f.root});
   assert.match(check(prefix+'implementation-report.json')?.reason??'',/ignored and untracked/);

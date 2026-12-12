@@ -1927,7 +1927,8 @@ def direct_plan_content_only(old_check, scope_check):
             and after["entry"]["sha256"] == scope_check["plan_digest"])
 
 
-def bind_intent(root: Path, args: argparse.Namespace, output: dict, *, direct_revision=False, logical_plan=None) -> None:
+def bind_intent(root: Path, args: argparse.Namespace, output: dict, *, direct_revision=False, logical_plan=None,
+                logical_preview=False) -> None:
     valid_workflow_id(args.workflow_id)
     paths = checked_paths(root, args.planned_path)
     plan_bytes = evidence_bytes(root, args.implementation_plan, args.approved_plan_sha256)
@@ -2093,11 +2094,16 @@ def bind_intent(root: Path, args: argparse.Namespace, output: dict, *, direct_re
         staging_schedule = read_staging_schedule(root, args.staging_ref, staging_digest,
                                                  planning_only=logical_plan is not None)
         if unit_schedule(staging_schedule):
-            if (logical_plan is None or scope_check is None or prior or not enabled
+            from knowledge_staging_schedule import logical_migration
+            migration=logical_migration(logical_plan)
+            if (logical_plan is None or scope_check is None or not enabled
+                    or (prior is not None and (migration is None or direct_revision or args.approval_ref==prior["approval_ref"]))
+                    or (prior is None and migration is not None)
                     or logical_plan.get("plan_digest") != digest_bytes(plan_bytes)
                     or logical_plan.get("scope_check") != {"ref":scope_ref,"sha256":scope_digest}
-                    or args.approval_ref == "candidate-only"):
-                raise CheckError("unit_staging_not_enabled", "Logical staging requires checked fresh core binding")
+                    or (args.approval_ref == "candidate-only") != logical_preview
+                    or (logical_preview and migration is None)):
+                raise CheckError("unit_staging_not_enabled", "Logical staging requires checked fresh or migrated core binding")
             from knowledge_execution_units import verify_source, verify_staging_plan
             verify_source(logical_plan, plan_bytes)
             verify_staging_plan(logical_plan, scope_check, plan_bytes)
@@ -2119,6 +2125,9 @@ def bind_intent(root: Path, args: argparse.Namespace, output: dict, *, direct_re
     if scope_check:
         receipt.update(scope_check_ref=scope_ref, scope_check_digest=scope_digest)
         scope_matches_intent(root, receipt, current=True)
+    if prior and unit_schedule(staging_schedule):
+        from knowledge_execution_units import verify_pre_migration_intent
+        verify_pre_migration_intent(prior,receipt,logical_plan)
     output.update(knowledge_intent=receipt, enabled=enabled, outcome="passed" if enabled else "not_enabled")
 
 
@@ -2191,15 +2200,17 @@ def reconcile_intent(root: Path, args: argparse.Namespace, output: dict, *, obse
                     or boundary["baseline"]!={"ref":args.dispatch_baseline,"sha256":args.dispatch_baseline_sha256}):
                 scope_error("Schedule state differs from actual armed dispatch baseline")
     logical = unit_schedule(receipt["staging_schedule"]) or unit_schedule(schedule)
+    migration_anchor=None
     if logical:
         # No CLI switch or Namespace field authorizes this adapter. The core
         # facade supplies a verified runtime context and ordinary outcome.
         if (logical_context is None or not unit_schedule(schedule)
                 or receipt["staging_schedule"] != schedule or amendment_head is not None
-                or receipt.get("previous_intent_digest") is not None or receipt.get("enabled") is not True):
-            raise CheckError("unit_staging_not_enabled", "Logical staging requires verified fresh core context")
-        from knowledge_staging_schedule import dispatch_authority
-        boundary, ordinary_success = logical_context
+                or receipt.get("enabled") is not True):
+            raise CheckError("unit_staging_not_enabled", "Logical staging requires verified core context")
+        from knowledge_staging_schedule import dispatch_authority,validate_migration
+        boundary, ordinary_success = logical_context[:2]
+        migration_anchor=validate_migration(receipt,schedule,logical_context[2] if len(logical_context)==3 else None)
         if args.phase == "result":
             if (not isinstance(boundary, dict) or type(ordinary_success) is not bool
                     or boundary.get("workflow_id") != args.workflow_id
@@ -2349,6 +2360,10 @@ def reconcile_intent(root: Path, args: argparse.Namespace, output: dict, *, obse
     if output["findings"]:
         return
     if args.phase == "preflight":
+        if migration_anchor is not None and not args.previous_result:
+            from knowledge_staging_schedule import verify_migration_preflight
+            verify_migration_preflight(migration_anchor,output,
+                snapshot=review_snapshot(root,aggregate,raw_digest,receipt["accuracy_docs"]))
         output["outcome"] = "ready"
         return
     output["snapshot_digest"] = review_snapshot(root, aggregate, raw_digest, receipt["accuracy_docs"])

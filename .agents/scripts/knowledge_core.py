@@ -549,7 +549,8 @@ def reconcile(root, workflow, k, intent, phase, *, boundary=None, pending=False,
         if phase == "result" and (not k.get("outstanding_boundary")
                 or pointer(root,workflow,k["outstanding_boundary"]) != boundary):
             reject("Logical reconciliation requires exact armed boundary")
-        logical_context = (boundary, ordinary_success)
+        from knowledge_staging_schedule import logical_migration
+        logical_context = (boundary, ordinary_success, logical_migration(pointer(root,workflow,k["plan_check"])))
     strict_v6_git_boundary(root,trusted_controls(root,intent))
     reconcile_intent(root, argparse.Namespace(
         workflow_id=workflow, intent=k["intent"]["ref"], intent_sha256=k["intent"]["sha256"],
@@ -678,13 +679,16 @@ def check_retry_predecessor(k, boundary, prior, *, historical=False):
                          else "Retry requires resolved unsuccessful predecessor under same intent and role")
 
 
-def check_dispatch_schedule(k, schedule, boundary, records, prior, *, historical=False):
+def check_dispatch_schedule(k, schedule, boundary, records, prior, *, historical=False, plan=None):
     """Shared approved-schedule guard. Does not allocate or authorize a spawn."""
     if not schedule:
         return
-    from knowledge_staging_schedule import unit_schedule, check_unit_frontier
+    from knowledge_staging_schedule import unit_schedule, check_unit_frontier, logical_migration
     if unit_schedule(schedule):
-        check_unit_frontier(schedule, boundary, records)
+        from knowledge_execution_units import staged_repair_enabled
+        if boundary.get("unit_post_repair") is not None and not staged_repair_enabled(plan or {}):
+            reject("Logical POST repair requires checked opt-in projection")
+        check_unit_frontier(schedule, boundary, records,migration=logical_migration(plan))
         return
     writer, earlier = schedule["writer_dispatch_id"], schedule["before_writer_dispatch_ids"]
     did, role = boundary["dispatch_id"], boundary["role"]
@@ -742,12 +746,12 @@ def prepare(root, state, request, *, review=False):
     from knowledge_staging_schedule import effective_schedule, staging_slot, writer_accepted, require_writer_frontier
     schedule,_ = effective_schedule(root,state,intent)
     allocation = {"dispatch_id": did, "attempt": attempt, "state": state["current_state"],
-                  "role": role, "intent_digest": k["intent"]["sha256"], **unit_fields}
+                  "role": role, "intent_digest": k["intent"]["sha256"],"entry_sequence":len(state["history"]), **unit_fields}
     if not review:
         preflight=reconcile(root,workflow,k,intent,"preflight",state=state)
         require_pending_reservation(k,schedule,preflight,did,state["current_state"],boundary=allocation)
     check_retry_predecessor(k, allocation, prior)
-    check_dispatch_schedule(k, schedule, allocation, records, prior)
+    check_dispatch_schedule(k, schedule, allocation, records, prior,plan=plan)
     require_writer_frontier(root, state, plan, schedule, allocation, records)
     from knowledge_provenance import check_live
     provenance,owner=check_live(root,state,intent)
@@ -810,6 +814,10 @@ def prepare(root, state, request, *, review=False):
     controls=trusted_controls(root,intent)
     strict_v6_git_boundary(root,controls)
     baseline = capture_v2_baseline(root,controls=controls)
+    from knowledge_staging_schedule import logical_migration,validate_migration,verify_migration_baseline
+    migration=logical_migration(plan)
+    if migration and preflight.get("latest_result_sha256") is None:
+        verify_migration_baseline(validate_migration(intent,schedule,migration),preflight,baseline,intent)
     from knowledge_execution_units import verify_handover_baseline
     verify_handover_baseline(plan,common,baseline)
     return {"boundary": {**common, "contract": MUTATION, "ownership": ownership,
@@ -899,7 +907,7 @@ def claim_dispatch(root, state, request):
         require_pending_reservation(k,schedule,preflight,boundary["dispatch_id"],state["current_state"],boundary=boundary)
         require_writer_scope(schedule,preflight,boundary["dispatch_id"],state["current_state"],boundary["allowed_paths"],boundary=boundary)
     check_retry_predecessor(k, boundary, prior)
-    check_dispatch_schedule(k, schedule, boundary, records, prior)
+    check_dispatch_schedule(k, schedule, boundary, records, prior,plan=plan)
     require_writer_frontier(root, state, plan, schedule, boundary, records)
     if key == "outstanding_boundary":
         if boundary.get("staging_slot") != staging_slot(schedule, boundary):
@@ -1265,7 +1273,7 @@ def _resolve(root, state, request, *, review=False, normalize=False):
                                            require_writer_frontier, unit_debt_checkpoint)
     schedule,_ = effective_schedule(root,state,intent)
     if unit_schedule(schedule):
-        require_writer_frontier(root, state, plan, schedule, boundary, records)
+        require_writer_frontier(root, state, plan, schedule, boundary, records, settling=True)
     pending = deferral_allowed(schedule, boundary)
     if unit_schedule(schedule):
         from knowledge_staging_schedule import dispatch_authority
@@ -1277,9 +1285,10 @@ def _resolve(root, state, request, *, review=False, normalize=False):
                    ordinary_acceptance=request["acceptance"], ordinary_success=success, dispatch_claim=claim)
     if unit_schedule(schedule):
         previous_ref, previous = latest(root, workflow, k)
+        from knowledge_staging_schedule import logical_migration
         receipt["unit_debt"] = unit_debt_checkpoint(
             intent, schedule, boundary, pointer(root, workflow, boundary["preflight"]),
-            receipt, previous_ref, previous, ordinary_success=success)
+            receipt, previous_ref, previous, ordinary_success=success,migration=logical_migration(plan))
     if success and "execution_unit_id" in boundary:
         from knowledge_execution_units import make_completion, verify_completion
         receipt["execution_unit_completion"] = make_completion(root, boundary, actual,

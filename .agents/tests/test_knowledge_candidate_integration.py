@@ -92,6 +92,40 @@ class CandidateIntegrationTests(unittest.TestCase):
     def test_w04b_pre_unit_mapping_revision_requires_reapproval(self):
         self.run_stages(lifecycle=True,active_v6=True,revision=True,unit_revision=True)
 
+    def test_w06_logical_pre_debt_migration_reapproval(self):
+        self.run_stages(lifecycle=True,active_v6=True,revision=True,unit_revision=True,
+                        capture="greenfield",logical_staging=True,capture_pre_revision=True)
+
+    def test_w06_repeated_logical_pre_debt_migration(self):
+        self.run_stages(lifecycle=True,active_v6=True,revision=True,unit_revision=True,
+                        capture="greenfield",logical_staging=True,capture_pre_revision=2)
+
+    def test_w06_migrated_capture_then_settled_remediation(self):
+        self.run_stages(lifecycle=True,active_v6=True,revision=True,unit_revision=True,
+                        capture="greenfield",logical_staging="skip_frontier",capture_pre_revision=2,
+                        remediation="production",expand_scope=True,capture_post_revision=True)
+
+    def test_w06_post_unit_remediation_reapproval_retains_aggregate(self):
+        self.run_stages(lifecycle=True,active_v6=True,remediation="production",
+                        expand_scope=True,remediation_units=True)
+
+    def test_w06_enabled_no_capture_post_unit_remediation(self):
+        self.run_stages(lifecycle=True,active_v6=True,remediation="production",
+                        expand_scope=True,remediation_units=True,capture="no-capture")
+
+    def test_w06_settled_capture_post_unit_remediation(self):
+        for mode in (True,"skip_frontier"):
+            with self.subTest(logical_staging=mode):
+                self.run_stages(lifecycle=True,active_v6=True,remediation="production",
+                    expand_scope=True,capture="greenfield",logical_staging=mode,capture_post_revision=True)
+
+    def test_w06_traced_post_unit_remediation_preserves_completed_ownership(self):
+        self.run_stages(lifecycle=True,active_v6=True,remediation="production",
+                        expand_scope=True,remediation_units=True,planning_trace=True)
+
+    def test_w06_independent_unit_prepare_and_arm_exclusion(self):
+        self.exercise_disabled_intent(multi_unit=True,independent_units=True)
+
     def test_w04c_ordered_handover_failed_successor_retry(self):
         self.exercise_disabled_intent(multi_unit=True,shared_handover=True)
 
@@ -100,8 +134,30 @@ class CandidateIntegrationTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 self.exercise_disabled_intent(multi_unit=True, post_repair=mode)
 
+    def test_w06_shared_post_repair_dependency_revalidation(self):
+        self.exercise_disabled_intent(multi_unit=True,shared_handover=True,post_repair="revalidate")
+
+    def test_w06_staged_post_repair_dependency_revalidation(self):
+        for shared in (False,True):
+            with self.subTest(shared=shared):
+                self.exercise_disabled_intent(multi_unit=True,post_repair="revalidate",
+                                              staged_repair=True,shared_handover=shared)
+
+    def test_w06_migrated_logical_post_repair_dependency_revalidation(self):
+        for shared in (False,True):
+            with self.subTest(shared=shared):
+                self.exercise_disabled_intent(multi_unit=True,post_repair="revalidate",
+                    staged_repair=True,shared_handover=shared,migrated_repair=True)
+
     def exercise_disabled_intent(self, *, recovery=False,veto=False,registry_conflict=False,multi_unit=False,
-                                 shared_handover=False,post_repair=None):
+                                 shared_handover=False,post_repair=None,independent_units=False,staged_repair=False,
+                                 migrated_repair=False):
+        if migrated_repair:
+            self.assertTrue(staged_repair and post_repair)
+        if staged_repair:
+            self.assertTrue(multi_unit and post_repair and not independent_units)
+        if independent_units:
+            self.assertTrue(multi_unit and not shared_handover and not post_repair)
         for name in (("wf_feature_development",) if recovery or registry_conflict or multi_unit else
                      ("wf_feature_development", "wf_bug_resolving", "wf_quick_update")):
             with self.subTest(workflow=name):
@@ -121,6 +177,24 @@ class CandidateIntegrationTests(unittest.TestCase):
                 plan_text = "# fixture change\nREQ-001 VP-001 TASK-001\n"
                 second_source = "src/refund/second.py"
                 reuse_path = "tests/existing_refund.py"
+                knowledge_paths=[]
+                staging_ref=None
+                if staged_repair:
+                    from test_check_knowledge_targets import INDEX,DOCS,REFUND,INDEX_HEAD,fence
+                    from knowledge_staging_schedule import UNIT_SCHEDULE_CONTRACT,UNIT_DEADLINE
+                    doc=DOCS[REFUND]
+                    knowledge_paths=[INDEX,doc]
+                    sources="src/refund/**, tests/**"
+                    plan_text+="\n"+fence("knowledge_bootstrap: true\nknowledge_targets:\n"
+                        f"  - capability: {REFUND}\n    doc: {doc}\n"
+                        "    operation: create\n    capture_class: new_capability\n    tasks: [TASK-002]\n"
+                        "knowledge_registry_changes:\n"
+                        f"  - capability: {REFUND}\n    doc: {doc}\n"
+                        f"    operation: register\n    sources: [{sources}]\n    tasks: [TASK-002]\n")
+                    staging_ref=save(folder+"logical-staging.json",{"contract":UNIT_SCHEDULE_CONTRACT,
+                        "writer_unit_id":"TASK-002","allowed_before_writer_units":["TASK-001"],
+                        "allowed_before_writer_checkpoints":["PRE_IMPLEMENT_TESTING"],
+                        "must_reconcile_by":UNIT_DEADLINE})["ref"]
                 if multi_unit:
                     ws.write(reuse_path, "# existing read-only verification\n")
                     subprocess.run(["git", "add", "--", reuse_path], cwd=root, check=True, capture_output=True)
@@ -131,9 +205,11 @@ class CandidateIntegrationTests(unittest.TestCase):
                                   "    reuse_only_paths: [" + reuse_path + "]\n"
                                   "  - unit_id: TASK-002\n    state: IMPLEMENTATION\n    role: implementer\n"
                                   "    required: true\n    dependencies: [TASK-001]\n    change_ids: [CHG-002]\n"
-                                  "    paths: [" + second_source + (", " + source if shared_handover else "") + "]\n"
+                                  "    paths: [" + ", ".join([second_source]+([source] if shared_handover else [])+knowledge_paths) + "]\n"
                                   + ("    handover_paths: [" + source + "]\n" if shared_handover else "")
                                   + ("    allow_dependency_revalidation: true\n" if post_repair else "") + "```\n")
+                    if independent_units:
+                        plan_text=plan_text.replace("dependencies: [TASK-001]","dependencies: []")
                 ws.write(plan, plan_text)
                 orch = root / ".agents/orchestration"
                 shutil.copytree(REPO_ROOT / ".agents/orchestration" / name, orch / name, dirs_exist_ok=True)
@@ -146,13 +222,14 @@ class CandidateIntegrationTests(unittest.TestCase):
                 shutil.copy2(REPO_ROOT / GATE, root / GATE)
                 subprocess.run(["git", "add", "-f", "--", plan], cwd=root, check=True, capture_output=True)
                 ws.commit("plan fixture")
-                ws.write(".agents/project-knowledge.json", '{"mode":"opt_in"}' if registry_conflict else '{"mode":"disabled"}')
+                if not staged_repair:
+                    ws.write(".agents/project-knowledge.json", '{"mode":"opt_in"}' if registry_conflict else '{"mode":"disabled"}')
                 status = {}
                 status_preview(root, argparse.Namespace(policy_snapshot=None), status)
                 policy = save(folder+"knowledge-policy.json", status["policy_snapshot"])
                 artifacts = {"implementation_plan": plan}
                 approval = {"status": "approved", "knowledge_approval_ref": "fixture-approval",
-                            "approved_scope": [source, second_source] if multi_unit else [source],
+                            "approved_scope": ([source, second_source]+knowledge_paths) if multi_unit else [source],
                             "approved_verification_scope": [verification, reuse_path] if multi_unit else [verification]}
                 state_ref = f".agents/orchestration/runtime/{workflow}.json"
                 planning = {"wf_feature_development": "PLANNING", "wf_bug_resolving": "FIX_PLANNING",
@@ -183,9 +260,9 @@ class CandidateIntegrationTests(unittest.TestCase):
                 state["approval"].update(required=False, status="not_required")
                 save(state_ref, state)
                 scope = save(folder+"scope.json", make_scope_check(root, workflow, plan, policy["sha256"],
-                             approval["approved_scope"] + approval["approved_verification_scope"], artifacts, [plan], None))
+                             approval["approved_scope"] + approval["approved_verification_scope"], artifacts, [plan], staging_ref))
                 semantic = plan_check(root, state, {"scope_check": scope})
-                self.assertEqual(semantic["outcome"], "not_enabled")
+                self.assertEqual(semantic["outcome"], "passed" if staged_repair else "not_enabled",semantic)
                 checked = save(folder+"plan-check.json", semantic)
                 edge = next(e for e in model(root, name)[1] if e[0] == planning and e[3] == "PLAN_REVIEW")
                 decision = {"contract": "orchestrator-transition-decision/v1", "workflow_id": workflow,
@@ -206,7 +283,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                 baseline = save(folder+"aggregate.json", capture_v2_baseline(root))
                 req = {"plan_check": checked, "baseline": baseline}
                 intent = bind_checked(root, state, req)
-                self.assertEqual(intent["outcome"], "not_enabled")
+                self.assertEqual(intent["outcome"], "passed" if staged_repair else "not_enabled",intent)
                 req["intent"] = save(folder+"intent.json", intent["knowledge_intent"])
                 original = save(state_ref, state)
                 if registry_conflict:
@@ -283,6 +360,8 @@ class CandidateIntegrationTests(unittest.TestCase):
                     if recovery_resolution is not None:
                         decision["recovery_resolution"] = recovery_resolution
                         decision["evidence"].append(recovery_resolution)
+                    if target=="PLAN_REVIEW":
+                        decision["plan_check"]=checked
                     before = save(state_ref, persisted)
                     publish_transition(root, state_ref, before["sha256"],
                         {"event": advance_event, "target": target,
@@ -313,93 +392,153 @@ class CandidateIntegrationTests(unittest.TestCase):
                     publish_advance(blocked_event, "BLOCKED", recovery_resolution=recovery_resolution)
                     publish_advance("cancelled", "CANCELLED")
                 publish_advance("approved", "PRE_IMPLEMENT_TESTING")
-                opened = stage_tool("open", "--case-id", "VP-001", "--requirement-id", "REQ-001")
-                token = opened["cycle_token"]
-                persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
-                pre_did = "pre_implement_testing-1-1"
-                pre_dispatch = build_dispatch(workflow_id=workflow, dispatch_id=pre_did,
-                    current_state="PRE_IMPLEMENT_TESTING", agent="tester", variant="tester.pre",
-                    allowed_events=["baseline_ready", "pre_testing_blocked"],
-                    mutation_boundary={"ownership": "test_only", "write_intent": "test_artifacts",
-                                       "baseline_required": True})
-                pre_dispatch["agent_config"]["repository_root"] = str(root)
-                pre_dispatch_ref = save(folder+"pre-dispatch.json", pre_dispatch)
-                pre_request = {"dispatch": pre_dispatch_ref, "allowed_paths": [verification]}
-                if multi_unit:
-                    original_state = (root/state_ref).read_bytes()
-                    with self.assertRaises(CheckError) as denied:
-                        prepare(root,persisted,{**pre_request,"allowed_paths":[verification,reuse_path]})
-                    self.assertEqual(denied.exception.code,"reuse_only_mutation_forbidden")
-                    reused = root/reuse_path
-                    original_reuse = reused.read_bytes()
-                    try:
-                        reused.write_bytes(original_reuse+b"# unauthorized drift\n")
+                pre_did="pre_implement_testing-1-1"
+                def settle_pre(visit,*,success):
+                    nonlocal persisted,pre_did
+                    pre_prefix=folder+("pre-"+str(visit)+"-" if migrated_repair else "pre-")
+                    opened = stage_tool("open", "--case-id", "VP-001", "--requirement-id", "REQ-001")
+                    token = opened["cycle_token"]
+                    persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
+                    pre_did = f"pre_implement_testing-{visit}-1"
+                    pre_dispatch = build_dispatch(workflow_id=workflow, dispatch_id=pre_did,
+                        current_state="PRE_IMPLEMENT_TESTING", agent="tester", variant="tester.pre",
+                        allowed_events=["baseline_ready", "pre_testing_blocked", "spec_or_scope_change_required"] if migrated_repair else ["baseline_ready", "pre_testing_blocked"],
+                        mutation_boundary={"ownership": "test_only", "write_intent": "test_artifacts",
+                                           "baseline_required": True})
+                    pre_dispatch["agent_config"]["repository_root"] = str(root)
+                    pre_dispatch_ref = save(pre_prefix+"dispatch.json", pre_dispatch)
+                    pre_request = {"dispatch": pre_dispatch_ref, "allowed_paths": [verification]}
+                    if multi_unit:
+                        original_state = (root/state_ref).read_bytes()
                         with self.assertRaises(CheckError) as denied:
-                            prepare(root,persisted,pre_request)
+                            prepare(root,persisted,{**pre_request,"allowed_paths":[verification,reuse_path]})
                         self.assertEqual(denied.exception.code,"reuse_only_mutation_forbidden")
-                    finally:
-                        reused.write_bytes(original_reuse)
-                    self.assertEqual((root/state_ref).read_bytes(),original_state)
-                pre_proposal = prepare(root, persisted, pre_request)
-                pre_request["baseline"] = save(folder+"pre-dispatch-baseline.json", pre_proposal["baseline"])
-                pre_request["preflight"] = save(folder+"pre-dispatch-preflight.json", pre_proposal["preflight"])
-                pre_boundary = dict(pre_proposal["boundary"],
-                    baseline=pre_request["baseline"], preflight=pre_request["preflight"])
-                pre_request["boundary"] = save(folder+"pre-dispatch-boundary.json", pre_boundary)
-                pre_armed = publish_update(root, state_ref, save(state_ref, persisted)["sha256"], "arm", pre_request)
-                pre_claim = save(folder+"pre-claim.json", {"contract": CLAIM, "workflow_id": workflow,
-                    "boundary": pre_request["boundary"], "dispatch_id": pre_did,
-                    "intent_digest": req["intent"]["sha256"]})
-                publish_update(root, state_ref, pre_armed["state_sha256"], "claim",
-                    {"boundary": pre_request["boundary"], "claim": pre_claim})
-                persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
-                pre_manifest = save(folder+"pre-manifest.json", {"workflow_id": workflow,
-                    "verification_plan_ref": persisted["artifacts"]["verification_plan"],
-                    "source_snapshot_ref": folder+"pre-baseline.json",
-                    "entries": [{"artifact_id": "A1", "requirement_or_case_ids": ["REQ-001", "VP-001"]}]})
-                pre_report_ref = folder+"pre-test-report.md"
-                ws.write(pre_report_ref, "\x60\x60\x60yaml\npre_test_report:\n  status: ready\n  cycle_token: "+token+
-                    "\n  pre_test_execution_plan_ref: "+folder+"pre-plan.json\n  manifest_ref: "+pre_manifest["ref"]+
-                    "\n  source_snapshot_ref: "+folder+"pre-baseline.json\n  observations:\n"+
-                    "    - artifact_id: A1\n      requirement_or_case_ids: [REQ-001, VP-001]\n      observation: passed\n"+
-                    "  blockers: []\n\x60\x60\x60\n")
-                ws.write(verification, "fixture disabled-policy verification\n")
-                pre_payload = build_result(root, workflow_id=workflow, dispatch_id=pre_did, agent="tester",
-                    executor_agent="tester", current_state="PRE_IMPLEMENT_TESTING", variant="tester.pre",
-                    proposed_event="baseline_ready", changed_paths=[verification])
-                pre_payload["context_preflight"]["role_instruction"] = ".agents/agent_instructions/tester.md"
-                pre_payload["result"] = {"pre_test_report": {"status": "ready", "cycle_token": token,
-                    "report_ref": pre_report_ref, "manifest_ref": pre_manifest["ref"]}}
-                pre_ret = save(folder+"pre-return.json", pre_payload)
-                pre_ordinary = save(folder+"pre-ordinary.json", build_evidence(dispatch_id=pre_did,
-                    baseline_ref=pre_request["baseline"]["ref"], actual_changed_paths=[verification],
-                    gate_paths_read=[GATE]))
-                pre_code, pre_report, _ = build_report(argparse.Namespace(
-                    dispatch=pre_dispatch_ref["ref"], result=pre_ret["ref"], boundary_evidence=pre_ordinary["ref"]), root)
-                self.assertEqual(pre_code, 0, pre_report)
-                pre_acceptance = save(folder+"pre-acceptance.json", pre_report)
-                persisted["metadata"]["raw_context"]["agent_outputs"].append({
-                    "result_contract": "result-contract/v1", "dispatch_id": pre_did, "agent": "tester",
-                    "variant": "tester.pre", "result_ref": pre_ret["ref"],
-                    "acceptance_ref": pre_acceptance["ref"]})
-                persisted["artifacts"]["pre_test_report"] = pre_report_ref
-                persisted["artifacts"]["base_spec_test_manifest"] = pre_manifest["ref"]
-                before = save(state_ref, persisted)
-                publish_transition(root, state_ref, before["sha256"],
-                    {"candidate": save(folder+"pre-ordinary-update.json", persisted)}, update=True)
-                stage_tool("close")
-                persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
-                pre_resolution_request = {"return": pre_ret, "ordinary_evidence": pre_ordinary,
-                                          "acceptance": pre_acceptance}
-                pre_resolved = resolve(root, persisted, pre_resolution_request)
-                pre_resolution_request["receipt"] = save(folder+"pre-receipt.json", pre_resolved["receipt"])
-                pre_resolution = dict(pre_resolved["resolution"])
-                pre_resolution["receipt"] = pre_resolution_request["receipt"]
-                pre_resolution_request["resolution"] = save(folder+"pre-resolution.json", pre_resolution)
-                before = save(state_ref, persisted)
-                pre_committed = publish_update(root, state_ref, before["sha256"], "commit", pre_resolution_request)
-                self.assertTrue(pre_committed["ordinary_success"])
-                persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
+                        reused = root/reuse_path
+                        original_reuse = reused.read_bytes()
+                        try:
+                            reused.write_bytes(original_reuse+b"# unauthorized drift\n")
+                            with self.assertRaises(CheckError) as denied:
+                                prepare(root,persisted,pre_request)
+                            if migrated_repair and visit>1:
+                                # First allocation under a migrated intent must
+                                # preserve the predecessor workspace before the
+                                # later global reuse-only delta guard can run.
+                                self.assertEqual(denied.exception.code,"unit_staging_invalid")
+                                self.assertIn("Logical migration preflight differs from retained predecessor debt and workspace",
+                                              str(denied.exception))
+                            else:
+                                self.assertEqual(denied.exception.code,"reuse_only_mutation_forbidden")
+                        finally:
+                            reused.write_bytes(original_reuse)
+                        self.assertEqual((root/state_ref).read_bytes(),original_state)
+                    pre_proposal = prepare(root, persisted, pre_request)
+                    pre_request["baseline"] = save(pre_prefix+"dispatch-baseline.json", pre_proposal["baseline"])
+                    pre_request["preflight"] = save(pre_prefix+"dispatch-preflight.json", pre_proposal["preflight"])
+                    pre_boundary = dict(pre_proposal["boundary"],
+                        baseline=pre_request["baseline"], preflight=pre_request["preflight"])
+                    pre_request["boundary"] = save(pre_prefix+"dispatch-boundary.json", pre_boundary)
+                    pre_armed = publish_update(root, state_ref, save(state_ref, persisted)["sha256"], "arm", pre_request)
+                    pre_claim = save(pre_prefix+"claim.json", {"contract": CLAIM, "workflow_id": workflow,
+                        "boundary": pre_request["boundary"], "dispatch_id": pre_did,
+                        "intent_digest": req["intent"]["sha256"]})
+                    publish_update(root, state_ref, pre_armed["state_sha256"], "claim",
+                        {"boundary": pre_request["boundary"], "claim": pre_claim})
+                    persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
+                    pre_manifest = save(pre_prefix+"manifest.json", {"workflow_id": workflow,
+                        "verification_plan_ref": persisted["artifacts"]["verification_plan"],
+                        "source_snapshot_ref": folder+"pre-baseline.json",
+                        "entries": [{"artifact_id": "A1", "requirement_or_case_ids": ["REQ-001", "VP-001"]}]})
+                    # Tester close reads the canonical writable alias. The
+                    # committed delivery retains immutable evidence per cycle.
+                    pre_report_ref = folder+"pre-test-report.md"
+                    ws.write(pre_report_ref, "\x60\x60\x60yaml\npre_test_report:\n  status: "+("ready" if success else "failed")+"\n  cycle_token: "+token+
+                        "\n  pre_test_execution_plan_ref: "+folder+"pre-plan.json\n  manifest_ref: "+pre_manifest["ref"]+
+                        "\n  source_snapshot_ref: "+folder+"pre-baseline.json\n  observations:\n"+
+                        "    - artifact_id: A1\n      requirement_or_case_ids: [REQ-001, VP-001]\n      observation: passed\n"+
+                        "  blockers: "+("[]\n" if success else "\n    - classification: verification_plan_gap\n      detail: fixture requires explicit scope reapproval\n")+"\x60\x60\x60\n")
+                    ws.write(verification, ("fixture verification visit "+str(visit)+"\n"
+                                           if migrated_repair else "fixture disabled-policy verification\n"))
+                    pre_payload = build_result(root, workflow_id=workflow, dispatch_id=pre_did, agent="tester",
+                        executor_agent="tester", current_state="PRE_IMPLEMENT_TESTING", variant="tester.pre",
+                        proposed_event="baseline_ready" if success else "spec_or_scope_change_required", changed_paths=[verification])
+                    pre_payload["context_preflight"]["role_instruction"] = ".agents/agent_instructions/tester.md"
+                    pre_payload["result"] = {"pre_test_report": {"status": "ready" if success else "failed", "cycle_token": token,
+                        "report_ref": pre_report_ref, "manifest_ref": pre_manifest["ref"]}}
+                    pre_ret = save(pre_prefix+"return.json", pre_payload)
+                    pre_ordinary = save(pre_prefix+"ordinary.json", build_evidence(dispatch_id=pre_did,
+                        baseline_ref=pre_request["baseline"]["ref"], actual_changed_paths=[verification],
+                        gate_paths_read=[GATE]))
+                    pre_code, pre_report, _ = build_report(argparse.Namespace(
+                        dispatch=pre_dispatch_ref["ref"], result=pre_ret["ref"], boundary_evidence=pre_ordinary["ref"]), root)
+                    self.assertEqual(pre_code, 0, pre_report)
+                    pre_acceptance = save(pre_prefix+"acceptance.json", pre_report)
+                    persisted["metadata"]["raw_context"]["agent_outputs"].append({
+                        "result_contract": "result-contract/v1", "dispatch_id": pre_did, "agent": "tester",
+                        "variant": "tester.pre", "result_ref": pre_ret["ref"],
+                        "acceptance_ref": pre_acceptance["ref"]})
+                    persisted["artifacts"]["pre_test_report"] = pre_report_ref
+                    persisted["artifacts"]["base_spec_test_manifest"] = pre_manifest["ref"]
+                    before = save(state_ref, persisted)
+                    publish_transition(root, state_ref, before["sha256"],
+                        {"candidate": save(pre_prefix+"ordinary-update.json", persisted)}, update=True)
+                    stage_tool("close")
+                    persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
+                    pre_resolution_request = {"return": pre_ret, "ordinary_evidence": pre_ordinary,
+                                              "acceptance": pre_acceptance}
+                    pre_resolved = resolve(root, persisted, pre_resolution_request)
+                    pre_resolution_request["receipt"] = save(pre_prefix+"receipt.json", pre_resolved["receipt"])
+                    pre_resolution = dict(pre_resolved["resolution"])
+                    pre_resolution["receipt"] = pre_resolution_request["receipt"]
+                    pre_resolution_request["resolution"] = save(pre_prefix+"resolution.json", pre_resolution)
+                    before = save(state_ref, persisted)
+                    pre_committed = publish_update(root, state_ref, before["sha256"], "commit", pre_resolution_request)
+                    self.assertIs(pre_committed["ordinary_success"],success)
+                    persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
+                    return pre_resolution_request["receipt"]
+
+                if migrated_repair:
+                    predecessor=settle_pre(1,success=False)
+                    publish_advance("spec_or_scope_change_required",planning)
+                    old_intent=req["intent"]
+                    old_checked=checked
+                    ws.write(plan,plan_text.replace("change_ids: [CHG-001]","change_ids: [CHG-099]"))
+                    revised_scope=save(folder+"migration-scope.json",make_scope_check(root,workflow,plan,policy["sha256"],
+                        approval["approved_scope"]+approval["approved_verification_scope"],
+                        persisted["artifacts"],[plan],staging_ref))
+                    semantic=plan_check(root,persisted,{"scope_check":revised_scope})
+                    self.assertEqual(semantic["outcome"],"passed",semantic)
+                    proof=semantic["unit_revision"]
+                    self.assertEqual(proof["previous_intent"],old_intent)
+                    self.assertEqual(proof["previous_plan_check"],old_checked)
+                    self.assertEqual(proof["previous_result"],predecessor)
+                    self.assertTrue(proof["logical_debt_migration"]["pending"])
+                    checked=save(folder+"migration-plan-check.json",semantic)
+                    publish_advance(edge[1],"PLAN_REVIEW")
+                    revised_req={"plan_check":checked,"baseline":baseline}
+                    prior_approval=copy.deepcopy(persisted)
+                    prior_approval["approval"].update(approval,required=True)
+                    before=(root/state_ref).read_bytes()
+                    with self.assertRaisesRegex(CheckError,"new explicit approval"):
+                        bind_checked(root,prior_approval,revised_req)
+                    self.assertEqual((root/state_ref).read_bytes(),before)
+                    approved_state=copy.deepcopy(persisted)
+                    approved_state["approval"].update(approval,required=True,
+                        knowledge_approval_ref="fixture-logical-migration-approval")
+                    publish_transition(root,state_ref,sha256(before),{"candidate":save(
+                        folder+"migration-approval.json",approved_state)},update=True)
+                    persisted=json.loads((root/state_ref).read_bytes())
+                    intent=bind_checked(root,persisted,revised_req)
+                    self.assertEqual(intent["outcome"],"passed",intent)
+                    req={**revised_req,"intent":save(folder+"migration-intent.json",intent["knowledge_intent"])}
+                    publish_update(root,state_ref,sha256((root/state_ref).read_bytes()),"bind",req)
+                    persisted=json.loads((root/state_ref).read_bytes())
+                    publish_advance("approved","PRE_IMPLEMENT_TESTING")
+                    migrated=settle_pre(2,success=True)
+                    value=json.loads((root/migrated["ref"]).read_bytes())
+                    self.assertEqual(value["unit_debt"]["migration_digest"],canonical_digest(proof))
+                    self.assertEqual(value["unit_debt"]["pending_before"],proof["logical_debt_migration"]["pending"])
+                else:
+                    settle_pre(1,success=True)
                 publish_advance("baseline_ready", "IMPLEMENTATION")
                 self.assertEqual(persisted["active_agent"], "implementer")
                 event = "fix_ready" if name == "wf_bug_resolving" else "implementation_ready"
@@ -412,7 +551,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                             envelope["execution_unit_id"]=uid
                         return {"dispatch":save(folder+did+"-dispatch.json",envelope),
                                 "allowed_paths":paths}
-                    second_scope=[second_source,source] if shared_handover else [second_source]
+                    second_scope=[second_source]+([source] if shared_handover else [])+knowledge_paths
                     def finalize_unit(uid,did,path,*,success=True,mutate=True):
                         nonlocal persisted
                         scope=second_scope if uid=="TASK-002" else [path]
@@ -422,17 +561,76 @@ class CandidateIntegrationTests(unittest.TestCase):
                         r["preflight"]=save(folder+did+"-preflight.json",q["preflight"])
                         r["boundary"]=save(folder+did+"-boundary.json",
                             {**q["boundary"],"baseline":r["baseline"],"preflight":r["preflight"]})
-                        armed=publish_update(root,state_ref,save(state_ref,persisted)["sha256"],"arm",r)
+                        before=save(state_ref,persisted)
+                        if staged_repair and did=="unit-first-repair":
+                            alterations={"writer_receipt":{"ref":folder+"forged.json","sha256":"0"*64}}
+                            if migrated_repair:
+                                alterations["migration_digest"]="0"*64
+                            state_bytes=(root/state_ref).read_bytes()
+                            for field,value in alterations.items():
+                                forged=copy.deepcopy(q["boundary"])
+                                forged["unit_post_repair"][field]=value
+                                forged.update(baseline=r["baseline"],preflight=r["preflight"])
+                                bad={**r,"boundary":save(folder+"forged-repair-"+field+"-boundary.json",forged)}
+                                with self.assertRaises(CheckError):
+                                    publish_update(root,state_ref,before["sha256"],"arm",bad)
+                                self.assertEqual((root/state_ref).read_bytes(),state_bytes)
+                        if independent_units and uid=="TASK-001":
+                            from runtime_state_publication import StateConflictError
+                            # Both independent proposals are eligible against the
+                            # same idle state. Exactly one may arm its boundary.
+                            other=unit_request("TASK-002","independent-racing-unit",second_scope)
+                            other_q=prepare(root,persisted,other)
+                            self.assertEqual(other_q["boundary"]["unit_dependency_receipts"],{})
+                            self.assertNotEqual(other_q["boundary"]["slot_id"],q["boundary"]["slot_id"])
+                            for key in ("baseline","preflight"):
+                                other[key]=save(folder+"independent-race-"+key+".json",other_q[key])
+                            other["boundary"]=save(folder+"independent-race-boundary.json",
+                                {**other_q["boundary"],"baseline":other["baseline"],"preflight":other["preflight"]})
+                        armed=publish_update(root,state_ref,before["sha256"],"arm",r)
+                        if independent_units and uid=="TASK-001":
+                            armed_bytes=(root/state_ref).read_bytes()
+                            armed_state=json.loads(armed_bytes)
+                            with self.assertRaises(StateConflictError):
+                                publish_update(root,state_ref,before["sha256"],"arm",other)
+                            with self.assertRaisesRegex(CheckError,"Cannot arm another unresolved boundary"):
+                                publish_update(root,state_ref,armed["state_sha256"],"arm",other)
+                            with self.assertRaisesRegex(CheckError,"Outstanding boundary or dispatch claim"):
+                                prepare(root,armed_state,other)
+                            self.assertEqual((root/state_ref).read_bytes(),armed_bytes)
+                            self.assertEqual(armed_state["execution"]["project_knowledge"]["outstanding_boundary"],r["boundary"])
+                            wrong_claim=save(folder+"independent-race-claim.json",{"contract":CLAIM,
+                                "workflow_id":workflow,"boundary":other["boundary"],
+                                "dispatch_id":"independent-racing-unit","intent_digest":req["intent"]["sha256"]})
+                            with self.assertRaisesRegex(CheckError,"Dispatch claim differs from armed role/state/intent"):
+                                publish_update(root,state_ref,armed["state_sha256"],"claim",
+                                               {"boundary":other["boundary"],"claim":wrong_claim})
+                            self.assertEqual((root/state_ref).read_bytes(),armed_bytes)
                         claim=save(folder+did+"-claim.json",{"contract":CLAIM,"workflow_id":workflow,
                             "boundary":r["boundary"],"dispatch_id":did,"intent_digest":req["intent"]["sha256"]})
                         claimed=publish_update(root,state_ref,armed["state_sha256"],"claim",
                                                {"boundary":r["boundary"],"claim":claim})
                         persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
+                        if independent_units and uid=="TASK-001":
+                            claimed_bytes=(root/state_ref).read_bytes()
+                            with self.assertRaisesRegex(CheckError,"Exactly one unclaimed armed boundary required"):
+                                publish_update(root,state_ref,claimed["state_sha256"],"claim",
+                                               {"boundary":r["boundary"],"claim":claim})
+                            self.assertEqual((root/state_ref).read_bytes(),claimed_bytes)
                         with self.assertRaises(CheckError):
                             prepare(root,persisted,unit_request("TASK-002","parallel-forbidden",[second_source]))
-                        changed=scope if mutate else []
+                        changed=list(scope) if mutate else []
+                        if staged_repair and not success:
+                            # Failed original writer may mutate production but
+                            # must leave actual pending capture for its retry.
+                            changed=[path for path in changed if path not in knowledge_paths]
                         for item in changed:
-                            ws.write(item,"fixture unit "+uid+" "+did+"\n")
+                            if staged_repair and item==INDEX:
+                                ws.write(INDEX,INDEX_HEAD+f"| {REFUND} | {doc} | {sources} |\n")
+                            elif staged_repair and item==doc:
+                                ws.write(doc,f"# Refund fixture\n\nChange {workflow}. [history](../../../.agents/plans/b07/)\n")
+                            else:
+                                ws.write(item,"fixture unit "+uid+" "+did+"\n")
                         payload=build_result(root,workflow_id=workflow,dispatch_id=did,
                                              changed_paths=changed,proposed_event=event if success else "compile_failed")
                         payload["result"]["compile_validation"]["result"]="passed" if success else "failed"
@@ -447,10 +645,12 @@ class CandidateIntegrationTests(unittest.TestCase):
                         self.assertFalse(final["transition_authorized"])
                         persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
                         return q["boundary"]
-                    for uid,did,scope in ((None,"implicit-bypass",[source]),
-                                          ("TASK-999","unknown-unit",[source]),
-                                          ("TASK-002","unmet-dependency",second_scope),
-                                          ("TASK-001","outside-unit",[source,second_source])):
+                    invalid_requests=[(None,"implicit-bypass",[source]),
+                                      ("TASK-999","unknown-unit",[source]),
+                                      ("TASK-001","outside-unit",[source,second_source])]
+                    if not independent_units:
+                        invalid_requests.append(("TASK-002","unmet-dependency",second_scope))
+                    for uid,did,scope in invalid_requests:
                         with self.subTest(uid=uid,did=did), self.assertRaises(CheckError):
                             prepare(root,persisted,unit_request(uid,did,scope))
                     first=finalize_unit("TASK-001","unit-first",source)
@@ -459,13 +659,14 @@ class CandidateIntegrationTests(unittest.TestCase):
                         publish_advance(event,"TESTING")
                     with self.assertRaises(CheckError):
                         prepare(root,persisted,unit_request("TASK-001","unit-first-again",[source]))
-                    original_bytes=(root/source).read_bytes()
-                    try:
-                        ws.write(source,"invalidated accepted dependency\n")
-                        with self.assertRaises(CheckError):
-                            prepare(root,persisted,unit_request("TASK-002","stale-dependency",second_scope))
-                    finally:
-                        (root/source).write_bytes(original_bytes)
+                    if not independent_units:
+                        original_bytes=(root/source).read_bytes()
+                        try:
+                            ws.write(source,"invalidated accepted dependency\n")
+                            with self.assertRaises(CheckError):
+                                prepare(root,persisted,unit_request("TASK-002","stale-dependency",second_scope))
+                        finally:
+                            (root/source).write_bytes(original_bytes)
                     if shared_handover:
                         failed=finalize_unit("TASK-002","unit-second-failed",second_source,success=False)
                         self.assertEqual(failed["attempt"],1)
@@ -485,7 +686,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                         finally:
                             (root/source).write_bytes(original_shared)
                     self.assertNotEqual(first["slot_id"],second["slot_id"])
-                    self.assertEqual(set(second["unit_dependency_receipts"]),{"TASK-001"})
+                    self.assertEqual(set(second["unit_dependency_receipts"]),set() if independent_units else {"TASK-001"})
                     publish_advance(event,"TESTING")
                     if post_repair:
                         def settle_tester(did, *, success):
@@ -549,9 +750,29 @@ class CandidateIntegrationTests(unittest.TestCase):
                             publish_advance(test_event,"CODE_REVIEW" if success else "IMPLEMENTATION")
 
                         settle_tester("w04-post-failure",success=False)
+                        if staged_repair:
+                            # A real new POST entry cannot reopen capture debt.
+                            saved_doc=(root/doc).read_bytes()
+                            state_bytes=(root/state_ref).read_bytes()
+                            try:
+                                (root/doc).unlink()
+                                with self.assertRaises(CheckError):
+                                    prepare(root,persisted,unit_request("TASK-001","reopen-debt",[source]))
+                                self.assertEqual((root/state_ref).read_bytes(),state_bytes)
+                            finally:
+                                (root/doc).write_bytes(saved_doc)
                         prior_second_bytes=(root/second_source).read_bytes()
                         repaired=finalize_unit("TASK-001","unit-first-repair",source)
+                        if staged_repair:
+                            self.assertEqual(repaired["unit_post_repair"]["contract"],"knowledge-unit-post-repair/v1")
+                            self.assertEqual(repaired["staging_slot"],"repair:unit:TASK-001")
+                            from knowledge_staging_schedule import deferral_allowed
+                            self.assertFalse(deferral_allowed(intent["knowledge_intent"]["staging_schedule"],repaired))
+                            if migrated_repair:
+                                self.assertEqual(repaired["unit_post_repair"]["migration_digest"],
+                                                 canonical_digest(semantic["unit_revision"]))
                         self.assertEqual(repaired["attempt"],1)
+                        self.assertEqual(repaired["intent_digest"],first["intent_digest"])
                         self.assertNotEqual(repaired["slot_id"],first["slot_id"])
                         with self.assertRaises(CheckError):
                             publish_advance(event,"TESTING")
@@ -561,7 +782,30 @@ class CandidateIntegrationTests(unittest.TestCase):
                         self.assertNotEqual(refreshed["slot_id"],second["slot_id"])
                         self.assertNotEqual(refreshed["unit_dependency_receipts"],second["unit_dependency_receipts"])
                         k=persisted["execution"]["project_knowledge"]
-                        completion=json.loads((root/k["results"][-1]["evidence"]["ref"]).read_bytes())["execution_unit_completion"]
+                        final_receipt=json.loads((root/k["results"][-1]["evidence"]["ref"]).read_bytes())
+                        completion=final_receipt["execution_unit_completion"]
+                        if staged_repair:
+                            self.assertEqual(refreshed["unit_post_repair"],repaired["unit_post_repair"])
+                            self.assertEqual(final_receipt["unit_debt"]["disposition"],"reconciled")
+                            self.assertEqual(final_receipt["unit_debt"]["pending_before"],[])
+                            self.assertEqual(final_receipt["unit_debt"]["pending_after"],[])
+                            self.assertEqual(completion["revalidation"]["post_repair"],repaired["unit_post_repair"])
+                        if shared_handover:
+                            transfer=final_receipt["unit_handover"]
+                            self.assertEqual(transfer["before"],transfer["after"])
+                            self.assertEqual(completion["revalidation"]["shared_predecessor_snapshot"],transfer["before"])
+                            from knowledge_core import closed
+                            from knowledge_result_lineage import committed_payload
+                            from knowledge_execution_units import verify_completion
+                            records=closed(root,workflow,k)
+                            b,e=records[-1]
+                            actual_payload,issues=committed_payload(root,workflow,b,e)
+                            self.assertEqual(issues,[])
+                            forged=copy.deepcopy(final_receipt)
+                            forged["execution_unit_completion"]["revalidation"]["shared_predecessor_snapshot"]={}
+                            with self.assertRaisesRegex(CheckError,"Dependency revalidation differs"):
+                                verify_completion(root,b,forged,actual_payload,[],historical=True,
+                                    state=persisted,plan=semantic,records=records[:-1])
                         if post_repair=="revalidate":
                             self.assertEqual(completion["actual_paths"],[])
                             self.assertEqual((root/second_source).read_bytes(),prior_second_bytes)
@@ -608,9 +852,30 @@ class CandidateIntegrationTests(unittest.TestCase):
                         persisted=json.loads((root/state_ref).read_bytes())
                         publish_advance("review_accepted","COMPLETED",completion=save(folder+"completion.json",complete(root,persisted)))
                         self.assertEqual(persisted["status"],"completed")
-                        self.assertEqual(historical(root,persisted)["resolution_count"],8)
+                        count=(9 if shared_handover else 8)+int(migrated_repair)
+                        self.assertEqual(historical(root,persisted)["resolution_count"],count)
+                        if migrated_repair:
+                            original=root/semantic["unit_revision"]["previous_result"]["ref"]
+                            original_bytes=original.read_bytes()
+                            try:
+                                original.write_bytes(original_bytes+b" ")
+                                with self.assertRaises(CheckError):
+                                    historical(root,persisted)
+                            finally:
+                                original.write_bytes(original_bytes)
+                            self.assertEqual(historical(root,persisted)["resolution_count"],count)
+                        if staged_repair:
+                            proof=refreshed["unit_post_repair"]
+                            target=root/proof["failure_transition"]["ref"]
+                            raw=target.read_bytes()
+                            try:
+                                target.write_bytes(raw+b" ")
+                                with self.assertRaises(CheckError):
+                                    historical(root,persisted)
+                            finally:
+                                target.write_bytes(raw)
                         remove_git_dir(root/".git")
-                        self.assertEqual(historical(root,persisted)["resolution_count"],8)
+                        self.assertEqual(historical(root,persisted)["resolution_count"],count)
                         continue
                     test_did="w04-terminal-test"
                     test_dispatch=build_dispatch(workflow_id=workflow,dispatch_id=test_did,
@@ -1526,7 +1791,9 @@ class CandidateIntegrationTests(unittest.TestCase):
         self.check_pending_plan_reservation(harness=False, logical=True)
 
     def test_w04_unsupported_shared_staged_plan_rejected_before_approval(self):
-        self.check_pending_plan_reservation(harness=False, logical=True, unsupported="shared")
+        for mode in ("shared","post_shared_doc"):
+            with self.subTest(mode=mode):
+                self.check_pending_plan_reservation(harness=False, logical=True, unsupported=mode)
 
     def test_w04_unsupported_profiled_units_rejected_before_approval(self):
         self.check_pending_plan_reservation(harness=True, logical=True, unsupported="profile")
@@ -1569,20 +1836,23 @@ class CandidateIntegrationTests(unittest.TestCase):
                 "  - unit_id: TASK-001\n    state: IMPLEMENTATION\n    role: implementer\n"
                 "    required: true\n    dependencies: []\n    change_ids: [CHG-001]\n"
                 f"    paths: [{source}, {INDEX}, {doc}]\n"))
-        if unsupported=="shared":
+        if unsupported in ("shared","post_shared_doc"):
             original=(root/plan).read_text(encoding="utf-8")
-            # Replace the logical-unit declaration with a feasible ordered
-            # handover. The writer still owns all knowledge obligations.
+            # Overlap a knowledge target: the designated writer must remain
+            # its exclusive owner even when production handover is supported.
             raw=original.rsplit("\x60\x60\x60yaml",1)
             self.assertEqual(len(raw),2)
             ws.write(plan,raw[0]+fence(
                 "execution_units:\n"
                 "  - unit_id: TASK-001\n    state: IMPLEMENTATION\n    role: implementer\n"
                 "    required: true\n    dependencies: []\n    change_ids: [CHG-001]\n"
-                f"    paths: [{source}]\n"
-                "  - unit_id: TASK-002\n    state: IMPLEMENTATION\n    role: implementer\n"
-                "    required: true\n    dependencies: [TASK-001]\n    change_ids: [CHG-002]\n"
-                f"    paths: [{source}, {INDEX}, {doc}]\n    handover_paths: [{source}]\n"))
+                + (f"    paths: [{source}, {INDEX}, {doc}]\n" if unsupported=="post_shared_doc"
+                   else f"    paths: [{source}, {doc}]\n")
+                + "  - unit_id: TASK-002\n    state: IMPLEMENTATION\n    role: implementer\n"
+                  "    required: true\n    dependencies: [TASK-001]\n    change_ids: [CHG-002]\n"
+                + (f"    paths: [{source}, {doc}]\n" if unsupported=="post_shared_doc"
+                   else f"    paths: [{source}, {INDEX}, {doc}]\n")
+                + f"    handover_paths: [{source}, {doc}]\n"))
         subprocess.run(["git", "add", "-f", "--", plan], cwd=root, check=True, capture_output=True)
         ws.commit("fixture plan")
         status = {}
@@ -1662,7 +1932,26 @@ class CandidateIntegrationTests(unittest.TestCase):
         self.assertFalse(result["transition_authorized"])
 
     def test_w04d_logical_writer_failed_result_retries_and_completes(self):
-        self.run_stages(lifecycle=True,active_v6=True,capture="greenfield",logical_staging=True)
+        for mode in (True,"shared","post_shared","skip_frontier"):
+            with self.subTest(logical_staging=mode):
+                self.run_stages(lifecycle=True,active_v6=True,capture="greenfield",logical_staging=mode)
+
+    def test_w06_same_side_logical_handover_and_aggregate_replay(self):
+        self.run_stages(lifecycle=True,active_v6=True,capture="greenfield",logical_staging="same_side")
+
+    def test_w06_cancel_accepted_pending_logical_pre(self):
+        self.run_stages(lifecycle=True,active_v6=True,capture="greenfield",
+                        logical_staging=True,idle_cancel_stage="PRE_IMPLEMENT_TESTING")
+
+    def test_w06_traced_direct_pre_revision_preserves_approval_graph(self):
+        self.run_stages(lifecycle=True,active_v6=True,revision=True,planning_trace=True)
+
+    def test_w06_traced_unit_pre_reapproval_retains_both_projections(self):
+        self.run_stages(lifecycle=True,active_v6=True,revision=True,unit_revision=True,planning_trace=True)
+
+    def test_w06_traced_explicit_verification_revision_lifecycle(self):
+        self.run_stages(lifecycle=True,active_v6=True,revision=True,unit_revision=True,
+                        planning_trace=True,verification_reapproval=True)
 
     def test_scheduled_early_retry_reservation_and_reapproval(self):
         self.run_stages(lifecycle=True,active_v6=True,capture="greenfield",schedule_retry=True)
@@ -1926,8 +2215,10 @@ class CandidateIntegrationTests(unittest.TestCase):
     def run_stages(self, *, lifecycle, preparation=False, remediation=None, workflow_name="wf_feature_development", advisor_only=False,
                    resume=False, revision=False, expand_scope=False,recovery_cancel=False,owner_recovery=False,active_v6=False,supplied_plan=False,capture=None,b1_profile=False,b2_profile=False,reject_review=False,reject_mutation=False,reject_artifact=False,sealed_recovery=False,b3_infrastructure=False,b3_delivery=False,b4_planning=False,static_reuse=False,reuse_origin=None,shared_workspace=None,incident_close=False,local_operator=False,schedule_retry=False,blocker_preflight=False,index_refusal=False,foreign_scope=False,
                    harness_lifecycle=False,harness_post_retry=False,harness_indexed_uncorrectable=False,
-harness_correction_exhausted=False,full_matrix=False,open_capture=None,implementation_refusal_stop=False,idle_cancel_stage=None,idle_operational_stage=None,revision_debt_probe=False,closure_unindexed=False,stop_fence=False,stop_claimed=False,stop_native_terminal=False,stop_indexed=False,stop_partial=False,logical_staging=False,unit_revision=False,tester_facade=False,legacy_tester_seal=False,planning_trace=False,trace_units=False):
+harness_correction_exhausted=False,full_matrix=False,open_capture=None,implementation_refusal_stop=False,idle_cancel_stage=None,idle_operational_stage=None,revision_debt_probe=False,closure_unindexed=False,stop_fence=False,stop_claimed=False,stop_native_terminal=False,stop_indexed=False,stop_partial=False,logical_staging=False,unit_revision=False,tester_facade=False,legacy_tester_seal=False,planning_trace=False,trace_units=False,remediation_units=False,verification_reapproval=False,capture_post_revision=False,capture_pre_revision=False):
         b2_profile=b2_profile or b3_delivery or b4_planning
+        if verification_reapproval:
+            self.assertTrue(revision and unit_revision and planning_trace and not remediation_units)
         # Real Git and checker; fixture child returns (not installed agents).
         if full_matrix:
             # One real v6 lifecycle whose every core stage takes a verified
@@ -1973,6 +2264,16 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
         plan = ".agents/plans/b07/implementation.md"
         source = "src/refund/new.py"
         expanded_source = "src/refund/additional.py"
+        remediation_source = "src/refund/remediation.py" if capture_post_revision else expanded_source
+        later_source = "src/refund/later.py"
+        if capture_pre_revision:
+            self.assertTrue(capture=="greenfield" and logical_staging and revision and unit_revision
+                            and (not remediation or capture_post_revision) and not planning_trace)
+            self.assertIn(int(capture_pre_revision),(1,2))
+        if capture_post_revision:
+            self.assertTrue(capture=="greenfield" and logical_staging and remediation=="production"
+                            and expand_scope and not remediation_units and not planning_trace)
+        staged_sources=([expanded_source] if logical_staging else [])+([later_source] if logical_staging=="same_side" else [])
         verification = "tests/test_refund.py"
         plan_text="# fixture change\nREQ-001 VP-001 TASK-001\n"
         knowledge_paths=[]
@@ -1983,7 +2284,10 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
             # Exercise actual v2 policy/registry changes on the unmodified v6
             # implementation, while keeping synthetic runner evidence explicit.
             self.assertTrue(active_v6)
-            self.assertFalse(preparation or revision or remediation or resume)
+            self.assertFalse(preparation or (revision and not capture_pre_revision) or resume)
+            if remediation:
+                self.assertTrue((capture=="no-capture" and remediation_units and expand_scope)
+                                or capture_post_revision)
             from test_check_knowledge_targets import INDEX, DOCS, REFUND, INDEX_HEAD, fence
             doc=DOCS[REFUND]
             if capture=="greenfield":
@@ -2006,10 +2310,31 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                         "    required: true\n    dependencies: []\n    change_ids: [CHG-001]\n"
                         f"    paths: [{source}]\n"
                         "  - unit_id: TASK-002\n    state: IMPLEMENTATION\n    role: implementer\n"
-                        "    required: true\n    dependencies: [TASK-001]\n    change_ids: [CHG-002]\n"
-                        f"    paths: [{expanded_source}, {INDEX}, {doc}]\n")
+                        + ("    required: true\n    dependencies: [TASK-003]\n    change_ids: [CHG-002]\n"
+                           if logical_staging=="same_side" else
+                           "    required: true\n    dependencies: [TASK-001]\n    change_ids: [CHG-002]\n")
+                        + f"    paths: [{expanded_source}, {INDEX}, {doc}"
+                        + (f", {source}]\n    handover_paths: [{source}]\n" if logical_staging=="shared" else "]\n")
+                        + ("  - unit_id: TASK-003\n    state: IMPLEMENTATION\n    role: implementer\n"
+                           "    required: true\n    dependencies: [TASK-002]\n    change_ids: [CHG-003]\n"
+                           f"    paths: [{expanded_source}]\n    handover_paths: [{expanded_source}]\n"
+                           if logical_staging=="post_shared" else "")
+                        + ("  - unit_id: TASK-003\n    state: IMPLEMENTATION\n    role: implementer\n"
+                           "    required: true\n    dependencies: [TASK-001]\n    change_ids: [CHG-003]\n"
+                           f"    paths: [{source}]\n    handover_paths: [{source}]\n"
+                           if logical_staging=="skip_frontier" else "")
+                        + ("  - unit_id: TASK-003\n    state: IMPLEMENTATION\n    role: implementer\n"
+                           "    required: true\n    dependencies: [TASK-001]\n    change_ids: [CHG-003]\n"
+                           f"    paths: [{source}]\n    handover_paths: [{source}]\n"
+                           "  - unit_id: TASK-004\n    state: IMPLEMENTATION\n    role: implementer\n"
+                           "    required: true\n    dependencies: [TASK-002]\n    change_ids: [CHG-004]\n"
+                           f"    paths: [{later_source}]\n"
+                           "  - unit_id: TASK-005\n    state: IMPLEMENTATION\n    role: implementer\n"
+                           "    required: true\n    dependencies: [TASK-004]\n    change_ids: [CHG-005]\n"
+                           f"    paths: [{later_source}]\n    handover_paths: [{later_source}]\n"
+                           if logical_staging=="same_side" else ""))
                     staging=save(folder+"logical-staging.json",{"contract":UNIT_SCHEDULE_CONTRACT,
-                        "writer_unit_id":"TASK-002","allowed_before_writer_units":["TASK-001"],
+                        "writer_unit_id":"TASK-002","allowed_before_writer_units":["TASK-001","TASK-003"] if logical_staging=="same_side" else ["TASK-001"],
                         "allowed_before_writer_checkpoints":["PRE_IMPLEMENT_TESTING"],
                         "must_reconcile_by":UNIT_DEADLINE})["ref"]
                 semantic_outcome="passed"
@@ -2020,16 +2345,18 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                      f"    capture_class: mechanical\n    paths: [{source}, {verification}]\n    note: Mechanical fixture.\n")
                 semantic_outcome="enabled_no_capture_required"
             intent_outcome="passed"
-        if unit_revision:
+        if unit_revision and not capture_pre_revision:
             self.assertTrue(revision and not capture)
             plan_text+="\n```yaml\nexecution_units:\n"
             plan_text+=("  - unit_id: TASK-001\n    state: IMPLEMENTATION\n    role: implementer\n"
                         "    required: true\n    dependencies: []\n    change_ids: [CHG-001]\n"
-                        f"    paths: [{source}]\n```\n")
+                        f"    paths: [{source}]\n"
+                        + ("    task_ids: [TASK-001]\n" if planning_trace else "") + "```\n")
         if preparation:
             plan_text+="\n\x60\x60\x60yaml\npreparation_targets:\n  - surface_id: fixture-surface\n    path: "+source+"\n    kind: file\n    signature: fixture surface\n    task_ids: [TASK-001]\n    obligation_ids: [VP-001]\n\x60\x60\x60\n"
-        if trace_units:
-            self.assertTrue(planning_trace and not unit_revision and not logical_staging)
+        if trace_units or remediation_units:
+            self.assertTrue((planning_trace if trace_units else expand_scope and remediation=="production")
+                            and not unit_revision and not logical_staging)
             plan_text+="\n```yaml\nexecution_units:\n  - unit_id: TASK-001\n    state: IMPLEMENTATION\n    role: implementer\n    required: true\n    dependencies: []\n    change_ids: [CHG-001]\n    paths: ["+source+"]\n```\n"
         if planning_trace:
             def trace_doc(value):
@@ -2084,7 +2411,7 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
         state = {"workflow_id": workflow, "workflow_name": name, "workflow_definition_version": 6,
                  "current_state": "PLAN_REVIEW", "artifacts": artifacts,
                  "approval": {"status": "approved", "knowledge_approval_ref": "fixture-approval",
-                              "approved_scope": [source]+([expanded_source] if logical_staging else [])+knowledge_paths, "approved_verification_scope": [verification]},
+                              "approved_scope": [source]+staged_sources+knowledge_paths, "approved_verification_scope": [verification]},
                  "execution": {"project_knowledge": fragment(policy)}}
         if harness_lifecycle:
             identity = harness_worktree.identity_pointer(root, workflow)
@@ -2245,9 +2572,12 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                     make_scope_check(root,workflow,plan,policy["sha256"],
                         [source,verification]+knowledge_paths+[protected_path],
                         artifacts,[plan],staging,registration=registration)
+        # Remediation may revise the exact tasks control only if it was
+        # already pinned as a planning control at original approval.
+        plan_controls=[plan]+([artifacts["tasks"]] if planning_trace and (remediation_units or verification_reapproval) else [])
         scope = save(folder+"scope.json", make_scope_check(root, workflow, plan, policy["sha256"],
-                     [source, verification]+([expanded_source] if logical_staging else [])+knowledge_paths,
-                     artifacts, [plan], staging,registration=registration))
+                     [source, verification]+staged_sources+knowledge_paths,
+                     artifacts, plan_controls, staging,registration=registration))
         semantic = plan_check(root, state, {"scope_check": scope})
         self.assertEqual(semantic["outcome"], semantic_outcome)
         if planning_trace:
@@ -2397,7 +2727,7 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
         if not active_v6:
             persisted["execution"]["review_cycle"] = 1
         previous = "PLAN_REVIEW"
-        def advance(event,target,completion=None,advisor_check=None,revision_decision=None,recovery_resolution=None,admission_refusal=None,cancel_confirmation=None,operational_blocker=None):
+        def advance(event,target,completion=None,advisor_check=None,revision_decision=None,recovery_resolution=None,admission_refusal=None,cancel_confirmation=None,operational_blocker=None,*,probe_stale_aggregate=False):
             nonlocal persisted
             source_state=persisted["current_state"]
             _,edges=model(root,name)
@@ -2542,7 +2872,41 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                 published=json.loads((root/state_ref).read_text(encoding="utf-8"))
                 self.assertEqual(len(published["history"]),len(persisted["history"])+1)
                 self.assertEqual(published["history"][-1]["ordinary_decision"],request["decision"])
-            elif full_matrix and source_state=="IMPLEMENTATION" and event=="implementation_ready":
+            elif (full_matrix or logical_staging=="same_side") and source_state=="IMPLEMENTATION" and event=="implementation_ready":
+                if probe_stale_aggregate:
+                    self.assertEqual(logical_staging,"same_side")
+                    # CR-CAND-01 / RT-32: inject drift only after the
+                    # actual aggregate gate and candidate state staging.
+                    # The real publisher must refuse without committing
+                    # state or history; then the normal lost-ack test runs.
+                    from knowledge_transition import _temporary as stage_transition
+                    accepted_path=root/expanded_source
+                    original_source=accepted_path.read_bytes()
+                    original_state=(root/state_ref).read_bytes()
+                    self.assertEqual(sha256(original_state),before["sha256"])
+                    injected=[]
+                    def drift_after_stage(parent,raw):
+                        staged=stage_transition(parent,raw)
+                        accepted_path.write_bytes(original_source+b"# RT32 injected stale unit\n")
+                        injected.append(True)
+                        return staged
+                    refusal=None
+                    try:
+                        with patch("knowledge_transition._temporary",side_effect=drift_after_stage):
+                            try:
+                                publish_transition(root,state_ref,before["sha256"],request)
+                            except CheckError as error:
+                                refusal=error
+                        self.assertEqual(injected,[True],str(refusal))
+                        observed_state=(root/state_ref).read_bytes()
+                        observed=json.loads(observed_state)
+                        self.assertTrue(observed_state==original_state,
+                            f"CR-CAND-01: state changed to {observed['current_state']}; "
+                            f"history delta={len(observed['history'])-len(persisted['history'])}")
+                        self.assertIsNotNone(refusal,"CR-CAND-01: missing stale evidence refusal")
+                        self.assertRegex(str(refusal),"Accepted execution unit evidence is stale")
+                    finally:
+                        accepted_path.write_bytes(original_source)
                 # RT-32: successful stage CAS with lost acknowledgement.
                 # Reload and inspect the persisted transition; do not rebase
                 # and publish a second event.
@@ -2570,25 +2934,194 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
         def rebind(*, expanded=False):
             nonlocal persisted, req, checked, intent
             previous=req["intent"]
-            paths=[source,verification]+([expanded_source] if expanded else [])
+            migration_step=len(persisted["execution"]["project_knowledge"]["intent_provenance"])
+            pre_migrating=bool(capture_pre_revision and not expanded)
+            suffix="-"+str(migration_step) if capture_pre_revision else ""
+            prior_check=req["plan_check"]
+            paths=[source,verification]+staged_sources+knowledge_paths+([remediation_source] if expanded else [])
             registration=None
             if b4_planning:
                 persisted,registration=register_b4_plan(persisted,plan_text+"\n# Revised fixture plan\n","planner-revision",paths)
             else:
                 revised_text=plan_text+"\n# Revised fixture plan\n"
-                if unit_revision:
-                    revised_text=revised_text.replace("unit_id: TASK-001","unit_id: TASK-002")
+                if pre_migrating:
+                    revised_text=revised_text.replace("change_ids: [CHG-001]",
+                                                      f"change_ids: [CHG-{100-migration_step:03d}]")
+                elif capture_pre_revision and expanded:
+                    revised_text=(root/plan).read_text(encoding="utf-8")+"\n# Settled remediation revision\n"
+                elif unit_revision:
+                    revised_text=revised_text.replace("unit_id: TASK-001",
+                        "unit_id: UNIT-002" if planning_trace else "unit_id: TASK-002")
+                if expanded and capture=="no-capture":
+                    revised_text=revised_text.replace(f"paths: [{source}, {verification}]",
+                        f"paths: [{source}, {verification}, {expanded_source}]")
+                if expanded and planning_trace:
+                    self.assertTrue(remediation_units)
+                    # Preserve the existing trace, adding a new CHG and TASK
+                    # for the newly approved remediation-only path.
+                    old_change={"id":"CHG-001","action":"modify","requirement_refs":["REQ-001"],"paths":[source]}
+                    new_change={"id":"CHG-002","action":"modify","requirement_refs":["REQ-001"],"paths":[expanded_source]}
+                    original_trace=trace_doc({"change_map":[old_change]})
+                    self.assertIn(original_trace,revised_text)
+                    revised_text=revised_text.replace(original_trace,trace_doc({"change_map":[old_change,new_change]}))
+                    task_ref=persisted["artifacts"]["tasks"]
+                    original_tasks=(root/task_ref).read_bytes()
+                    from knowledge_plan_trace import declaration
+                    task_data=declaration(original_tasks,"tasks")
+                    task_data["tasks"].append({"id":"TASK-004","state":"REMEDIATION","role":"implementer",
+                        "paths":[expanded_source],"change_refs":["CHG-002"],"verification_refs":[],"pre_obligation_refs":[]})
+                    ws.write(task_ref,trace_doc({"tasks":task_data["tasks"]}))
                 ws.write(plan,revised_text)
-            scope=save(folder+"revised-scope.json",make_scope_check(root,workflow,plan,policy["sha256"],
-                paths,persisted["artifacts"],[plan],None,registration=registration))
-            semantic=plan_check(root,persisted,{"scope_check":scope})
-            self.assertEqual(semantic["outcome"],"not_enabled")
-            checked=save(folder+"revised-plan-check.json",semantic)
+            revision_request={}
+            revised_controls=list(plan_controls)
+            if verification_reapproval:
+                import difflib
+                import stat
+                from knowledge_plan_trace import declaration
+                from knowledge_core import pointer as revision_pointer
+                vp=persisted["artifacts"]["verification_plan"]
+                prior=revision_pointer(root,workflow,req["plan_check"])
+                original=prior["verification_revision_identity"]
+                old_raw=(root/vp).read_bytes()
+                old_vp=declaration(old_raw,"verification_plan")["verification_plan"]
+                new_vp=copy.deepcopy(old_vp)
+                new_vp["cases"].append({"id":"VP-002","mandatory":False,"requirement_refs":["REQ-002"]})
+                new_raw=trace_doc({"verification_plan":new_vp}).encode("utf-8")
+                (root/vp).write_bytes(new_raw)
+                # Extend the accountable POST task, never alter the protected
+                # PRE observation/case or its approved mapping.
+                task_path=persisted["artifacts"]["tasks"]
+                task_data=declaration((root/task_path).read_bytes(),"tasks")
+                next(row for row in task_data["tasks"] if row["id"]=="TASK-003")["verification_refs"].append("VP-002")
+                ws.write(task_path,trace_doc({"tasks":task_data["tasks"]}))
+                def projection_ref(label,raw,graph):
+                    return save(folder+label+".json",{"source":{"path":vp,"sha256":sha256(raw)},
+                        "verification_plan":graph})
+                proposed_ref=folder+"vp-revision-proposed.bin"
+                (root/proposed_ref).write_bytes(new_raw)
+                diff="".join(difflib.unified_diff(old_raw.decode("utf-8-sig").splitlines(keepends=True),
+                    new_raw.decode("utf-8-sig").splitlines(keepends=True),fromfile=vp+" (before)",tofile=vp+" (after)"))
+                proposal={"contract":"knowledge-verification-revision/v1","workflow_id":workflow,
+                    "prior_intent":previous,"prior_plan_check":req["plan_check"],"path":vp,
+                    "original":original["snapshot"],"proposed":{"ref":proposed_ref,"sha256":sha256(new_raw)},
+                    "mode":stat.S_IMODE((root/vp).stat().st_mode),"diff_digest":sha256(diff.encode("utf-8")),
+                    "before_projection":projection_ref("vp-revision-before",old_raw,old_vp),
+                    "after_projection":projection_ref("vp-revision-after",new_raw,new_vp)}
+                draft=save(folder+"vp-revision-draft.json",{**proposal,"approval":None})
+                before=(root/state_ref).read_bytes()
+                preview=plan_check(root,persisted,{"scope_check":prior["scope_check"],"verification_revision":draft})
+                self.assertEqual(preview["outcome"],"verification_revision_approval_required")
+                self.assertEqual(preview["verification_revision"]["added"],["VP-002"])
+                self.assertFalse(preview["transition_authorized"])
+                self.assertEqual((root/state_ref).read_bytes(),before)
+                def approve_revision(label,value):
+                    approval=save(folder+label+"-approval.json",{
+                        "contract":"knowledge-verification-revision-approval/v1",
+                        "confirmed":True,"approval_ref":"user-approval:fixture-"+label,"proposal":value})
+                    return save(folder+label+".json",{**value,"approval":approval})
+                approved_revision=approve_revision("vp-revision",proposal)
+                forged=copy.deepcopy(new_vp)
+                forged["cases"][0]["mandatory"]=False
+                forged_revision=approve_revision("vp-forged-projection",{**proposal,
+                    "after_projection":projection_ref("vp-forged-after",new_raw,forged)})
+                revised_controls.append(vp)
+                with self.assertRaisesRegex(CheckError,"projection differs from authoritative versioned verification rows"):
+                    make_scope_check(root,workflow,plan,policy["sha256"],paths,persisted["artifacts"],
+                        revised_controls,None,verification_revision=forged_revision,revision_state=persisted)
+                self.assertEqual((root/state_ref).read_bytes(),before)
+                revision_request={"verification_revision":approved_revision}
+            scope=save(folder+"revised-scope"+suffix+".json",make_scope_check(root,workflow,plan,policy["sha256"],
+                paths,persisted["artifacts"],revised_controls,staging if pre_migrating else None,registration=registration,
+                verification_revision=revision_request.get("verification_revision"),revision_state=persisted))
+            semantic=plan_check(root,persisted,{"scope_check":scope,**revision_request})
+            self.assertEqual(semantic["outcome"],semantic_outcome,semantic)
+            if verification_reapproval:
+                self.assertEqual(semantic["verification_revision"]["added"],["VP-002"])
+                self.assertEqual(semantic["verification_revision"]["removed"],[])
+                self.assertEqual(semantic["verification_revision"]["changed"],[])
+                self.assertEqual(semantic["verification_revision"]["evidence"],approved_revision)
+            if expanded and (remediation_units or capture_post_revision):
+                from knowledge_execution_units import POST_UNIT_REVISION_CONTRACT
+                proof=semantic["unit_revision"]
+                self.assertEqual(proof["contract"],POST_UNIT_REVISION_CONTRACT)
+                self.assertEqual(proof["previous_intent"],previous)
+                self.assertEqual(proof["projection_digest"],proof["prior_projection_digest"])
+                self.assertEqual(set(proof["aggregate"]["unit_receipts"]),
+                                 ({"TASK-001","TASK-002","TASK-003"} if logical_staging=="skip_frontier"
+                                  else {"TASK-001","TASK-002"}) if capture_post_revision else {"TASK-001"})
+                if capture_post_revision:
+                    self.assertEqual(proof["settled_capture"]["fulfilled_docs"],[doc])
+                    self.assertTrue(proof["aggregate"]["knowledge_writer_receipt"])
+                original=(root/plan).read_bytes()
+                before=(root/state_ref).read_bytes()
+                try:
+                    first_change=(f"CHG-{101-migration_step:03d}" if capture_pre_revision else "CHG-001")
+                    changed=original.replace(f"change_ids: [{first_change}]".encode(),b"change_ids: [CHG-097]")
+                    self.assertNotEqual(changed,original)
+                    (root/plan).write_bytes(changed)
+                    wrong_scope=save(folder+"wrong-remediation-unit-scope.json",make_scope_check(
+                        root,workflow,plan,policy["sha256"],paths,persisted["artifacts"],plan_controls,None))
+                    wrong=plan_check(root,persisted,{"scope_check":wrong_scope})
+                    self.assertEqual(wrong["outcome"],"failed",wrong)
+                    self.assertIn("execution_unit_revision_unsupported",[f["code"] for f in wrong["findings"]])
+                    self.assertEqual((root/state_ref).read_bytes(),before)
+                finally:
+                    (root/plan).write_bytes(original)
+                self.assertEqual(plan_check(root,persisted,{"scope_check":scope}),semantic)
+                if planning_trace:
+                    # A structurally valid trace that rewrites the old CHG
+                    # action under the new approval must still refuse.
+                    try:
+                        changed=original.replace(b'"action": "modify"',b'"action": "create"',1)
+                        self.assertNotEqual(changed,original)
+                        (root/plan).write_bytes(changed)
+                        changed_scope=save(folder+"rewritten-completed-trace-scope.json",make_scope_check(
+                            root,workflow,plan,policy["sha256"],paths,persisted["artifacts"],plan_controls,None))
+                        refused=plan_check(root,persisted,{"scope_check":changed_scope})
+                        self.assertEqual(refused["outcome"],"failed",refused)
+                        self.assertTrue(any(f["code"]=="planning_trace_invalid" and
+                            "cannot rewrite completed trace ownership" in f["detail"] for f in refused["findings"]),refused)
+                        self.assertEqual((root/state_ref).read_bytes(),before)
+                    finally:
+                        (root/plan).write_bytes(original)
+                    self.assertEqual(plan_check(root,persisted,{"scope_check":scope}),semantic)
+                from knowledge_core import closed, pointer
+                from knowledge_execution_units import post_unit_revision
+                k=persisted["execution"]["project_knowledge"]
+                prior_plan_ref=k["plan_check"]
+                prior_intent=pointer(root,workflow,previous)
+                prior_plan=pointer(root,workflow,prior_plan_ref)
+                revised_scope=pointer(root,workflow,scope)
+                records=closed(root,workflow,k)
+                def retained_revision():
+                    return post_unit_revision(root,persisted,previous,prior_plan_ref,
+                        prior_intent,prior_plan,semantic,revised_scope,records,
+                        entry=len(persisted["history"]))
+                self.assertEqual(retained_revision(),proof)
+                source_path=root/source
+                original_source=source_path.read_bytes()
+                try:
+                    source_path.write_bytes(original_source+b"\n# stale unit bytes\n")
+                    # The aggregate binder refuses the unreconciled delta
+                    # before the unit-specific freshness check is reached.
+                    with self.assertRaises(CheckError) as caught:
+                        plan_check(root,persisted,{"scope_check":scope})
+                    self.assertEqual(caught.exception.code,"revision_unreconciled_delta")
+                    # Independently verify the narrower retained-unit guard,
+                    # without disabling or mocking the earlier binder.
+                    with self.assertRaisesRegex(CheckError,"snapshot is stale"):
+                        retained_revision()
+                    self.assertEqual((root/state_ref).read_bytes(),before)
+                finally:
+                    source_path.write_bytes(original_source)
+                self.assertEqual(retained_revision(),proof)
+                self.assertEqual(plan_check(root,persisted,{"scope_check":scope}),semantic)
+            checked=save(folder+"revised-plan-check"+suffix+".json",semantic)
             req={"plan_check":checked,"baseline":baseline}
             if expanded and active_v6:
                 approved=copy.deepcopy(persisted)
-                approved["approval"].update(remediation_status="approved",requested_remediation_scope=[expanded_source],
-                    approved_remediation_scope=[expanded_source],remediation_approval_ref="fixture-remediation-approval",
+                approved["approval"].update(remediation_status="approved",requested_remediation_scope=[remediation_source],
+                    approved_remediation_scope=[remediation_source],remediation_approval_ref="fixture-remediation-approval",
                     knowledge_approval_ref="fixture-remediation-approval")
                 with self.assertRaisesRegex(CheckError,"previously presented plan check"):
                     ordinary_update(approved,"missing-remediation-plan-check")
@@ -2597,7 +3130,7 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                 with self.assertRaisesRegex(CheckError,"while approval is pending"):
                     ordinary_update(simultaneous,"simultaneous-remediation-approval")
                 presented=copy.deepcopy(persisted)
-                presented["approval"]["requested_remediation_scope"]=[expanded_source]
+                presented["approval"]["requested_remediation_scope"]=[remediation_source]
                 presented["approval"]["remediation_plan_check"]=checked
                 ordinary_update(presented,"presented-remediation-plan")
                 approved["approval"]["remediation_plan_check"]=checked
@@ -2605,11 +3138,21 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                 substitute=save(folder+"substitute-remediation-check.json",semantic)
                 with self.assertRaisesRegex(CheckError,"exact presented plan check"):
                     bind_checked(root,persisted,{**req,"plan_check":substitute})
-            if unit_revision:
+            if unit_revision and not expanded:
                 self.assertIn("unit_revision",semantic)
                 proof=semantic["unit_revision"]
                 self.assertEqual(proof["previous_intent"],previous)
                 self.assertNotEqual(proof["prior_projection_digest"],proof["projection_digest"])
+                if pre_migrating:
+                    anchor=proof["logical_debt_migration"]
+                    self.assertTrue(anchor["pending"])
+                    self.assertEqual(anchor["fulfilled_docs"],[])
+                    if migration_step>1:
+                        old_proof=json.loads((root/prior_check["ref"]).read_bytes())["unit_revision"]
+                        self.assertEqual(proof["previous_migration_digest"],canonical_digest(old_proof))
+                        self.assertGreater(proof["closed_count"],old_proof["closed_count"])
+                    else:
+                        self.assertNotIn("previous_migration_digest",proof)
                 advance("plan_ready","PLAN_REVIEW")
                 stale_approval=copy.deepcopy(persisted)
                 stale_approval["approval"].update(status="approved",required=True,
@@ -2618,13 +3161,21 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                     bind_checked(root,stale_approval,req)
                 approved=copy.deepcopy(persisted)
                 approved["approval"].update(status="approved",required=True,
-                    knowledge_approval_ref="fixture-unit-reapproval")
-                ordinary_update(approved,"unit-reapproval")
+                    knowledge_approval_ref="fixture-unit-reapproval"+suffix)
+                ordinary_update(approved,"unit-reapproval"+suffix)
             if not expanded and not unit_revision:
-                # The original behavior must still reject unchanged approval
-                # without a specific ordinary revision decision.
-                with self.assertRaisesRegex(CheckError,"requires new explicit approval"):
-                    bind_checked(root,persisted,req)
+                # Without an exact ordinary revision decision, both legacy
+                # and traced plans must reject reuse of the prior approval.
+                # The trace guard runs before the legacy binder.
+                before=(root/state_ref).read_bytes()
+                if planning_trace:
+                    with self.assertRaisesRegex(CheckError,"Same approval cannot change approved planning trace") as denied:
+                        bind_checked(root,persisted,req)
+                    self.assertEqual(denied.exception.code,"planning_trace_invalid")
+                else:
+                    with self.assertRaisesRegex(CheckError,"requires new explicit approval"):
+                        bind_checked(root,persisted,req)
+                self.assertEqual((root/state_ref).read_bytes(),before)
                 edge=next(e for e in model(root,name)[1] if
                           (e[0],e[1],e[3])==(persisted["current_state"],"plan_revision_ready","PRE_IMPLEMENT_TESTING"))
                 revision_value={"contract":"orchestrator-transition-decision/v1","workflow_id":workflow,
@@ -2638,14 +3189,86 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                 with self.assertRaisesRegex(CheckError,"exact ordinary revision decision"):
                     bind_checked(root,persisted,{**req,"revision_decision":stale})
                 req["revision_decision"]=save(folder+"direct-revision-decision.json",revision_value)
+                if planning_trace:
+                    # A valid alternate normalized change graph within the same
+                    # writable paths still needs a new ordinary approval.
+                    original=(root/plan).read_bytes()
+                    before=(root/state_ref).read_bytes()
+                    try:
+                        changed=original.replace(b'"action": "modify"',b'"action": "create"')
+                        self.assertNotEqual(changed,original)
+                        (root/plan).write_bytes(changed)
+                        alternate_scope=save(folder+"alternate-trace-scope.json",make_scope_check(
+                            root,workflow,plan,policy["sha256"],paths,persisted["artifacts"],[plan],None))
+                        alternate=plan_check(root,persisted,{"scope_check":alternate_scope})
+                        self.assertEqual(alternate["outcome"],"not_enabled",alternate)
+                        self.assertNotEqual(alternate["planning_trace"]["graph_digest"],
+                                            semantic["planning_trace"]["graph_digest"])
+                        alternate_check=save(folder+"alternate-trace-check.json",alternate)
+                        alternate_decision=save(folder+"alternate-trace-decision.json",
+                            {**revision_value,"evidence":[alternate_check if ref==checked else ref
+                                                       for ref in revision_value["evidence"]]})
+                        with self.assertRaisesRegex(CheckError,"Same approval cannot change approved planning trace") as denied:
+                            bind_checked(root,persisted,{**req,"plan_check":alternate_check,
+                                                       "revision_decision":alternate_decision})
+                        self.assertEqual(denied.exception.code,"planning_trace_invalid")
+                        self.assertEqual((root/state_ref).read_bytes(),before)
+                    finally:
+                        (root/plan).write_bytes(original)
+                    self.assertEqual(plan_check(root,persisted,{"scope_check":scope}),semantic)
+            if planning_trace:
+                if expanded or verification_reapproval:
+                    self.assertNotEqual(semantic["planning_trace"]["graph_digest"],trace["graph_digest"])
+                    self.assertNotEqual(semantic["planning_trace"]["sources"]["tasks"]["snapshot"],
+                                        trace["sources"]["tasks"]["snapshot"])
+                else:
+                    self.assertEqual(semantic["planning_trace"]["graph_digest"],trace["graph_digest"])
+                self.assertNotEqual(semantic["planning_trace"]["sources"]["implementation_plan"]["snapshot"],
+                                    trace["sources"]["implementation_plan"]["snapshot"])
             intent=bind_checked(root,persisted,req)
-            self.assertEqual(intent["outcome"],"not_enabled")
+            self.assertEqual(intent["outcome"],intent_outcome)
             self.assertEqual(intent["knowledge_intent"]["previous_intent_digest"],previous["sha256"])
-            req["intent"]=save(folder+"revised-intent.json",intent["knowledge_intent"])
+            req["intent"]=save(folder+"revised-intent"+suffix+".json",intent["knowledge_intent"])
             before=save(state_ref,persisted)
             publish_update(root,state_ref,before["sha256"],"bind",req)
             persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
             self.assertEqual(context(root,persisted)[1],intent["knowledge_intent"])
+            if pre_migrating:
+                self.assertEqual(intent["knowledge_intent"]["staging_schedule"],
+                                 json.loads((root/staging).read_bytes()))
+                self.assertEqual(intent["knowledge_intent"]["previous_result_digest"],proof["previous_result"]["sha256"])
+                from knowledge_staging_schedule import logical_migration,validate_migration,verify_migration_preflight
+                anchor=validate_migration(intent["knowledge_intent"],intent["knowledge_intent"]["staging_schedule"],
+                                          logical_migration(semantic))
+                from knowledge_core import reconcile
+                k=persisted["execution"]["project_knowledge"]
+                observed=reconcile(root,workflow,k,intent["knowledge_intent"],"preflight",state=persisted)
+                verify_migration_preflight(anchor,observed)
+                with self.assertRaises(CheckError):
+                    verify_migration_preflight(anchor,{**observed,"pending":[]})
+                forged=copy.deepcopy(semantic["unit_revision"])
+                forged["previous_result"]["sha256"]="0"*64
+                with self.assertRaises(CheckError):
+                    validate_migration(intent["knowledge_intent"],intent["knowledge_intent"]["staging_schedule"],forged)
+                from knowledge_staging_schedule import verify_migration_baseline
+                from check_knowledge_targets import scope_matches_intent
+                controls=scope_matches_intent(root,intent["knowledge_intent"],current=True)["controls"]
+                current=capture_v2_baseline(root,controls=controls)
+                verify_migration_baseline(anchor,observed,current,intent["knowledge_intent"])
+                with self.assertRaises(CheckError):
+                    verify_migration_baseline({**anchor,"snapshot_digest":"0"*64},observed,current,intent["knowledge_intent"])
+            if expanded and (remediation_units or capture_post_revision):
+                self.assertEqual(intent["knowledge_intent"]["baseline_digest"],baseline["sha256"])
+                self.assertEqual(intent["knowledge_intent"]["previous_result_digest"],proof["previous_result"]["sha256"])
+                if capture_post_revision:
+                    self.assertIsNone(intent["knowledge_intent"]["staging_schedule"])
+                    self.assertEqual(intent["knowledge_intent"]["fulfilled_docs"],[doc])
+                    self.assertEqual(intent["knowledge_intent"]["declaration"],prior_intent["declaration"])
+                    from knowledge_execution_units import verify_post_unit_intent
+                    forged=copy.deepcopy(intent["knowledge_intent"])
+                    forged["fulfilled_docs"]=[]
+                    with self.assertRaisesRegex(CheckError,"preserve fulfilled obligations"):
+                        verify_post_unit_intent(prior_intent,forged,semantic)
 
         def ordinary_update(candidate,label):
             nonlocal persisted
@@ -2693,7 +3316,8 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                 stages.insert(idx,("IMPLEMENTATION","implementer","implementer.change","blocked","compile_failed"))
             if revision:
                 idx=next(n for n,stage in enumerate(stages) if stage[0]=="PRE_IMPLEMENT_TESTING")
-                stages.insert(idx,("PRE_IMPLEMENT_TESTING","tester","tester.pre","spec_or_scope_change_required","pre_testing_blocked"))
+                stages[idx:idx]=[("PRE_IMPLEMENT_TESTING","tester","tester.pre",
+                    "spec_or_scope_change_required","pre_testing_blocked")] * (int(capture_pre_revision) or 1)
             before=save(state_ref,persisted)
             invalid=copy.deepcopy(persisted)
             invalid["current_state"]="IMPLEMENTATION"
@@ -2932,15 +3556,29 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                     self.fail("testing_blocked published without a blocker")
                 attempts=(1,2) if full_matrix else ((1,2,3) if b3_infrastructure and stage=="PREPARE_CODEBASE" else ((2,) if lifecycle and resume and stage=="IMPLEMENTATION" and visits[stage]==2 else ((1,) if lifecycle else (1,2))))
                 if logical_staging and stage=="IMPLEMENTATION":
-                    attempts=(0,1,2)
+                    attempts=((0,-1,-2,1,2,3,5,6) if logical_staging=="same_side" else
+                              (0,1,2,3,4) if logical_staging in ("post_shared","skip_frontier") else (0,1,2))
                 for attempt in attempts:
                     early_unit=logical_staging and stage=="IMPLEMENTATION" and attempt==0
-                    if early_unit:
+                    early_peer=logical_staging=="same_side" and stage=="IMPLEMENTATION" and attempt in (-1,-2)
+                    later_first=logical_staging=="same_side" and stage=="IMPLEMENTATION" and attempt==3
+                    later_peer=logical_staging=="same_side" and stage=="IMPLEMENTATION" and attempt in (5,6)
+                    post_unit=stage=="IMPLEMENTATION" and (later_first or later_peer or
+                        logical_staging in ("post_shared","skip_frontier") and attempt in (3,4))
+                    if early_unit or later_first:
                         attempt=1
-                    success = early_unit or ((attempt == 2) if full_matrix or (logical_staging and stage=="IMPLEMENTATION") else (lifecycle or attempt == 2))
+                    elif early_peer:
+                        attempt=-attempt
+                    elif later_peer:
+                        attempt-=4
+                    elif post_unit:
+                        attempt-=2
+                    success = early_unit or later_first or ((attempt == 2) if full_matrix or (logical_staging and stage=="IMPLEMENTATION") else (lifecycle or attempt == 2))
                     if harness_post_retry and stage=="TESTING":
                         attempt=visits[stage]
-                    did = f"{stage.lower()}-{visits[stage]}-{'early-' if early_unit else ''}{attempt}"
+                    unit_prefix=("early-" if early_unit else "early-peer-" if early_peer else
+                                 "later-first-" if later_first else "post-" if post_unit else "")
+                    did = f"{stage.lower()}-{visits[stage]}-{unit_prefix}{attempt}"
                     prefix = folder+did+"-"
                     event = passed_event if success else failed_event
                     if lifecycle and event in ("blocked","spec_or_scope_change_required"):
@@ -2954,10 +3592,11 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                             "baseline_required": not review})
                     dispatch["agent_config"]["repository_root"] = str(root)
                     if logical_staging and stage=="IMPLEMENTATION":
-                        dispatch["execution_unit_id"]="TASK-001" if early_unit else "TASK-002"
-                    if unit_revision and stage=="IMPLEMENTATION":
-                        dispatch["execution_unit_id"]="TASK-002"
-                    if trace_units and stage=="IMPLEMENTATION":
+                        dispatch["execution_unit_id"]=("TASK-001" if early_unit else "TASK-003" if early_peer else
+                            "TASK-004" if later_first else "TASK-005" if later_peer else "TASK-003" if post_unit else "TASK-002")
+                    if unit_revision and not capture_pre_revision and stage=="IMPLEMENTATION":
+                        dispatch["execution_unit_id"]="UNIT-002" if planning_trace else "TASK-002"
+                    if (trace_units or remediation_units) and stage=="IMPLEMENTATION":
                         dispatch["execution_unit_id"]="TASK-001"
                     if harness_lifecycle:
                         dispatch["receipt_policy"]="model-gate/v1"
@@ -2967,10 +3606,11 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                     request = {"dispatch": dispatch_ref}
                     if not review:
                         request["allowed_paths"] = [verification if agent == "tester" else (
-                            expanded_source if expand_scope and stage=="REMEDIATION" else source)]
-                        if logical_staging and stage=="IMPLEMENTATION" and not early_unit:
-                            request["allowed_paths"]=[expanded_source]
-                        if capture=="greenfield" and stage=="IMPLEMENTATION" and not early_unit:
+                            remediation_source if expand_scope and stage=="REMEDIATION" else source)]
+                        if logical_staging and stage=="IMPLEMENTATION" and not (early_unit or early_peer):
+                            request["allowed_paths"]=[later_source if later_first or later_peer else
+                                 source if logical_staging=="skip_frontier" and post_unit else expanded_source]+([source] if logical_staging=="shared" else [])
+                        if capture=="greenfield" and stage=="IMPLEMENTATION" and not (early_unit or early_peer or post_unit):
                             request["allowed_paths"]+=knowledge_paths
                             # Real prepare uses actual pending registry/doc debt.
                             # Keep the same dispatch identity and omit one path.
@@ -3072,7 +3712,6 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                                     # Use the actual settled runtime source, not an invented
                                     # authoritative dictionary. Builder remains advisory.
                                     from build_test_execution_plan import build,build_parser,BuilderError
-                                    from check_knowledge_targets import canonical_digest
                                     from test_check_knowledge_targets import SRC_A
                                     vp=persisted["artifacts"]["verification_plan"]
                                     projection={"source":{"path":vp,"sha256":sha256((root/vp).read_bytes())},
@@ -3262,20 +3901,84 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                         writer_dispatch={**dispatch,"dispatch_id":did+"-premature-writer","execution_unit_id":"TASK-002"}
                         with self.assertRaises(CheckError):
                             prepare(root,persisted,{"dispatch":save(prefix+"premature-writer.json",writer_dispatch),
-                                                   "allowed_paths":[expanded_source]+knowledge_paths})
+                                                   "allowed_paths":[expanded_source]+knowledge_paths+([source] if logical_staging=="shared" else [])})
+                        if logical_staging=="post_shared":
+                            before_post=(root/state_ref).read_bytes()
+                            later_dispatch={**dispatch,"dispatch_id":did+"-premature-post","execution_unit_id":"TASK-003"}
+                            with self.assertRaises(CheckError):
+                                prepare(root,persisted,{"dispatch":save(prefix+"premature-post.json",later_dispatch),
+                                                       "allowed_paths":[expanded_source]})
+                            self.assertEqual((root/state_ref).read_bytes(),before_post)
+                    if logical_staging=="skip_frontier" and stage=="IMPLEMENTATION":
+                        before_skip=(root/state_ref).read_bytes()
+                        if not early_unit and not post_unit:
+                            # The successor depends directly on TASK-001, not the
+                            # writer. Debt still blocks it before either writer attempt.
+                            later_dispatch={**dispatch,"dispatch_id":did+"-premature-post","execution_unit_id":"TASK-003"}
+                            with self.assertRaisesRegex(CheckError,"lacks approved logical deferral or writer authority") as failure:
+                                prepare(root,persisted,{"dispatch":save(prefix+"premature-post.json",later_dispatch),
+                                                       "allowed_paths":[source]})
+                            self.assertEqual(failure.exception.code,"pending_schedule_missing")
+                            self.assertEqual((root/state_ref).read_bytes(),before_skip)
+                        if post_unit and attempt==1:
+                            # Writer is accepted, but a stale retained owner cannot
+                            # be handed off. Restore exact bytes before normal prepare.
+                            path=root/source
+                            original=path.read_bytes()
+                            try:
+                                path.write_bytes(original+b"stale")
+                                with self.assertRaisesRegex(CheckError,"Accepted execution unit evidence is stale: TASK-001") as failure:
+                                    prepare(root,persisted,request)
+                                self.assertEqual(failure.exception.code,"execution_unit_projection_invalid")
+                                self.assertEqual((root/state_ref).read_bytes(),before_skip)
+                            finally:
+                                path.write_bytes(original)
                     if planning_trace and not review:
                         denied={**request,"allowed_paths":request["allowed_paths"]+[source if agent=="tester" else verification]}
                         state_bytes=(root/state_ref).read_bytes()
-                        with self.assertRaisesRegex(CheckError,"dispatch scope exceeds declared task ownership"):
+                        if remediation_units and stage=="TESTING" and visits[stage]>1:
+                            # The revised intent protects completed unit paths before trace admission.
+                            with self.assertRaisesRegex(CheckError,"Post-unit remediation cannot mutate retained implementation ownership") as failure:
+                                prepare(root,persisted,denied)
+                            self.assertEqual(failure.exception.code,"execution_unit_projection_invalid")
+                            self.assertEqual((root/state_ref).read_bytes(),state_bytes)
+                            # The new remediation-only path is not a retained unit path,
+                            # but still lies outside the tester's declared task ownership.
+                            denied={**request,"allowed_paths":request["allowed_paths"]+[expanded_source]}
+                        with self.assertRaisesRegex(CheckError,"dispatch scope exceeds declared task ownership") as failure:
                             prepare(root,persisted,denied)
+                        self.assertEqual(failure.exception.code,"planning_trace_invalid")
                         self.assertEqual((root/state_ref).read_bytes(),state_bytes)
                     proposal = prepare(root, persisted, request, review=review)
                     self.assertEqual(proposal["boundary"]["attempt"], attempt)
-                    if trace_units and stage=="IMPLEMENTATION":
+                    if (trace_units or remediation_units) and stage=="IMPLEMENTATION":
                         self.assertEqual(proposal["boundary"]["execution_unit_id"],"TASK-001")
                     if logical_staging and stage=="IMPLEMENTATION":
                         if early_unit:
                             early_slot=proposal["boundary"]["slot_id"]
+                        elif early_peer:
+                            if attempt==1:
+                                early_peer_slot=proposal["boundary"]["slot_id"]
+                                self.assertNotEqual(early_peer_slot,early_slot)
+                            else:
+                                self.assertEqual(proposal["boundary"]["slot_id"],early_peer_slot)
+                            self.assertTrue(proposal["preflight"]["pending"])
+                            self.assertEqual(proposal["boundary"]["staging_slot"],"unit:TASK-003")
+                        elif later_first:
+                            later_first_slot=proposal["boundary"]["slot_id"]
+                            self.assertNotIn(later_first_slot,(early_slot,early_peer_slot,writer_slot))
+                            self.assertIsNone(proposal["boundary"]["staging_slot"])
+                            self.assertEqual(proposal["preflight"]["pending"],[])
+                        elif post_unit:
+                            if attempt==1:
+                                post_slot=proposal["boundary"]["slot_id"]
+                                self.assertNotIn(post_slot,(early_slot,writer_slot))
+                                if later_peer:
+                                    self.assertNotIn(post_slot,(later_first_slot,early_peer_slot))
+                            else:
+                                self.assertEqual(proposal["boundary"]["slot_id"],post_slot)
+                            self.assertIsNone(proposal["boundary"]["staging_slot"])
+                            self.assertEqual(proposal["preflight"]["pending"],[])
                         elif attempt==1:
                             writer_slot=proposal["boundary"]["slot_id"]
                             self.assertNotEqual(writer_slot,early_slot)
@@ -3656,7 +4359,6 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                         from knowledge_infrastructure_evidence import CONTRACT
                         from knowledge_core import closed
                         from knowledge_retry_extension import CONTRACT as EXT, CONFIRMATION
-                        from check_knowledge_targets import canonical_digest
                         import base64
                         self.assertEqual(stage,"PREPARE_CODEBASE")
                         persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
@@ -3966,15 +4668,27 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                     changed = []
                     if success and not review and not static_reuse and not (stage=="TESTING" and (reject_artifact in (True,"dependency","projection") or sealed_recovery or owner_recovery=="sealed")):
                         target = verification if agent == "tester" else (
-                            expanded_source if expand_scope and stage=="REMEDIATION" else source)
-                        if logical_staging and stage=="IMPLEMENTATION" and not early_unit:
-                            target=expanded_source
+                            remediation_source if expand_scope and stage=="REMEDIATION" else source)
+                        if logical_staging and stage=="IMPLEMENTATION" and not (early_unit or early_peer):
+                            target=(later_source if later_first or later_peer else
+                                    source if logical_staging=="skip_frontier" and post_unit else expanded_source)
                         ws.write(target, did+"\n")
                         changed = [target]
-                        if capture=="greenfield" and stage=="IMPLEMENTATION" and not early_unit:
+                        if capture=="greenfield" and stage=="IMPLEMENTATION" and not (early_unit or early_peer or post_unit):
                             ws.write(INDEX,INDEX_HEAD+f"| {REFUND} | {doc} | {sources} |\n")
                             ws.write(doc,f"# Refund fixture\n\nChange {workflow}. [history](../../../.agents/plans/b07/)\n")
                             changed+=knowledge_paths
+                    if logical_staging=="shared" and stage=="IMPLEMENTATION" and not early_unit:
+                        # Failed and successful writers both advance the shared file.
+                        ws.write(source,did+" shared\n")
+                        changed.append(source)
+                    if (post_unit or early_peer) and not success:
+                        # Failed successor changes actual shared bytes but
+                        # cannot complete the unit or enlarge debt authority.
+                        shared_path=(source if early_peer or logical_staging=="skip_frontier" else
+                                     later_source if later_peer else expanded_source)
+                        ws.write(shared_path,did+" failed shared\n")
+                        changed.append(shared_path)
                     payload = build_result(root, workflow_id=workflow, dispatch_id=did, agent=agent,
                         executor_agent=agent, current_state=stage, variant=variant, proposed_event=event, changed_paths=changed)
                     payload["context_preflight"]["role_instruction"] = f".agents/agent_instructions/{agent}.md"
@@ -4057,7 +4771,7 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                         if event=="findings_found":
                             payload["result"]["review_summary"]["assessment"]="needs changes"
                             payload["result"]["review_findings"]=[{"id":"CR-001","level":"High","title":"Fixture finding",
-                                "issue_description":"fixture issue","side_effect":"fixture", "position":verification if remediation=="test" else (expanded_source if expand_scope else source),
+                                "issue_description":"fixture issue","side_effect":"fixture", "position":verification if remediation=="test" else (remediation_source if expand_scope else source),
                                 "evidence":"fixture evidence","fix_suggestion":"fixture repair","confidence":"high",
                                 "suggested_owner":"tester" if remediation=="test" else "implementer"}]
                     else:
@@ -5136,17 +5850,46 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                     self.assertFalse(result["transition_authorized"])
                     persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
                     self.assertEqual(persisted["current_state"], stage)
-                    if logical_staging and not review:
+                    if logical_staging and not review and intent["knowledge_intent"]["staging_schedule"] is not None:
                         committed=json.loads((root/resolution_request["receipt"]["ref"]).read_bytes())
                         self.assertIn("unit_debt",committed)
                         if stage=="PRE_IMPLEMENT_TESTING":
                             self.assertEqual(committed["unit_debt"]["disposition"],"deferred")
                             self.assertTrue(committed["pending"])
+                            if capture_pre_revision and visits[stage]>1:
+                                migrated=json.loads((root/req["plan_check"]["ref"]).read_bytes())["unit_revision"]
+                                self.assertEqual(committed["unit_debt"]["migration_digest"],canonical_digest(migrated))
+                                self.assertEqual(committed["unit_debt"]["pending_before"],
+                                                 migrated["logical_debt_migration"]["pending"])
                         elif stage=="IMPLEMENTATION":
                             if early_unit:
                                 self.assertEqual(committed["unit_debt"]["disposition"],"deferred")
                                 self.assertTrue(committed["pending"])
                                 self.assertIn("execution_unit_completion",committed)
+                                if logical_staging is True:
+                                    from knowledge_execution_units import partial_unit_frontier
+                                    state_bytes=(root/state_ref).read_bytes()
+                                    frontier=partial_unit_frontier(root,persisted)
+                                    self.assertFalse(frontier["revision_authorized"])
+                                    self.assertFalse(frontier["transition_authorized"])
+                                    self.assertEqual(frontier["accepted_unit_receipts"],{"TASK-001":resolution_request["receipt"]})
+                                    self.assertEqual(frontier["unfinished_required_units"],["TASK-002"])
+                                    self.assertEqual(frontier["unit_attempts"]["TASK-001"]["remaining_original_attempts"],0)
+                                    self.assertEqual(frontier["unit_attempts"]["TASK-002"]["consumed_attempts"],0)
+                                    self.assertEqual(frontier["pending"],committed["unit_debt"]["pending_after"])
+                                    self.assertEqual((root/state_ref).read_bytes(),state_bytes)
+                                    path=root/source
+                                    original=path.read_bytes()
+                                    try:
+                                        path.write_bytes(original+b"# uncommitted frontier drift")
+                                        with self.assertRaises(CheckError):
+                                            partial_unit_frontier(root,persisted)
+                                        self.assertEqual((root/state_ref).read_bytes(),state_bytes)
+                                    finally:
+                                        path.write_bytes(original)
+                                if logical_staging=="skip_frontier":
+                                    skip_predecessor=resolution_request["receipt"]
+                                    skip_identity=committed["execution_unit_completion"]["snapshot"][source]
                                 before=(root/state_ref).read_bytes()
                                 with self.assertRaises(CheckError):
                                     advance("implementation_ready","TESTING")
@@ -5156,17 +5899,65 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                                     prepare(root,persisted,{"dispatch":save(prefix+"redispatch.json",retry),
                                                            "allowed_paths":[source]})
                                 continue
+                            if early_peer:
+                                self.assertEqual(committed["unit_debt"]["disposition"],"deferred")
+                                self.assertTrue(committed["pending"])
+                                self.assertIn("unit_handover",committed)
+                                self.assertEqual("execution_unit_completion" in committed,success)
+                                before=(root/state_ref).read_bytes()
+                                with self.assertRaises(CheckError):
+                                    advance("implementation_ready","TESTING")
+                                self.assertEqual((root/state_ref).read_bytes(),before)
+                                if not success:
+                                    writer_dispatch={**dispatch,"dispatch_id":did+"-premature-writer","execution_unit_id":"TASK-002"}
+                                    with self.assertRaises(CheckError):
+                                        prepare(root,persisted,{"dispatch":save(prefix+"premature-writer-after-fail.json",writer_dispatch),
+                                                               "allowed_paths":[expanded_source]+knowledge_paths})
+                                    self.assertEqual((root/state_ref).read_bytes(),before)
+                                continue
                             self.assertEqual(committed["unit_debt"]["disposition"],
-                                             "reconciled" if success else "writer_failed_pending")
-                            self.assertEqual(bool(committed["pending"]),not success)
+                                             "reconciled" if success or post_unit else "writer_failed_pending")
+                            self.assertEqual(bool(committed["pending"]),not success and not post_unit)
+                            if logical_staging=="shared" or post_unit and not later_first:
+                                self.assertIn("unit_handover",committed)
+                            if logical_staging=="skip_frontier":
+                                if post_unit:
+                                    handover=committed["unit_handover"]
+                                    self.assertEqual(handover["predecessors"],{source:skip_predecessor})
+                                    self.assertEqual(handover["before"],{source:skip_identity})
+                                    self.assertNotEqual(handover["after"],handover["before"])
+                                    skip_identity=handover["after"][source]
+                                else:
+                                    from knowledge_execution_units import unit_snapshot
+                                    self.assertNotIn("unit_handover",committed)
+                                    self.assertEqual(unit_snapshot(root,[source]),{source:skip_identity})
                             if not success:
                                 self.assertNotIn("execution_unit_completion",committed)
                                 before=(root/state_ref).read_bytes()
+                                if logical_staging is True:
+                                    from knowledge_execution_units import partial_unit_frontier
+                                    frontier=partial_unit_frontier(root,persisted)
+                                    writer=frontier["unit_attempts"]["TASK-002"]
+                                    self.assertEqual(writer["status"],"failed")
+                                    self.assertEqual(writer["consumed_attempts"],1)
+                                    self.assertEqual(writer["remaining_original_attempts"],1)
+                                    self.assertEqual(writer["attempts"][-1]["receipt"],resolution_request["receipt"])
+                                    self.assertEqual(frontier["pending"],committed["unit_debt"]["pending_after"])
+                                    self.assertEqual((root/state_ref).read_bytes(),before)
                                 with self.assertRaises(CheckError):
                                     advance("implementation_ready","TESTING")
                                 self.assertEqual((root/state_ref).read_bytes(),before)
                                 continue
                             self.assertIn("execution_unit_completion",committed)
+                            if (logical_staging in ("post_shared","skip_frontier") and not post_unit
+                                    or logical_staging=="same_side" and not later_peer):
+                                # Accepted writer or first later owner does not
+                                # settle remaining mandatory production work.
+                                before=(root/state_ref).read_bytes()
+                                with self.assertRaises(CheckError):
+                                    advance("implementation_ready","TESTING")
+                                self.assertEqual((root/state_ref).read_bytes(),before)
+                                continue
                     if revision_debt_probe and success and stage in ("PRE_IMPLEMENT_TESTING","IMPLEMENTATION"):
                         # Exercise the real candidate preflight on the same
                         # aggregate baseline, before and after knowledge writer.
@@ -5235,6 +6026,17 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                         outputs=copy.deepcopy(persisted["metadata"]["raw_context"]["agent_outputs"])
                         boundaries=copy.deepcopy(k["boundary_history"])
                         testing=copy.deepcopy(persisted["testing"])
+                        debt_receipt=None
+                        if logical_staging:
+                            self.assertEqual(stage,"PRE_IMPLEMENT_TESTING")
+                            debt_receipt=resolution_request["receipt"]
+                            debt_raw=(root/debt_receipt["ref"]).read_bytes()
+                            debt_value=json.loads(debt_raw)
+                            self.assertTrue(debt_value["pending"])
+                            self.assertEqual(debt_value["unit_debt"]["disposition"],"deferred")
+                            self.assertFalse((root/INDEX).exists())
+                            self.assertFalse((root/doc).exists())
+                            retained_test=(root/verification).read_bytes()
                         value={"contract":"knowledge-core-user-cancellation/v1","workflow_id":workflow,
                                "from_state":stage,"decision":"cancel","state_sha256":sha256(before),
                                "history_digest":cancel_history_digest(persisted["history"]),"intent":k["intent"],
@@ -5291,6 +6093,14 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                             self.assertEqual(recover_binding(root,state_ref,sha256(terminal),{"diagnostic":release})["outcome"],outcome)
                             self.assertEqual((root/state_ref).read_bytes(),terminal)
                         self.assertIsNone(current_binding(root,workflow))
+                        if debt_receipt:
+                            self.assertEqual((root/debt_receipt["ref"]).read_bytes(),debt_raw)
+                            self.assertEqual((root/verification).read_bytes(),retained_test)
+                            self.assertFalse((root/INDEX).exists())
+                            self.assertFalse((root/doc).exists())
+                            self.assertIsNone(persisted["execution"]["project_knowledge"]["completion"])
+                            remove_git_dir(root/".git")
+                            self.assertEqual(historical(root,persisted)["resolution_count"],len(boundaries))
                         return
                     if implementation_refusal_stop and stage=="IMPLEMENTATION":
                         # Reproduce incident B using the actual unprofiled v6
@@ -5490,8 +6300,8 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                         advance(passed_event,target)
                         if expand_scope:
                             ordinary=copy.deepcopy(persisted)
-                            ordinary["approval"].update(remediation_status="approved",requested_remediation_scope=[expanded_source],
-                                approved_remediation_scope=[expanded_source],remediation_approval_ref="fixture-remediation-approval",
+                            ordinary["approval"].update(remediation_status="approved",requested_remediation_scope=[remediation_source],
+                                approved_remediation_scope=[remediation_source],remediation_approval_ref="fixture-remediation-approval",
                                 knowledge_approval_ref="fixture-remediation-approval")
                             if not active_v6:
                                 ordinary_update(ordinary,"scope-expansion-approval")
@@ -5543,10 +6353,14 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                                     advance(passed_event,target)
                             finally:
                                 manifest.write_bytes(original)
-                        advance(passed_event,target)
+                        if logical_staging=="same_side" and stage=="IMPLEMENTATION":
+                            self.assertTrue(later_peer and success)
+                            advance(passed_event,target,probe_stale_aggregate=True)
+                        else:
+                            advance(passed_event,target)
         expected_count=2*len(stages) if full_matrix else (len(stages) if lifecycle else 12)
         if logical_staging:
-            expected_count+=2
+            expected_count+=7 if logical_staging=="same_side" else 4 if logical_staging in ("post_shared","skip_frontier") else 2
         self.assertEqual(len(persisted["execution"]["project_knowledge"]["boundary_history"]),expected_count)
         self.assertIsNotNone(persisted["execution"]["project_knowledge"]["review"])
         if lifecycle:
@@ -5554,6 +6368,47 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
             self.assertEqual(persisted["current_state"],"COMPLETED")
             self.assertEqual(persisted["execution"]["project_knowledge"]["completion"],completion)
             self.assertEqual(historical(root,persisted)["resolution_count"],expected_count)
+            if capture_pre_revision:
+                from knowledge_core import pointer
+                chain=[pointer(root,workflow,p,historical=True)
+                       for p in persisted["execution"]["project_knowledge"]["intent_provenance"]]
+                self.assertEqual(len(chain),1+int(capture_pre_revision)+int(capture_post_revision))
+                for item in chain[1:1+int(capture_pre_revision)]:
+                    proof=pointer(root,workflow,item["plan_check"],historical=True)["unit_revision"]
+                    predecessor=root/proof["previous_result"]["ref"]
+                    raw=predecessor.read_bytes()
+                    try:
+                        predecessor.write_bytes(raw+b" ")
+                        with self.assertRaises(CheckError):
+                            historical(root,persisted)
+                    finally:
+                        predecessor.write_bytes(raw)
+                    self.assertEqual(historical(root,persisted)["resolution_count"],expected_count)
+            if remediation_units or capture_post_revision:
+                proof=json.loads((root/req["plan_check"]["ref"]).read_bytes())["unit_revision"]
+                aggregate_path=root/proof["aggregate_transition"]["ref"]
+                original=aggregate_path.read_bytes()
+                try:
+                    aggregate_path.write_bytes(original+b" ")
+                    with self.assertRaises(CheckError):
+                        historical(root,persisted)
+                finally:
+                    aggregate_path.write_bytes(original)
+                self.assertEqual(historical(root,persisted)["resolution_count"],expected_count)
+            if planning_trace and (revision or remediation_units):
+                # The earlier implementation-plan snapshot is independently
+                # authoritative even after a revised plan replaces its alias.
+                for slot in (("implementation_plan","tasks","verification_plan") if verification_reapproval
+                             else ("implementation_plan","tasks") if remediation_units else ("implementation_plan",)):
+                    old_snapshot=root/trace["sources"][slot]["snapshot"]["ref"]
+                    original=old_snapshot.read_bytes()
+                    try:
+                        old_snapshot.write_bytes(original+b" ")
+                        with self.assertRaises(CheckError):
+                            historical(root,persisted)
+                    finally:
+                        old_snapshot.write_bytes(original)
+                    self.assertEqual(historical(root,persisted)["resolution_count"],expected_count)
             if planning_trace:
                 # Historical replay consumes the exact approved source snapshot,
                 # not a new projection derived from mutable planning aliases.

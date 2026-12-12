@@ -857,6 +857,30 @@ class KgfAmendmentAndRevisionTests(unittest.TestCase):
             self.publish_amendment(state_ref, k, {"staging_schedule": prior},
                                    digest_bytes(raw), amendment)
 
+    def test_w06_versioned_verification_revision_projection_is_authoritative(self):
+        from knowledge_plan_contract import revision_projection
+        vp=".agents/plans/kgf/verification.md"
+        cases=[{"id":"VP-001","mandatory":True,"requirement_refs":["REQ-001"],"objective":"original"},
+               {"id":"VP-002","mandatory":False,"requirement_refs":["REQ-001"],"objective":"optional"}]
+        mapping=[{"pre_obligation_id":"PRE-O-001","requirement_or_case_ids":["VP-001"],"expected_result":"fixture"}]
+        raw=("\n\x60\x60\x60json\n"+json.dumps({"planning_trace_version":1,
+            "verification_plan":{"cases":cases,"verification_mapping":mapping}})+"\n\x60\x60\x60\n").encode("utf-8")
+        def projected(name,selected,obligations):
+            return self.evidence(name,{"source":{"path":vp,"sha256":digest_bytes(raw)},
+                "verification_plan":{"cases":selected,"verification_mapping":obligations}})
+        exact=projected("w06-exact-vp.json",cases,mapping)
+        expected=({row["id"]:row for row in cases},mapping)
+        for historical in (False,True):
+            self.assertEqual(revision_projection(self.root,self.workflow,exact,raw,vp,historical=historical),expected)
+            for name,selected,obligations in (
+                    ("omitted",cases[1:],mapping),
+                    ("changed",[{**cases[0],"objective":"forged"},cases[1]],mapping),
+                    ("mapping",cases,[{**mapping[0],"expected_result":"forged"}])):
+                with self.subTest(historical=historical,name=name):
+                    pointer=projected("w06-"+name+".json",selected,obligations)
+                    with self.assertRaisesRegex(CheckError,"projection differs from authoritative versioned verification rows|mapping references missing VP"):
+                        revision_projection(self.root,self.workflow,pointer,raw,vp,historical=historical)
+
     def test_kgf_verification_revision_diff_approval_and_protected_projection(self):
         """VP-011: exact VP revision approval binds presented bytes; protected cases refuse."""
         import difflib
