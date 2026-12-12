@@ -122,6 +122,8 @@ def context(root, state):
     if "staging_amendments" in k:
         from knowledge_staging_schedule import read_chain
         read_chain(root,state)
+    from tester_stage import validate_abandonments
+    validate_abandonments(root,state)
     return k, intent, workflow
 
 
@@ -639,7 +641,8 @@ def post_retry_eligible(k, attempt, role, stage, intent_digest, writer, records,
     The caller has already validated closed records and same-slot ancestry.
     Recovery resolutions consume attempts but do not establish a return.
     """
-    if not (harness_profile(k) and attempt == 2 and role == "tester"
+    from workflow_definition import flex_profile
+    if not ((harness_profile(k) or flex_profile(k)) and attempt == 2 and role == "tester"
             and stage == "TESTING" and prior):
         return False
     previous_boundary, predecessor = prior[-1]
@@ -679,7 +682,65 @@ def check_retry_predecessor(k, boundary, prior, *, historical=False):
                          else "Retry requires resolved unsuccessful predecessor under same intent and role")
 
 
-def check_dispatch_schedule(k, schedule, boundary, records, prior, *, historical=False, plan=None):
+def flex_retry_authority(root, workflow, k, allocation, records, prior, writer, *, historical=False):
+    """Retry cannot launder a revision through a new cycle or provenance pointer."""
+    from knowledge_provenance import scope_identity
+    from knowledge_plan_contract import retained_revision_identity
+    def authority(boundary):
+        provenance = pointer(root,workflow,boundary["intent_provenance"],historical=historical)
+        plan = pointer(root,workflow,provenance["plan_check"],historical=historical)
+        scope = pointer(root,workflow,plan["scope_check"],historical=historical)
+        revision = retained_revision_identity(root,workflow,plan,historical=True)
+        if revision is None:
+            reject("F retry requires original verification revision identity")
+        approval = boundary["approval_snapshot"]
+        if (scope_identity(approval) != scope_identity(provenance["approval"])
+                or approval.get("knowledge_approval_ref") != provenance["approval"].get("knowledge_approval_ref")
+                or provenance["intent"]["sha256"] != boundary["intent_digest"]
+                or provenance.get("contract_profile") != k["contract_profile"]):
+            reject("F retry provenance differs from allocation authority")
+        return {"intent": provenance["intent"], "plan_check": provenance["plan_check"],
+                "approval_ref": approval.get("knowledge_approval_ref"), "scope": scope_identity(approval),
+                "scope_check": plan["scope_check"], "planned_paths": plan["planned_paths"],
+                "plan_ref": plan["plan_ref"], "plan_digest": plan["plan_digest"],
+                "controls": scope.get("control_artifacts"), "verification": revision}
+    expected = authority(allocation)
+    predecessors = [b for b, e in records if b["dispatch_id"] == writer and e["outcome"] == "accepted"]
+    if not predecessors or not prior or any(authority(b) != expected for b in (predecessors[-1], prior[-1][0])):
+        reject("F POST retry requires unchanged writer, predecessor and current authority")
+    for row in k.get("tester_abandonments", []):
+        if (row["entry_sequence"] == allocation["entry_sequence"] and row["boundary_count"] <= len(records)
+                and row["frontier"]["intent"]["sha256"] == allocation["intent_digest"]):
+            frontier = row["frontier"]
+            if authority({"intent_provenance": frontier["intent_provenance"],
+                          "approval_snapshot": frontier["approval"],
+                          "intent_digest": frontier["intent"]["sha256"]}) != expected:
+                reject("F retry abandonment authority changed")
+
+
+def require_flex_tester(root, state, records):
+    from tester_stage import flex_open_frontier, ENVELOPE_NAME, RUNTIME_REL
+    from check_knowledge_targets import strict_json
+    k = state["execution"]["project_knowledge"]
+    execution = state["execution"]
+    returned = execution.get("dispatch_return", {})
+    clock = execution.get("stage_clock", {})
+    token = returned.get("cycle_token")
+    if (not isinstance(token,str) or not token.strip() or returned.get("status") != "waiting"
+            or clock.get("state") != state["current_state"] or clock.get("returned_at") is not None
+            or k.get("tester_open") != flex_open_frontier(root,state)
+            or any(b.get("tester_cycle_token") == token for b, _ in records)
+            or any(row["cycle_token"] == token for row in k.get("tester_abandonments", []))):
+        reject("F tester requires unique live opened phase and authority")
+    ref = f"{RUNTIME_REL}/{state['workflow_id']}-evidence/{ENVELOPE_NAME}"
+    envelope = strict_json(evidence_bytes(root,ref),ref,"core_candidate_invalid")
+    if (envelope.get("cycle_token") != token or envelope.get("workflow_id") != state["workflow_id"]
+            or envelope.get("current_state") != state["current_state"] or envelope.get("agent") != "tester"):
+        reject("F tester envelope differs from current opened cycle")
+    return token
+
+
+def check_dispatch_schedule(k, schedule, boundary, records, prior, *, historical=False, plan=None, root=None, workflow=None):
     """Shared approved-schedule guard. Does not allocate or authorize a spawn."""
     if not schedule:
         return
@@ -706,6 +767,11 @@ def check_dispatch_schedule(k, schedule, boundary, records, prior, *, historical
             k, boundary["attempt"], role, boundary["state"], boundary["intent_digest"], writer, records, prior):
         raise CheckError("retry_not_eligible", "Historical retry lacks reserved schedule ID" if historical
                          else "Scheduled retry requires reserved earlier ID or explicit reapproval")
+    from workflow_definition import flex_profile
+    if flex_profile(k) and boundary["attempt"] > 1 and did not in earlier:
+        if root is None or workflow is None:
+            reject("F retry requires verified retained authority context")
+        flex_retry_authority(root,workflow,k,boundary,records,prior,writer,historical=historical)
 
 
 def prepare(root, state, request, *, review=False):
@@ -747,14 +813,19 @@ def prepare(root, state, request, *, review=False):
     schedule,_ = effective_schedule(root,state,intent)
     allocation = {"dispatch_id": did, "attempt": attempt, "state": state["current_state"],
                   "role": role, "intent_digest": k["intent"]["sha256"],"entry_sequence":len(state["history"]), **unit_fields}
+    from knowledge_provenance import check_live
+    from workflow_definition import flex_profile
+    if flex_profile(k):
+        provenance,owner=check_live(root,state,intent)
+        allocation.update(intent_provenance=provenance,approval_snapshot=copy.deepcopy(state["approval"]))
     if not review:
         preflight=reconcile(root,workflow,k,intent,"preflight",state=state)
         require_pending_reservation(k,schedule,preflight,did,state["current_state"],boundary=allocation)
     check_retry_predecessor(k, allocation, prior)
-    check_dispatch_schedule(k, schedule, allocation, records, prior,plan=plan)
+    check_dispatch_schedule(k, schedule, allocation, records, prior,plan=plan,root=root,workflow=workflow)
     require_writer_frontier(root, state, plan, schedule, allocation, records)
-    from knowledge_provenance import check_live
-    provenance,owner=check_live(root,state,intent)
+    if not flex_profile(k):
+        provenance,owner=check_live(root,state,intent)
     common = {"workflow_id": workflow, "dispatch_id": did, "slot_id": slot, "attempt": attempt,
               "role": role, "state": state["current_state"], "intent_digest": k["intent"]["sha256"],
               "dispatch": request["dispatch"], "entry_sequence": len(state["history"]),
@@ -805,12 +876,16 @@ def prepare(root, state, request, *, review=False):
     if role == "tester" and state["execution"].get("stage_clock"):
         from knowledge_stage_evidence import tester_plan
         common["tester_plan"] = tester_plan(root, state)
-    if role == "tester" and b3_profile(k):
-        token=state["execution"].get("dispatch_return",{}).get("cycle_token")
+    from workflow_definition import flex_profile
+    if role == "tester" and (b3_profile(k) or flex_profile(k)):
+        token=require_flex_tester(root,state,records) if flex_profile(k) else state["execution"].get("dispatch_return",{}).get("cycle_token")
         if not isinstance(token,str) or not token.strip() or any(
                 old.get("tester_cycle_token")==token for old,_ in records):
             reject("B3 tester allocation requires a unique opened cycle token")
         common["tester_cycle_token"]=token
+        if flex_profile(k):
+            rows=k.get("tester_abandonments",[])
+            common["tester_abandonment_head"]=canonical_digest(rows[-1]) if rows else None
     controls=trusted_controls(root,intent)
     strict_v6_git_boundary(root,controls)
     baseline = capture_v2_baseline(root,controls=controls)
@@ -907,11 +982,15 @@ def claim_dispatch(root, state, request):
         require_pending_reservation(k,schedule,preflight,boundary["dispatch_id"],state["current_state"],boundary=boundary)
         require_writer_scope(schedule,preflight,boundary["dispatch_id"],state["current_state"],boundary["allowed_paths"],boundary=boundary)
     check_retry_predecessor(k, boundary, prior)
-    check_dispatch_schedule(k, schedule, boundary, records, prior,plan=plan)
+    check_dispatch_schedule(k, schedule, boundary, records, prior,plan=plan,root=root,workflow=workflow)
     require_writer_frontier(root, state, plan, schedule, boundary, records)
     if key == "outstanding_boundary":
         if boundary.get("staging_slot") != staging_slot(schedule, boundary):
             reject("Claim differs from approved staging reservation")
+    from workflow_definition import flex_profile
+    if boundary["role"] == "tester" and flex_profile(k):
+        if boundary.get("tester_cycle_token") != require_flex_tester(root,state,records):
+            reject("Claim differs from opened F tester token")
     if boundary["role"] == "tester" and b3_profile(k) and boundary.get("tester_cycle_token") != state["execution"].get("dispatch_return", {}).get("cycle_token"):
         reject("Claim differs from reserved tester cycle")
     controls=trusted_controls(root,intent)
@@ -1062,6 +1141,10 @@ def actual_return(root, state, workflow, boundary, request, *, require_index=Tru
         from knowledge_return_correction import corrected_selection
         corrected_selection(root, workflow, k.get("correction_lineage", {}).get(boundary["dispatch_id"], []),
                             k.get("outstanding_boundary") or k.get("expected_review"), [request["return"]])
+    from workflow_definition import flex_profile
+    if flex_profile(k) and boundary["role"] == "tester":
+        if boundary.get("tester_cycle_token") != state["execution"].get("dispatch_return",{}).get("cycle_token"):
+            reject("F return differs from allocated tester cycle")
     payload, errors = extract_payload(raw.decode("utf-8-sig"))
     project_payload=None
     try:

@@ -29,9 +29,16 @@ Keep bounded core work progressing or return an honest BLOCKED outcome without f
 - B3 interrupted infrastructure evidence remains a signed-observer route, requires the B3 profile and no partial mutation or sealed delivery, and its live baseline comparison uses trusted controls with `baseline_matches` rather than an unscoped fresh capture. The exemption does not alter ordinary execution-charge rules.
 - Amended PRE reservation coverage now includes fixture exercise of actual amendment publication, prepare, arm, claim and commit and the real pending decision; the reconciliation receipt itself remains fixture-supplied. This is source/test coverage, not installed acceptance.
 
+- `knowledge-core/flex-v1` (F) is independent of Harness and B profiles: plan-check v2/default history, no Harness occupancy/corrections, B controls or logical-unit staging. Creation remains disabled operationally until coordinated reader/fence deployment, writer quiescence and OMP restart. Only a new non-unit v6 delivery may then insert the exact null-policy F fragment before first bind; initialized identities never migrate.
+- F `tester_stage.py abandon` retires exactly one unchecked, unused waiting PRE/TESTING token under the state publication guard. It pins entry/history, closed boundary prefix, raw preimage, clock/return/input snapshots, intent/provenance/plan/approval and prior-row digest in protected `tester_abandonments`, removing the two open blocks in the same CAS.
+- The idle proof refuses active/uncertain work, retained locks, orphan claim/native evidence, unterminated delegated reservations and every unlinked/prepared/conflicting journal. Only exact verified closed historical journals are exempt. Native lifecycle, parent and writer publications hold the same Python guard through exclusive write/fsync, and cleanup compares exact retained markers.
+- F reopening an unused token requires abandonment first. Arm/claim bind a unique current envelope/token and the retirement-chain head; late evidence cannot satisfy a replacement. A failed post-CAS envelope publication requires exact state/lock reconciliation, abandonment and reopen, not an implicit second open.
+- F unreserved POST attempt 2 requires the accepted designated IMPLEMENTATION writer before a genuine failed ordinary tester return, with claim/return/acceptance/receipt and unchanged intent, role scopes, approval, checked plan/controls and original verification identity. Blocked reports resolving failed qualify; success, rejection, recovery-only, changed authority and exhaustion do not. History rederives slot/schedule/authority at its own prefix.
+- Abandonment has no boundary and no charge/refund/reset. A replacement stays attempt 1 or the already eligible attempt 2. PRE reservations, pending deadlines, cumulative budgets/counters and old-profile semantics remain unchanged. Fresh actual explicit cancellation after abandonment uses the existing terminal route without a tester report; an illegal retry is not an operational blocker.
+
 ## Reasons and decisions
 
-Identity and occupant prevent cooperating sessions from sharing a mutable checkout; CAS and immutable observations prevent an admission error from being mistaken for proof that execution never began. Charged correction permits serialization repair without manufacturing new execution evidence. See DEC-001–007 and DEC-013 in the approved plan.
+Harness identity and occupant prevent cooperating sessions from sharing a mutable checkout; CAS and immutable observations prevent an admission error from being mistaken for proof that execution never began. Charged correction permits serialization repair without manufacturing new execution evidence. F deliberately separates stopping an undispatched open from permission to dispatch again: one locked retirement commit preserves prior identity without granting retry credit. See the linked plans for the profile-specific decisions.
 
 ## Known pitfalls
 
@@ -49,7 +56,8 @@ Install compatible readers and writers together. Restart OMP only at an orchestr
 - `knowledge_worktree.py`, `knowledge_bootstrap.py`, `knowledge_recovery_control.py`: linked identity, occupancy, bootstrap and exact release/recovery.
 - `knowledge_core.py`, `knowledge_recovery.py`, `knowledge_transition.py`, `knowledge_transition_history.py`: retry, refusal, settlement and historical validation.
 - `knowledge-core-task-guard.mjs`: lazy identity, isolation, correction admission and native replay.
-- `knowledge_return_correction.py`, `tester_stage.py`: correction lifecycle and close barrier.
+- `knowledge_return_correction.py`, `tester_stage.py`: Harness correction lifecycle, tester open/close and F abandonment/retirement validation.
+- `knowledge_finalization.py`, `knowledge_candidate_validation.py`: committed-journal verification and live/terminal retirement readers.
 - `check_knowledge_targets.py`: `evidence_membership_pass` and `ignored_runtime_ref` own the bounded membership rule; its pass scopes are entered by `runtime_state_publication.observe_state_commit`, `knowledge_candidate_validation.candidate_errors` and `knowledge_core.closed`.
 - `knowledge_staging_schedule.py`: exact-approved proposal, append-only chain and effective schedule; `knowledge_request_validation.py` and `knowledge_activation.py` route the preflight/CAS operation.
 
@@ -62,6 +70,8 @@ Installed acceptance, process restarts and release activation are separate TASK-
 Source-delta review at [`3d12569`](https://github.com/chiendao1808/self_agents/blob/3d12569c9918861fec68c4692475c36cda099a18/docs/domain/index.md): static review of changes to the indexed sources since the previous substantive document commit; no installed acceptance, test pass or release approval is inferred.
 
 ## Change history
+
+- Added reader-first F identity, locked tester abandonment/native evidence fencing and approval-stable bounded POST retry: [approved implementation plan](../../../.agents/plans/2026-12-12-flexible-guards/slice-1/implementation-plan.md).
 
 - Added universal pending reservation guards, append-only approved PRE amendments, content-stable staged controls and pre-index reconciliation: [approved plan](https://github.com/chiendao1808/self_agents/blob/5f450355a524fa38ec27f15dbbf7fe57792ecd81/.agents/plans/2026-12-06-knowledge-guard-fixes/implementation-plan.md).
 - Added pass-scoped runtime-evidence membership batching while preserving admission decisions and inline live checks: [approved implementation plan](https://github.com/chiendao1808/self_agents/blob/6ad38713aa0227d74fcfd3bbcfd22d4c380c5841/.agents/plans/2026-12-03-ci-git-query-batching/implementation-plan.md).

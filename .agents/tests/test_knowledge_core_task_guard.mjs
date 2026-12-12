@@ -584,6 +584,31 @@ test('explicit B1 profile accepted but unknown profile rejected before claim', t
   assert.equal(guard.before(f.event,f.ctx,{commit:false}).block,true);
 });
 
+test('explicit F profile accepted by the native guard and never mixes native or retry identity', t => {
+  const f=fixture(t), guard=createCoreTaskGuard(()=>assert.fail('dry run must not claim'));
+  const k=f.state.execution.project_knowledge;
+  k.contract_profile='knowledge-core/flex-v1';
+  f.put(f.stateRef,f.state);
+  assert.equal(guard.before(f.event,f.ctx,{commit:false}),undefined);
+  // F cannot carry Harness/native ownership fields.
+  k.worktree_identity={ref:'.agents/orchestration/runtime/wf-test-evidence/core-worktree-identity.json',
+                       sha256:'a'.repeat(64)};
+  f.put(f.stateRef,f.state);
+  const native=guard.before(f.event,f.ctx,{commit:false});
+  assert.equal(native.block,true);
+  // F cannot carry B-family retry accounting either.
+  delete k.worktree_identity;
+  k.retry_policy={};
+  f.put(f.stateRef,f.state);
+  assert.equal(guard.before(f.event,f.ctx,{commit:false}).block,true);
+  // Tester-retirement evidence is F-only, never admitted on an unprofiled lane.
+  delete k.retry_policy;
+  delete k.contract_profile;
+  k.tester_open={};
+  f.put(f.stateRef,f.state);
+  assert.equal(guard.before(f.event,f.ctx,{commit:false}).block,true);
+});
+
 test('VP-024 guard accepts the harness raw profile with verified worktree identity', t => {
   const {f,owner}=occupiedLinkedFixture(t);
   const guard=createCoreTaskGuard(()=>assert.fail('dry run must not claim'));

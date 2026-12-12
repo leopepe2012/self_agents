@@ -299,8 +299,8 @@ def verify_committed(root, workflow, boundary, resolution, *, historical=False):
             if has_preparation_compile_reference(normalized["envelope"]):
                 reject("Preparation compile reference requires versioned journal v3")
     elif value.get("contract")==CONTRACT_V4:
-        from workflow_definition import B1_CONTRACT_PROFILE,HARNESS_CONTRACT_PROFILE
-        if indexed or "result_candidate" in base or value.get("contract_profile") not in (None,B1_CONTRACT_PROFILE,HARNESS_CONTRACT_PROFILE):
+        from workflow_definition import B1_CONTRACT_PROFILE,HARNESS_CONTRACT_PROFILE,FLEX_CONTRACT_PROFILE
+        if indexed or "result_candidate" in base or value.get("contract_profile") not in (None,B1_CONTRACT_PROFILE,HARNESS_CONTRACT_PROFILE,FLEX_CONTRACT_PROFILE):
             reject("Non-protected normalized journal differs from supported fresh profile")
         normalized=normalized_nonprotected_v3(root,workflow,boundary,base,historical=historical)
     if value != record(workflow, boundary, base, entry, value["source_state_sha256"],

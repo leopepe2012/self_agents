@@ -48,6 +48,18 @@ For each orchestrated implementer/tester dispatch **and delegated worker product
 
 ## Operating loop
 
+**F rollout hold:** do not create `knowledge-core/flex-v1` records until compatible readers and
+the native publication fence ship together, incompatible writers are quiesced and OMP is
+restarted at a settled frontier. Only then may a new non-unit v6 delivery insert its exact
+null-policy F fragment before first bind; never relabel an existing workflow. See the
+[runtime procedure](./contracts/RUNTIME_CONTRACT.md#f-reader-first-tester-retirement-creation-remains-disabled-operationally).
+For F only, retire an unused waiting tester token explicitly with `tester_stage.py abandon`
+before reopening. Its locked proof must succeed; missing telemetry/envelope is not proof.
+Reopening grants no attempt or budget reset. Only qualified failed POST attempt 2 receives
+the shared schedule exception. When redispatch remains illegal, use fresh actual explicit
+cancellation at the settled frontier, or the existing independent operational failure route;
+never fabricate a tester result, BLOCKED cause or no-start resolution.
+
 1. Normalize the request and keep clarification open when a missing fact could change workflow choice, scope, or approval.
 2. Load the planning contract and select the workflow from the requested outcome. Load the runtime and dispatch contracts before creating or resuming state and before every child dispatch, applying the contract reload rule above to a contract already loaded in this session; follow the selected workflow state model as topology authority.
    - For new feature, bug and quick-update delivery, definition 6 requires [default core v2](./contracts/RUNTIME_CONTRACT.md#default-v6-core-lifecycle). Materialize the canonical template and use `knowledge_core_bind` from the actual OMP main session before any child. Verify the initialized record. Missing runtime capability blocks setup; no v1/pilot/native fallback. Standalone code review and DIRECT do not enroll; independent advisor enrollment remains separate. Historical v5 is read-only here; resume it only on the pinned harness.

@@ -373,7 +373,7 @@ Orchestrator duties:
 7. On a stale or absent sidecar with a silent probe, record `status: dispatch_lost`, record `execution.blocker` as `{classification: environment_or_tooling, cause: dispatch_lost, detail: <evidence>, resume_target: TESTING | PRE_IMPLEMENT_TESTING}`, and route through the existing `testing_blocked` / `pre_testing_blocked` event into `BLOCKED`. The user decides resume via `resume_testing` / `resume_pre_testing`; this routing drops no obligations and weakens no guard.
 8. A report arriving after its cycle token was superseded (including after `dispatch_lost`) is late evidence: record it in metadata or report history, never auto-apply it, and never let it create a transition. A re-dispatch generates a new token.
 
-The guard composes with the stage clock: the wait budget is the effective stage-clock SLO (`max(default, recorded)` — a longer wait is a scope adjustment recorded through `stage_clock.slo_minutes` with its reason rule, never a second budget field), the hard cap is 2x that budget, escalation and abort decisions stay with the user, and the read-only checkers `check_stage_clock.py` and `check_dispatch_return.py` never mutate runtime state. The orchestrator persists these blocks by running `tester_stage.py`; `tester_stage.py` writes only `execution.stage_clock`, `execution.dispatch_return`, and `metadata.updated_at`. `status: handle_lost | dispatch_lost`, `triage`, `escalations`, and every transition remain orchestrator decisions that the orchestrator records itself.
+The guard composes with the stage clock: the wait budget is the effective stage-clock SLO (`max(default, recorded)` — a longer wait is a scope adjustment recorded through `stage_clock.slo_minutes` with its reason rule, never a second budget field), the hard cap is 2x that budget, escalation and abort decisions stay with the user, and the read-only checkers `check_stage_clock.py` and `check_dispatch_return.py` never mutate runtime state. The orchestrator persists these blocks by running `tester_stage.py`; `tester_stage.py` writes only `execution.stage_clock`, `execution.dispatch_return`, and `metadata.updated_at`, plus the protected F open/abandonment identity described below. `status: handle_lost | dispatch_lost`, `triage`, `escalations`, and every transition remain orchestrator decisions that the orchestrator records itself.
 
 The field lists in the duties above define what is recorded. When the script cannot run, the orchestrator records the same fields by hand and validates the state with `validate_runtime_state.py --state`.
 
@@ -563,9 +563,63 @@ Unenrolled legacy, indexed-return deadlocks (archive A), invalid immutable histo
 
 #### Staging, retry and rollout limits
 
-Before approval reserve every early mutating dispatch ID (PRE tester and early producers) in execution order, placing each likely bounded retry immediately after its first attempt. The designated writer comes last. Pending knowledge is allowed only for named earlier IDs. Writer retries and every post-writer retry require explicit reapproval because one logical slot admits one success per state entry. B3 reservation behavior and ceilings are unchanged.
+Before approval reserve every early mutating dispatch ID (PRE tester and early producers) in execution order, placing each likely bounded retry immediately after its first attempt. The designated writer comes last. Pending knowledge is allowed only for named earlier IDs. Writer retries require explicit reapproval. Unreserved post-writer retries also require reapproval except the narrow genuine-failed POST tester attempt-2 rule for pinned Harness and F described here; a successful slot never renews. B3 reservation behavior and ceilings are unchanged.
 
 Ship compatible readers with writers. Before any local enrollment, quiesce incompatible writers and restart every OMP session in the worktree to load the new guard; old readers intentionally fail closed on local-enrolled instances. Never auto-enroll or silently replace signed policy. Until the separate installed local-console acceptance row is PASS and release approved, offer local mode only on explicit user request, disclosing NOT RUN. No B1–B4 activation, migration or retroactive authority. Rollback retains evidence and quarantines local instances rejected by older readers.
+
+
+### F reader-first tester retirement (creation remains disabled operationally)
+
+`knowledge-core/flex-v1` is a separate raw identity, not Harness or B1–B4.
+Do not create F instances until compatible Python readers and the native publication fence
+are deployed together, incompatible writers are quiescent and OMP is restarted at a settled
+frontier under orchestrator control. The delivery implementing this change stays unprofiled.
+After that coordinated rollout, only a new eligible non-unit v6 delivery may insert the exact
+`knowledge_bootstrap.fragment(None, profile="knowledge-core/flex-v1")` before its first bind.
+Unmarked templates and `fresh_core_profile()` retain their existing selection. Initialized
+records replay their exact pinned fragment; no migration, relabelling or downgrade exists.
+F retains plan-check v2 and default history, without B retry/planner controls, Harness
+occupancy/corrections or native-pilot enrollment. Logical-unit deliveries stay unprofiled.
+
+For a running F tester phase, an unchecked waiting open is not proof of a child dispatch.
+To stop that open explicitly, the orchestrator uses:
+
+```text
+python .agents/scripts/tester_stage.py abandon --root . --workflow-id <id> --cycle-token <token> --expected-state-sha256 <raw-sha>
+```
+
+The command proves the exact entry, token, open plan/input pins, intent and approval frontier
+idle under the state publication guard. Outstanding work, live markers, retained locks,
+orphan claims/native evidence, unterminated delegated reservations and unlinked/prepared/
+conflicting journals refuse; verified closed historical journals do not. Native lifecycle,
+parent and delegated-writer publication share that guard through exclusive write and fsync.
+Abandonment and removal of the two optional open blocks commit in one state replacement;
+the protected chained `tester_abandonments` rows retain the original identity and input
+snapshots. No report, boundary, resolution, transition, attempt or counter is manufactured.
+
+A second F open cannot silently supersede an unused token: abandon first, then open a new
+cycle. Old envelopes and late results cannot arm, claim or deliver the new token. An envelope
+publication failure after state commit requires rereading state and exact lock reconciliation,
+then abandonment of that waiting token before reopening. Exact latest idle abandonment replay
+acknowledges without mutation; stale/conflicting tokens refuse. Telemetry remains best effort.
+
+F shares Harness's narrow unreserved POST attempt-2 predicate: a genuine failed ordinary
+tester return with claim/return/acceptance/receipt, after the accepted designated IMPLEMENTATION
+writer and under unchanged intent, approval, role scopes, checked plan/controls and original
+verification identity. A blocked tester report resolving as failed qualifies. Success,
+rejection, recovery-only history, changed authority, reused IDs/tokens or exhaustion do not.
+Abandonment has no boundary and grants no retry credit: replacement remains attempt 1, or
+attempt 2 only when its real predecessor qualifies. PRE reservations, pending deadlines,
+testing/review cycles, correction limits and no-schedule behavior remain unchanged.
+Historical replay derives the original slot and effective schedule at each retained prefix.
+
+Abandonment can leave an idle frontier even when redispatch is illegal. Only actual fresh
+explicit user confirmation permits the existing `cancelled → CANCELLED` publication; create
+confirmation from the post-abandonment SHA/history/intent/tail. A genuine independent tooling
+failure may use the existing operational BLOCKED route, never a retry refusal or fabricated
+tester result. Release and quarantine remain independent. Rollback stops new F creation and
+retains compatible readers/writers through drain/release or quarantine; never strip the profile
+or delete evidence. Local validation is not installed-runtime acceptance.
 
 
 ### B1 reader-first profile and request diagnostics

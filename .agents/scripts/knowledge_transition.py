@@ -243,7 +243,7 @@ def build_decision(root,state,event,target,fields):
     return decision
 
 
-def settled_frontier(root,state):
+def settled_frontier(root,state, *, own_lock=None, guard=None):
     """Shared idle-stop precondition; never settle, redispatch or release here."""
     from check_knowledge_targets import optional_regular_path
     k=state["execution"]["project_knowledge"]
@@ -257,6 +257,8 @@ def settled_frontier(root,state):
         reject("Idle stop requires no retained worktree lease or bootstrap lock")
     worktree.verify_identity(root,state)
     closed(root,workflow,k)
+    from knowledge_recovery import flex_idle_evidence
+    flex_idle_evidence(root,state,own_lock=own_lock,guard=guard)
     return digest_bytes(evidence_bytes(root,f".agents/orchestration/runtime/{workflow}.json"))
 
 
@@ -387,13 +389,13 @@ def proposal(root, state, request, *, audit=None):
         # User stop is not a return-derived event. The original resolution
         # remains evidence; only an idle frontier can publish cancellation.
         from knowledge_transition_history import verify_cancel_confirmation
-        source_sha=settled_frontier(root,state)
+        source_sha=settled_frontier(root,state,own_lock=audit.get("publication_lock"),guard=audit.get("publication_guard"))
         verify_cancel_confirmation(root,workflow,decision,state["history"],k.get("intent"),
                                    k.get("boundary_history",[])[-1:],source_sha)
         audit["source_state_sha256"]=source_sha
     elif decision.get("operational_blocker") is not None:
         from knowledge_transition_history import verify_operational_blocker
-        source_sha=settled_frontier(root,state)
+        source_sha=settled_frontier(root,state,own_lock=audit.get("publication_lock"),guard=audit.get("publication_guard"))
         verify_operational_blocker(root,workflow,decision,state["history"],k.get("intent"),
                                    k.get("boundary_history",[]),source_sha,state["execution"].get("blocker"))
         audit["operational_blocker"]=decision["operational_blocker"]

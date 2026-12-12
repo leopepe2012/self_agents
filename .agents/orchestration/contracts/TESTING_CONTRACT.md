@@ -241,6 +241,35 @@ Semantic readiness exceptions have no grammar line number: every `not_executed` 
 
 Stage-return records are not report twins: the tester-owned liveness sidecar `<workflow_id>-evidence/cycle-state.json` (`{cycle_token, phase: received | scope_mapped | running | writing_report | done, updated_at}`) is a dispatch/liveness record under the dispatch/boundary-record allowance above and never mirrors report content. Every tester report carries the dispatched `cycle_token` at top level — final `test_report` JSON and `pre_test_report` fenced YAML alike — and cycle delivery is defined by token equality with `execution.dispatch_return.cycle_token` per the stage-return guard in [`RUNTIME_CONTRACT.md`](./RUNTIME_CONTRACT.md). A report carrying a superseded token is readable history and never satisfies the current cycle's return check.
 
+### F unused-cycle abandonment
+
+Only newly created, explicitly pinned `knowledge-core/flex-v1` deliveries gain protected
+unused-cycle retirement. Creation stays disabled operationally pending the coordinated
+reader/native-fence rollout in [RUNTIME_CONTRACT](./RUNTIME_CONTRACT.md#f-reader-first-tester-retirement-creation-remains-disabled-operationally).
+In PRE or TESTING, use `tester_stage.py abandon` with the exact token and raw state SHA only
+for an unchecked waiting cycle proven undispatched under the publication guard. A second
+open requires explicit abandonment first unless the old cycle was genuinely delivered or
+conclusively consumed by closed recovery. Legacy repeated-open semantics are unchanged.
+
+Abandonment retains protected chained identity and input snapshots, removes the two open
+blocks in one CAS, and returns `dispatch_authorized: false`. It creates no result or attempt
+and resets no cumulative budget/counter. Reopen gets a fresh token; old envelopes, prepared
+proposals and late reports are inert. After interrupted envelope publication, reconcile the
+exact durable state/lock, abandon that waiting cycle and reopen; never infer no-start from
+a missing envelope, report, metric or CLI error.
+
+F may actually dispatch unreserved POST attempt 2 only after the accepted designated writer
+and a genuine failed tester return under unchanged intent, approval, checked scope/plan/
+controls and original verification identity. Blocked reports resolving failed qualify;
+success, rejection, recovery-only or exhausted history does not. Abandonment grants no
+credit and cannot launder an ineligible predecessor. Pending PRE still needs an approved
+earlier ID; pending POST remains forbidden. Unsafe or uncertain activity stays held for
+existing finalization/recovery, not an override. At a settled abandoned frontier, fresh actual
+user cancellation or an independently genuine operational tooling blocker uses only the
+existing transition routes. No tester result is fabricated. Result schemas, handoff shapes,
+role write ownership and independent final verification remain unchanged.
+
+
 ### Partitioned PRE integration and recovery (dormant)
 
 Partitioned PRE integration is dormant tooling: the prepare/finalize aggregation barrier (`validate_pre_partition_aggregation.py` prepare/finalize), the canonical integrator profile, and the recovery/precedence rules live in [`PRE_TEST_PARTITIONER.md`](./PRE_TEST_PARTITIONER.md) and are not an active execution path. Single-tester PRE remains the only authorized execution; no partial worker outcome, stale sibling evidence, or aggregation result authorizes `baseline_ready` or raises final coverage.

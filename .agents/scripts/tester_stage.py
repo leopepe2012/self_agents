@@ -6,12 +6,14 @@ Replaces the manual per-dispatch bookkeeping for ``PRE_IMPLEMENT_TESTING`` and
 accepts a report, or performs a transition; those stay orchestrator decisions.
 
 Runtime-state writes are limited to ``execution.stage_clock``,
-``execution.dispatch_return``, and ``metadata.updated_at``. Every write builds
+``execution.dispatch_return``, ``metadata.updated_at`` and F's protected
+``project_knowledge.tester_open`` / ``tester_abandonments`` records. Every write builds
 a candidate state, checks it with ``validate_runtime_state.py --state``, and
 replaces the file atomically, so a run that fails before that replace leaves
 the state byte-identical. One failure comes after it: when ``open`` cannot
 move the dispatch envelope into place once the state is committed, it exits 1
-with the state already holding the new ``cycle_token``; run ``open`` again.
+with the state already holding the new ``cycle_token``. Legacy callers reopen;
+F callers reconcile the exact state/lock, abandon that waiting token, then reopen.
 ``open`` starts both blocks fresh for the new attempt (``status: waiting``, empty
 ``triage`` and ``escalations``) and does not carry the prior attempt's entries
 over, so a user re-dispatch decision must already be in ``history`` or
@@ -31,6 +33,9 @@ a blocker, an artifact, or history.
              telemetry record to ``<workflow_id>-evidence/dispatch-metrics.jsonl``.
              A delivered return is recorded once: a repeated ``close`` for the
              same token updates only ``checked_at`` and ``last_verdict``.
+``abandon`` Retires one proven undispatched F waiting token under the shared CAS
+             guard, retaining protected chained identity and input snapshots.
+             No report, boundary, attempt, transition or counter is created.
 ``summary``  Aggregates telemetry records; read-only.
 
 Telemetry is measurement only: no guard, verdict, or exit code reads it, and a
@@ -40,7 +45,7 @@ supply is recorded as ``null``, never ``0``.
 Exit codes
   open     0 stage opened; 1 preflight, plan, PRE micro, or candidate-state
            check failed, or a write failed (only an envelope replace that fails
-           after the state commit leaves the state changed; run ``open`` again);
+           after the state commit leaves the state changed; F must abandon first);
            2 refusal before any evaluation (unsafe workflow id, missing or
            unparseable state, invalid ``--now``, state is not a tester state,
            invalid SLO arguments).
@@ -197,20 +202,30 @@ def stage_candidate(root: Path, state_path: Path, candidate: dict[str, Any], *, 
     return staged, []
 
 
-def commit_candidate(staged: Path, state_path: Path, expected_sha: str, *, before_replace=None) -> list[str]:
+def commit_candidate(staged: Path, state_path: Path, expected_sha: str, *, before_replace=None, after_replace=None, abandon=None) -> list[str]:
     from check_knowledge_targets import CheckError
     operation=None
     try:
         candidate=json.loads(staged.read_text(encoding="utf-8"))
         operation="tester-stage" if requires_default(candidate) else None
-        with state_lock(state_path, expected_sha,operation=operation):
+        with state_lock(state_path, expected_sha,operation=operation) as guard:
             if operation:
                 from knowledge_finalization import require_unprepared
-                current=json.loads(state_path.read_text(encoding="utf-8"))
-                require_unprepared(state_path.parents[3],current,"tester stage publication")
+                from check_knowledge_targets import strict_json
+                current=strict_json(state_path.read_bytes(), str(state_path), "tester_stage_invalid")
+                root=state_path.parents[3]
+                require_unprepared(root,current,"tester stage publication")
+                if abandon is not None:
+                    from runtime_state_publication import lock_path
+                    recomputed=abandon_candidate(root,current,expected_sha,abandon,
+                                                own_lock=lock_path(state_path).read_bytes(),guard=guard)
+                    if recomputed != candidate:
+                        raise ValueError("Abandon candidate differs from locked frontier")
             if before_replace is not None:
                 before_replace()
             replace_locked(staged, state_path, expected_sha)
+            if after_replace is not None:
+                after_replace()
     except (OSError,CheckError,ValueError,TypeError,KeyError) as exc:
         staged.unlink(missing_ok=True)
         detail=f"runtime state write failed: {exc}"
@@ -560,6 +575,258 @@ def verify_candidate_stage(root, state, *, opening, explicit):
         raise Refusal(str(exc)) from exc
 
 
+def flex_open_frontier(root, state):
+    from knowledge_core import context
+    from knowledge_provenance import check_live
+    from check_knowledge_targets import canonical_digest
+    k, intent, _ = context(root, state)
+    provenance, owner = check_live(root, state, intent)
+    return {"entry_sequence": len(state["history"]), "history_digest": canonical_digest(state["history"]),
+            "intent": k["intent"], "intent_provenance": provenance, "plan_check": k["plan_check"],
+            "approval": copy.deepcopy(state["approval"]), "native_owner": owner,
+            "owner_epoch": len(k.get("owner_transfers", []))}
+
+
+def _abandonment_snapshots(workflow, returned, *, legacy_phase=None):
+    from knowledge_delivery_revision import flatten, snapshot_ref
+
+    def ordered(value):
+        if isinstance(value, dict) and set(value) != {"ref", "sha256"}:
+            for key in sorted(value):
+                yield from ordered(value[key])
+        elif isinstance(value, list):
+            for item in value:
+                yield from ordered(item)
+        else:
+            yield from flatten(value)
+
+    if legacy_phase is None:
+        # Keep plan first and list order/multiplicity intact across sorted-key state saves.
+        pins = ordered(returned["plan"])
+        inputs = ordered(returned["inputs"])
+    else:
+        # F's original tester_inputs publisher emitted exactly these two fields in this order.
+        key = "source_snapshot_ref" if legacy_phase == "PRE_IMPLEMENT_TESTING" else "source_change_ref"
+        if set(returned["inputs"]) != {"verification_plan", key}:
+            return None
+        pins = flatten(returned["plan"])
+        inputs = flatten({"verification_plan": returned["inputs"]["verification_plan"],
+                          key: returned["inputs"][key]})
+    return [{"original": p, "snapshot": snapshot_ref(workflow, p["sha256"])}
+            for group in (pins, inputs) for p in group]
+
+
+def validate_abandonments(root, state, records=None, *, historical=False):
+    """Verify each retirement against its own immutable history and boundary prefix."""
+    from check_knowledge_targets import canonical_digest
+    from knowledge_core import closed, pointer
+    from workflow_definition import flex_profile
+    k = state["execution"]["project_knowledge"]
+    rows = k.get("tester_abandonments", [])
+    if not flex_profile(k):
+        if "tester_abandonments" in k or "tester_open" in k:
+            raise ValueError("Tester retirement requires explicit F profile")
+        return
+    if not isinstance(rows, list):
+        raise ValueError("Invalid tester abandonment history")
+    opened = k.get("tester_open")
+    if opened is not None:
+        fields = {"entry_sequence", "history_digest", "intent", "intent_provenance", "plan_check",
+                  "approval", "native_owner", "owner_epoch"}
+        if not isinstance(opened,dict) or set(opened) != fields:
+            raise ValueError("Malformed F open frontier")
+        entry = opened["entry_sequence"]
+        if (type(entry) is not int or not 0 < entry <= len(state["history"])
+                or opened["history_digest"] != canonical_digest(state["history"][:entry])
+                or opened["intent_provenance"] not in k.get("intent_provenance",[])):
+            raise ValueError("F open history or provenance prefix differs")
+        retained = pointer(root,state["workflow_id"],opened["intent_provenance"],historical=historical)
+        if (retained.get("intent") != opened["intent"] or retained.get("plan_check") != opened["plan_check"]
+                or retained.get("contract_profile") != k["contract_profile"]):
+            raise ValueError("F open intent or checked-plan identity differs")
+    records = closed(root, state["workflow_id"], k, historical=historical) if records is None else records
+    tester_tokens = [b.get("tester_cycle_token") for b, _ in records if b["role"] == "tester"]
+    if any(not isinstance(t,str) or not t for t in tester_tokens) or len(tester_tokens) != len(set(tester_tokens)):
+        raise ValueError("F tester history requires distinct cycle tokens")
+    consumed = set(tester_tokens)
+    for name in ("outstanding_boundary", "expected_review"):
+        if k.get(name):
+            active = pointer(root, state["workflow_id"], k[name], historical=historical)
+            if active["role"] == "tester":
+                token = active.get("tester_cycle_token")
+                if not isinstance(token,str) or not token or token in consumed:
+                    raise ValueError("Armed F token is missing or already consumed")
+                if token != state["execution"].get("dispatch_return",{}).get("cycle_token"):
+                    raise ValueError("Armed F token differs from open cycle")
+                consumed.add(token)
+                head = canonical_digest(rows[-1]) if rows else None
+                if active.get("tester_abandonment_head") != head:
+                    raise ValueError("Armed F boundary differs from retirement chain head")
+    previous = None
+    tokens = set()
+    last_entry = last_count = 0
+    fields = {"contract", "workflow_id", "contract_profile", "prior_state_sha256", "phase", "entry_sequence",
+              "history_digest", "boundary_count", "boundary_prefix_digest", "cycle_token", "stage_clock",
+              "dispatch_return", "frontier", "previous_digest", "input_snapshots"}
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != fields:
+            raise ValueError("Malformed tester abandonment record")
+        entry, count, token = row["entry_sequence"], row["boundary_count"], row["cycle_token"]
+        if (row["contract"] != "tester-abandonment/v1" or row["workflow_id"] != state["workflow_id"]
+                or row["contract_profile"] != k["contract_profile"] or row["phase"] not in PLAN_SLOT
+                or type(entry) is not int or not last_entry <= entry <= len(state["history"])
+                or type(count) is not int or not last_count <= count <= len(records)
+                or row["history_digest"] != canonical_digest(state["history"][:entry])
+                or row["boundary_prefix_digest"] != canonical_digest(k.get("boundary_history", [])[:count])
+                or row["previous_digest"] != previous or not isinstance(token, str) or not token
+                or token in tokens or token in consumed or len(row["prior_state_sha256"]) != 64
+                or row["dispatch_return"].get("cycle_token") != token
+                or row["dispatch_return"].get("status") != "waiting" or row["dispatch_return"].get("triage") != []
+                or row["stage_clock"].get("state") != row["phase"] or row["stage_clock"].get("returned_at") is not None):
+            raise ValueError("Tester abandonment prefix, token or chain differs")
+        frontier = row["frontier"]
+        if (frontier.get("entry_sequence") != entry or frontier.get("history_digest") != row["history_digest"]
+                or frontier.get("intent_provenance") not in k.get("intent_provenance", [])):
+            raise ValueError("Abandonment frontier differs from retained provenance")
+        provenance = pointer(root, state["workflow_id"], frontier["intent_provenance"], historical=historical)
+        from knowledge_provenance import scope_identity
+        owner = provenance.get("native_owner")
+        epoch = 0
+        if k.get("recovery_authority"):
+            from knowledge_owner_recovery import owner_for_boundary
+            epoch = frontier.get("owner_epoch")
+            owner = owner_for_boundary(root,state["workflow_id"],k,epoch,count,historical=historical)
+        if (provenance.get("intent") != frontier["intent"] or provenance.get("plan_check") != frontier["plan_check"]
+                or provenance.get("contract_profile") != k["contract_profile"]
+                or scope_identity(provenance["approval"]) != scope_identity(frontier["approval"])
+                or provenance["approval"].get("knowledge_approval_ref") != frontier["approval"].get("knowledge_approval_ref")
+                or provenance.get("entry_sequence", entry + 1) > entry
+                or frontier.get("native_owner") != owner or frontier.get("owner_epoch") != epoch):
+            raise ValueError("Retired authority differs from original approval")
+        from knowledge_core import logical_slot
+        logical_slot({**state, "current_state": row["phase"], "history": state["history"][:entry]},
+                     frontier["intent"]["sha256"])
+        if any(b.get("entry_sequence", entry + 1) > entry for b, _ in records[:count]):
+            raise ValueError("Retirement predates its recorded boundary prefix")
+        expected_snapshots = _abandonment_snapshots(state["workflow_id"], row["dispatch_return"])
+        if row["input_snapshots"] != expected_snapshots:
+            expected_snapshots = _abandonment_snapshots(state["workflow_id"], row["dispatch_return"],
+                                                       legacy_phase=row["phase"])
+            if expected_snapshots is None or row["input_snapshots"] != expected_snapshots:
+                raise ValueError("Retired input snapshot identity differs")
+        for pin in expected_snapshots:
+            pointer(root,state["workflow_id"],pin["snapshot"],json=False,historical=historical)
+        tokens.add(token)
+        previous = canonical_digest(row)
+        last_entry, last_count = entry, count
+    for index, (boundary, _) in enumerate(records):
+        if boundary["role"] != "tester":
+            continue
+        eligible = [r for r in rows if r["boundary_count"] <= index and r["entry_sequence"] <= boundary["entry_sequence"]]
+        head = canonical_digest(eligible[-1]) if eligible else None
+        if boundary.get("tester_abandonment_head") != head:
+            raise ValueError("Tester boundary differs from retirement chain at allocation")
+
+
+def abandon_candidate(root, state, expected_sha, token, *, own_lock=None, guard=None):
+    from workflow_definition import flex_profile
+    from check_knowledge_targets import canonical_digest
+    from knowledge_transition import settled_frontier
+    k = state["execution"]["project_knowledge"]
+    phase = tester_phase(state)
+    if not flex_profile(k) or state.get("active_agent") != "tester" or state.get("status") != "running":
+        raise ValueError("Abandon requires running F tester stage")
+    validate_abandonments(root, state)
+    returned = block(state, "dispatch_return")
+    clock = block(state, "stage_clock")
+    frontier = flex_open_frontier(root, state)
+    if (not token or returned.get("cycle_token") != token or returned.get("status") != "waiting"
+            or returned.get("triage") != [] or clock.get("state") != phase or clock.get("returned_at") is not None
+            or clock.get("checked_at") is not None or clock.get("escalations") != []
+            or clock.get("dispatched_at") != returned.get("wait_started_at")
+            or set(returned) != {"cycle_token", "handle", "wait_started_at", "status", "triage", "plan", "inputs"}
+            or k.get("tester_open") != frontier):
+        raise ValueError("Only exact unchecked unconsumed waiting token may be abandoned")
+    from knowledge_stage_evidence import artifact_pointer, tester_inputs
+    if (artifact_pointer(root, state, PLAN_SLOT[phase]) != returned["plan"]
+            or tester_inputs(root, state) != returned["inputs"]):
+        raise ValueError("Opened execution plan or approval inputs changed")
+    settled_frontier(root, state, own_lock=own_lock, guard=guard)
+    rows = k.get("tester_abandonments", [])
+    row = {"contract": "tester-abandonment/v1", "workflow_id": state["workflow_id"],
+           "contract_profile": k["contract_profile"], "prior_state_sha256": expected_sha,
+           "phase": phase, "entry_sequence": len(state["history"]),
+           "history_digest": canonical_digest(state["history"]),
+           "boundary_count": len(k.get("boundary_history", [])),
+           "boundary_prefix_digest": canonical_digest(k.get("boundary_history", [])),
+           "cycle_token": token, "stage_clock": copy.deepcopy(clock), "dispatch_return": copy.deepcopy(returned),
+           "frontier": frontier, "previous_digest": canonical_digest(rows[-1]) if rows else None}
+    row["input_snapshots"] = _abandonment_snapshots(state["workflow_id"], returned)
+    candidate = copy.deepcopy(state)
+    updated = candidate["execution"]["project_knowledge"]
+    updated["tester_abandonments"] = [*rows, row]
+    updated.pop("tester_open")
+    candidate["execution"].pop("stage_clock")
+    candidate["execution"].pop("dispatch_return")
+    return candidate
+
+
+def abandon_stage(args):
+    from check_knowledge_targets import CheckError
+    output = {"action": "abandon", "valid": False, "dispatch_authorized": False,
+              "cycle_token": args.cycle_token, "retired_cycle_token": args.cycle_token,
+              "errors": [], "next_operation": "reconcile"}
+    try:
+        root = Path(args.root).resolve()
+        require_safe_id(args.workflow_id)
+        state_path, state, sha = load_state(root, args.workflow_id)
+        validate_abandonments(root, state)
+        rows = state["execution"]["project_knowledge"].get("tester_abandonments", [])
+        if (rows and rows[-1]["cycle_token"] == args.cycle_token
+                and rows[-1]["prior_state_sha256"] == args.expected_state_sha256
+                and "dispatch_return" not in state["execution"] and "stage_clock" not in state["execution"]
+                and state.get("status") == "running" and state.get("active_agent") == "tester"
+                and state["current_state"] == rows[-1]["phase"]
+                and len(state["history"]) == rows[-1]["entry_sequence"]
+                and len(state["execution"]["project_knowledge"].get("boundary_history",[])) == rows[-1]["boundary_count"]
+                and flex_open_frontier(root,state) == rows[-1]["frontier"]):
+            from knowledge_transition import settled_frontier
+            settled_frontier(root, state)
+            output.update(valid=True, outcome="already_abandoned", next_operation="open_or_explicit_cancel")
+            emit(output)
+            return 0
+        if sha != args.expected_state_sha256:
+            raise ValueError("Abandon state SHA changed; reload and reconcile")
+        candidate = abandon_candidate(root, state, sha, args.cycle_token)
+        from knowledge_worktree import retain_exact
+        from check_knowledge_targets import evidence_bytes
+        for pin in candidate["execution"]["project_knowledge"]["tester_abandonments"][-1]["input_snapshots"]:
+            retain_exact(root,pin["snapshot"]["ref"],evidence_bytes(root,pin["original"]["ref"],pin["original"]["sha256"]))
+        staged, errors = stage_candidate(root, state_path, candidate)
+        if staged is None:
+            raise ValueError("; ".join(errors))
+        errors = commit_candidate(staged, state_path, sha, abandon=args.cycle_token)
+        if errors:
+            raise ValueError("; ".join(errors))
+        # Observational only: missing metrics cannot revoke or establish retirement.
+        try:
+            metrics = state_path.parent / (args.workflow_id + "-evidence") / METRICS_NAME
+            existing, _ = read_records(metrics)
+            if not any(r.get("cycle_token") == args.cycle_token for r in existing):
+                record = attempt_record(root,args.workflow_id,state,tester_phase(state),existing,None,
+                                        resolve_now(None),"superseded_unclosed")
+                append_record(metrics, record)
+        except (OSError, UnicodeError):
+            pass
+        output.update(valid=True, outcome="abandoned", next_operation="open_or_explicit_cancel")
+        emit(output)
+        return 0
+    except (Refusal, CheckError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        output["errors"] = [str(exc)]
+        emit(output)
+        return 2
+
+
 def open_stage(args: argparse.Namespace) -> int:
     output: dict[str, Any] = {
         "action": "open", "valid": False, "dispatch_authorized": False, "errors": [], "cycle_token": None,
@@ -573,6 +840,14 @@ def open_stage(args: argparse.Namespace) -> int:
         now = resolve_now(args.now)
         phase = tester_phase(state)
         core_stage=verify_candidate_stage(root, state, opening=True, explicit=args.candidate_v6)
+        from workflow_definition import flex_profile
+        flex = core_stage and flex_profile(state["execution"]["project_knowledge"])
+        if flex and block(state,"dispatch_return").get("cycle_token") and block(state,"stage_clock").get("returned_at") is None:
+            from knowledge_core import closed
+            consumed = any(b.get("tester_cycle_token") == block(state,"dispatch_return")["cycle_token"]
+                           for b, _ in closed(root,args.workflow_id,state["execution"]["project_knowledge"]))
+            if not consumed:
+                raise Refusal("Unconsumed F waiting cycle: abandon the exact token before open")
         slo_minutes, slo_reason = slo_arguments(args, phase)
     except Refusal as exc:
         output["errors"] = [str(exc)]
@@ -660,6 +935,8 @@ def open_stage(args: argparse.Namespace) -> int:
                 {"code":getattr(exc,"code","input_unreadable"),"detail":str(exc),"current_state":phase,
                  "path":getattr(exc,"path",None)},operation="tester-open",details=getattr(exc,"diagnostic_details",None))
             return failed([str(exc)])
+    if flex:
+        candidate["execution"]["project_knowledge"]["tester_open"] = flex_open_frontier(root,state)
     candidate["metadata"]["updated_at"] = now
     staged, errors = stage_candidate(root, state_path, candidate, candidate_v6=args.candidate_v6)
     if staged is None:
@@ -703,7 +980,8 @@ def open_stage(args: argparse.Namespace) -> int:
         staged.unlink(missing_ok=True)
         discard_staged_envelope()
         return failed([f"dispatch envelope write failed: {exc}"])
-    errors = commit_candidate(staged, state_path, expected_sha)
+    errors = commit_candidate(staged, state_path, expected_sha,
+                              after_replace=(lambda: os.replace(staged_envelope,envelope_path)) if flex else None)
     if errors:
         discard_staged_envelope()
         return failed(errors)
@@ -714,7 +992,8 @@ def open_stage(args: argparse.Namespace) -> int:
         except OSError:
             pass  # Telemetry is never a gate.
     try:
-        os.replace(staged_envelope, envelope_path)
+        if not flex:
+            os.replace(staged_envelope, envelope_path)
     except OSError as exc:
         staged_envelope.unlink(missing_ok=True)
         return failed([
@@ -1129,6 +1408,13 @@ def build_parser() -> argparse.ArgumentParser:
     closer.add_argument("--now", help="ISO-8601 timestamp with offset (default: current UTC time)")
     closer.add_argument('--candidate-v6', action='store_true')
     closer.set_defaults(handler=close_stage)
+
+    abandon = commands.add_parser("abandon", help="Retire a provably undispatched F tester token")
+    abandon.add_argument("--root", default=".")
+    abandon.add_argument("--workflow-id", required=True)
+    abandon.add_argument("--cycle-token", required=True)
+    abandon.add_argument("--expected-state-sha256", required=True)
+    abandon.set_defaults(handler=abandon_stage)
 
     summary = commands.add_parser("summary", help="Aggregate dispatch telemetry records")
     summary.add_argument("--root", default=".", help="Workspace root (default: current directory)")

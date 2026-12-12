@@ -158,9 +158,9 @@ class StageFixture(unittest.TestCase):
         return output
 
 
-def core_captures():
+def core_captures(flex=False):
     from test_knowledge_candidate_integration import core_lifecycle_captures
-    return core_lifecycle_captures()
+    return core_lifecycle_captures(flex=flex)
 
 
 class CoreStageFixture(unittest.TestCase):
@@ -170,10 +170,11 @@ class CoreStageFixture(unittest.TestCase):
     process; every test copies the workspace and mutates only its own copy."""
 
     CAPTURE = "pre_open_testing"
+    FLEX_CAPTURE = False
 
     @classmethod
     def setUpClass(cls):
-        cls.captures = core_captures()
+        cls.captures = core_captures(flex=cls.FLEX_CAPTURE)
 
     def snapshot(self, capture=None):
         from test_knowledge_candidate_integration import remove_git_dir
@@ -196,6 +197,15 @@ class CoreStageFixture(unittest.TestCase):
 
     def write_state(self):
         self.path.write_text(json.dumps(self.state, indent=2) + "\n", encoding="utf-8")
+
+    def rebind_workspace(self):
+        """A copied capture must claim its new workspace; the original binding is path-bound."""
+        binding = self.root / ".agents/orchestration/runtime/.knowledge-core-session-binding.json"
+        if not binding.is_file():
+            binding = self.evidence / "core-session-binding.json"
+        data = json.loads(binding.read_text(encoding="utf-8"))
+        data["workspace"] = str(self.root.resolve())
+        binding.write_text(json.dumps(data), encoding="utf-8")
 
     def plan_path(self):
         slot = ("pre_test_execution_plan" if self.state["current_state"] == "PRE_IMPLEMENT_TESTING"
@@ -225,6 +235,25 @@ class CoreStageFixture(unittest.TestCase):
         if report:
             args += ["--report", self.state["artifacts"]["implementation_report"]]
         return self.run_stage("open", *args, *extra)
+
+    def run_raw(self, action, *args):
+        command = [sys.executable, str(SCRIPTS / "tester_stage.py"), action,
+                   "--root", str(self.root), "--workflow-id", self.workflow]
+        if action != "summary":
+            command += ["--now", self.now]
+        return run_script(command + list(args))
+
+    def require_abandon(self):
+        result = self.run_raw("abandon", "--help")
+        self.assertEqual(result.returncode, 0,
+                         "approved tester_stage abandon command is missing: " + (result.stderr or result.stdout))
+        return result
+
+    def abandon(self, token, state_sha):
+        # production abandon has no --now argument; it records the observed clock.
+        return run_script([sys.executable, str(SCRIPTS / "tester_stage.py"), "abandon",
+                           "--root", str(self.root), "--workflow-id", self.workflow,
+                           "--cycle-token", token, "--expected-state-sha256", state_sha])
 
     def open_pre(self, *extra):
         return self.run_stage("open", "--case-id", "VP-001", "--requirement-id", "REQ-001", *extra)
@@ -731,6 +760,143 @@ class CloseTests(CoreStageFixture):
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertEqual(self.path.read_bytes(), before)
 
+
+class FlexAbandonTests(CoreStageFixture):
+    """AC-001/002/003/007: protected retirement of an unused F tester token.
+
+    The fixture is driven from a genuinely bootstrapped ``knowledge-core/flex-v1``
+    delivery: the exact pristine F fragment was published through
+    ``knowledge_bootstrap`` before the lifecycle, so its policy pin, intent
+    provenance and plan-check lineage are F-created rather than relabelled.
+    """
+
+    CAPTURE = "flex_pre_open_pre_implement_testing"
+    FLEX = "knowledge-core/flex-v1"
+    FLEX_CAPTURE = True
+
+    def setUp(self):
+        super().setUp()
+        self.rebind_workspace()
+        knowledge = self.state["execution"]["project_knowledge"]
+        self.assertEqual(knowledge.get("contract_profile"), self.FLEX)
+        self.assertIsInstance(knowledge.get("policy"), dict)
+        self.assertNotIn("worktree_identity", knowledge)
+
+    def open_waiting(self):
+        result, output = self.open_pre()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return output["cycle_token"]
+
+    def test_vp002_abandon_unused_token_then_reopen_as_attempt_one(self):
+        self.require_abandon()
+        token = self.open_waiting()
+        before = json.loads(self.path.read_text(encoding="utf-8"))
+        result = self.abandon(token, hashlib.sha256(self.path.read_bytes()).hexdigest())
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        output = json.loads(result.stdout)
+        self.assertFalse(output["dispatch_authorized"])
+        self.assertEqual(output["retired_cycle_token"], token)
+        after = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(after["testing"], before["testing"])
+        self.assertEqual(after["history"], before["history"])
+        self.assertIsNone(after["execution"].get("dispatch_return"))
+        records = after["execution"]["project_knowledge"]["tester_abandonments"]
+        self.assertEqual(len(records), 1)
+        record = records[0]
+        self.assertEqual(record["contract"], "tester-abandonment/v1")
+        self.assertEqual(record["cycle_token"], token)
+        self.assertEqual(record["phase"], "PRE_IMPLEMENT_TESTING")
+        self.assertIsNone(record["previous_digest"])
+        # The replacement starts a fresh unconsumed token at attempt 1, and an
+        # implicit second open cannot launder it into another attempt.
+        replacement = self.open_waiting()
+        self.assertNotEqual(replacement, token)
+        envelope = json.loads(self.envelope_path.read_text(encoding="utf-8"))
+        self.assertEqual(envelope["cycle_token"], replacement)
+        before_bytes = self.path.read_bytes()
+        result = self.run_raw("open", "--case-id", "VP-001", "--requirement-id", "REQ-001")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.path.read_bytes(), before_bytes)
+        self.assertFalse((self.evidence / "pre-test-report.md").exists())
+
+    def test_vp003_unsafe_activity_refuses_and_idle_history_does_not_block(self):
+        self.require_abandon()
+        token = self.open_waiting()
+        marker = self.evidence / "core-parent-live.json"
+        marker.write_text("{}\n", encoding="utf-8")
+        try:
+            before = self.path.read_bytes()
+            result = self.abandon(token, hashlib.sha256(before).hexdigest())
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertFalse(json.loads(result.stdout)["dispatch_authorized"])
+            self.assertEqual(self.path.read_bytes(), before)
+        finally:
+            marker.unlink()
+        # A retained arm keeps authority and leaves the waiting token intact.
+        state = json.loads(self.path.read_text(encoding="utf-8"))
+        state["execution"]["project_knowledge"]["outstanding_boundary"] = {
+            "ref": ".agents/orchestration/runtime/" + self.workflow + "-evidence/armed-boundary.json",
+            "sha256": "a" * 64}
+        self.path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+        before = self.path.read_bytes()
+        result = self.abandon(token, hashlib.sha256(before).hexdigest())
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.path.read_bytes(), before)
+        # Once the arm is gone, only verified idle history remains and retirement succeeds.
+        state["execution"]["project_knowledge"].pop("outstanding_boundary")
+        self.path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+        result = self.abandon(token, hashlib.sha256(self.path.read_bytes()).hexdigest())
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        after = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(len(after["execution"]["project_knowledge"]["tester_abandonments"]), 1)
+
+    def test_vp007_cancel_after_abandon_needs_fresh_confirmation_and_no_report(self):
+        from check_knowledge_targets import CheckError, canonical_digest, digest_bytes
+        from knowledge_bootstrap import canonical_bytes
+        from knowledge_transition_history import verify_cancel_confirmation
+
+        self.require_abandon()
+        token = self.open_waiting()
+        pre_sha = hashlib.sha256(self.path.read_bytes()).hexdigest()
+        result = self.abandon(token, pre_sha)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        state = json.loads(self.path.read_text(encoding="utf-8"))
+        post_sha = hashlib.sha256(self.path.read_bytes()).hexdigest()
+        self.assertNotEqual(post_sha, pre_sha)
+        # The retired token cannot fabricate a tester result or blocker.
+        before = self.path.read_bytes()
+        result = self.run_raw("close")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertFalse((self.evidence / "pre-test-report.md").exists())
+        self.assertFalse((self.evidence / "test-report.json").exists())
+        self.assertIsNone(state["execution"].get("blocker"))
+        knowledge = state["execution"]["project_knowledge"]
+        tail = knowledge.get("boundary_history", [])[-1:]
+
+        def store(name, value):
+            raw = canonical_bytes(value)
+            ref = ".agents/orchestration/runtime/" + self.workflow + "-evidence/" + name
+            target = self.root / ref
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(raw)
+            return {"ref": ref, "sha256": digest_bytes(raw)}
+
+        base = {"contract": "knowledge-core-user-cancellation/v1", "workflow_id": self.workflow,
+                "from_state": "PRE_IMPLEMENT_TESTING", "decision": "cancel",
+                "history_digest": canonical_digest(state["history"]), "intent": knowledge["intent"],
+                "boundary_history_tail": tail,
+                "user_message": "Fixture user explicitly cancels the abandoned PRE stage"}
+        stale = store("stale-cancel-confirmation.json", {**base, "state_sha256": pre_sha})
+        decision = {"from_state": "PRE_IMPLEMENT_TESTING", "cancel_confirmation": stale}
+        with self.assertRaises(CheckError):
+            verify_cancel_confirmation(self.root, self.workflow, decision, state["history"],
+                                       knowledge["intent"], tail, post_sha)
+        fresh = store("fresh-cancel-confirmation.json", {**base, "state_sha256": post_sha})
+        value = verify_cancel_confirmation(self.root, self.workflow,
+                                           {**decision, "cancel_confirmation": fresh},
+                                           state["history"], knowledge["intent"], tail, post_sha)
+        self.assertEqual(value["state_sha256"], post_sha)
 
 class TelemetryTests(CoreStageFixture):
     CAPTURE = "pre_close_testing"

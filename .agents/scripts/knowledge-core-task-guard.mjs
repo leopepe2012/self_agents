@@ -165,9 +165,13 @@ function pinnedPolicy(root, workflow, state) {
       Object.hasOwn(k,'native_guard') || Object.hasOwn(k,'native_adoption_ref') ||
       k.policy?.ref !== ROOT + workflow + '-evidence/knowledge-policy.json')
     throw new Error('checked core bootstrap required');
-  if (Object.hasOwn(k,'contract_profile') && !['knowledge-core/b1-v1','knowledge-core/b2-v1','knowledge-core/b3-v1','knowledge-core/b4-v1','knowledge-core/harness-v1'].includes(k.contract_profile))
+  if (Object.hasOwn(k,'contract_profile') && !['knowledge-core/b1-v1','knowledge-core/b2-v1','knowledge-core/b3-v1','knowledge-core/b4-v1','knowledge-core/harness-v1','knowledge-core/flex-v1'].includes(k.contract_profile))
     throw new Error('unsupported explicit core contract profile; compatible reader required');
   evidence(root, workflow, k.policy);
+  if(k.contract_profile!=='knowledge-core/flex-v1' && ['tester_open','tester_abandonments'].some(key=>Object.hasOwn(k,key)))
+    throw new Error('tester retirement evidence requires explicit F profile');
+  if(k.contract_profile==='knowledge-core/flex-v1' && ['worktree_identity','native_guard','native_adoption_ref'].some(key=>Object.hasOwn(k,key)))
+    throw new Error('F profile cannot mix with Harness or native ownership');
   if (k.contract_profile!=='knowledge-core/b4-v1' && ['plan_control_window','plan_control_registration','plan_control_history','plan_control_snapshots','plan_control_recoveries'].some(key=>Object.hasOwn(k,key)))
     throw new Error('planning controls require explicit B4 profile');
   const typedRetry=['knowledge-core/b3-v1','knowledge-core/b4-v1'].includes(k.contract_profile);
@@ -360,8 +364,23 @@ function lifecycleRef(workflow,boundary,phase) {
     throw new Error('invalid core lifecycle identity');
   return ROOT+workflow+'-evidence/core-lifecycle-'+boundary.sha256+'-'+phase+'.json';
 }
+function flexNative(root,workflow,operation,value,phase=null) {
+  const current=read(root,ROOT+workflow+'.json');
+  if(current.value.execution?.project_knowledge?.contract_profile!=='knowledge-core/flex-v1') return null;
+  const owner=verifiedBindingOwner(root,workflow,current.value);
+  const request={workflow_id:workflow,state_sha256:hash(current.raw),owner,operation,phase,value,
+    raw:JSON.stringify(value)+'\n'};
+  const code='import sys,json; from pathlib import Path; sys.path.insert(0,sys.argv[1]); from knowledge_worktree import publish_flex_native; print(json.dumps(publish_flex_native(Path(sys.argv[2]),json.load(sys.stdin))))';
+  const args=['-c',code,path.dirname(fileURLToPath(import.meta.url)),root];
+  let result=spawnSync('python',args,{cwd:root,input:JSON.stringify(request),encoding:'utf8',windowsHide:true,timeout:45000});
+  if(result.error?.code==='ENOENT'&&process.platform!=='win32')
+    result=spawnSync('python3',args,{cwd:root,input:JSON.stringify(request),encoding:'utf8',timeout:45000});
+  if(result.error||result.status!==0) throw new Error('serialized native publication refused: '+(result.stderr||result.error?.message||'').slice(-800));
+  return JSON.parse(result.stdout);
+}
 function writeLifecycle(root,workflow,boundary,phase,value) {
-  return writeImmutable(root,lifecycleRef(workflow,boundary,phase),value);
+  return flexNative(root,workflow,'lifecycle',value,phase)?.pointer ??
+    writeImmutable(root,lifecycleRef(workflow,boundary,phase),value);
 }
 function writeImmutable(root,ref,value) {
   const bytes=Buffer.from(JSON.stringify(value)+'\n');
@@ -477,10 +496,11 @@ export function reserveCoreWriter(root,agent,session,envelope,childId,callId) {
     throw new Error('actual nested spawn identity required');
   const state=read(root,owner.state_ref).value;
   const {record}=liveParent(root,owner,state);
-  writeImmutable(root,ROOT+owner.workflow_id+'-evidence/core-writer-'+hash(Buffer.from(childId))+'.json',{
-    contract:'knowledge-core-delegated-writer/v1',workflow_id:owner.workflow_id,
+  const value={contract:'knowledge-core-delegated-writer/v1',workflow_id:owner.workflow_id,
     parent_id:record.id,child_id:childId,parent_tool_call_id:callId,claim:record.claim,
-    allowed_paths:envelope.mutation_boundary.allowed_paths});
+    allowed_paths:envelope.mutation_boundary.allowed_paths};
+  if(!flexNative(root,owner.workflow_id,'writer',value))
+    writeImmutable(root,ROOT+owner.workflow_id+'-evidence/core-writer-'+hash(Buffer.from(childId))+'.json',value);
   return true;
 }
 export function releaseCoreWriter(root,event) {
@@ -499,8 +519,10 @@ export function releaseCoreWriter(root,event) {
   const raw=read(root,ref).raw;
   const marker={ref,sha256:hash(raw)};
   const terminalRef=ROOT+owner.workflow_id+'-evidence/core-writer-terminal-'+marker.sha256+'.json';
-  writeImmutable(root,terminalRef,{contract:'knowledge-core-writer-terminal/v1',
-    workflow_id:owner.workflow_id,marker,reservation:value,status:event.status});
+  const terminal={contract:'knowledge-core-writer-terminal/v1',
+    workflow_id:owner.workflow_id,marker,reservation:value,status:event.status};
+  if(!flexNative(root,owner.workflow_id,'writer-terminal',terminal))
+    writeImmutable(root,terminalRef,terminal);
   return true;
 }
 
@@ -728,6 +750,7 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
           if(JSON.stringify(previous)!==JSON.stringify(record)) throw new Error('conflicting core parent lifecycle');
           return;
         }
+        if(flexNative(root,workflow,'parent',record)) return;
         if(safeFile(root,ref,true)!==null) throw new Error('parent evidence already exists');
         const ignored=spawnSync('git',['check-ignore','-q','--',ref],{cwd:root,windowsHide:true});
         const tracked=spawnSync('git',['ls-files','--',ref],{cwd:root,encoding:'utf8',windowsHide:true});
@@ -770,8 +793,10 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
             started:start,child_id:event.id,session_sha256:session,status:event.status});
         }
         if(previous?.call_id===event.parentToolCallId && previous.id===event.id &&
-            previous.session_sha256===session)
-          fs.unlinkSync(safeFile(root,ref));
+            previous.session_sha256===session) {
+          if(!flexNative(root,workflow,'parent-terminal',previous))
+            fs.unlinkSync(safeFile(root,ref));
+        }
         parentCalls.delete(event.parentToolCallId);
       }
     } catch(error) {

@@ -89,6 +89,11 @@ B4_CONTRACT_PROFILE = "knowledge-core/b4-v1"
 B4_PROFILE_WRITER_ENABLED = False  # H6/H11 staged; no release or migration
 HARNESS_CONTRACT_PROFILE = "knowledge-core/harness-v1"
 HARNESS_ENROLLMENT_ENABLED = False
+FLEX_CONTRACT_PROFILE = "knowledge-core/flex-v1"
+
+
+def flex_profile(knowledge):
+    return core_contract_profile(knowledge) == FLEX_CONTRACT_PROFILE
 
 
 def harness_profile(knowledge):
@@ -97,7 +102,7 @@ def harness_profile(knowledge):
 
 def b_family_profile(knowledge):
     profile = core_contract_profile(knowledge)
-    return None if profile == HARNESS_CONTRACT_PROFILE else profile
+    return profile if profile in (B1_CONTRACT_PROFILE, B2_CONTRACT_PROFILE, B3_CONTRACT_PROFILE, B4_CONTRACT_PROFILE) else None
 
 
 def b2_profile(knowledge):
@@ -113,6 +118,8 @@ def b4_profile(knowledge):
 
 
 def core_contract_profile(knowledge):
+    if knowledge.get("contract_profile") != FLEX_CONTRACT_PROFILE and any(key in knowledge for key in ("tester_open", "tester_abandonments")):
+        raise ValueError("Tester retirement evidence requires explicit F profile")
     planning_fields=("plan_control_window","plan_control_registration","plan_control_history","plan_control_snapshots","plan_control_recoveries")
     if knowledge.get("contract_profile")!=B4_CONTRACT_PROFILE and any(key in knowledge for key in planning_fields):
         raise ValueError("H6 planning controls require explicit B4 profile")
@@ -121,8 +128,10 @@ def core_contract_profile(knowledge):
             raise ValueError("Retry accounting requires explicit B3 profile")
         return None
     value=knowledge["contract_profile"]
-    if value not in (B1_CONTRACT_PROFILE,B2_CONTRACT_PROFILE,B3_CONTRACT_PROFILE,B4_CONTRACT_PROFILE,HARNESS_CONTRACT_PROFILE):
+    if value not in (B1_CONTRACT_PROFILE,B2_CONTRACT_PROFILE,B3_CONTRACT_PROFILE,B4_CONTRACT_PROFILE,HARNESS_CONTRACT_PROFILE,FLEX_CONTRACT_PROFILE):
         raise ValueError("Unsupported explicit core contract profile; compatible reader required")
+    if value == FLEX_CONTRACT_PROFILE and any(key in knowledge for key in ("worktree_identity", "native_guard", "native_adoption_ref")):
+        raise ValueError("F profile cannot mix with Harness or native ownership")
     if value not in (B3_CONTRACT_PROFILE,B4_CONTRACT_PROFILE) and ("retry_policy" in knowledge or "retry_policy_ref" in knowledge or "retry_extensions" in knowledge):
         raise ValueError("Retry accounting cannot mix with legacy profiles")
     if value in (B3_CONTRACT_PROFILE,B4_CONTRACT_PROFILE) and not isinstance(knowledge.get("retry_policy"), dict):

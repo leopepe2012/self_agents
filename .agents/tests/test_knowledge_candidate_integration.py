@@ -1721,6 +1721,12 @@ class CandidateIntegrationTests(unittest.TestCase):
         self.run_stages(lifecycle=True, active_v6=True, capture="greenfield",
                         harness_lifecycle=True, harness_post_retry=True)
 
+    def test_vp004_flex_post_retry_after_abandon_and_history(self):
+        for mode in ("direct", "abandon", "reordered"):
+            with self.subTest(mode=mode):
+                self.run_stages(lifecycle=True, active_v6=True, capture="greenfield",
+                                flex_profile=True, flex_retry=mode)
+
     def test_vp002_vp004_harness_real_exhausted_admission_and_blocked(self):
         self.run_stages(lifecycle=True, active_v6=True, capture="greenfield",
                         harness_lifecycle=True, harness_post_retry="exhausted")
@@ -2215,8 +2221,15 @@ class CandidateIntegrationTests(unittest.TestCase):
     def run_stages(self, *, lifecycle, preparation=False, remediation=None, workflow_name="wf_feature_development", advisor_only=False,
                    resume=False, revision=False, expand_scope=False,recovery_cancel=False,owner_recovery=False,active_v6=False,supplied_plan=False,capture=None,b1_profile=False,b2_profile=False,reject_review=False,reject_mutation=False,reject_artifact=False,sealed_recovery=False,b3_infrastructure=False,b3_delivery=False,b4_planning=False,static_reuse=False,reuse_origin=None,shared_workspace=None,incident_close=False,local_operator=False,schedule_retry=False,blocker_preflight=False,index_refusal=False,foreign_scope=False,
                    harness_lifecycle=False,harness_post_retry=False,harness_indexed_uncorrectable=False,
-harness_correction_exhausted=False,full_matrix=False,open_capture=None,implementation_refusal_stop=False,idle_cancel_stage=None,idle_operational_stage=None,revision_debt_probe=False,closure_unindexed=False,stop_fence=False,stop_claimed=False,stop_native_terminal=False,stop_indexed=False,stop_partial=False,logical_staging=False,unit_revision=False,tester_facade=False,legacy_tester_seal=False,planning_trace=False,trace_units=False,remediation_units=False,verification_reapproval=False,capture_post_revision=False,capture_pre_revision=False):
+                   harness_correction_exhausted=False,full_matrix=False,open_capture=None,implementation_refusal_stop=False,idle_cancel_stage=None,idle_operational_stage=None,revision_debt_probe=False,closure_unindexed=False,stop_fence=False,stop_claimed=False,stop_native_terminal=False,stop_indexed=False,stop_partial=False,logical_staging=False,unit_revision=False,tester_facade=False,legacy_tester_seal=False,planning_trace=False,trace_units=False,remediation_units=False,verification_reapproval=False,capture_post_revision=False,capture_pre_revision=False,flex_profile=False,flex_retry=None):
         b2_profile=b2_profile or b3_delivery or b4_planning
+        if flex_profile:
+            self.assertTrue(lifecycle and active_v6 and not (harness_lifecycle or b1_profile or b2_profile
+                            or b3_infrastructure or preparation or remediation))
+            self.assertTrue(not capture or (flex_retry and capture == "greenfield"))
+        if flex_retry:
+            self.assertTrue(flex_profile and capture == "greenfield")
+            harness_post_retry = True
         if verification_reapproval:
             self.assertTrue(revision and unit_revision and planning_trace and not remediation_units)
         # Real Git and checker; fixture child returns (not installed agents).
@@ -2407,12 +2420,30 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
         status = {}
         status_preview(root, argparse.Namespace(policy_snapshot=None), status)
         policy = save(folder+"knowledge-policy.json", status["policy_snapshot"])
+        flex_knowledge = None
+        if flex_profile:
+            # Genuine creation: the exact pristine F fragment is published
+            # through the real bootstrap before the delivery state exists.
+            from knowledge_bootstrap import canonical_bytes as bootstrap_bytes, fragment as bootstrap_fragment, publish as bootstrap_publish
+            from workflow_definition import FLEX_CONTRACT_PROFILE
+            model_text = (root / ".agents/orchestration" / name / "state-model.md").read_text(encoding="utf-8")
+            pristine = json.loads(re.search(r"## Runtime state template[\s\S]*?```json\n([\s\S]*?)\n```",model_text).group(1))
+            pristine.update(workflow_id=workflow, workflow_definition_version=6)
+            pristine["execution"]["project_knowledge"]=bootstrap_fragment(None,profile=FLEX_CONTRACT_PROFILE)
+            pristine["metadata"]["updated_at"]="2026-10-24T12:00:00+00:00"
+            pristine_ref = f".agents/orchestration/runtime/{workflow}.json"
+            pristine_raw = bootstrap_bytes(pristine)
+            ws.write(pristine_ref, pristine_raw.decode("utf-8"))
+            created = bootstrap_publish(root, pristine_ref, sha256(pristine_raw))
+            self.assertEqual(created["outcome"], "ready")
+            flex_knowledge = created["project_knowledge"]
+            policy = flex_knowledge["policy"]
         artifacts = {"implementation_plan": plan}
         state = {"workflow_id": workflow, "workflow_name": name, "workflow_definition_version": 6,
                  "current_state": "PLAN_REVIEW", "artifacts": artifacts,
                  "approval": {"status": "approved", "knowledge_approval_ref": "fixture-approval",
                               "approved_scope": [source]+staged_sources+knowledge_paths, "approved_verification_scope": [verification]},
-                 "execution": {"project_knowledge": fragment(policy)}}
+                 "execution": {"project_knowledge": flex_knowledge if flex_profile else fragment(policy)}}
         if harness_lifecycle:
             identity = harness_worktree.identity_pointer(root, workflow)
             harness_worktree.enroll(root, workflow, identity)
@@ -3536,6 +3567,8 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
         explicit_pre=None
         explicit_final=None
         for stage, agent, variant, passed_event, failed_event in stages:
+            if flex_retry and persisted["current_state"] != stage:
+                return
             visits[stage]=visits.get(stage,0)+1
             with self.subTest(stage=stage):
                 review = agent == "code_reviewer"
@@ -3860,6 +3893,58 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                             opened=stage_tool("open","--case-id","VP-001","--requirement-id","REQ-001",*extra)
                             token=opened["cycle_token"]
                             persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
+                            if flex_retry and stage == "TESTING" and visits[stage] == 2:
+                                from knowledge_delivery_revision import flatten
+                                from tester_stage import validate_abandonments
+                                def observe(label):
+                                    import base64
+                                    raw = (root/state_ref).read_bytes()
+                                    current = json.loads(raw)
+                                    returned = current["execution"].get("dispatch_return", {})
+                                    rows = current["execution"]["project_knowledge"].get("tester_abandonments", [])
+                                    retained = []
+                                    for row in rows:
+                                        for pair in row["input_snapshots"]:
+                                            pointer = pair["snapshot"]
+                                            snapshot_raw = (root / pointer["ref"]).read_bytes()
+                                            retained.append({"original": pair["original"], "snapshot": pointer,
+                                                             "observed_sha256": sha256(snapshot_raw),
+                                                             "bytes_base64": base64.b64encode(snapshot_raw).decode("ascii")})
+                                    print("VP004", json.dumps({"mode": flex_retry, "step": label,
+                                        "state_sha256": sha256(raw), "state_bytes_base64": base64.b64encode(raw).decode("ascii"),
+                                        "token": returned.get("cycle_token"),
+                                        "input_keys": list(returned.get("inputs", {})),
+                                        "pins": list(flatten({"plan": returned["plan"], "inputs": returned["inputs"]})) if returned else [],
+                                        "retirements": rows, "retained_bytes": retained}, sort_keys=False), flush=True)
+                                    return current
+                                observe("waiting")
+                                if flex_retry != "direct":
+                                    if flex_retry == "reordered":
+                                        persisted["execution"]["dispatch_return"]["inputs"] = dict(
+                                            reversed(list(persisted["execution"]["dispatch_return"]["inputs"].items())))
+                                        (root/state_ref).write_text(json.dumps(persisted, indent=2) + "\n", encoding="utf-8")
+                                    observe("before_abandon")
+                                    stage_tool("abandon", "--cycle-token", token, "--expected-state-sha256",
+                                               sha256((root/state_ref).read_bytes()))
+                                    persisted = observe("retired")
+                                    validate_abandonments(root, persisted)
+                                    row = persisted["execution"]["project_knowledge"]["tester_abandonments"][-1]
+                                    target = root / row["input_snapshots"][0]["snapshot"]["ref"]
+                                    saved = target.read_bytes()
+                                    try:
+                                        for replacement in (None, b"corrupt snapshot"):
+                                            if replacement is None:
+                                                target.unlink()
+                                            else:
+                                                target.write_bytes(replacement)
+                                            with self.assertRaises((CheckError, ValueError, OSError)):
+                                                validate_abandonments(root, persisted)
+                                    finally:
+                                        target.write_bytes(saved)
+                                    opened = stage_tool("open", "--case-id", "VP-001", "--requirement-id", "REQ-001", *extra)
+                                    self.assertNotEqual(opened["cycle_token"], token)
+                                    token = opened["cycle_token"]
+                                    persisted = observe("reopened")
                             if b4_planning:
                                 envelope=json.loads((root/opened["envelope_path"]).read_text(encoding="utf-8"))
                                 bindings=envelope["artifact_bindings"]
@@ -3950,6 +4035,8 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                         self.assertEqual(failure.exception.code,"planning_trace_invalid")
                         self.assertEqual((root/state_ref).read_bytes(),state_bytes)
                     proposal = prepare(root, persisted, request, review=review)
+                    if flex_retry and stage == "TESTING" and visits[stage] == 2:
+                        observe("prepared")
                     self.assertEqual(proposal["boundary"]["attempt"], attempt)
                     if (trace_units or remediation_units) and stage=="IMPLEMENTATION":
                         self.assertEqual(proposal["boundary"]["execution_unit_id"],"TASK-001")
@@ -4007,6 +4094,8 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                     active = save(prefix+"boundary.json", boundary)
                     request["boundary"] = active
                     armed = publish_update(root, state_ref, before["sha256"], "review-arm" if review else "arm", request)
+                    if flex_retry and stage == "TESTING" and visits[stage] == 2:
+                        observe("armed")
                     if index_refusal:
                         original = (root / state_ref).read_bytes()
                         try:
@@ -4914,9 +5003,11 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                         # cycle-token check in the sealed owner-retirement lane.
                         expected_error=("Actual native terminal lifecycle is not established"
                                         if owner_recovery=="sealed" and stage=="TESTING"
+                                        else "cycle token|Armed F token differs from open cycle"
+                                        if flex_profile
                                         else "B3 pending tester cycle differs from allocated boundary"
                                         if b3_delivery or b4_planning else "cycle token")
-                        with self.assertRaisesRegex(CheckError, expected_error):
+                        with self.assertRaisesRegex((CheckError, ValueError), expected_error):
                             resolve(root, wrong_token, resolution_request)
                     if review and event!="blocked":
                         report_ptr = save(prefix+"review-report.json", payload["result"])
@@ -6190,6 +6281,29 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                         with self.assertRaises(CheckError):
                             publish_update(root,state_ref,before["sha256"],"review-commit",resolution_request)
                 if lifecycle:
+                    if flex_retry and stage == "TESTING" and visits[stage] == 2:
+                        from knowledge_core import closed
+                        persisted = observe("resolved")
+                        records = closed(root, workflow, persisted["execution"]["project_knowledge"], historical=True)
+                        tests = [(b, e) for b, e in records if b["state"] == "TESTING"]
+                        self.assertEqual([b["attempt"] for b, e in tests], [1, 2])
+                        self.assertEqual([e["outcome"] for b, e in tests], ["failed", "accepted"])
+                        self.assertEqual(tests[0][0]["slot_id"], tests[1][0]["slot_id"])
+                        # Probe a genuinely opened third transport without consuming
+                        # the accepted report needed by the enclosing lifecycle.
+                        state_bytes = (root/state_ref).read_bytes()
+                        try:
+                            third = stage_tool("open", "--case-id", "VP-001", "--requirement-id", "REQ-001", *extra)
+                            self.assertNotEqual(third["cycle_token"], token)
+                            third_state = json.loads((root/state_ref).read_bytes())
+                            third_dispatch = dict(dispatch, dispatch_id=did+"-third")
+                            third_request = {"dispatch": save(prefix+"third-dispatch.json", third_dispatch),
+                                             "allowed_paths": request["allowed_paths"]}
+                            with self.assertRaises(CheckError) as refused:
+                                prepare(root, third_state, third_request)
+                            self.assertEqual(refused.exception.code, "slot_attempts_exhausted")
+                        finally:
+                            (root/state_ref).write_bytes(state_bytes)
                     targets={"PREPARE_CODEBASE":"PRE_IMPLEMENT_TESTING","PRE_IMPLEMENT_TESTING":"IMPLEMENTATION","IMPLEMENTATION":"TESTING","TESTING":"CODE_REVIEW","CODE_REVIEW":"COMPLETED","REMEDIATION":"TESTING"}
                     target=targets[stage]
                     if harness_post_retry and stage=="TESTING" and passed_event=="testing_blocked":
@@ -6368,6 +6482,9 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
             self.assertEqual(persisted["current_state"],"COMPLETED")
             self.assertEqual(persisted["execution"]["project_knowledge"]["completion"],completion)
             self.assertEqual(historical(root,persisted)["resolution_count"],expected_count)
+            if flex_retry:
+                observe("historical_replay")
+                self.assertEqual(historical(root,persisted)["resolution_count"],expected_count)
             if capture_pre_revision:
                 from knowledge_core import pointer
                 chain=[pointer(root,workflow,p,historical=True)
@@ -6538,7 +6655,7 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
             self.assertTrue(transitions)
             altered=copy.deepcopy(persisted)
             altered["execution"]["project_knowledge"]["transition_provenance"].pop()
-            with self.assertRaises(CheckError):
+            with self.assertRaises((CheckError, ValueError) if flex_profile else CheckError):
                 historical(root,altered)
             if active_v6:
                 # Removing both review-check pointers while retaining matching
@@ -6553,7 +6670,7 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
                 old_proof.pop("review_plan_check")
                 old_proof["entry"]=entry
                 altered["execution"]["project_knowledge"]["transition_provenance"][0]=save(folder+"omitted-review-proof.json",old_proof)
-                with self.assertRaises(CheckError):
+                with self.assertRaises((CheckError, ValueError) if flex_profile else CheckError):
                     historical(root,altered)
                 # Independently exercise the historical transition reader, since
                 # the full audit can refuse earlier at the intent-history hash.
@@ -6675,7 +6792,7 @@ harness_correction_exhausted=False,full_matrix=False,open_capture=None,implement
 
 _CORE_CAPTURES = {}
 
-def core_lifecycle_captures():
+def core_lifecycle_captures(flex=False):
     """DEC-003: real active-v6 core workspace snapshots, built once per process.
 
     One run_stages(lifecycle=True, active_v6=True) drive; the workspace is
@@ -6683,9 +6800,14 @@ def core_lifecycle_captures():
     and at each tester close point (open transport, claimed boundary, sealed
     report artifacts). Test classes copy a snapshot per test and mutate only
     their own copy; the lifecycle itself is never re-run per test.
+
+    ``flex=True`` drives the same lifecycle from a genuinely bootstrapped F
+    delivery (exact pristine fragment published through knowledge_bootstrap),
+    naming its captures with a ``flex_`` prefix.
     """
-    if "captures" in _CORE_CAPTURES:
-        return _CORE_CAPTURES["captures"]
+    key = "flex" if flex else "core"
+    if key in _CORE_CAPTURES:
+        return _CORE_CAPTURES[key]["captures"]
     import atexit
     import tempfile
     from pathlib import Path
@@ -6698,17 +6820,17 @@ def core_lifecycle_captures():
         target = Path(tempfile.mkdtemp(prefix="core-lifecycle-"))
         target.rmdir()
         shutil.copytree(root, target)
-        holder[f"{point}_{stage.lower()}"] = target
+        holder[("flex_" if flex else "") + f"{point}_{stage.lower()}"] = target
     # The shell never runs, so its own Workspace cleanup never fires; sweep
     # the snapshot copies at process exit (git object files are read-only).
-    atexit.register(_discard_captures, holder)
-    CandidateIntegrationTests.run_stages(shell, lifecycle=True, active_v6=True, open_capture=open_capture)
-    _CORE_CAPTURES["captures"] = holder
-    _CORE_CAPTURES["shell"] = shell
+    atexit.register(_discard_captures, key, holder)
+    CandidateIntegrationTests.run_stages(shell, lifecycle=True, active_v6=True,
+                                        open_capture=open_capture, flex_profile=flex)
+    _CORE_CAPTURES[key] = {"captures": holder, "shell": shell}
     return holder
 
-def _discard_captures(holder):
-    shell = _CORE_CAPTURES.get("shell")
+def _discard_captures(key, holder):
+    shell = _CORE_CAPTURES.get(key, {}).get("shell")
     if shell is not None:
         shell.doCleanups()
     for path in holder.values():

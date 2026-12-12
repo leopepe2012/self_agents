@@ -6,6 +6,7 @@ topology, decision verification and CAS publication are exercised.
 import argparse
 import copy
 import json
+import re
 import shutil
 import unittest
 from unittest.mock import patch
@@ -57,11 +58,14 @@ class HarnessAdmissionTests(NativeEvidenceFixture):
         def dispatch_identity(root, workflow, state, request, **kwargs):
             value = pointer(root, workflow, request["dispatch"])
             return value, value["agent"], "approved_verification"
+        self.provenance_ref = None
+        def check_live(root, value, intent):
+            return self.provenance_ref, OWNER
         for target, side in (("knowledge_core.context", context), ("knowledge_transition.context", context),
                 ("knowledge_core.dispatch_identity", dispatch_identity),
                 ("knowledge_core.closed", lambda *a, **kw: self.records),
                 ("knowledge_core.reconcile", lambda *a, **kw: self.preflight),
-                ("knowledge_provenance.check_live", lambda *a, **kw: (None, OWNER)),
+                ("knowledge_provenance.check_live", check_live),
                 ("knowledge_activation.candidate", lambda root, value: (value["execution"]["project_knowledge"], WORKFLOW)),
                 ("knowledge_transition.validate", lambda *a, **kw: None)):
             mocked = patch(target, side_effect=side)
@@ -76,6 +80,9 @@ class HarnessAdmissionTests(NativeEvidenceFixture):
         boundary = {"dispatch_id": did, "state": phase or state["current_state"],
             "role": role or state["active_agent"], "intent_digest": digest or self.intent_ref["sha256"],
             "slot_id": logical_slot(state, self.intent_ref["sha256"]) if current_slot else "writer-slot"}
+        if self.provenance_ref is not None:
+            boundary.update(intent_provenance=self.provenance_ref,
+                            approval_snapshot=copy.deepcopy(state["approval"]))
         resolution = {"outcome": outcome}
         if outcome in ("accepted", "failed"):
             # This fixture stubs closed(), so represent an already validated
@@ -771,6 +778,154 @@ class HarnessAdmissionTests(NativeEvidenceFixture):
             publish_update(self.root, STATE_REF, digest_bytes(before), "index-result", {})
         self.assertEqual((self.root / STATE_REF).read_bytes(), before)
 
+
+
+    def flex_bootstrapped_knowledge(self):
+        """Create the fixture delivery through the real F bootstrap, never by relabelling."""
+        from knowledge_bootstrap import fragment as bootstrap_fragment, publish as bootstrap_publish
+        from workflow_definition import FLEX_CONTRACT_PROFILE
+        text = (self.root / ".agents/orchestration/wf_feature_development/state-model.md").read_text(encoding="utf-8")
+        pristine = json.loads(re.search(r"## Runtime state template[\s\S]*?```json\n([\s\S]*?)\n```",
+                                        text).group(1))
+        pristine.update(workflow_id=WORKFLOW, workflow_definition_version=6)
+        pristine["execution"]["project_knowledge"] = bootstrap_fragment(None, profile=FLEX_CONTRACT_PROFILE)
+        pristine["metadata"]["updated_at"] = "2026-10-24T12:00:00+00:00"
+        raw = canonical_bytes(pristine)
+        target = self.root / STATE_REF
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(raw)
+        created = bootstrap_publish(self.root, STATE_REF, digest_bytes(raw))
+        self.assertEqual(created["outcome"], "ready")
+        self.assertEqual(created["project_knowledge"].get("contract_profile"), FLEX_CONTRACT_PROFILE)
+        return created["project_knowledge"]
+
+    def test_vp004_flex_blocked_post_retry_eligibility_and_attempt_ceiling(self):
+        import workflow_definition as wd
+        from knowledge_delivery_revision import snapshot_ref
+        from tester_stage import flex_open_frontier
+        flex = wd.FLEX_CONTRACT_PROFILE
+        self.flex_bootstrapped_knowledge()
+        state = self.state()
+        state.update(current_state="TESTING", active_agent="tester", status="running",
+            history=[{"sequence": 1, "from_state": "IMPLEMENTATION", "to_state": "TESTING"}],
+            approval={"required": False, "status": "approved", "approved_scope": ["src.py"],
+                      "approved_verification_scope": []},
+            testing={"cycle": 1, "max_cycles": 3, "source_state": "IMPLEMENTATION",
+                     "pre_implementation": {"status": "not_started"}},
+            metadata={"raw_context": {"agent_outputs": []}})
+        state["execution"]["stage_clock"] = {"state": "TESTING"}
+        # Pinned plan-check, retained verification identity and provenance for
+        # the F retry predicate. The identity bytes are real retained evidence.
+        original_value = {"fixture": "verification plan"}
+        original_raw = canonical_bytes(original_value)
+        original = self.save(".agents/plans/fixture/verification.md", original_raw)
+        snapshot = snapshot_ref(WORKFLOW, original["sha256"])
+        self.save(snapshot["ref"], original_raw)
+        identity = {"contract": "knowledge-verification-identity/v1", "original": original,
+                    "snapshot": snapshot, "mode": 0o644}
+        scope = self.store("fixture-scope-check", {})
+        plan = self.store("fixture-plan-check", {"workflow_id": WORKFLOW, "scope_check": scope,
+            "planned_paths": [], "plan_ref": "src.py", "plan_digest": "a" * 64,
+            "verification_revision_identity": identity})
+        knowledge = state["execution"]["project_knowledge"]
+        knowledge.update(intent=self.intent_ref, plan_check=plan, boundary_history=[], results=[])
+        self.save(PREFIX + "tester-dispatch-envelope.json", {"cycle_token": "test-fixture",
+            "workflow_id": WORKFLOW, "current_state": "TESTING", "agent": "tester"})
+        self.provenance_ref = self.store("fixture-provenance", {"intent": self.intent_ref,
+            "plan_check": plan, "contract_profile": flex, "approval": state["approval"],
+            "native_owner": OWNER})
+        # The fixture's opened TESTING cycle has the same plan/input identity
+        # tester_stage.open would have pinned before any real dispatch.
+        from knowledge_stage_evidence import artifact_pointer, tester_inputs
+        verification_ref = ".agents/plans/fixture/verification.md"
+        source_change = self.store("fixture-source-change", {})
+        plan_evidence = self.save(PREFIX + "test-execution.json",
+                                  {"source_change_ref": source_change["ref"]})
+        state["artifacts"] = {**(state.get("artifacts") or {}),
+                              "verification_plan": verification_ref,
+                              "test_execution_plan": plan_evidence["ref"]}
+        dispatch_return = {"cycle_token": "test-fixture", "status": "waiting",
+                           "plan": artifact_pointer(self.root, state, "test_execution_plan")}
+        dispatch_return["inputs"] = tester_inputs(self.root, state)
+        state["execution"]["dispatch_return"] = dispatch_return
+        knowledge["tester_open"] = flex_open_frontier(self.root, state)
+        self.persist(state)
+        # F keeps plan-check v2 and no B-family writer/retry controls.
+        try:
+            self.assertEqual(wd.core_contract_profile(self.knowledge()), flex)
+            self.assertEqual(wd.plan_check_contract(self.knowledge()), "knowledge-plan-check/v2")
+            self.assertIsNone(wd.b_family_profile(self.knowledge()))
+        except ValueError as exc:
+            self.fail("approved flex profile is refused by the Python reader: " + str(exc))
+        self.record("W", "accepted", phase="IMPLEMENTATION", role="implementer", current_slot=False)
+        self.record("T1", "failed")
+        cycle = self.state()["testing"]["cycle"]
+        try:
+            proposal = self.prepare("T2")
+        except (CheckError, ValueError) as exc:
+            self.fail("flex POST retry surface is missing or refuses the qualified predecessor: " + str(exc))
+        self.assertEqual(proposal["boundary"]["attempt"], 2)
+        self.assertEqual(self.state()["testing"]["cycle"], cycle)
+        # The attempt ceiling is proven on a disposable copy of the frontier;
+        # the live T2 attempt stays armable below.
+        frontier = self.state()
+        records = list(self.records)
+        try:
+            self.record("T2", "failed")
+            before = (self.root / STATE_REF).read_bytes()
+            self.assert_code("slot_attempts_exhausted", self.prepare, "T3")
+            self.assertEqual((self.root / STATE_REF).read_bytes(), before)
+        finally:
+            self.records[:] = records
+            self.persist(frontier)
+        # Arm and claim the real attempt-2 boundary, then publish its native
+        # admission and start through the F publication fence.
+        request = self.request("T2")
+        for field in ("baseline", "preflight"):
+            request[field] = self.store("fixture-retry-" + field, proposal[field])
+        request["boundary"] = self.store("fixture-retry-armed", {**proposal["boundary"],
+            "baseline": request["baseline"], "preflight": request["preflight"]})
+        armed = publish_update(self.root, STATE_REF, digest_bytes((self.root / STATE_REF).read_bytes()),
+                               "arm", request)
+        self.assertEqual(armed["outcome"], "armed")
+        claim_value = {"contract": core.CLAIM, "workflow_id": WORKFLOW,
+                       "boundary": request["boundary"], "dispatch_id": "T2",
+                       "intent_digest": proposal["boundary"]["intent_digest"]}
+        claim = self.store("fixture-retry-claim", claim_value)
+        claimed = publish_update(self.root, STATE_REF, armed["state_sha256"], "claim",
+                                 {"boundary": request["boundary"], "claim": claim})
+        self.assertEqual(claimed["outcome"], "claimed")
+        self.save(".agents/orchestration/runtime/.knowledge-core-session-binding.json",
+                  {"contract": "knowledge-core-session-binding/v1", "workflow_id": WORKFLOW,
+                   "state_ref": STATE_REF, "workspace": str(self.root.resolve()),
+                   "session_sha256": OWNER})
+        knowledge = self.knowledge()
+        active = knowledge["outstanding_boundary"]
+        boundary = pointer(self.root, WORKFLOW, active)
+        admission = {"contract": "knowledge-core-native-admission/v1", "workflow_id": WORKFLOW,
+                     "boundary": active, "claim": knowledge["dispatch_claim"],
+                     "dispatch_id": boundary["dispatch_id"], "role": boundary["role"],
+                     "state": boundary["state"], "owner": OWNER,
+                     "tool_call_id": "call-T2", "index": 0}
+        state_sha = digest_bytes((self.root / STATE_REF).read_bytes())
+        admitted = worktree.publish_flex_native(self.root, {
+            "workflow_id": WORKFLOW, "state_sha256": state_sha, "owner": OWNER,
+            "operation": "lifecycle", "phase": "admitted", "value": admission,
+            "raw": canonical_bytes(admission).decode("utf-8")})
+        started = worktree.publish_flex_native(self.root, {
+            "workflow_id": WORKFLOW, "state_sha256": state_sha, "owner": OWNER,
+            "operation": "lifecycle", "phase": "started",
+            "value": {"contract": "knowledge-core-native-start/v1", "admission": admitted["pointer"],
+                      "child_id": "child-T2", "session_sha256": "b" * 64},
+            "raw": canonical_bytes({"contract": "knowledge-core-native-start/v1",
+                "admission": admitted["pointer"], "child_id": "child-T2",
+                "session_sha256": "b" * 64}).decode("utf-8")})
+        self.assertTrue(started["published"])
+        from knowledge_lifecycle import inspect_lifecycle
+        chain = inspect_lifecycle(self.root, WORKFLOW, active, boundary,
+                                  knowledge["dispatch_claim"], owner=OWNER)
+        self.assertEqual(chain["status"], "started")
+        self.assertEqual(self.state()["testing"]["cycle"], cycle)
 
 if __name__ == "__main__":
     unittest.main()

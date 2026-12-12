@@ -1056,12 +1056,18 @@ def historical_stage(root,state,intent,boundary,resolution,previous,*,prior_reco
         if stage=="TESTING":
             data=strict_json(raw_report,receipt["tester_delivery"]["ref"],"core_recovery_invalid")
             projected=payload["result"]["test_report"]
+            from workflow_definition import flex_profile
+            if flex_profile(k) and projected.get("cycle_token") != boundary.get("tester_cycle_token"):
+                reject("Historical F tester return differs from allocated cycle")
             if data.get("status")!=projected["status"] or data.get("cycle_token")!=projected["cycle_token"]:
                 reject("Historical final test report differs from accepted return")
         elif stage=="PRE_IMPLEMENT_TESTING":
             from knowledge_stage_evidence import pre_projection
             data=pre_projection(raw_report)
             projected=payload["result"]["pre_test_report"]
+            from workflow_definition import flex_profile
+            if flex_profile(k) and projected.get("cycle_token") != boundary.get("tester_cycle_token"):
+                reject("Historical F PRE return differs from allocated cycle")
             if data.get("status")!=projected["status"] or data.get("cycle_token")!=projected["cycle_token"] or data.get("manifest_ref")!=projected["manifest_ref"]:
                 reject("Historical PRE report differs from accepted return")
 
@@ -1088,6 +1094,8 @@ def historical(root, state):
     from knowledge_native import journal
     journal(root,state)
     records = closed(root, workflow, k, historical=True)
+    from tester_stage import validate_abandonments
+    validate_abandonments(root,state,records,historical=True)
     retained=[e for _,e in records if e.get("retained_disposition")]
     if retained and (state["current_state"]!="CANCELLED" or len(retained)!=1 or
                      records[-1][1]!=retained[0]):
@@ -1159,7 +1167,8 @@ def historical(root, state):
         if type(entry) is not int or entry<last_entry:
             reject("Historical stage entry order differs")
         last_entry=entry
-        if b3_profile(k) or harness_profile(k):
+        from workflow_definition import flex_profile
+        if b3_profile(k) or harness_profile(k) or flex_profile(k):
             from knowledge_core import logical_slot
             if (not 0<entry<=len(state["history"]) or
                     logical_slot({**state,"current_state":boundary["state"],
@@ -1174,7 +1183,7 @@ def historical(root, state):
             if unit_schedule(schedule):
                 provenance=pointer(root,workflow,boundary["intent_provenance"],historical=True)
                 plan=pointer(root,workflow,provenance["plan_check"],historical=True)
-            check_dispatch_schedule(k, schedule, boundary, seen, prior, historical=True,plan=plan)
+            check_dispatch_schedule(k, schedule, boundary, seen, prior, historical=True,plan=plan,root=root,workflow=workflow)
             if boundary["contract"]==MUTATION and boundary.get("staging_slot")!=staging_slot(schedule, boundary):
                 reject("Historical staging slot differs from schedule")
             if boundary["contract"]==REVIEW and not writer_accepted(schedule, seen, digest):
@@ -1287,17 +1296,140 @@ def admission_codes_for_stage(k, stage):
     pre-spawn retry refusal as the staged harness profile. This is a narrow
     stop-only route; it does not enable the profile or authorize another try.
     """
-    from workflow_definition import core_contract_profile, harness_profile
+    from workflow_definition import core_contract_profile, harness_profile, flex_profile
     if stage not in ADMISSION_STAGES:
         return frozenset()
     if harness_profile(k):
         return ADMISSION_CODES
-    if core_contract_profile(k) is None:
+    if core_contract_profile(k) is None or flex_profile(k):
         if stage == "IMPLEMENTATION":
             return frozenset(("retry_predecessor_invalid", "slot_attempts_exhausted", "pending_writer_scope_incomplete"))
         if stage in ("PREPARE_CODEBASE","PRE_IMPLEMENT_TESTING","TESTING"):
             return frozenset(("pending_schedule_missing",))
     return frozenset()
+
+
+def flex_idle_evidence(root, state, *, own_lock=None, guard=None):
+    """An idle proof admits only exact closed authority, never absence of telemetry."""
+    from check_knowledge_targets import ignored_runtime_ref, read_optional_bytes
+    from knowledge_finalization import verify_committed, journal_ref, require_unprepared
+    from knowledge_lifecycle import current_binding, inspect_lifecycle
+    from runtime_state_publication import lock_path
+    from workflow_definition import flex_profile
+    k = state["execution"]["project_knowledge"]
+    if not flex_profile(k):
+        return
+    workflow = state["workflow_id"]
+    require_unfenced(root, workflow)
+    require_unprepared(root, state, "F idle proof")
+    binding = current_binding(root, workflow)
+    if not binding:
+        reject("F idle proof requires original durable binding")
+    records = closed(root, workflow, k)
+    known = {}
+    claims = {}
+    journals = {}
+    boundaries = {}
+    def remember(pin):
+        if pin:
+            known[pin["ref"]] = pin["sha256"]
+    for boundary, resolution in records:
+        pin = resolution["boundary"]
+        boundaries[pin["ref"]] = pin["sha256"]
+        claim = resolution.get("claim")
+        if claim:
+            claims[claim["sha256"]] = (boundary, resolution)
+            remember(claim)
+        chain = inspect_lifecycle(root, workflow, resolution["boundary"], boundary, claim,
+                                  owner=boundary.get("native_owner"))
+        if resolution.get("native_lifecycle") is not None and chain != resolution["native_lifecycle"]:
+            reject("Closed native lifecycle differs during F idle proof")
+        if chain["status"] not in ("unclaimed", "completed", "failed", "aborted", "vetoed"):
+            reject("Unsettled historical native lifecycle")
+        for name in ("admission", "started", "terminal", "veto"):
+            remember(chain.get(name))
+        if resolution.get("finalization_journal"):
+            value = verify_committed(root, workflow, boundary, resolution)
+            pin = resolution["finalization_journal"]
+            if value.get("contract_profile") != k["contract_profile"] or pin["ref"] != journal_ref(workflow, resolution["boundary"]):
+                reject("Historical journal differs from F profile")
+            journals[pin["ref"]] = pin["sha256"]
+    prefix = f".agents/orchestration/runtime/{workflow}-evidence/"
+    files = {}
+    directory = root / prefix
+    for path in directory.rglob("*"):
+        info = path.lstat()
+        if path.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400:
+            reject("Unsafe link in F authority evidence")
+        if path.is_dir():
+            continue
+        ref = path.relative_to(root).as_posix()
+        ignored_runtime_ref(root, workflow, ref)
+        raw = evidence_bytes(root, ref)
+        authority_name = path.name.startswith(("core-lifecycle-", "core-finalization-journal-", "core-writer-", "core-parent-", "core-delegated-", "core-claim-"))
+        try:
+            value = strict_json(raw, ref, "core_admission_uncertain")
+        except CheckError:
+            if authority_name:
+                reject("Malformed F authority evidence")
+            continue
+        contract = value.get("contract", "") if isinstance(value, dict) else ""
+        if not isinstance(contract, str):
+            reject("Malformed authority contract")
+        files[ref] = (raw, value, contract, authority_name)
+    terminals = {}
+    reservations = {}
+    for ref, (raw, value, contract, authority_name) in files.items():
+        sha = digest_bytes(raw)
+        if "finalization-journal" in contract or "/core-finalization-journal-" in ref:
+            if journals.get(ref) != sha:
+                reject("Unlinked, duplicate or prepared finalization journal blocks F idle proof")
+        elif (contract in ("knowledge-core-boundary/v1", "knowledge-core-review-boundary/v1")
+              and any(name in value for name in ("preflight", "baseline", "readiness"))):
+            # Prepare proposals have no embedded pins; even partial arm pins retain authority.
+            if boundaries.get(ref) != sha:
+                reject("Orphan or aliased armed boundary blocks F idle proof")
+        elif contract == "knowledge-core-delegated-writer/v1":
+            if set(value) != {"contract", "workflow_id", "parent_id", "child_id", "parent_tool_call_id", "claim", "allowed_paths"}:
+                reject("Malformed writer reservation")
+            expected_ref = prefix + "core-writer-" + digest_bytes(value["child_id"].encode()) + ".json"
+            pair = claims.get(value.get("claim", {}).get("sha256"))
+            if ref != expected_ref or value.get("workflow_id") != workflow or not pair or pair[1].get("claim") != value["claim"]:
+                reject("Orphan delegated writer reservation")
+            chain = pair[1].get("native_lifecycle") or {}
+            start = pointer(root, workflow, chain["started"]) if chain.get("started") else None
+            if (not start or start["child_id"] != value["parent_id"]
+                    or not set(value["allowed_paths"]) <= set(pair[0].get("allowed_paths", []))):
+                reject("Delegated reservation differs from closed parent")
+            reservations[sha] = (ref, value)
+        elif contract == "knowledge-core-writer-terminal/v1":
+            marker = value.get("marker", {})
+            if (ref != prefix + "core-writer-terminal-" + marker.get("sha256", "") + ".json"
+                    or value.get("workflow_id") != workflow or value.get("status") not in ("completed", "failed", "aborted")
+                    or set(value) != {"contract", "workflow_id", "marker", "reservation", "status"}):
+                reject("Malformed delegated terminal")
+            terminals[marker["sha256"]] = value
+        elif contract.startswith("knowledge-core-native-") or contract == "knowledge-core-dispatch-claim/v1":
+            if known.get(ref) != sha:
+                reject("Orphan or aliased native/claim authority blocks F idle proof")
+        elif (authority_name or contract in ("knowledge-core-parent/v1", "knowledge-core-claim-rejection/v1",
+                                             "knowledge-core-lifecycle-rejection/v1", "knowledge-core-partial/v1")):
+            reject("Unresolved F execution evidence")
+    if set(reservations) != set(terminals):
+        reject("Unterminated reservation or unmatched writer terminal")
+    for sha, (ref, reservation) in reservations.items():
+        terminal = terminals[sha]
+        if terminal["marker"] != {"ref": ref, "sha256": sha} or terminal["reservation"] != reservation:
+            reject("Writer terminal does not match exact reservation")
+    lock_ref = lock_path(root / f".agents/orchestration/runtime/{workflow}.json").relative_to(root).as_posix()
+    raw = read_optional_bytes(root, lock_ref)
+    if raw is not None:
+        value = strict_json(raw, lock_ref, "core_admission_uncertain")
+        if (own_lock is None or raw != own_lock or value.get("guard_token") != guard
+                or value.get("operation") not in ("tester-stage", "transition-publish")
+                or value.get("state_name") != workflow + ".json"
+                or value.get("expected_state_sha256") != digest_bytes(evidence_bytes(root, f".agents/orchestration/runtime/{workflow}.json"))):
+            reject("Retained publication lock blocks F idle proof")
 
 
 def admission_observation(root, state, did, *, excluded=(), own_lock=None, guard=None):

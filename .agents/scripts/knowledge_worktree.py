@@ -257,6 +257,180 @@ def identity(workflow, boundary):
             "boundary": boundary}
 
 
+def publish_flex_native(root, request):
+    """Serialize native authority with state CAS; never accept a destination path."""
+    from runtime_state_publication import lock_path, read_expected_state
+    from workflow_definition import flex_profile, requires_default
+    from knowledge_core import pointer
+    from knowledge_lifecycle import current_binding, lifecycle_ref
+    from knowledge_bootstrap import _sync_dir
+    workflow = request["workflow_id"]
+    valid_workflow_id(workflow)
+    state_ref = f".agents/orchestration/runtime/{workflow}.json"
+    prefix = f".agents/orchestration/runtime/{workflow}-evidence/"
+    with publication_guard(root / state_ref):
+        if optional_regular_path(root, lock_path(root / state_ref).relative_to(root).as_posix()) is not None:
+            refuse("Retained state publication lock; reconcile before native publication")
+        state = strict_json(read_expected_state(root, state_ref, request["state_sha256"]), state_ref,
+                            "core_worktree_lease_invalid")
+        k = state["execution"]["project_knowledge"]
+        if not requires_default(state) or not flex_profile(k) or state.get("status") != "running":
+            refuse("Native publication requires pinned live F delivery")
+        binding = current_binding(root, workflow)
+        if not binding or binding["session_sha256"] != request["owner"]:
+            refuse("Native publication differs from bound owner")
+        value = request["value"]
+        operation = request["operation"]
+        if operation == "lifecycle":
+            active, claim = k.get("outstanding_boundary") or k.get("expected_review"), k.get("dispatch_claim")
+            if not active or not claim:
+                refuse("Native lifecycle requires active claim")
+            boundary = pointer(root, workflow, active)
+            actual_claim = pointer(root, workflow, claim)
+            if (actual_claim.get("boundary") != active or boundary.get("native_owner") != request["owner"]
+                    or boundary["state"] != state["current_state"] or boundary["role"] != state["active_agent"]
+                    or boundary.get("entry_sequence") != len(state["history"])
+                    or (k.get("recovery_authority") and boundary.get("owner_epoch") != len(k.get("owner_transfers", [])))):
+                refuse("Native lifecycle claim frontier changed")
+            phase = request["phase"]
+            ref = lifecycle_ref(workflow, active, phase)
+            if phase in ("admitted", "vetoed"):
+                expected = {"contract": "knowledge-core-native-" + ("admission" if phase == "admitted" else "veto") + "/v1",
+                            "workflow_id": workflow, "boundary": active, "claim": claim,
+                            "dispatch_id": boundary["dispatch_id"], "role": boundary["role"],
+                            "state": boundary["state"], "owner": request["owner"],
+                            "tool_call_id": value.get("tool_call_id"), "index": 0}
+                if phase == "vetoed":
+                    expected["reason"] = value.get("reason")
+                if value != expected or not isinstance(value.get("tool_call_id"), str) or not value["tool_call_id"]:
+                    refuse("Native admission identity differs")
+            else:
+                admission_ref = lifecycle_ref(workflow, active, "admitted")
+                admission_raw = evidence_bytes(root, admission_ref)
+                admission = {"ref": admission_ref, "sha256": digest_bytes(admission_raw)}
+                if value.get("admission") != admission:
+                    refuse("Native lifecycle lacks exact admission")
+                if phase == "started":
+                    if read_optional_bytes(root, lifecycle_ref(workflow, active, "terminal")) is not None or read_optional_bytes(root, lifecycle_ref(workflow, active, "vetoed")) is not None:
+                        refuse("Native start contradicts retained terminal or veto")
+                    expected = {"contract": "knowledge-core-native-start/v1", "admission": admission,
+                                "child_id": value.get("child_id"), "session_sha256": value.get("session_sha256")}
+                elif phase == "terminal":
+                    start_ref = lifecycle_ref(workflow, active, "started")
+                    raw = evidence_bytes(root, start_ref)
+                    start = strict_json(raw, start_ref, "core_worktree_lease_invalid")
+                    expected = {"contract": "knowledge-core-native-terminal/v1", "admission": admission,
+                                "started": {"ref": start_ref, "sha256": digest_bytes(raw)},
+                                "child_id": start["child_id"], "session_sha256": start["session_sha256"],
+                                "status": value.get("status")}
+                    if value.get("status") not in ("completed", "failed", "aborted"):
+                        refuse("Invalid native terminal status")
+                else:
+                    refuse("Unknown native lifecycle phase")
+                if (value != expected or not isinstance(value.get("child_id"), str) or not value["child_id"]
+                        or not isinstance(value.get("session_sha256"), str)
+                        or len(value["session_sha256"]) != 64
+                        or any(c not in "0123456789abcdef" for c in value["session_sha256"])):
+                    refuse("Native lifecycle identity differs")
+        elif operation in ("parent", "parent-terminal"):
+            ref = prefix + "core-parent-live.json"
+            if operation == "parent-terminal":
+                previous = read_optional_bytes(root, ref)
+                if previous is None:
+                    return {"published": False}
+                if previous != request["raw"].encode("utf-8") or strict_json(previous, ref, "core_worktree_lease_invalid") != value:
+                    refuse("Parent marker replaced; nothing removed")
+                from knowledge_lifecycle import inspect_lifecycle
+                if value.get("claim"):
+                    b = pointer(root, workflow, value["boundary"])
+                    chain = inspect_lifecycle(root, workflow, value["boundary"], b, value["claim"], owner=request["owner"])
+                    if chain["status"] not in ("completed", "failed", "aborted"):
+                        refuse("Parent cleanup requires terminal lifecycle")
+                elif (value.get("role") != "planner" or state["active_agent"] != "planner"
+                      or value.get("state") != state["current_state"] or k.get("dispatch_claim")
+                      or k.get("outstanding_boundary") or k.get("expected_review")):
+                    refuse("Support parent cleanup differs from idle planner frontier")
+                (root / ref).unlink()
+                _sync_dir((root / ref).parent)
+                return {"published": True}
+            from knowledge_lifecycle import inspect_lifecycle
+            active = k.get("outstanding_boundary") or k.get("expected_review")
+            claim = k.get("dispatch_claim")
+            if value.get("boundary") != active or value.get("claim") != claim:
+                refuse("Parent creation requires exact active claim")
+            if active:
+                b = pointer(root, workflow, active)
+                chain = inspect_lifecycle(root, workflow, active, b, claim, owner=request["owner"])
+                started = pointer(root, workflow, chain["started"]) if chain.get("status") == "started" else None
+            else:
+                if (claim or state["active_agent"] != "planner"
+                        or state["current_state"] not in ("PLANNING", "QUICK_PLANNING", "QUICK_FIX_PLANNING", "FIX_PLANNING")):
+                    refuse("Unclaimed parent requires sanctioned planner context")
+                started = {"child_id": value.get("id"), "session_sha256": value.get("session_sha256")}
+            entry = digest_bytes(json.dumps(state["history"][-1] if state["history"] else None,
+                                           ensure_ascii=False, separators=(",", ":")).encode())
+            expected = {"contract": "knowledge-core-parent/v1", "workflow_id": workflow,
+                        "owner": request["owner"], "state": state["current_state"], "role": state["active_agent"],
+                        "entry": entry, "claim": claim, "boundary": active, "id": value.get("id"),
+                        "session_sha256": value.get("session_sha256"), "call_id": value.get("call_id")}
+            if (value != expected or not started or started["child_id"] != value["id"]
+                    or started["session_sha256"] != value["session_sha256"]
+                    or not isinstance(value["id"], str) or not value["id"]
+                    or not isinstance(value["session_sha256"], str) or len(value["session_sha256"]) != 64
+                    or any(c not in "0123456789abcdef" for c in value["session_sha256"])):
+                refuse("Parent marker differs from native start")
+        elif operation in ("writer", "writer-terminal"):
+            if operation == "writer":
+                parent_ref = prefix + "core-parent-live.json"
+                parent = strict_json(evidence_bytes(root, parent_ref), parent_ref, "core_worktree_lease_invalid")
+                active = k.get("outstanding_boundary")
+                if not active or parent.get("boundary") != active or parent.get("claim") != k.get("dispatch_claim"):
+                    refuse("Delegation requires active parent claim")
+                b = pointer(root, workflow, active)
+                if (set(value) != {"contract", "workflow_id", "parent_id", "child_id", "parent_tool_call_id", "claim", "allowed_paths"}
+                        or parent.get("owner") != request["owner"] or parent.get("role") != "implementer"
+                        or parent.get("state") != state["current_state"] or b.get("entry_sequence") != len(state["history"])
+                        or value.get("parent_id") != parent["id"] or value.get("claim") != parent["claim"]
+                        or value.get("contract") != "knowledge-core-delegated-writer/v1"
+                        or value.get("workflow_id") != workflow
+                        or not isinstance(value.get("child_id"), str) or not value["child_id"].startswith(parent["id"] + ".")
+                        or not isinstance(value.get("parent_tool_call_id"), str) or not value["parent_tool_call_id"]
+                        or not isinstance(value.get("allowed_paths"), list) or not value["allowed_paths"]
+                        or not set(value["allowed_paths"]) <= set(b["allowed_paths"])):
+                    refuse("Delegated writer differs from parent scope")
+                ref = prefix + "core-writer-" + digest_bytes(value["child_id"].encode()) + ".json"
+            else:
+                reservation = value["reservation"]
+                ref_marker = prefix + "core-writer-" + digest_bytes(reservation["child_id"].encode()) + ".json"
+                raw = evidence_bytes(root, ref_marker)
+                marker = {"ref": ref_marker, "sha256": digest_bytes(raw)}
+                expected = {"contract": "knowledge-core-writer-terminal/v1", "workflow_id": workflow,
+                            "marker": marker, "reservation": strict_json(raw, ref_marker, "core_worktree_lease_invalid"),
+                            "status": value.get("status")}
+                if value != expected or value["status"] not in ("completed", "failed", "aborted"):
+                    refuse("Writer terminal differs from exact reservation")
+                ref = prefix + "core-writer-terminal-" + marker["sha256"] + ".json"
+                retained = read_optional_bytes(root, ref)
+                if retained is None:
+                    active = k.get("outstanding_boundary")
+                    parent_ref = prefix + "core-parent-live.json"
+                    parent = strict_json(evidence_bytes(root,parent_ref),parent_ref,"core_worktree_lease_invalid")
+                    if (not active or k.get("dispatch_claim") != reservation["claim"]
+                            or parent.get("claim") != reservation["claim"] or parent.get("boundary") != active
+                            or parent.get("id") != reservation["parent_id"] or parent.get("owner") != request["owner"]):
+                        refuse("Writer terminal no longer belongs to the active parent")
+        else:
+            refuse("Unknown native publication operation")
+        from check_knowledge_targets import ignored_runtime_ref
+        ignored_runtime_ref(root, workflow, ref)
+        # Keep JS's original immutable encoding, including key order.
+        raw = request["raw"].encode("utf-8")
+        if strict_json(raw, ref, "core_worktree_lease_invalid") != value:
+            refuse("Native bytes differ from validated record")
+        retain_exact(root, ref, raw)
+        return {"published": True, "pointer": {"ref": ref, "sha256": digest_bytes(raw)}}
+
+
 def require_parent_idle(root, workflow):
     valid_workflow_id(workflow)
     for name in ("core-parent-live.json","core-delegated-writer-live.json"):

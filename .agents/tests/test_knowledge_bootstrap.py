@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT / ".agents/scripts"
 sys.path.insert(0, str(SCRIPTS))
-from knowledge_bootstrap import canonical_bytes, publish, propose
+from knowledge_bootstrap import canonical_bytes, fragment, propose, publish
 from workflow_definition import definition_error, default_live_enabled
 from check_knowledge_targets import CheckError
 
@@ -87,6 +87,58 @@ class BootstrapTests(unittest.TestCase):
         again=publish(self.root,self.ref,self.digest())
         self.assertEqual(again["project_knowledge"]["contract_profile"],B1_CONTRACT_PROFILE)
         self.assertEqual(self.path.read_bytes(),original)
+
+    def test_vp001_flex_profile_creation_and_mixed_identity_refusal(self):
+        """AC-006/008: only the exact null-policy F fragment acquires F; all other lanes keep their readers."""
+        import workflow_definition as wd
+        flex = "knowledge-core/flex-v1"
+        try:
+            exact = fragment(None, profile=flex)
+        except (ValueError, CheckError) as exc:
+            self.fail("approved flex null-policy fragment is refused: " + str(exc))
+        self.assertEqual(exact["contract_profile"], flex)
+        self.assertIsNone(exact["policy"])
+        for absent in ("retry_policy", "retry_policy_ref", "worktree_identity"):
+            self.assertNotIn(absent, exact)
+        self.assertEqual(wd.core_contract_profile(dict(exact)), flex)
+        self.assertIsNone(wd.b_family_profile(dict(exact)))
+        self.assertFalse(wd.harness_profile(dict(exact)))
+        self.assertEqual(wd.plan_check_contract(dict(exact)), "knowledge-plan-check/v2")
+        self.assertTrue(wd.profile_history_required(dict(exact)))
+        # Retained readers keep their behavior for absent, B1 and Harness identities.
+        for profile, b_family in ((None, None), (wd.B1_CONTRACT_PROFILE, wd.B1_CONTRACT_PROFILE),
+                                  (wd.HARNESS_CONTRACT_PROFILE, None)):
+            with self.subTest(profile=profile):
+                knowledge = fragment(None)
+                if profile is not None:
+                    knowledge["contract_profile"] = profile
+                self.assertEqual(wd.core_contract_profile(knowledge), profile)
+                self.assertEqual(wd.b_family_profile(knowledge), b_family)
+        # Mixed identities stay invalid; F never absorbs B retry fields.
+        for mixed in ({**exact, "retry_policy": {}},
+                      {**exact, "retry_policy_ref": {"ref": "x", "sha256": "a" * 64}}):
+            with self.subTest(mixed=sorted(mixed)):
+                with self.assertRaises(ValueError):
+                    wd.core_contract_profile(dict(mixed))
+        with self.assertRaisesRegex(ValueError, "Unsupported explicit core contract profile"):
+            wd.core_contract_profile({"contract_profile": "knowledge-core/unknown"})
+        # Fresh creation accepts the exact pristine F fragment and pins the ordinary policy.
+        self.state["execution"]["project_knowledge"] = dict(exact)
+        self.persist()
+        proposal = propose(self.root, self.ref, self.state)
+        self.assertEqual(proposal["outcome"], "ready")
+        pinned = proposal["project_knowledge"]
+        self.assertEqual(pinned["contract_profile"], flex)
+        self.assertNotIn("retry_policy", pinned)
+        self.assertNotIn("worktree_identity", pinned)
+        self.assertIsInstance(pinned["policy"], dict)
+        result = publish(self.root, self.ref, self.digest())
+        self.assertEqual(result["outcome"], "ready")
+        saved = json.loads(self.path.read_text(encoding="utf-8"))["execution"]["project_knowledge"]
+        self.assertEqual(saved, result["project_knowledge"])
+        replay = publish(self.root, self.ref, self.digest())
+        self.assertEqual(replay["outcome"], "already_initialized")
+        self.assertEqual(replay["project_knowledge"], result["project_knowledge"])
 
     def linked_worktree(self, name):
         if not (self.root / ".git").exists():

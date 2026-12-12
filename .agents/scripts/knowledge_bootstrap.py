@@ -137,13 +137,25 @@ def verify_default_policy(root, state):
     return snapshot
 
 
+def initial_profile(knowledge):
+    """Only the exact pristine opt-in selects F; replay never consults rollout."""
+    from workflow_definition import FLEX_CONTRACT_PROFILE, core_contract_profile, fresh_core_profile
+    if knowledge == fragment(None, profile=FLEX_CONTRACT_PROFILE):
+        return FLEX_CONTRACT_PROFILE
+    if knowledge is not None and knowledge != fragment(None):
+        return core_contract_profile(knowledge)
+    return fresh_core_profile()
+
+
 def propose(root, ref, state):
     workflow = verify_initial(root, ref, state)
     identity = None
     ref_policy = policy_ref(workflow)
-    from workflow_definition import core_contract_profile, fresh_core_profile
+    from workflow_definition import core_contract_profile
     k = state["execution"].get("project_knowledge")
-    if k is not None and k != fragment(None):
+    from workflow_definition import FLEX_CONTRACT_PROFILE
+    pristine_flex = k == fragment(None, profile=FLEX_CONTRACT_PROFILE)
+    if k is not None and k != fragment(None) and not pristine_flex:
         snapshot = verify_default_policy(root, state)
         profile=core_contract_profile(k)
         retry_policy=k.get("retry_policy")
@@ -169,7 +181,7 @@ def propose(root, ref, state):
         if existing is not None and existing != raw:
             reject("Existing policy differs; reserve a new workflow or review setup")
         outcome = "ready"
-        profile=fresh_core_profile()
+        profile=initial_profile(k)
         retry_policy=None
         retry_ref=None
         from workflow_definition import B3_CONTRACT_PROFILE,B4_CONTRACT_PROFILE
@@ -308,11 +320,11 @@ def _publish_checked(root, ref, expected_state_sha256):
     workflow = verify_initial(root, ref, state)
     ignored_runtime_ref(root, workflow, ref)
     ignored_runtime_ref(root, workflow, policy_ref(workflow))
-    from workflow_definition import B3_CONTRACT_PROFILE, B4_CONTRACT_PROFILE, core_contract_profile, fresh_core_profile
+    from workflow_definition import B3_CONTRACT_PROFILE, B4_CONTRACT_PROFILE
     k=state["execution"].get("project_knowledge")
     # Replay uses the already pinned raw identity, never today's fresh-enrollment
     # switches. Only pristine initialization may select a fresh profile.
-    profile=core_contract_profile(k) if k is not None and k != fragment(None) else fresh_core_profile()
+    profile=initial_profile(k)
     if profile in (B3_CONTRACT_PROFILE,B4_CONTRACT_PROFILE):
         ignored_runtime_ref(root,workflow,retry_policy_ref(workflow))
     proposal = publish(root, ref, expected_state_sha256)

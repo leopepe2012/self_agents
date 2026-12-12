@@ -1,4 +1,7 @@
 """Legacy worktree-lease identity reader, per-record CAS and ordinary acceptance identity regression."""
+import hashlib
+import json
+import shutil
 import stat
 import subprocess
 import sys
@@ -15,6 +18,8 @@ import knowledge_activation as activation
 from check_knowledge_targets import CheckError, digest_bytes
 from knowledge_bootstrap import canonical_bytes
 from workflow_definition import default_live_enabled
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 
 
 class WorktreeLeaseTests(unittest.TestCase):
@@ -264,6 +269,322 @@ class SameDirectoryParityTests(unittest.TestCase):
             self.assertFalse(self.same(left, right, values=file_leaf))
             self.assertFalse(self.same(left, right, name="posix", values=equal))
             self.assertTrue(self.same(left, left, values=zero))
+
+
+HOLDER_SCRIPT = """
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from runtime_state_publication import publication_guard
+with publication_guard(Path(sys.argv[2])):
+    print("held", flush=True)
+    sys.stdin.readline()
+"""
+
+
+CONTENDER_SCRIPT = """
+import contextlib, json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import runtime_state_publication as publication
+
+root, workflow, expected, token, role = (Path(sys.argv[2]), sys.argv[3], sys.argv[4],
+                                        sys.argv[5], sys.argv[6])
+real_guard = publication.publication_guard
+gated = {"done": False}
+pending = {}
+
+@contextlib.contextmanager
+def contender_guard(target, **kwargs):
+    # Hold the contender before guard acquisition, then release on the parent's pipe event.
+    if not gated["done"]:
+        gated["done"] = True
+        print("ready", file=sys.stderr, flush=True)
+        sys.stdin.readline()
+    for path, raw in pending.items():
+        path.write_bytes(raw)
+    pending.clear()
+    with real_guard(target, **kwargs):
+        print("guard-acquired", file=sys.stderr, flush=True)
+        yield
+
+publication.publication_guard = contender_guard
+try:
+    if role == "abandon":
+        import argparse, tester_stage
+        raise SystemExit(tester_stage.abandon_stage(argparse.Namespace(
+            root=str(root), workflow_id=workflow, cycle_token=token,
+            expected_state_sha256=expected)))
+    from check_knowledge_targets import digest_bytes
+    from knowledge_bootstrap import canonical_bytes
+    import knowledge_core
+    from knowledge_activation import publish_update
+    ref = f".agents/orchestration/runtime/{workflow}.json"
+    evidence = f".agents/orchestration/runtime/{workflow}-evidence/"
+    def write(name, value):
+        raw = value if isinstance(value, bytes) else canonical_bytes(value)
+        target = root / (evidence + name)
+        pending[target] = raw
+        return {"ref": evidence + name, "sha256": digest_bytes(raw)}
+    state = json.loads((root / ref).read_text(encoding="utf-8"))
+    dispatch = {"result_contract": "result-contract/v1", "dispatch_id": "race-arm-1",
+        "invocation_kind": "workflow", "agent": "tester", "variant": "tester.pre",
+        "workflow_id": workflow, "current_state": "PRE_IMPLEMENT_TESTING",
+        "allowed_events": ["baseline_ready", "pre_testing_blocked"],
+        "mutation_boundary": {"ownership": "test_only", "write_intent": "test_artifacts",
+                              "baseline_required": True},
+        "agent_config": {"runtime": "omp", "model": "fixture", "repository_root": str(root)}}
+    request = {"dispatch": write("race-arm-dispatch.json", dispatch), "allowed_paths": []}
+    real_pointer = knowledge_core.pointer
+    def memory_dispatch(root, workflow, value, **kwargs):
+        if value == request["dispatch"]:
+            return dispatch
+        return real_pointer(root, workflow, value, **kwargs)
+    knowledge_core.pointer = memory_dispatch
+    try:
+        proposal = knowledge_core.prepare(root, state, request)
+    finally:
+        knowledge_core.pointer = real_pointer
+    for field in ("baseline", "preflight"):
+        request[field] = write("race-arm-" + field + ".json", proposal[field])
+    request["boundary"] = write("race-arm-boundary.json",
+        {**proposal["boundary"], "baseline": request["baseline"], "preflight": request["preflight"]})
+    publish_update(root, ref, expected, "arm", request)
+    print(json.dumps({"armed": True}))
+except SystemExit:
+    raise
+except Exception as exc:
+    print(json.dumps({"armed": False, "error": str(exc), "error_type": type(exc).__name__}))
+    raise SystemExit(2)
+"""
+
+
+@unittest.skipUnless(default_live_enabled(), "F retirement races require active v6")
+class CrossProcessRetirementTests(unittest.TestCase):
+    """AC-001/002/003/007: the shared publication guard serializes F retirement.
+
+    The fixture is a genuinely bootstrapped F delivery captured immediately
+    after an unused PRE open. Real subprocesses contend for the same guard and
+    state CAS; no sleep-based ordering is used.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        from test_knowledge_candidate_integration import core_lifecycle_captures
+        cls.capture = core_lifecycle_captures(flex=True)["flex_pre_open_pre_implement_testing"]
+
+    def setUp(self):
+        from test_knowledge_candidate_integration import remove_git_dir
+        from test_check_knowledge_targets import WORKFLOW_ID
+        self.root = Path(tempfile.mkdtemp(prefix="flex-retirement-race-"))
+        self.addCleanup(remove_git_dir, self.root)
+        shutil.copytree(self.capture, self.root, dirs_exist_ok=True)
+        self.workflow = WORKFLOW_ID
+        self.state_path = self.root / f".agents/orchestration/runtime/{self.workflow}.json"
+        binding = self.root / ".agents/orchestration/runtime/.knowledge-core-session-binding.json"
+        record = json.loads(binding.read_text(encoding="utf-8"))
+        record["workspace"] = str(self.root.resolve())
+        binding.write_text(json.dumps(record), encoding="utf-8")
+        opened = subprocess.run([sys.executable, str(SCRIPTS / "tester_stage.py"), "open",
+                                 "--root", str(self.root), "--workflow-id", self.workflow,
+                                 "--now", "2026-10-24T12:00:00+00:00",
+                                 "--case-id", "VP-001", "--requirement-id", "REQ-001"],
+                                capture_output=True, text=True, encoding="utf-8", timeout=120)
+        self.assertEqual(opened.returncode, 0, opened.stdout + opened.stderr)
+        state = json.loads(self.state_path.read_text(encoding="utf-8"))
+        self.token = state["execution"]["dispatch_return"]["cycle_token"]
+        self.sha = hashlib.sha256(self.state_path.read_bytes()).hexdigest()
+
+    def abandon_command(self, token, sha):
+        return [sys.executable, str(SCRIPTS / "tester_stage.py"), "abandon",
+                "--root", str(self.root), "--workflow-id", self.workflow,
+                "--cycle-token", token, "--expected-state-sha256", sha]
+
+    def abandon(self, token, sha):
+        return subprocess.run(self.abandon_command(token, sha), capture_output=True,
+                              text=True, encoding="utf-8", timeout=120)
+
+    def knowledge(self):
+        return json.loads(self.state_path.read_text(encoding="utf-8"))["execution"]["project_knowledge"]
+
+    def test_held_guard_blocks_marker_publication_and_retirement(self):
+        holder = subprocess.Popen([sys.executable, "-c", HOLDER_SCRIPT, str(SCRIPTS), str(self.state_path)],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  text=True, encoding="utf-8")
+        request = {"workflow_id": self.workflow, "state_sha256": self.sha, "owner": "a" * 64,
+                   "operation": "lifecycle", "value": {}, "raw": "{}"}
+        try:
+            self.assertEqual(holder.stdout.readline().strip(), "held")
+            with self.assertRaises(FileExistsError):
+                lease.publish_flex_native(self.root, request)
+            before = self.state_path.read_bytes()
+            refused = self.abandon(self.token, self.sha)
+            self.assertNotEqual(refused.returncode, 0, refused.stdout + refused.stderr)
+            self.assertEqual(self.state_path.read_bytes(), before)
+            self.assertFalse(self.knowledge().get("tester_abandonments"))
+        finally:
+            holder.stdin.write("release\n")
+            holder.stdin.flush()
+            _, holder_stderr = holder.communicate(timeout=60)
+        self.assertEqual(holder.returncode, 0, holder_stderr)
+        # Released: the same publication reaches its own authority refusal.
+        with self.assertRaises(Exception) as caught:
+            lease.publish_flex_native(self.root, request)
+        self.assertNotIsInstance(caught.exception, FileExistsError)
+        committed = self.abandon(self.token, self.sha)
+        self.assertEqual(committed.returncode, 0, committed.stdout + committed.stderr)
+        knowledge = self.knowledge()
+        self.assertEqual(len(knowledge["tester_abandonments"]), 1)
+        self.assertNotIn("tester_open", knowledge)
+
+    def test_concurrent_abandon_commits_once_then_replay_and_stale_token_refuse(self):
+        first = self.contender("abandon")
+        second = self.contender("abandon")
+        results = [self.release(first), self.release(second)]
+        codes = sorted(project.returncode for project in (first, second))
+        self.assertEqual(codes, [0, 2], results)
+        self.assertTrue(all("guard-acquired" in result[1] for result in results))
+        self.assertIn("Stale runtime state; reload before publication",
+                      json.loads(results[1][0])["errors"][0])
+        knowledge = self.knowledge()
+        self.assertEqual(len(knowledge["tester_abandonments"]), 1)
+        self.assertEqual(knowledge["tester_abandonments"][0]["cycle_token"], self.token)
+        # The exact lost-acknowledgement replay is a no-op, never a second record.
+        replay = self.abandon(self.token, self.sha)
+        self.assertEqual(replay.returncode, 0, replay.stdout + replay.stderr)
+        self.assertEqual(json.loads(replay.stdout)["outcome"], "already_abandoned")
+        self.assertEqual(len(self.knowledge()["tester_abandonments"]), 1)
+        # Open a fresh replacement token, then prove the retired token is inert.
+        opened = subprocess.run([sys.executable, str(SCRIPTS / "tester_stage.py"), "open",
+                                 "--root", str(self.root), "--workflow-id", self.workflow,
+                                 "--now", "2026-10-24T12:00:00+00:00",
+                                 "--case-id", "VP-001", "--requirement-id", "REQ-001"],
+                                capture_output=True, text=True, encoding="utf-8", timeout=120)
+        self.assertEqual(opened.returncode, 0, opened.stdout + opened.stderr)
+        replacement = json.loads(opened.stdout)["cycle_token"]
+        self.assertNotEqual(replacement, self.token)
+        before = self.state_path.read_bytes()
+        stale = self.abandon(self.token, hashlib.sha256(before).hexdigest())
+        self.assertNotEqual(stale.returncode, 0, stale.stdout + stale.stderr)
+        self.assertEqual(self.state_path.read_bytes(), before)
+        state = json.loads(self.state_path.read_text(encoding="utf-8"))
+        self.assertEqual(state["execution"]["dispatch_return"]["cycle_token"], replacement)
+
+    def prepare_proposal(self):
+        from check_knowledge_targets import digest_bytes
+        from knowledge_bootstrap import canonical_bytes
+        from knowledge_core import prepare
+        evidence = f".agents/orchestration/runtime/{self.workflow}-evidence/"
+        def write(name, value):
+            raw = canonical_bytes(value)
+            target = self.root / (evidence + name)
+            target.write_bytes(raw)
+            return {"ref": evidence + name, "sha256": digest_bytes(raw)}
+        state = json.loads(self.state_path.read_text(encoding="utf-8"))
+        dispatch = {"result_contract": "result-contract/v1", "dispatch_id": "vp003-arm-1",
+            "invocation_kind": "workflow", "agent": "tester", "variant": "tester.pre",
+            "workflow_id": self.workflow, "current_state": "PRE_IMPLEMENT_TESTING",
+            "allowed_events": ["baseline_ready", "pre_testing_blocked"],
+            "mutation_boundary": {"ownership": "test_only", "write_intent": "test_artifacts",
+                                  "baseline_required": True},
+            "agent_config": {"runtime": "omp", "model": "fixture", "repository_root": str(self.root)}}
+        request = {"dispatch": write("vp003-dispatch.json", dispatch), "allowed_paths": []}
+        proposal = prepare(self.root, state, request)
+        for field in ("baseline", "preflight"):
+            request[field] = write("vp003-" + field + ".json", proposal[field])
+        armed = {**proposal["boundary"], "baseline": request["baseline"],
+                 "preflight": request["preflight"]}
+        return proposal, armed, write
+
+    def test_vp003_retained_orphan_arm_blocks_abandon_and_idle(self):
+        from knowledge_transition import settled_frontier
+        _, armed, write = self.prepare_proposal()
+        write("orphan-arm.json", armed)
+        idle_refused = False
+        try:
+            settled_frontier(self.root, json.loads(self.state_path.read_text(encoding="utf-8")))
+        except (CheckError, ValueError):
+            idle_refused = True
+        before = self.state_path.read_bytes()
+        result = self.abandon(self.token, self.sha)
+        self.assertTrue(idle_refused,
+                        "shared idle proof treated the retained orphan arm as idle; abandon="
+                        + result.stdout + result.stderr)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.state_path.read_bytes(), before)
+        self.assertFalse(self.knowledge().get("tester_abandonments"))
+
+    def test_vp003_prepare_only_proposal_allows_abandon(self):
+        proposal, _, write = self.prepare_proposal()
+        write("proposal-boundary.json", proposal["boundary"])
+        before = self.state_path.read_bytes()
+        result = self.abandon(self.token, self.sha)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(len(self.knowledge()["tester_abandonments"]), 1)
+        self.assertNotEqual(self.state_path.read_bytes(), before)
+
+    def contender(self, role):
+        process = subprocess.Popen([sys.executable, "-c", CONTENDER_SCRIPT, str(SCRIPTS),
+                                    str(self.root), self.workflow, self.sha, self.token, role],
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, text=True, encoding="utf-8")
+        self.assertEqual(process.stderr.readline().strip(), "ready")
+        return process
+
+    @staticmethod
+    def release(process):
+        process.stdin.write("go\n")
+        process.stdin.flush()
+        return process.communicate(timeout=180)
+
+    def assert_one_mutation(self, state):
+        knowledge = state["execution"]["project_knowledge"]
+        retired = len(knowledge.get("tester_abandonments", []))
+        armed = knowledge.get("outstanding_boundary") is not None
+        self.assertEqual(retired + int(armed), 1)
+        if retired:
+            self.assertFalse(armed)
+            self.assertNotIn("dispatch_return", state["execution"])
+            self.assertNotIn("stage_clock", state["execution"])
+        else:
+            self.assertTrue(armed)
+            self.assertEqual(state["execution"]["dispatch_return"]["cycle_token"], self.token)
+        checked = subprocess.run([sys.executable, str(SCRIPTS / "validate_runtime_state.py"),
+                                  "--root", str(self.root), "--state", str(self.state_path)],
+                                 capture_output=True, text=True, encoding="utf-8", timeout=120)
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+
+    def test_abandon_released_first_then_arm_commits_one_mutation(self):
+        abandon = self.contender("abandon")
+        arm = self.contender("arm")
+        abandoned = self.release(abandon)
+        armed = self.release(arm)
+        self.assertEqual(abandon.returncode, 0, abandoned)
+        self.assertEqual(arm.returncode, 2, armed)
+        self.assertIn("guard-acquired", abandoned[1])
+        self.assertIn("guard-acquired", armed[1])
+        self.assertEqual(json.loads(armed[0])["error_type"], "StateConflictError")
+        self.assertIn("Stale runtime state; reload before publication", json.loads(armed[0])["error"])
+        state = json.loads(self.state_path.read_text(encoding="utf-8"))
+        self.assertEqual(len(state["execution"]["project_knowledge"]["tester_abandonments"]), 1)
+        self.assertIsNone(state["execution"]["project_knowledge"].get("outstanding_boundary"))
+        self.assert_one_mutation(state)
+
+    def test_arm_released_first_then_abandon_commits_one_mutation(self):
+        abandon = self.contender("abandon")
+        arm = self.contender("arm")
+        armed = self.release(arm)
+        abandoned = self.release(abandon)
+        self.assertEqual(arm.returncode, 0, armed)
+        self.assertEqual(abandon.returncode, 2, abandoned)
+        self.assertIn("guard-acquired", armed[1])
+        self.assertIn("guard-acquired", abandoned[1])
+        self.assertIn("Stale runtime state; reload before publication",
+                      json.loads(abandoned[0])["errors"][0])
+        state = json.loads(self.state_path.read_text(encoding="utf-8"))
+        self.assertEqual(state["execution"]["project_knowledge"].get("tester_abandonments"), None)
+        self.assertIsNotNone(state["execution"]["project_knowledge"]["outstanding_boundary"])
+        self.assert_one_mutation(state)
 
 
 if __name__ == "__main__":

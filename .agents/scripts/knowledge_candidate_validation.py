@@ -47,6 +47,8 @@ def _candidate_errors(root, state):
                     reject("Planner window overlaps core dispatch")
                 recovery_observation(root,state)
         records = closed(root, workflow, k)
+        from tester_stage import validate_abandonments
+        validate_abandonments(root,state,records)
         if b3_profile(k):
             from knowledge_retry_policy import verified_state_view
             verified_state_view(root,state,records=records)
