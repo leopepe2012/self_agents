@@ -183,6 +183,13 @@ def dispatch_authority(schedule, boundary):
         if (not isinstance(uid, str) or not IDENTIFIER.fullmatch(uid)
                 or role != "implementer" or boundary.get("slot_version") != 2):
             unit_schedule_error("Logical staging requires verified implementation unit identity")
+        repair=boundary.get("unit_post_repair")
+        if repair is not None:
+            if (not isinstance(repair,dict) or repair.get("contract")!="knowledge-unit-post-repair/v1"
+                    or type(repair.get("entry_sequence")) is not int
+                    or repair["entry_sequence"]<=0):
+                unit_schedule_error("Malformed logical POST repair identity")
+            return "repair", "repair:unit:" + uid
         if uid == schedule["writer_unit_id"]:
             return "writer", "unit:" + uid
         if uid in schedule["allowed_before_writer_units"]:
@@ -215,7 +222,114 @@ def writer_accepted(schedule, records, intent_digest=None):
                for old, result in records)
 
 
-def check_unit_frontier(schedule, boundary, records):
+LOGICAL_MIGRATION_CONTRACT = "knowledge-pre-unit-debt-migration/v1"
+
+
+def logical_migration(plan):
+    proof = (plan or {}).get("unit_revision")
+    return proof if isinstance(proof,dict) and "logical_debt_migration" in proof else None
+
+
+def validate_migration(intent, schedule, migration):
+    """Validate the versioned anchor; callers independently rederive its provenance."""
+    previous=intent.get("previous_intent_digest")
+    if previous is None:
+        if migration is not None:
+            unit_schedule_error("Fresh logical intent cannot carry a migration proof")
+        return None
+    anchor=migration.get("logical_debt_migration") if isinstance(migration,dict) else None
+    if (not isinstance(anchor,dict) or set(anchor)!={"contract","schedule_digest","declaration_digest",
+                "planned_paths","pending","registry_identity","registry_digest","snapshot_digest","fulfilled_docs"}
+            or anchor.get("contract")!=LOGICAL_MIGRATION_CONTRACT or not unit_schedule(schedule)
+            or migration.get("contract")!="knowledge-pre-unit-revision/v1"
+            or migration.get("previous_intent")!={"ref":intent.get("previous_intent_ref"),"sha256":previous}
+            or migration.get("previous_result")!={"ref":intent.get("previous_result_ref"),
+                                                  "sha256":intent.get("previous_result_digest")}
+            or anchor.get("schedule_digest")!=canonical_digest(schedule)
+            or anchor.get("declaration_digest")!=intent.get("declaration_digest")
+            or anchor.get("registry_digest")!=intent.get("transition_registry_digest")
+            or anchor.get("registry_identity")!=canonical_digest(intent.get("transition_registry"))
+            or anchor.get("fulfilled_docs")!=intent.get("fulfilled_docs")
+            or not isinstance(anchor.get("planned_paths"),list)
+            or any(not isinstance(path,str) for path in anchor["planned_paths"])
+            or not set(anchor["planned_paths"])<=set(intent["planned_paths"])
+            or not isinstance(anchor.get("snapshot_digest"),str)
+            or not re.fullmatch(r"[0-9a-f]{64}",anchor["snapshot_digest"])
+            or not isinstance(anchor.get("pending"),list) or not anchor["pending"]
+            or any(not isinstance(key,list) or len(key)!=3 or any(not isinstance(x,str) for x in key)
+                   for key in anchor["pending"])):
+        unit_schedule_error("Logical revision requires exact approved migration anchor")
+    return anchor
+
+
+def verify_migration_preflight(anchor, preflight, *, snapshot=None):
+    """Before the first new-intent result, preserve the exact old checked frontier."""
+    if anchor is None:
+        return
+    if ([list(key) for key in sorted(_debt_keys(preflight.get("pending"),set(anchor["planned_paths"])))]
+            !=anchor["pending"]
+            or canonical_digest(preflight.get("actual_registry"))!=anchor["registry_identity"]
+            or preflight.get("registry_digest")!=anchor["registry_digest"]
+            or (snapshot is not None and snapshot!=anchor["snapshot_digest"])):
+        unit_schedule_error("Logical migration preflight differs from retained predecessor debt and workspace")
+
+
+def verify_migration_baseline(anchor, preflight, baseline, intent):
+    """Reconstruct the prior snapshot from the first new immutable dispatch baseline.
+
+    A sparse baseline that cannot prove every changed file identity is refused.
+    No current Git lookup is used to invent missing historical entries.
+    """
+    if anchor is None:
+        return
+    from knowledge_execution_units import _file_identity
+    paths=preflight.get("changed_paths")
+    entries=baseline.get("entries") if isinstance(baseline,dict) else None
+    if (not isinstance(paths,list) or any(not isinstance(path,str) for path in paths)
+            or len(set(paths))!=len(paths) or not set(paths)<=set(anchor["planned_paths"])
+            or not isinstance(entries,dict)
+            or any(path not in entries or (entries[path] is not None and not _file_identity(entries[path]))
+                   for path in paths)):
+        unit_schedule_error("Logical migration baseline lacks exact retained changed-path identities")
+    snapshot=canonical_digest({"files":{path:entries[path] for path in sorted(paths)},
+        "registry":preflight.get("registry_digest"),"accuracy_docs":intent["accuracy_docs"]})
+    verify_migration_preflight(anchor,preflight,snapshot=snapshot)
+
+
+def split_migration_prefix(migration, records, digest):
+    """Retain an exact, contiguous PRE-only prefix across explicit approvals.
+
+    The plan/provenance reader separately rederives each predecessor proof.
+    A repeated migration pins the immediate previous proof digest, never
+    accepts a new arbitrary historical prefix or an allocated unit.
+    """
+    count=migration.get("closed_count")
+    previous=migration.get("previous_intent",{}).get("sha256")
+    chain=migration.get("previous_migration_digest")
+    if (type(count) is not int or not 0<count<=len(records)
+            or not isinstance(previous,str) or not re.fullmatch(r"[0-9a-f]{64}",previous)
+            or previous==digest or canonical_digest(records[:count])!=migration.get("closed_digest")
+            or any(b.get("execution_unit_id") or b.get("state") not in EARLY_CHECKPOINTS
+                   for b,_ in records[:count])):
+        unit_schedule_error("Logical migration differs from exact pre-allocation predecessor frontier")
+    intents=[]
+    for b,_ in records[:count]:
+        prior=b.get("intent_digest")
+        if not isinstance(prior,str) or not re.fullmatch(r"[0-9a-f]{64}",prior) or prior==digest:
+            unit_schedule_error("Logical migration contains an invalid predecessor identity")
+        if not intents or intents[-1]!=prior:
+            if prior in intents:
+                unit_schedule_error("Logical migration revisits a superseded intent")
+            intents.append(prior)
+    if (intents[-1]!=previous
+            or (len(intents)>1 and (not isinstance(chain,str) or not re.fullmatch(r"[0-9a-f]{64}",chain)))
+            or (len(intents)==1 and "previous_migration_digest" in migration)
+            or any(b.get("intent_digest")!=digest for b,_ in records[count:])):
+        unit_schedule_error("Logical migration predecessor order or immediate lineage differs")
+    return records[:count],records[count:]
+
+
+def check_unit_frontier(schedule, boundary, records, *, migration=None):
     """Fresh-intent v2 order; a failed writer closes the earlier frontier.
 
     Retry limits and predecessor checks remain in the existing slot guard.
@@ -225,9 +339,21 @@ def check_unit_frontier(schedule, boundary, records):
     digest = boundary.get("intent_digest")
     if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
         unit_schedule_error("Logical staging requires exact intent identity")
+    if migration is not None:
+        _,records=split_migration_prefix(migration,records,digest)
     if any(old.get("intent_digest") != digest for old, _ in records):
         unit_schedule_error("Logical staging cannot cross intent revisions without retained lineage")
     writer_seen = any(dispatch_authority(schedule, old)[0] == "writer" for old, _ in records)
+    if kind == "repair":
+        repair=boundary["unit_post_repair"]
+        if (not writer_accepted(schedule,records,digest)
+                or type(boundary.get("entry_sequence")) is not int
+                or boundary["entry_sequence"]<repair["entry_sequence"]
+                or not any(b.get("state")=="TESTING" and b.get("entry_sequence",0)<repair["entry_sequence"]
+                           and e.get("outcome")=="failed" and e.get("receipt")==repair.get("failure_receipt")
+                           for b,e in records)):
+            unit_schedule_error("Logical POST repair lacks accepted writer and exact failed test frontier")
+        return
     if kind == "earlier" and writer_seen:
         raise CheckError("earlier_after_writer_deadline", "Earlier logical checkpoint after writer attempt")
     if kind == "earlier" and identity.startswith("checkpoint:"):
@@ -263,15 +389,27 @@ def required_earlier_units(plan, schedule):
     return sorted(required & earlier)
 
 
-def require_writer_frontier(root, state, plan, schedule, boundary, records, *, historical=False):
+def require_writer_frontier(root, state, plan, schedule, boundary, records, *, historical=False,
+                            settling=False):
     """A writer must not permanently strand required pre-writer work."""
-    if not unit_schedule(schedule) or dispatch_authority(schedule, boundary)[0] != "writer":
+    if not unit_schedule(schedule):
+        return
+    kind,_=dispatch_authority(schedule,boundary)
+    if kind not in ("writer","repair"):
         return
     from knowledge_execution_units import satisfied_receipts
+    uid=boundary.get("execution_unit_id")
     required = required_earlier_units(plan, schedule)
+    if kind=="repair":
+        if uid in schedule["allowed_before_writer_units"]:
+            return
+        if uid!=schedule["writer_unit_id"]:
+            required=sorted(set(required)|{schedule["writer_unit_id"]})
     # Reuse the exact receipt/freshness checks, not an accepted outcome flag.
     satisfied_receipts(root, state, plan, records, boundary["intent_digest"],
-                       required, historical=historical)
+                       required, historical=historical,
+                       target_unit=boundary.get("execution_unit_id"),
+                       active_boundary=boundary if settling or historical else None)
 
 
 UNIT_DEBT_CONTRACT = "knowledge-unit-debt/v1"
@@ -296,7 +434,8 @@ def _debt_keys(value, paths):
     return keys
 
 
-def unit_debt_checkpoint(intent, schedule, boundary, preflight, receipt, previous_ref, previous, *, ordinary_success):
+def unit_debt_checkpoint(intent, schedule, boundary, preflight, receipt, previous_ref, previous, *, ordinary_success,
+                         migration=None):
     """Derive receipt-owned debt lineage from actual checked reconciliation.
 
     The existing reconciliation engine remains the source of obligation
@@ -307,9 +446,9 @@ def unit_debt_checkpoint(intent, schedule, boundary, preflight, receipt, previou
     """
     from check_knowledge_targets import RECONCILE_CONTRACT
     validate_unit_schedule(schedule)
-    if (intent.get("staging_schedule") != schedule or intent.get("enabled") is not True
-            or intent.get("previous_intent_digest") is not None):
-        unit_schedule_error("Logical debt requires fresh approved enabled intent and exact schedule")
+    if intent.get("staging_schedule") != schedule or intent.get("enabled") is not True:
+        unit_schedule_error("Logical debt requires approved enabled intent and exact schedule")
+    anchor=validate_migration(intent,schedule,migration)
     kind, identity = dispatch_authority(schedule, boundary)
     digest = boundary.get("intent_digest")
     if (not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
@@ -340,6 +479,8 @@ def unit_debt_checkpoint(intent, schedule, boundary, preflight, receipt, previou
     if (preflight.get("latest_result_sha256") != prior_sha
             or receipt.get("latest_result_sha256") != prior_sha):
         unit_schedule_error("Logical debt predecessor differs from checked result lineage")
+    if previous is None and anchor is not None:
+        verify_migration_preflight(anchor,preflight)
     if previous is not None:
         prior = checkpoint(previous, "result")
         if before - prior or after - prior:
@@ -377,7 +518,8 @@ def unit_debt_checkpoint(intent, schedule, boundary, preflight, receipt, previou
             "previous_result": deepcopy(previous_ref), "ordinary_success": ordinary_success,
             "pending_before": [list(key) for key in sorted(before)],
             "pending_after": [list(key) for key in sorted(after)],
-            "disposition": disposition}
+            "disposition": disposition,
+            **({"migration_digest":canonical_digest(migration)} if anchor is not None and previous is None else {})}
 
 
 def pending_reservation_issue(schedule,preflight,did,stage,*,boundary=None):

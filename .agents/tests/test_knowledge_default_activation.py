@@ -221,13 +221,20 @@ class DefaultActivationTests(unittest.TestCase):
                 legacy["execution"].pop("project_knowledge",None)
                 legacy["workflow_definition_version"]=5
                 self.save(ws,ref,legacy)
+                legacy_bytes=(root/ref).read_bytes()
                 self.cli(root,"validate_runtime_state.py","--state",ref,ok=False)
+                self.assertEqual((root/ref).read_bytes(),legacy_bytes)
+                if name in DELIVERY:
+                    self.cli(root,"knowledge_runtime.py","--state",ref,"--phase","native-enrollment-check",ok=False)
+                    self.assertEqual((root/ref).read_bytes(),legacy_bytes)
                 terminal="CANCELLED"
                 agent,approval_required,_=model(root,name)[0][terminal]
                 legacy.update(current_state=terminal,active_agent=agent,status="cancelled")
                 legacy["approval"]["required"]=approval_required
                 self.save(ws,ref,legacy)
+                terminal_bytes=(root/ref).read_bytes()
                 self.cli(root,"validate_runtime_state.py","--state",ref)
+                self.assertEqual((root/ref).read_bytes(),terminal_bytes)
                 if name=="wf_code_review":
                     self.assertNotIn("project_knowledge",state["execution"])
                     self.save(ws,ref,state)
@@ -378,6 +385,12 @@ class DefaultActivationTests(unittest.TestCase):
     def test_w05d_explicit_planning_trace_protected_lifecycle(self):
         integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,
             b2_profile=True,closure_unindexed="all",planning_trace=True)
+
+    def test_w06_traced_protected_redelivery_lifecycle(self):
+        # The legacy protected delivery path performs same-cycle redelivery,
+        # stale receipt refusal and budget checks before historical replay.
+        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,
+            b2_profile=True,planning_trace=True)
 
     def test_w05d_explicit_planning_trace_unit_lifecycle(self):
         integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,

@@ -977,6 +977,35 @@ execution_units:
             with self.assertRaises(CheckError):
                 dependency_revalidation(Path("."),state,plan,records,new,snapshot,historical=True)
 
+    def test_w06_rt17_accepted_unit_requires_compile_and_no_blocking_gap(self):
+        """RT17: an accepted receipt alone cannot satisfy the unit gate."""
+        from knowledge_execution_units import verify_completion
+        from check_knowledge_targets import canonical_digest
+        paths = ["src/A.java"]
+        snapshot = {paths[0]: {"sha256": "b" * 64, "mode": 420}}
+        boundary = {"execution_unit_id": "TASK-001", "allowed_paths": paths,
+                    "execution_unit_scope_digest": canonical_digest(paths),
+                    "execution_unit_projection_digest": "a" * 64}
+        completion = {"unit_id": boundary["execution_unit_id"],
+                      "scope_digest": boundary["execution_unit_scope_digest"],
+                      "projection_digest": boundary["execution_unit_projection_digest"],
+                      "actual_paths": paths, "snapshot": snapshot}
+        receipt = {"outcome": "not_enabled", "ordinary_success": True,
+                   "pending": [], "findings": [], "staging_schedule": None,
+                   "execution_unit_completion": completion}
+        payload = {"result": {"compile_validation": {"result": "passed"}},
+                   "gaps": [{"blocking": False}]}
+        for historical in (False, True):
+            with self.subTest(historical=historical), \
+                    patch("knowledge_execution_units.unit_snapshot", return_value=snapshot):
+                self.assertEqual(verify_completion(Path("."), boundary, receipt, payload,
+                                                   paths, historical=historical), completion)
+                for invalid in ({**payload, "gaps": [{"blocking": True}]},
+                                {**payload, "result": {"compile_validation": {"result": "failed"}}}):
+                    with self.assertRaisesRegex(CheckError, "Unit completion lacks substantive"):
+                        verify_completion(Path("."), boundary, receipt, invalid, paths,
+                                          historical=historical)
+
     def test_w04_unsupported_revalidation_and_allocated_revision_admission(self):
         from knowledge_execution_units import (projection, require_supported_execution,
                                                 pre_unit_revision, make_completion)
@@ -993,9 +1022,10 @@ execution_units:
                   "must_reconcile_by":UNIT_DEADLINE}
         shared={**plan,"execution_unit_projection":projection(raw.replace(
             "paths: [src/B.java]","paths: [src/A.java, src/B.java]\n    handover_paths: [src/A.java]").encode(),paths)}
+        require_supported_execution({},shared,{"staging_schedule":None})
         for k,p,scope,code in (
             ({},plan,{"staging_schedule":schedule},"execution_unit_revalidation_unsupported"),
-            ({},shared,{"staging_schedule":None},"execution_unit_revalidation_unsupported"),
+            ({},shared,{"staging_schedule":schedule},"execution_unit_revalidation_unsupported"),
             ({"contract_profile":"knowledge-core/harness-v1"},plan,{"staging_schedule":None},"execution_units_not_enabled")):
             with self.subTest(code=code),self.assertRaises(CheckError) as failure:
                 require_supported_execution(k,p,scope)
@@ -1226,10 +1256,108 @@ execution_units:
             core.require_writer_scope(schedule,debt,boundary["dispatch_id"],boundary["state"],["doc.md"],boundary=boundary)
         with self.assertRaises(CheckError):
             core.require_pending_reservation({},schedule,debt,later["dispatch_id"],later["state"],boundary=later)
+        repair={**writer,"entry_sequence":5,"unit_post_repair":{
+            "contract":"knowledge-unit-post-repair/v1","entry_sequence":5,"failure_receipt":{"ref":"forged"}}}
+        self.assertEqual(staging_slot(schedule,repair),"repair:unit:TASK-002")
+        self.assertFalse(deferral_allowed(schedule,repair))
+        self.assertFalse(writer_accepted(schedule,[(repair,accepted)],digest))
+        with self.assertRaises(CheckError):
+            core.check_dispatch_schedule({},schedule,repair,[(writer,accepted)],[])
+        with self.assertRaises(CheckError):
+            core.require_pending_reservation({},schedule,debt,repair["dispatch_id"],repair["state"],boundary=repair)
         legacy={"writer_dispatch_id":"try-1","before_writer_dispatch_ids":["try-2"]}
         self.assertEqual(staging_slot(legacy,early),"try-1")
         self.assertFalse(deferral_allowed(legacy,early))
         self.assertTrue(deferral_allowed(legacy,retry))
+
+    def test_w06_partial_unit_attempts_preserve_consumed_budget(self):
+        from knowledge_execution_units import partial_unit_attempts
+        from check_knowledge_targets import canonical_digest
+        units={"TASK-001":{"paths":["src/a.py"]},"TASK-002":{"paths":["src/b.py"]},
+               "TASK-003":{"paths":["src/c.py"]}}
+        slots={uid:"slot-"+uid for uid in units}
+        digest="a"*64
+        projection="b"*64
+        def record(uid,attempt,outcome):
+            did=uid+"-"+str(attempt)
+            b={"state":"IMPLEMENTATION","role":"implementer","execution_unit_id":uid,
+               "intent_digest":digest,"slot_id":slots[uid],"attempt":attempt,"dispatch_id":did,
+               "execution_unit_projection_digest":projection,
+               "execution_unit_scope_digest":canonical_digest(units[uid]["paths"]),
+               "allowed_paths":units[uid]["paths"]}
+            e={"dispatch_id":did,"outcome":outcome,"receipt":{"ref":did+"-receipt"},
+               "return":{"ref":did+"-return"},"boundary":{"ref":did+"-boundary"}}
+            return b,e
+        accepted=record("TASK-001",1,"accepted")
+        failed=record("TASK-002",1,"failed")
+        ledger=partial_unit_attempts(units,slots,[accepted,failed],digest,projection)
+        self.assertEqual(ledger["TASK-001"]["remaining_original_attempts"],0)
+        self.assertEqual(ledger["TASK-002"]["remaining_original_attempts"],1)
+        self.assertEqual(ledger["TASK-003"]["remaining_original_attempts"],2)
+        exhausted=record("TASK-002",2,"failed")
+        self.assertEqual(partial_unit_attempts(units,slots,[accepted,failed,exhausted],digest,projection)
+                         ["TASK-002"]["remaining_original_attempts"],0)
+        for bad in ([accepted,record("TASK-001",2,"failed")],
+                    [failed,exhausted,record("TASK-002",3,"failed")],
+                    [record("TASK-002",2,"failed")],
+                    [failed,failed],
+                    [({**failed[0],"intent_digest":"c"*64},failed[1])],
+                    [({**failed[0],"slot_id":"forged"},failed[1])],
+                    [({**failed[0],"allowed_paths":["src/a.py"]},failed[1])],
+                    [(failed[0],{**failed[1],"receipt":None})],
+                    [(failed[0],{**failed[1],"outcome":"interrupted"})]):
+            with self.assertRaises(CheckError):
+                partial_unit_attempts(units,slots,bad,digest,projection)
+
+    def test_w06_migrated_repair_eligibility_is_not_generic_cross_intent_authority(self):
+        from knowledge_execution_units import repair_intent_eligible, UNIT_REVISION_CONTRACT
+        from knowledge_staging_schedule import LOGICAL_MIGRATION_CONTRACT
+        previous="a"*64
+        projection="b"*64
+        schedule="c"*64
+        fresh={"previous_intent_digest":None}
+        self.assertTrue(repair_intent_eligible(fresh))
+        self.assertFalse(repair_intent_eligible({**fresh,"unit_revision":{}}))
+        proof={"contract":UNIT_REVISION_CONTRACT,"previous_intent":{"sha256":previous},
+               "projection_digest":projection,"logical_debt_migration":{
+                   "contract":LOGICAL_MIGRATION_CONTRACT,"schedule_digest":schedule}}
+        plan={"previous_intent_digest":previous,"unit_revision":proof,
+              "unit_staging_candidate":{"projection_digest":projection,"schedule_digest":schedule},
+              "execution_unit_projection":{"units_digest":projection}}
+        self.assertTrue(repair_intent_eligible(plan))
+        for bad in ({**plan,"unit_revision":None},{**plan,"previous_intent_digest":"d"*64},
+                    {**plan,"unit_revision":{**proof,"contract":"knowledge-post-unit-remediation/v1"}},
+                    {**plan,"unit_revision":{**proof,"projection_digest":"d"*64}},
+                    {**plan,"unit_revision":{**proof,"logical_debt_migration":None}},
+                    {**plan,"unit_staging_candidate":{**plan["unit_staging_candidate"],"schedule_digest":"d"*64}},
+                    {**plan,"execution_unit_projection":{},"unit_staging_candidate":{},
+                     "unit_revision":{**proof,"projection_digest":None,"logical_debt_migration":{
+                         "contract":LOGICAL_MIGRATION_CONTRACT}}},
+                    {**plan,"previous_intent_digest":"invalid"}):
+            self.assertFalse(repair_intent_eligible(bad))
+
+    def test_w06_repeated_migration_prefix_refuses_reorder_or_allocation(self):
+        from knowledge_staging_schedule import split_migration_prefix
+        from check_knowledge_targets import canonical_digest
+        a,b,c="a"*64,"b"*64,"c"*64
+        def record(digest):
+            return ({"intent_digest":digest,"state":"PRE_IMPLEMENT_TESTING"},{"outcome":"failed"})
+        prefix=[record(a),record(b)]
+        proof={"closed_count":2,"closed_digest":canonical_digest(prefix),
+               "previous_intent":{"sha256":b},"previous_migration_digest":"d"*64}
+        self.assertEqual(split_migration_prefix(proof,prefix+[record(c)],c),(prefix,[record(c)]))
+        for bad in ([record(b),record(a)], [record(a),record(c)], [record(b),record(b)],
+                    [record(a),({**record(b)[0],"execution_unit_id":"TASK-001"},record(b)[1])]):
+            # Even a repinned prefix is not permission to reorder, revisit or
+            # import a consumed implementation allocation.
+            with self.assertRaises(CheckError):
+                split_migration_prefix({**proof,"closed_digest":canonical_digest(bad)},bad,c)
+        revisit=prefix+[record(a),record(b)]
+        with self.assertRaises(CheckError):
+            split_migration_prefix({**proof,"closed_count":4,"closed_digest":canonical_digest(revisit)},revisit,c)
+        missing={key:value for key,value in proof.items() if key!="previous_migration_digest"}
+        with self.assertRaises(CheckError):
+            split_migration_prefix(missing,prefix,c)
 
     def test_w04d_low_level_reconciliation_keeps_activation_hold(self):
         import argparse
@@ -1264,20 +1392,26 @@ execution_units:
         writer={"dispatch_id":"writer-1","execution_unit_id":"TASK-003","state":"IMPLEMENTATION",
                 "role":"implementer","slot_version":2,"intent_digest":"a"*64}
         self.assertEqual(required_earlier_units(plan,schedule),["TASK-001","TASK-002"])
-        for historical in (False,True):
-            with patch("knowledge_execution_units.satisfied_receipts",
-                       side_effect=CheckError("execution_unit_projection_invalid","unsatisfied")) as gate:
-                with self.assertRaises(CheckError):
-                    require_writer_frontier(Path("."),{},plan,schedule,writer,[],historical=historical)
-                gate.assert_called_once_with(Path("."),{},plan,[],"a"*64,["TASK-001","TASK-002"],
-                                             historical=historical)
-            with patch("knowledge_execution_units.satisfied_receipts") as gate:
-                require_writer_frontier(Path("."),{},plan,schedule,writer,[],historical=historical)
-                gate.assert_called_once()
-                gate.reset_mock()
-                require_writer_frontier(Path("."),{},plan,schedule,{**writer,"execution_unit_id":"TASK-002"},
-                                        [],historical=historical)
-                gate.assert_not_called()
+        for historical,settling in ((False,False),(False,True),(True,False)):
+            with self.subTest(historical=historical,settling=settling):
+                expected={"historical":historical,"target_unit":"TASK-003",
+                          "active_boundary":writer if historical or settling else None}
+                with patch("knowledge_execution_units.satisfied_receipts",
+                           side_effect=CheckError("execution_unit_projection_invalid","unsatisfied")) as gate:
+                    with self.assertRaises(CheckError):
+                        require_writer_frontier(Path("."),{},plan,schedule,writer,[],
+                                                historical=historical,settling=settling)
+                    gate.assert_called_once_with(Path("."),{},plan,[],"a"*64,["TASK-001","TASK-002"],
+                                                 **expected)
+                with patch("knowledge_execution_units.satisfied_receipts") as gate:
+                    require_writer_frontier(Path("."),{},plan,schedule,writer,[],
+                                            historical=historical,settling=settling)
+                    gate.assert_called_once_with(Path("."),{},plan,[],"a"*64,["TASK-001","TASK-002"],
+                                                 **expected)
+                    gate.reset_mock()
+                    require_writer_frontier(Path("."),{},plan,schedule,{**writer,"execution_unit_id":"TASK-002"},
+                                            [],historical=historical,settling=settling)
+                    gate.assert_not_called()
 
     def test_w04d_debt_checkpoint_retains_failed_writer_and_rejects_rollback(self):
         from knowledge_staging_schedule import (UNIT_SCHEDULE_CONTRACT, UNIT_DEADLINE,

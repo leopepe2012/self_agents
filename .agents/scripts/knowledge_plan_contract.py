@@ -260,6 +260,21 @@ def revision_projection(root,workflow,ref,raw,path,*,historical=False):
             seen.add(mid)
         if any(x.startswith("VP-") and x not in ids for x in refs):
             reject("Verification revision mapping references missing VP ID")
+    # Versioned owners declare the authoritative machine-readable rows.
+    # A caller-supplied projection with the right source hash but fabricated
+    # case/mapping contents must not evade protected-success comparisons.
+    from knowledge_plan_trace import declaration, rows
+    declared=declaration(raw,"verification_plan")
+    if declared is not None:
+        owner=declared.get("verification_plan")
+        if not isinstance(owner,dict):
+            reject("Versioned verification revision requires an owner verification object")
+        owner_cases=rows(owner,"cases","VP")
+        owner_mapping=owner.get("verification_mapping",[])
+        if (ids!=owner_cases or not isinstance(owner_mapping,list)
+                or sorted(canonical_digest(row) for row in mapping)
+                   !=sorted(canonical_digest(row) for row in owner_mapping)):
+            reject("Verification revision projection differs from authoritative versioned verification rows")
     return ids,mapping
 
 
@@ -437,6 +452,10 @@ def verification_revision_details(root,state,ref,*,draft=False):
     violations=protected_case_violations(root,state,before_projection,after_projection)
     if violations:
         reject("Protected verification cases cannot change: "+", ".join(violations))
+    return revision_summary(ref,value,original,before,after,before_projection,after_projection)
+
+
+def revision_summary(ref,value,original,before,after,before_projection,after_projection):
     import difflib
     old_cases,_=before_projection
     new_cases,_=after_projection
@@ -474,3 +493,5 @@ def verify_revision_history(root,state,plan,prior_plan,prior_intent,entry):
     violations=protected_case_violations(root,state,old,new,entry_limit=entry)
     if violations:
         reject("Historical protected verification cases changed: "+", ".join(violations))
+    if details!=revision_summary(details["evidence"],value,original,before,after,old,new):
+        reject("Historical verification revision summary differs from approved evidence")

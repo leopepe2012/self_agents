@@ -346,6 +346,16 @@ def recovery_status(root,state):
         if binding:
             result["binding_owner"]=binding["session_sha256"]
         result["recovery_guidance"]=guidance+" Do not directly rebind a live workflow."
+        # Read-only diagnostic for the bounded partial logical frontier; a
+        # report or refusal must never change existing recovery authorization.
+        if state.get("current_state")=="IMPLEMENTATION" and "contract_profile" not in k:
+            from knowledge_execution_units import current_projection,partial_unit_frontier
+            plan=current_projection(root,state)
+            if plan.get("unit_staging_candidate"):
+                try:
+                    result["partial_unit_revision_frontier"]=partial_unit_frontier(root,state)
+                except CheckError as exc:
+                    result["partial_unit_revision_issue"]={"code":exc.code,"detail":str(exc)}
         return result
     b=pointer(root,workflow,active)
     chain=inspect_lifecycle(root,workflow,active,b,k.get("dispatch_claim"),owner=b.get("native_owner"))
@@ -933,7 +943,13 @@ def historical_stage(root,state,intent,boundary,resolution,previous,*,prior_reco
     receipt_identity(readiness,phase,allowed_outcomes)
     verify_writable_paths(plan, readiness.get("changed_paths"))
     if unit_schedule(schedule):
-        from knowledge_staging_schedule import _debt_keys, pending_reservation_issue, writer_scope_issue
+        from knowledge_staging_schedule import (_debt_keys, pending_reservation_issue, writer_scope_issue,
+                                                logical_migration,validate_migration,verify_migration_baseline)
+        anchor=validate_migration(intent,schedule,logical_migration(plan))
+        if not previous and anchor is not None:
+            if boundary["contract"]!=MUTATION:
+                reject("Historical logical migration requires first mutating-stage checkpoint")
+            verify_migration_baseline(anchor,readiness,read(boundary["baseline"]),intent)
         pending = _debt_keys(readiness.get("pending"),set(intent["planned_paths"]))
         if previous:
             earlier = read(previous)
@@ -1007,7 +1023,8 @@ def historical_stage(root,state,intent,boundary,resolution,previous,*,prior_reco
         if unit_schedule(schedule):
             proof = unit_debt_checkpoint(intent, schedule, boundary, readiness, receipt, previous,
                                          read(previous) if previous else None,
-                                         ordinary_success=resolution["outcome"]=="accepted")
+                                         ordinary_success=resolution["outcome"]=="accepted",
+                                         migration=logical_migration(plan))
             if receipt.get("unit_debt") != proof:
                 reject("Historical logical debt receipt differs from retained lineage")
         elif "unit_debt" in receipt:
@@ -1149,11 +1166,15 @@ def historical(root, state):
                                   "history":state["history"][:entry]},digest)!=boundary["slot_id"]):
                 profile = "harness" if harness_profile(k) else "B3"
                 reject("Historical " + profile + " allocation differs from derived logical slot")
-        from knowledge_staging_schedule import effective_schedule, staging_slot, writer_accepted
+        from knowledge_staging_schedule import effective_schedule, staging_slot, writer_accepted,unit_schedule
         schedule,_=effective_schedule(root,state,intents[digest],intent_ref=intent_refs[digest],
                                       frontier=len(seen),entry_sequence=entry,historical=True)
         if schedule:
-            check_dispatch_schedule(k, schedule, boundary, seen, prior, historical=True)
+            plan=None
+            if unit_schedule(schedule):
+                provenance=pointer(root,workflow,boundary["intent_provenance"],historical=True)
+                plan=pointer(root,workflow,provenance["plan_check"],historical=True)
+            check_dispatch_schedule(k, schedule, boundary, seen, prior, historical=True,plan=plan)
             if boundary["contract"]==MUTATION and boundary.get("staging_slot")!=staging_slot(schedule, boundary):
                 reject("Historical staging slot differs from schedule")
             if boundary["contract"]==REVIEW and not writer_accepted(schedule, seen, digest):

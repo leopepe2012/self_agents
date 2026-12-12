@@ -156,17 +156,28 @@ def verify(root,state,intents,intent_refs,ordered,records):
         from knowledge_plan_trace import verify_retained as verify_planning_trace
         trace_graph=verify_planning_trace(root,plan,historical=True,approval=approval)
         if i:
-            from knowledge_execution_units import pre_unit_revision
+            from knowledge_execution_units import (pre_unit_revision, post_unit_revision,
+                POST_UNIT_REVISION_CONTRACT, unit_revision_approval, verify_post_unit_intent,verify_pre_migration_intent)
             old_plan=pointer(root,workflow,prior["plan_check"],historical=True)
             if old_plan.get("planning_trace") and trace_graph is None:
                 reject("Historical reapproval silently drops approved planning trace")
             if "execution_unit_projection" in old_plan or "execution_unit_projection" in plan:
                 previous_intent=intents[ordered[i-1]]
                 prefix=[(b,e) for b,e in records if b["entry_sequence"]<entry]
-                expected=pre_unit_revision(root,workflow,intent_refs[ordered[i-1]],prior["plan_check"],
-                    previous_intent,old_plan,plan,scope,prefix,historical=True)
+                post=plan.get("unit_revision",{}).get("contract")==POST_UNIT_REVISION_CONTRACT
+                if post:
+                    expected=post_unit_revision(root,state,intent_refs[ordered[i-1]],prior["plan_check"],
+                        previous_intent,old_plan,plan,scope,prefix,entry=entry,historical=True)
+                    unit_revision_approval(root,workflow,plan,approval,historical=True)
+                    verify_post_unit_intent(previous_intent,intent,plan)
+                    from knowledge_plan_trace import verify_post_unit_trace_revision
+                    verify_post_unit_trace_revision(root,old_plan,plan,historical=True)
+                else:
+                    expected=pre_unit_revision(root,workflow,intent_refs[ordered[i-1]],prior["plan_check"],
+                        previous_intent,old_plan,plan,scope,prefix,historical=True)
+                    verify_pre_migration_intent(previous_intent,intent,plan)
                 if (plan.get("unit_revision")!=expected or value.get("revision_decision")
-                        or value.get("source_state")!="PLAN_REVIEW"
+                        or value.get("source_state")!=("REMEDIATION_APPROVAL" if post else "PLAN_REVIEW")
                         or approval["knowledge_approval_ref"]==previous_intent["approval_ref"]
                         or expected["previous_result"]!={"ref":intent["previous_result_ref"],
                                                          "sha256":intent["previous_result_digest"]}):
@@ -227,6 +238,10 @@ def verify(root,state,intents,intent_refs,ordered,records):
             reject("Invalid historical session owner")
         revision=value.get("revision_decision")
         same_approval=prior is not None and prior["approval"]["knowledge_approval_ref"]==intent["approval_ref"]
+        if same_approval:
+            from knowledge_plan_trace import verify_same_approval_revision
+            verify_same_approval_revision(pointer(root,workflow,prior["plan_check"],historical=True),
+                                          plan,direct=bool(revision))
         if revision:
             if not same_approval or not i:
                 reject("Historical direct revision lacks predecessor approval")

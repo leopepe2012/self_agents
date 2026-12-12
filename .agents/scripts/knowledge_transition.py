@@ -260,6 +260,22 @@ def settled_frontier(root,state):
     return digest_bytes(evidence_bytes(root,f".agents/orchestration/runtime/{workflow}.json"))
 
 
+def implementation_exit_aggregate(root,state):
+    """Live mandatory-unit and logical debt gate for implementation exit."""
+    from knowledge_execution_units import aggregate, current_projection, reuse_only_paths
+    k=state["execution"]["project_knowledge"]
+    workflow=state["workflow_id"]
+    plan=current_projection(root,state)
+    proof=aggregate(root,state,plan,closed(root,workflow,k),k["intent"]["sha256"])
+    if proof is not None and ("knowledge_writer_receipt" in proof or reuse_only_paths(plan)):
+        from knowledge_core import reconcile
+        current_k,intent,current_workflow=context(root,state)
+        preflight=reconcile(root,current_workflow,current_k,intent,"preflight",state=state)
+        if preflight.get("pending") != []:
+            reject("Implementation exit has live outstanding logical knowledge debt")
+    return proof
+
+
 def proposal(root, state, request, *, audit=None):
     if audit is None:
         audit={}
@@ -426,16 +442,8 @@ def proposal(root, state, request, *, audit=None):
             _, resolution, payload = current_return(root, state, event, advisor_route=advisor_route)
         audit["resolution"]=k["boundary_history"][-1]
         if source=="IMPLEMENTATION" and target=="TESTING":
-            from knowledge_execution_units import aggregate, current_projection, reuse_only_paths
-            plan=current_projection(root,state)
-            proof=aggregate(root,state,plan,closed(root,workflow,k),k["intent"]["sha256"])
+            proof=implementation_exit_aggregate(root,state)
             if proof is not None:
-                if "knowledge_writer_receipt" in proof or reuse_only_paths(plan):
-                    from knowledge_core import reconcile
-                    current_k,intent,current_workflow=context(root,state)
-                    preflight=reconcile(root,current_workflow,current_k,intent,"preflight",state=state)
-                    if preflight.get("pending") != []:
-                        reject("Implementation exit has live outstanding logical knowledge debt")
                 audit["execution_unit_aggregate"]=proof
         if source=="PREPARE_CODEBASE" and event=="codebase_prepared":
             from knowledge_stage_evidence import verify_preparation
@@ -694,6 +702,14 @@ def _publish(root, ref, expected, request, *, update=False):
             committed_bytes=canonical_bytes(updated)
             staged = _temporary(target.parent,committed_bytes)
             try:
+                # RT32: state CAS alone cannot detect live unit evidence drift.
+                # Revalidate the original stage against the exact staged proof
+                # under the existing publication lock, before state replacement.
+                aggregate_proof=audit.get("execution_unit_aggregate")
+                if aggregate_proof is not None:
+                    worktree.require_parent_idle(root,workflow)
+                    if implementation_exit_aggregate(root,state)!=aggregate_proof:
+                        reject("Implementation exit aggregate changed before CAS")
                 boundary="replace"
                 replace_locked(staged,target,expected)
                 boundary="cleanup"
