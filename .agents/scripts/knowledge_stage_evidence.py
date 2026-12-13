@@ -1207,3 +1207,107 @@ def dependent_evidence(root,state,payload,phase=None):
                 paths.add(row["origin_evidence_ref"])
         refs["case_evidence"]=[dependency_pointer(root,ref) for ref in sorted(paths)]
     return refs
+
+
+# --- S raw-versus-effective gate (DEC-006) -----------------------------------
+# Raw results stay raw. A shortfall is deferrable only when it is a concrete,
+# nonblocking, actually observed gap; the effective gate subtracts verified
+# individual decisions and never manufactures a passing result.
+EFFECTIVE_EVENTS={"TESTING":"tests_passed","CODE_REVIEW":"review_accepted"}
+BLOCKING_TEST_CLASSES={"production_code","unknown"}
+BLOCKING_LEVELS={"Critical","High"}
+
+
+def _shortfall(items,obligation_id,category,blocking):
+    prior=items.get(obligation_id)
+    if prior is not None:
+        blocking=blocking or prior["blocking"]
+    items[obligation_id]={"category":category,"allowed":() if blocking else (category,),"blocking":blocking}
+
+
+def shortfalls(root,workflow,boundary,resolution,payload,*,historical=False):
+    """Individual shortfalls of one closed gate result, from retained evidence only.
+
+    Unprovable or unsafe facts become blocking items; a missing receipt alone
+    proves nothing. `actual_execution` is a real final run or completed review.
+    """
+    from knowledge_core import pointer
+    items={}
+    actual=False
+    gate=boundary["state"]
+    raw_event=payload.get("proposed_event")
+    if gate=="TESTING":
+        receipt=pointer(root,workflow,resolution["receipt"],historical=historical) if resolution.get("receipt") else {}
+        if receipt.get("tester_delivery") is None or receipt.get("tester_plan") is None:
+            _shortfall(items,"missing_test_report","unmet_test",True)
+        else:
+            report=pointer(root,workflow,receipt["tester_delivery"],historical=historical)
+            plan=pointer(root,workflow,receipt["tester_plan"],historical=historical)
+            selected=[case for values in (plan.get("selected_cases") or {}).values()
+                      if isinstance(values,list) for case in values]
+            rows={row.get("case_id"):row for row in report.get("case_results",[]) if isinstance(row,dict)}
+            failures=[row for row in report.get("failures",[]) if isinstance(row,dict)]
+            classes={row["case_id"]:row.get("classification") for row in failures if row.get("case_id")}
+            actual=any(row.get("evidence_mode")=="executed" and row.get("result") in ("passed","failed")
+                       for row in rows.values())
+            for case in selected:
+                row=rows.get(case)
+                if row is not None and row.get("result")=="passed":
+                    continue
+                observed=row is not None and row.get("result") in ("failed","blocked")
+                klass=classes.get(case)
+                blocking=klass in BLOCKING_TEST_CLASSES or (observed and klass is None)
+                _shortfall(items,case,"environment_check" if klass=="environment_or_tooling" else "unmet_test",blocking)
+            for index,row in enumerate(failures):
+                if not row.get("case_id"):
+                    _shortfall(items,f"report_failure_{index}","unmet_test",True)
+    elif gate=="CODE_REVIEW":
+        result=payload.get("result") if isinstance(payload.get("result"),dict) else {}
+        summary=result.get("review_summary") if isinstance(result.get("review_summary"),dict) else {}
+        actual=resolution.get("completed_review_cycle") is not None and raw_event in ("review_accepted","findings_found")
+        if summary.get("assessment")=="block":
+            _shortfall(items,"review_blocked","review_finding",True)
+        for field,category in (("review_findings","review_finding"),("documentation_comment_findings","documentation")):
+            for finding in result.get(field) or []:
+                if not isinstance(finding,dict) or not isinstance(finding.get("id"),str) or not finding["id"].strip():
+                    _shortfall(items,f"malformed_{field}","review_finding",True)
+                    continue
+                blocking=finding.get("level") in BLOCKING_LEVELS or finding.get("blocking") is True
+                _shortfall(items,finding["id"],category,blocking)
+                if category=="documentation" and not blocking:
+                    items[finding["id"]]["allowed"]=("documentation","comment")
+    else:
+        _shortfall(items,"gate_never_deferrable","unmet_test",True)
+    if not items:
+        # A non-success raw result with no recognizable shortfall is unexplained.
+        _shortfall(items,"unexplained_result","unmet_test",True)
+    return {"items":items,"actual_execution":actual,"raw_event":raw_event}
+
+
+def effective_gate(root,state,boundary,resolution,payload,*,historical=False,upto_entry=None):
+    """S-only effective event for one closed gate, or None.
+
+    Raw status stays in state; the effective event exists only when every raw
+    shortfall has a freshly re-verified individual decision, a real final run
+    or completed review exists and no blocking item remains.
+    """
+    from workflow_definition import s_profile
+    from advisor_reconciliation_runtime import deferred_debt
+    k=state["execution"]["project_knowledge"]
+    effective=EFFECTIVE_EVENTS.get(boundary["state"])
+    raw=payload.get("proposed_event")
+    if not s_profile(k) or effective is None or raw in (None,effective):
+        return None
+    info=shortfalls(root,state["workflow_id"],boundary,resolution,payload,historical=historical)
+    covered={}
+    for row in deferred_debt(root,state,historical=historical,upto_entry=upto_entry):
+        spec=info["items"].get(row["obligation_id"])
+        if (row["boundary"]==resolution["boundary"] and row["gate"]==boundary["state"]
+                and spec is not None and row["category"] in spec["allowed"]):
+            covered[row["obligation_id"]]=row["key"]
+    remaining=sorted(set(info["items"])-set(covered))
+    if (not info["actual_execution"] or remaining
+            or any(spec["blocking"] for spec in info["items"].values())):
+        return None
+    return {"raw_event":raw,"effective_event":effective,"decisions":[covered[i] for i in sorted(covered)],
+            "remaining":[]}

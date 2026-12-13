@@ -60,6 +60,14 @@ the shared schedule exception. When redispatch remains illegal, use fresh actual
 cancellation at the settled frontier, or the existing independent operational failure route;
 never fabricate a tester result, BLOCKED cause or no-start resolution.
 
+**S hold:** `knowledge-core/flex-v2` (S) is held the same way: `S_PROFILE_WRITER_ENABLED` stays
+false, S exists only in isolated fixtures, and creation needs the same coordinated rollout plus
+separate installed/CI acceptance and release authorization. In an already pinned S workflow, route
+correction decisions, retry grants, replacements and corrections only through the guarded
+operations in the [S section](./contracts/RUNTIME_CONTRACT.md#s-flexible-guard-profile-creation-disabled);
+a deferral never turns a raw failed or blocked result into success and no BLOCKED exit is required
+when a decision is available.
+
 1. Normalize the request and keep clarification open when a missing fact could change workflow choice, scope, or approval.
 2. Load the planning contract and select the workflow from the requested outcome. Load the runtime and dispatch contracts before creating or resuming state and before every child dispatch, applying the contract reload rule above to a contract already loaded in this session; follow the selected workflow state model as topology authority.
    - For new feature, bug and quick-update delivery, definition 6 requires [default core v2](./contracts/RUNTIME_CONTRACT.md#default-v6-core-lifecycle). Materialize the canonical template and use `knowledge_core_bind` from the actual OMP main session before any child. Verify the initialized record. Missing runtime capability blocks setup; no v1/pilot/native fallback. Standalone code review and DIRECT do not enroll; independent advisor enrollment remains separate. Historical v5 is read-only here; resume it only on the pinned harness.

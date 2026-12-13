@@ -64,7 +64,40 @@ def capture(root,state,request,*,plan_snapshot=None):
         value["owner_epoch"]=len(k.get("owner_transfers",[]))
     if plan_snapshot is not None:
         value["plan_snapshot"]=plan_snapshot
+    from workflow_definition import s_profile
+    if s_profile(k):
+        value["correction_head"]=k.get("correction_head")
     return store(root,workflow,"intent-provenance",value)
+
+
+def head_binding_errors(root,workflow,k,value,*,historical):
+    """S provenance binds the correction head it was captured against; others never carry one."""
+    from workflow_definition import s_profile
+    if not s_profile(k):
+        return "correction_head" in value
+    from knowledge_transition_history import head_is_bound
+    return "correction_head" not in value or not head_is_bound(root,workflow,k,value["correction_head"],historical=historical)
+
+
+def intent_chain(root,state):
+    """Intent revisions oldest first, as the historical audit rebuilds them."""
+    workflow=state["workflow_id"]
+    current=state["execution"]["project_knowledge"].get("intent")
+    intents,refs={},{}
+    while current is not None:
+        value=pointer(root,workflow,current,historical=True)
+        if current["sha256"] in intents or value.get("workflow_id")!=workflow:
+            reject("Cyclic or foreign intent lineage")
+        intents[current["sha256"]],refs[current["sha256"]]=value,current
+        prior=value.get("previous_intent_ref")
+        current={"ref":prior,"sha256":value["previous_intent_digest"]} if prior is not None else None
+    return intents,refs,list(reversed(list(intents)))
+
+
+def verify_effective(root,state,effective,records):
+    """Dependent provenance replay against the effective decision projection."""
+    intents,refs,ordered=intent_chain(root,state)
+    return verify(root,state,intents,refs,ordered,records,effective=effective)
 
 
 def check_live(root,state,intent):
@@ -83,6 +116,8 @@ def check_live(root,state,intent):
             or value.get("approval",{}).get("knowledge_approval_ref")!=intent["approval_ref"]
             or scope_identity(value["approval"])!=scope_identity(state["approval"])):
         reject("Current intent approval provenance differs from role-specific scope")
+    if head_binding_errors(root,workflow,k,value,historical=False):
+        reject("Current intent provenance differs from the verified correction head")
     from workflow_definition import b4_profile
     if b4_profile(k):
         snapshots=k.get("plan_control_snapshots",[])
@@ -102,9 +137,16 @@ def check_live(root,state,intent):
     return ref,owner
 
 
-def verify(root,state,intents,intent_refs,ordered,records):
-    """Rebuild recorded approval/revision lineage without current Git or schema."""
+def verify(root,state,intents,intent_refs,ordered,records,*,effective=None):
+    """Rebuild recorded approval/revision lineage without current Git or schema.
+
+    `effective` maps replaced decision digests to their replacements (S); by
+    default it comes from the verified correction chain.
+    """
     workflow=state["workflow_id"]
+    from knowledge_transition_history import chain_replacements,effective_pointer
+    if effective is None:
+        effective=chain_replacements(root,workflow,state["execution"]["project_knowledge"],historical=True)
     from knowledge_result_lineage import committed_evidence_map,retained_evidence_pointer
     retained=committed_evidence_map(root,workflow,records,historical=True)
     k=state["execution"]["project_knowledge"]
@@ -128,6 +170,8 @@ def verify(root,state,intents,intent_refs,ordered,records):
         intent=intents[digest]
         approval=value.get("approval",{})
         entry=value.get("entry_sequence")
+        if head_binding_errors(root,workflow,k,value,historical=True):
+            reject("Historical intent provenance differs from the verified correction head")
         if (value.get("contract")!="knowledge-core-intent-provenance/v1"
                 or value.get("contract_profile")!=k.get("contract_profile")
                 or ("contract_profile" in value)!=("contract_profile" in k)
@@ -248,7 +292,7 @@ def verify(root,state,intents,intent_refs,ordered,records):
             old=intents[ordered[i-1]]
             old_scope=pointer(root,workflow,{"ref":old["scope_check_ref"],"sha256":old["scope_check_digest"]},historical=True)
             new_scope=pointer(root,workflow,plan["scope_check"],historical=True)
-            decision=pointer(root,workflow,revision,historical=True)
+            decision=pointer(root,workflow,effective_pointer(effective,revision),historical=True)
             if (not direct_plan_content_only(old_scope,new_scope)
                     or old["declaration"]!=intent["declaration"] or intent.get("superseded_rationales")
                     or scope_identity(prior["approval"])!=scope_identity(approval)
@@ -282,7 +326,7 @@ def verify(root,state,intents,intent_refs,ordered,records):
             approval_entries=[h for h in history[entry:first] if h.get("event")=="approved"
                               and h.get("from_state") in ("PLAN_REVIEW","REMEDIATION_APPROVAL")]
             for h in approval_entries:
-                decision=pointer(root,workflow,h["ordinary_decision"],historical=True)
+                decision=pointer(root,workflow,effective_pointer(effective,h["ordinary_decision"]),historical=True)
                 expected=approval.get("remediation_approval_ref") if h["from_state"]=="REMEDIATION_APPROVAL" else intent["approval_ref"]
                 if (decision.get("contract")!="orchestrator-transition-decision/v1"
                         or decision.get("workflow_id")!=workflow or decision.get("approval_ref")!=expected

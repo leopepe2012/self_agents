@@ -610,6 +610,48 @@ test('explicit F profile accepted by the native guard and never mixes native or 
   assert.equal(guard.before(f.event,f.ctx,{commit:false}).block,true);
 });
 
+test('explicit S profile accepted by the native guard only with its typed v2 retry pin and S-only fields', t => {
+  const f=fixture(t), guard=createCoreTaskGuard(()=>assert.fail('dry run must not claim'));
+  const k=f.state.execution.project_knowledge;
+  const dir='.agents/orchestration/runtime/'+f.workflow+'-evidence/';
+  const retry={contract:'knowledge-core-retry-policy/v2',workflow_id:f.workflow,workflow_name:f.state.workflow_name,
+    knowledge_policy:k.policy,profile:'knowledge-core/flex-v2',defaults:{},workflow_overrides:{},role_overrides:{},effective:{}};
+  k.contract_profile='knowledge-core/flex-v2';
+  k.retry_policy=retry;
+  k.retry_policy_ref=f.put(dir+'core-retry-policy.json',retry);
+  f.put(f.stateRef,f.state);
+  assert.equal(guard.before(f.event,f.ctx,{commit:false}),undefined);
+  const blocked=(label,mutate)=>{
+    const saved=JSON.stringify(k);
+    mutate();
+    f.put(f.stateRef,f.state);
+    const verdict=guard.before(f.event,f.ctx,{commit:false});
+    assert.equal(verdict?.block,true,label);
+    for(const key of Object.keys(k)) delete k[key];
+    Object.assign(k,JSON.parse(saved));
+  };
+  // A B-family v1 retry contract cannot stand under the S identity.
+  blocked('v1 contract under S',()=>{k.retry_policy={...retry,contract:'knowledge-core-retry-policy/v1'};});
+  // A pin that differs from the immutable bootstrap snapshot is refused.
+  blocked('pin differs from snapshot',()=>{k.retry_policy={...retry,effective:{max_execution_attempts:99}};});
+  blocked('missing pin',()=>{delete k.retry_policy;});
+  // S cannot carry Harness or native ownership.
+  blocked('worktree identity',()=>{k.worktree_identity={ref:dir+'core-worktree-identity.json',sha256:'a'.repeat(64)};});
+  // The correction head is S-only and must be an evidence pointer.
+  blocked('malformed correction head',()=>{k.correction_head='head';});
+  k.correction_head={ref:dir+'correction-head.json',sha256:'c'.repeat(64)};
+  f.put(f.stateRef,f.state);
+  assert.equal(guard.before(f.event,f.ctx,{commit:false}),undefined);
+  // F and B3 lanes must not accept S-only fields.
+  k.contract_profile='knowledge-core/flex-v1';
+  delete k.retry_policy;delete k.retry_policy_ref;
+  f.put(f.stateRef,f.state);
+  assert.equal(guard.before(f.event,f.ctx,{commit:false}).block,true);
+  k.contract_profile='knowledge-core/flex-v3';
+  f.put(f.stateRef,f.state);
+  assert.equal(guard.before(f.event,f.ctx,{commit:false}).block,true);
+});
+
 test('VP-024 guard accepts the harness raw profile with verified worktree identity', t => {
   const {f,owner}=occupiedLinkedFixture(t);
   const guard=createCoreTaskGuard(()=>assert.fail('dry run must not claim'));

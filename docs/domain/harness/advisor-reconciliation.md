@@ -20,6 +20,9 @@ Separate leaving a workflow session from changing workflow authority, and separa
 - Historical A readers replay retained values with shared JS item/eligibility validation, not today's Git or mutable ledger. Identical accepted keys do not ask again; changed evidence/new observations do. Finalized history is never rewritten by stop or reopened questions.
 - `session-answer` retains independently verified individual choices as external decision pointers, not workflow transitions. Reopen and optional `completion-assessment --decision` revalidate exact eligible keys, evidence and per-item approvals; new/changed keys remain unanswered. Prompt/pending-notice presentation and unassigned inventory do not alter approval identity.
 
+- S debt is not success. `evaluate_deferred_items` is one evaluator for A and non-A workflows: it keys items by workflow, source gate/cycle/boundary, original obligation ID and evidence digest, and needs an eligible underlying obligation, nonblocking severity, known lifecycle, exact user approval and intact evidence (rechecked before CAS and on replay). It never rewrites advisor A raw verdicts, enrollment or stops.
+- Raw role event and receipt are evaluated first and kept; the effective gate is derived only afterwards (required set minus verified item decisions), recorded in transition audit with the raw event, and never sets `last_result` or ordinary success. Completion still needs a real POST run or completed independent review. `knowledge_core.prepare(review)`, `complete` and the retained `knowledge_recovery.historical` COMPLETED reader evaluate the same predicate (`s_deferred_gate`): a raw failed gate counts only when its exact verified defer decisions cover it; the raw outcome stays failed.
+
 ## Reasons and decisions
 
 A ledger cannot reliably journal its own corruption or failed write. Independent session storage keeps uncertainty discoverable without granting authority. One selection commit prevents core/advisor split-brain; retaining original provenance protects recovery after escape. Creation-pinned completion policy prevents existing delivery records from acquiring new privileges. Retained item-level choices preserve actual evidence and debt rather than manufacturing a successful raw verdict.
@@ -44,6 +47,7 @@ A ledger cannot reliably journal its own corruption or failed write. Independent
 - `.agents/scripts/advisor-reconcile.mjs`: ledger-independent session inventory, completion assessment and retained-assessment verification.
 - `.agents/scripts/advisor_reconciliation_runtime.py`: bootstrap identity, exact individual disposition, terminal fencing/snapshots and retained reader; `validate_runtime_state.py` and the common runtime schema expose that contract to persisted validation.
 - `.agents/scripts/knowledge-native-guard.mjs`: exact active arming, retained native authority and independent lifecycle proof.
+- S: `advisor_reconciliation_runtime.evaluate_deferred_items` and the effective gate in `knowledge_stage_evidence.py`/`knowledge_transition.py`.
 - [Runtime exit inventory](../../../.agents/orchestration/contracts/RUNTIME_CONTRACT.md#read-only-runtime-exit-inventory): dated read-only accounting and individually authorized prerequisites, not live incident intervention.
 
 ## Not yet surveyed
@@ -51,5 +55,7 @@ A ledger cannot reliably journal its own corruption or failed write. Independent
 Installed OMP notification delivery, interactive/headless continuation, restart behavior, Windows/Linux process-barrier races and matching-revision CI remain independent acceptance work. This capability does not implement enforce certification, general deferral, extra retry budget, new recovery authority, automatic checkout provisioning or historical backfill.
 
 ## Change history
+
+- Added shared S item/debt evaluation and raw-versus-effective gate interpretation, now applied through review preparation, completion and retained replay: [approved slice-3 plan](../../../.agents/plans/2026-12-12-flexible-guards/slice-3/implementation-plan.md).
 
 - Added durable session escape/diagnostics and creation-pinned evidence-bound advisor completion: [approved slice-2 plan](../../../.agents/plans/2026-12-12-flexible-guards/slice-2/implementation-plan.md).

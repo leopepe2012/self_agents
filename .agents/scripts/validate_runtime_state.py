@@ -570,6 +570,7 @@ def _validate_semantics(
             )
 
         validate_agent_output_entries(state, source_path)
+        validate_s_knowledge_shape(state, source_path)
         if not model_only:
             # Advisor A replays its immutable terminal projection; legacy
             # checkpoint/enforce still use their original raw-verdict reader.
@@ -588,6 +589,25 @@ def _validate_semantics(
             source_path,
             f"$.workflow_name: expected {workflow_name!r}, got {state.get('workflow_name')!r}",
         )
+
+
+def validate_s_knowledge_shape(state: dict[str, Any], source_path: Path) -> None:
+    """Refuse S identity or S-only fields mixed with another profile.
+
+    Evidence-backed checks (chain, retry pin, projection drift) belong to the
+    live and historical knowledge readers; this guards shape and exclusions only.
+    """
+    execution = state.get("execution")
+    knowledge = execution.get("project_knowledge") if isinstance(execution, dict) else None
+    if not isinstance(knowledge, dict):
+        return
+    from workflow_definition import S_CONTRACT_PROFILE, S_ONLY_FIELDS, core_contract_profile
+    if knowledge.get("contract_profile") != S_CONTRACT_PROFILE and not any(key in knowledge for key in S_ONLY_FIELDS):
+        return
+    try:
+        core_contract_profile(knowledge)
+    except ValueError as exc:
+        fail(source_path, f"$.execution.project_knowledge: {exc}")
 
 
 def validate_semantics(

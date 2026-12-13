@@ -4,6 +4,7 @@ baselines, report validation, observations, immutable stores and CAS are real.
 """
 import copy
 import json
+import re
 import subprocess
 import sys
 from unittest.mock import patch
@@ -12,11 +13,13 @@ from harness_evidence_fixture import (NativeEvidenceFixture, PREFIX, STATE_REF, 
 from workflow_definition import default_live_enabled
 from check_knowledge_targets import CheckError, capture_v2_baseline, digest_bytes
 from knowledge_core import pointer
+from knowledge_lifecycle import lifecycle_ref
 from knowledge_activation import publish_update
 from knowledge_stage_evidence import tester_inputs, validate_tester_delivery
 import knowledge_worktree as worktree
 import knowledge_return_correction as correction
 import unittest
+from test_knowledge_candidate_integration import SLifecycle
 
 
 @unittest.skipUnless(default_live_enabled(), "Harness correction requires active v6")
@@ -532,6 +535,164 @@ class OrdinaryReturnCorrectionTests(NativeEvidenceFixture):
                     correction.uncorrectable(self.root, self.state(), invalid)
                 self.assertEqual((self.root / STATE_REF).read_bytes(), before)
                 self.assertEqual((self.root / self.raw["ref"]).read_bytes(), self.original_bytes)
+
+
+@unittest.skipUnless(default_live_enabled(), "S correction requires active v6")
+class SDormantParentDecisionTests(unittest.TestCase):
+    """Review remediation 1 (CR-002): decisions on a completed claimed parent, driven through the real
+    isolated-S lifecycle capture. Nothing is patched except the fixture S writer switch."""
+    LIMITS = {"max_root_rounds": 2, "root_checkpoint": 1}
+
+    def classification(self, fx, request_id, subject):
+        proofs = {name: fx.save(f"{subject}-{name}.json", {"subject": subject, "name": name})
+                  for name in ("support", "delta", "rule_region", "before_check", "after_check")}
+        data = {"rule_code": "format.defect", "subject_kind": "artifact", "subject_id": subject,
+                "diagnosis": "format defect of " + subject, "relation": "independent", "parent_root_ids": [],
+                **{name: proofs[name] for name in ("delta", "rule_region", "before_check", "after_check")}}
+        return fx.decision(request_id, "classification", data, [proofs["support"]])[0]
+
+    def test_rr1_vp002_cr002_dormant_parent_decision_keeps_claim_and_next_child_charges_once(self):
+        from knowledge_core import closed
+        from knowledge_correction_lineage import root_id, read_chain
+        from knowledge_stage_evidence import validate_tester_delivery
+        from check_knowledge_targets import CheckError
+        fx = SLifecycle(self, "s_pre_close_pre_implement_testing", self.LIMITS)
+        k0 = fx.knowledge()
+        parent_active, parent_claim = k0["outstanding_boundary"], k0["dispatch_claim"]
+        parent = correction.pointer(fx.root, fx.workflow, parent_active)
+        did = parent["dispatch_id"]
+        token = fx.state()["execution"]["dispatch_return"]["cycle_token"]
+        self.assertEqual(closed(fx.root, fx.workflow, k0), [])  # no closed record: the owner can only be the parent
+
+        # The retained report carries a format-only defect: flow row instead of the canonical block row.
+        report_path = fx.root / (fx.folder + "pre-test-report.md")
+        defect = re.sub(r"(?m)^(\s+)- artifact_id: (\S+)\n\s+requirement_or_case_ids: (\[[^\n]*\])\n\s+observation: (\S+)",
+                        r"\1- {artifact_id: \2, requirement_or_case_ids: \3, observation: \4}", report_path.read_text("utf-8")).encode()
+        self.assertNotEqual(defect, report_path.read_bytes())
+        report_path.write_bytes(defect)
+        with self.assertRaises(CheckError):
+            validate_tester_delivery(fx.root, fx.state(), defect)
+
+        def parent_held():
+            k = fx.knowledge()
+            self.assertEqual((k["outstanding_boundary"], k["dispatch_claim"]), (parent_active, parent_claim))
+            self.assertEqual(fx.state()["execution"]["dispatch_return"]["cycle_token"], token)
+            self.assertEqual(k.get("results", []), k0.get("results", []))
+            self.assertNotIn("correction_boundary", k)
+
+        # Control: a claimed parent without any settled child is live work, not a dormant parent.
+        fx.refused("record-correction-decision", {"decision": self.classification(fx, "cls-early", "ART-A")},
+                   code="correction_held")
+        child1 = fx.child(roots=(), expect="correction_failed")  # format child leaves the defect: settled failed
+        parent_held()
+        before_decision = fx.state_bytes()
+        self.assertEqual(fx.fresh_verify(), {"ok": True})
+
+        # Control: the parent's native terminal missing makes it uncertain (held), restored byte-exactly after.
+        terminal = fx.root / lifecycle_ref(fx.workflow, parent_active, "terminal")
+        terminal_bytes = terminal.read_bytes()
+        terminal.unlink()
+        try:
+            fx.refused("record-correction-decision", {"decision": self.classification(fx, "cls-uncertain", "ART-A")},
+                       code="correction_held")
+        finally:
+            terminal.write_bytes(terminal_bytes)
+        self.assertEqual(fx.state_bytes(), before_decision)
+
+        # Control: a decision naming another dispatch or a stale head is refused as stale, nothing appended.
+        decision_ref = self.classification(fx, "cls-1", "ART-A")
+        payload = fx.pointer_of(decision_ref["ref"])
+        raw = json.loads((fx.root / decision_ref["ref"]).read_text("utf-8"))
+        self.assertEqual(raw["dispatch_id"], did)            # frame binds the claimed dormant parent
+        self.assertEqual((raw["slot_id"], raw["role"]), (parent["slot_id"], parent["role"]))
+        for label, change in (("wrong_parent", {"dispatch_id": "unrelated-dispatch"}),
+                              ("stale_head", {"prior_head": {"ref": fx.folder + "x.json", "sha256": "1" * 64}})):
+            stale = fx.save(f"cls-{label}.json", {**raw, **change, "request_id": "cls-" + label})
+            fx.refused("record-correction-decision", {"decision": stale}, code="correction_frontier_stale")
+
+        # Valid classification against the dormant parent advances only the head; claim and boundary stay.
+        outcome = fx.publish("record-correction-decision", {"decision": decision_ref})
+        self.assertEqual(outcome["outcome"], "correction_decision_recorded")
+        k1 = fx.knowledge()
+        self.assertNotEqual(k1["correction_head"], k0.get("correction_head"))
+        parent_held()
+        self.assertEqual(k1["correction_lineage"], {did: [{"index": 1, "boundary": child1.ref,
+                                                           "resolution": child1.resolution_ref}]})
+        events, _ = read_chain(fx.root, fx.workflow, k1)
+        self.assertEqual([(e["kind"], e["parent_dispatch_id"], e["dispatch_id"]) for e in events],
+                         [("classification", did, did)])
+        rid = root_id("format.defect", "artifact", "ART-A")
+        policy, view = fx.projection()
+        self.assertEqual((view["open_roots"], view["workflow_spend"], view["slot_spend"][parent["slot_id"]]["corrections"]),
+                         ([rid], 1, 1))
+
+        # Targeted child uses the new head and charges the root once; the checkpoint then asks.
+        live = fx.child(roots=(rid,), settle=False, status="started")
+        self.assertEqual(live.boundary["correction_head"], k1["correction_head"])
+        before_live = fx.state_bytes()
+        fx.refused("record-correction-decision", {"decision": self.classification(fx, "cls-live", "ART-B")}, code="correction_held")
+        self.assertEqual(fx.state_bytes(), before_live)
+        fx.finish_child(live, expect="correction_failed")
+        parent_held()
+        policy, view = fx.projection()
+        self.assertEqual((view["root_spend"][rid], view["workflow_spend"], view["stop_reasons"]), (1, 2, ["root_checkpoint"]))
+        before_deny = fx.state_bytes()
+        with self.assertRaises(CheckError) as denied:
+            fx.child(roots=(rid,), settle=False)
+        self.assertEqual(denied.exception.code, "correction_decision_required")
+        self.assertEqual(fx.state_bytes(), before_deny)
+
+        # Exact continuation on the dormant parent (verbatim approval); then the next child proceeds.
+        from knowledge_correction_lineage import DECISION_CONTRACT
+        continuation = {"window_id": view["window_id"], "checkpoint_root_ids": [rid]}
+        frame = fx.frame("cont-1")
+        self.assertEqual(frame["stop_reasons"], ["root_checkpoint"])
+        body = {"contract": DECISION_CONTRACT, **frame, "kind": "continuation", "approval": None,
+                "evidence": [], "data": continuation}
+        from advisor_reconciliation_runtime import APPROVAL_CONTRACT
+        from check_knowledge_targets import canonical_digest
+        approval = fx.save("cont-approval.json", {"contract": APPROVAL_CONTRACT, "workflow_id": fx.workflow,
+            "request_id": "cont-1", "confirmed": True, "user_text": "Yes, continue the checkpointed root.",
+            "subject_digest": canonical_digest({k: v for k, v in body.items() if k != "approval"})})
+        continuation_ref = fx.save("cont-1.json", {**body, "approval": approval})
+        fx.refused("record-correction-decision", {"decision": fx.save("cont-unapproved.json", {**body, "request_id": "cont-1"})},
+                   code="correction_approval_invalid")
+        head_before = fx.knowledge()["correction_head"]
+        self.assertEqual(fx.publish("record-correction-decision", {"decision": continuation_ref})["outcome"],
+                         "correction_decision_recorded")
+        k2 = fx.knowledge()
+        self.assertNotEqual(k2["correction_head"], head_before)
+        parent_held()
+        self.assertEqual(fx.projection()[1]["stop_reasons"], [])
+        third = fx.child(roots=(rid,), expect="correction_failed")
+        self.assertEqual(third.boundary["correction_head"], k2["correction_head"])
+        parent_held()
+        policy, view = fx.projection()
+        self.assertEqual((view["root_spend"][rid], view["workflow_spend"],
+                          view["slot_spend"][parent["slot_id"]]["corrections"], view["stop_reasons"]),
+                         (2, 3, 3, ["root_exhausted"]))
+        self.assertEqual(fx.fresh_verify(), {"ok": True})
+
+        # Exhausted dormant parent: the exact grant is accepted against that parent, then admits one more child.
+        k3 = fx.knowledge()
+        rows = [{"scope": "root", "id": rid, "key": "max_root_rounds", "old": 2, "increment": 1, "new": 3}]
+        grant_ref, receipt = fx.grant("grant-1", rows)
+        self.assertEqual(receipt["dispatch_id"], did)
+        self.assertEqual(receipt["stop_reasons"], ["root_exhausted"])
+        self.assertEqual(fx.publish("extend-retry-budget", {"extension": grant_ref})["outcome"], "retry_budget_extended")
+        k4 = fx.knowledge()
+        self.assertEqual(k4["retry_extensions"], [grant_ref])
+        parent_held()
+        before = fx.state_bytes()
+        self.assertEqual(fx.publish("extend-retry-budget", {"extension": grant_ref})["outcome"], "retry_budget_already_extended")
+        self.assertEqual(fx.state_bytes(), before)
+        fourth = fx.child(roots=(rid,), expect="correction_failed")
+        self.assertEqual(fourth.boundary["correction_head"], k4["correction_head"])
+        policy, view = fx.projection()
+        self.assertEqual((view["root_spend"][rid], view["workflow_spend"], view["stop_reasons"]), (3, 4, ["root_exhausted"]))
+        self.assertEqual(fx.fresh_verify(), {"ok": True})
+        self.assertEqual(len(closed(fx.root, fx.workflow, fx.knowledge())), 0)
+        parent_held()
 
 
 if __name__ == "__main__":

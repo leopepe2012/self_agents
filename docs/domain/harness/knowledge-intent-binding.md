@@ -19,6 +19,8 @@ Bind approved capability obligations to the registry snapshot actually pinned at
 - Successful executed or legitimate successfully reused case evidence in an indexed, resolved, accepted-lineage report protects its full case and associated mapping projection, including individual successes in mixed reports. Failed/expected-red PRE, not-executed, provisional or unresolved evidence does not. Later failures never erase protection. Any protected-case semantic edit/removal, including strengthening, refuses by VP ID; add a new case. Unresolvable accepted-success mappings fail closed.
 - Failed/malformed/draft plan receipts refuse before required-field lookup in PLAN_REVIEW, remediation and bind. Successful receipts still recompute exactly. Unreconciled paths are sorted; opaque snapshots disclose unavailable detail rather than guessed paths.
 
+- S effective authority is rederived, never inherited from legacy publication. Every S receipt (decision, grant, replacement, correction request) states the current frontier frame: prior head, settled prefix digest, stage entry, intent, slot, roots and stops; a mismatch is `correction_frontier_stale`. Boundaries, claims and transition provenance bind `correction_head`, so a decision published against an older head cannot authorize later work. All routes leave `transition_authorized=false`.
+
 ## Reasons and decisions
 
 A newly appearing registry changes the approval input, even if the resulting rows look useful. Recovery needs a new workflow ID in an authorized linked worktree, fresh bootstrap, plan check and approval; the old pin is evidence, not mutable configuration. See DEC-004 and DEC-010 in the approved plan.
@@ -37,12 +39,15 @@ Content-stable stage/unstage is not a scope change, but a control byte/mode edit
 - `.agents/tests/test_check_knowledge_targets.py`: initial-bind conflict assertions.
 - `.agents/scripts/knowledge_plan_controls.py`: content identity, declarations, supplied no-write registration and retained snapshots.
 - `.agents/scripts/knowledge_plan_contract.py`: successful receipt validation, retained verification identity, approved diff and evidence-bearing projection protection.
+- S: `knowledge_activation.py` routes `record-correction-decision`, `extend-retry-budget` and `replace-decision`; `knowledge_return_correction.py` binds the head into correction boundaries.
 
 ## Not yet surveyed
 
 Unrelated registry revisions, capability migrations and general knowledge capture semantics are not changed here. Harness schedule enforcement is staged while enrollment is off.
 
 ## Change history
+
+- Added S frontier-bound publication authority: [approved slice-3 plan](../../../.agents/plans/2026-12-12-flexible-guards/slice-3/implementation-plan.md).
 
 - Cleanup traceability review: all indexed sources matched the last substantive document revision `1c28a4405e`; the only subsequent indexed-source edit in this cleanup is the historical-plan/verification-plan reference in the [test module docstring](https://github.com/chiendao1808/self_agents/blob/e0d62205064eead282021f21687238eab5b64b83/.agents/tests/test_check_knowledge_targets.py#L5-L9). No checker behavior, assertion, test coverage, or contract meaning changed. This is a scoped static review, not runtime acceptance.
 

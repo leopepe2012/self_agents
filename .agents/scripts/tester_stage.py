@@ -1147,6 +1147,16 @@ def close_stage(args: argparse.Namespace) -> int:
                     except (CheckError, OSError, ValueError, TypeError, KeyError, AttributeError) as recovery_error:
                         output["preseal_recovery"]={"action":"hold_and_reconcile","retry_safe":False,
                             "transition_authorized":False,"diagnostic_error":str(recovery_error)}
+                else:
+                    # S also retains an unsealed POST report for original-role correction.
+                    from knowledge_return_correction import retain_preseal_failure
+                    from workflow_definition import s_profile
+                    try:
+                        if s_profile(state["execution"]["project_knowledge"]):
+                            output["preseal_recovery"]=retain_preseal_failure(root,state,report_pointer,raw,expected_sha)
+                    except (CheckError, OSError, ValueError, TypeError, KeyError, AttributeError) as recovery_error:
+                        output["preseal_recovery"]={"action":"hold_and_reconcile","retry_safe":False,
+                            "transition_authorized":False,"diagnostic_error":str(recovery_error)}
                 raise validation_error
             from workflow_definition import b2_profile
             profiled=b2_profile(state["execution"]["project_knowledge"])

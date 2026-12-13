@@ -10,7 +10,9 @@ from check_knowledge_targets import (CheckError, canonical_digest, capture_v2_ba
 from workflow_definition import b2_profile, b3_profile
 
 CONTRACT="tester-delivery/v2"
+RETRY_V2="knowledge-core-retry-reservation/v2"
 CORRECTION_LIMIT=2  # D05 same logical slot; derive from immutable lineage
+S_CHAIN_CAP=64  # S slot capacity is policy-derived; replay enforces the actual limit
 
 
 def reject(message):
@@ -64,8 +66,12 @@ def chain(root,workflow,boundary,ref,*,historical=False):
     from knowledge_core import pointer
     values=[]
     seen=set()
+    cap=CORRECTION_LIMIT+int("retry_reservation" in boundary)
+    s_chain=(boundary.get("retry_reservation") or {}).get("contract")==RETRY_V2
+    if s_chain:
+        cap=S_CHAIN_CAP
     while ref is not None:
-        if not isinstance(ref,dict) or ref.get("sha256") in seen or len(values)>CORRECTION_LIMIT+int("retry_reservation" in boundary):
+        if not isinstance(ref,dict) or ref.get("sha256") in seen or len(values)>cap:
             reject("Cyclic or excessive delivery revision chain")
         seen.add(ref["sha256"])
         v=pointer(root,workflow,ref,historical=historical)
@@ -114,14 +120,59 @@ def chain(root,workflow,boundary,ref,*,historical=False):
         if (v["supersedes"]!=old_ref or v.get("correction_type")!="contract_correction"
                 or not isinstance(v.get("correction_reason"),str) or not v["correction_reason"].strip()
                 or any(v.get(key)!=old.get(key) for key in ("boundary","claim","cycle_token","dependencies","workspace_digest"))
-                or v["report"]["sha256"]==old["report"]["sha256"] or not equivalent(v["phase"],old_raw,raw)):
+                or v["report"]["sha256"]==old["report"]["sha256"]
+                # An S successor always needs its committed sealed correction, even for equivalent bytes.
+                or (v.get("correction_resolution") is None and (s_chain or not equivalent(v["phase"],old_raw,raw)))):
             reject("Invalid mechanical delivery supersession")
+        if v.get("correction_resolution") is not None:
+            verify_s_successor(root,workflow,boundary,v,historical=historical)
         if v.get("prior_candidate"):
             from knowledge_result_lineage import verified_record
             record=verified_record(root,workflow,boundary,v["prior_candidate"],historical=historical,retained_only=True)
             if record.get("delivery_revision")!=old_ref or record.get("boundary")!=v["boundary"]:
                 reject("Superseded candidate differs from prior delivery")
     return values
+
+
+def verify_s_successor(root,workflow,boundary,v,*,historical=False):
+    """An S successor must be the exact corrected report a committed sealed correction selected."""
+    from knowledge_core import pointer
+    from knowledge_return_correction import RESOLUTION,BOUNDARY
+    ref=v["correction_resolution"]
+    res=pointer(root,workflow,ref,historical=historical)
+    child=pointer(root,workflow,res.get("boundary"),historical=historical) if isinstance(res,dict) else {}
+    if (res.get("contract")!=RESOLUTION or res.get("outcome")!="corrected" or res.get("successor")!=v["report"]
+            or res.get("workflow_id")!=workflow or res.get("dispatch_id")!=boundary["dispatch_id"]
+            or res.get("parent_boundary")!=v["boundary"] or res.get("index")!=child.get("index")
+            or child.get("contract")!=BOUNDARY or child.get("mode")!="sealed"
+            or child.get("supersedes")!=v["supersedes"] or child.get("parent_boundary")!=v["boundary"]
+            or child.get("parent_claim")!=v["claim"] or child.get("workflow_id")!=workflow
+            or child.get("parent_dispatch_id")!=boundary["dispatch_id"]):
+        reject("S delivery successor differs from its committed sealed correction")
+
+
+def s_sealed_correction(root,workflow,k,boundary,prior,report):
+    """Committed S sealed correction that produced this successor; None only for ordinary non-S redelivery.
+
+    S has no equivalent-bytes path: changed bytes need the committed, corrected sealed child
+    of this parent claim and prior seal, whose single reservation already holds the charge.
+    """
+    from knowledge_core import pointer
+    from workflow_definition import s_profile
+    if not s_profile(k):
+        return None
+    rows=k.get("correction_lineage",{}).get(boundary["dispatch_id"],[])
+    if not rows or rows[-1].get("resolution") is None:
+        reject("S redelivery of changed bytes requires a committed sealed correction")
+    child=pointer(root,workflow,rows[-1]["boundary"])
+    res=pointer(root,workflow,rows[-1]["resolution"])
+    if (child.get("mode")!="sealed" or res.get("outcome")!="corrected"
+            or child.get("parent_boundary")!=res.get("parent_boundary")
+            or res.get("boundary")!=rows[-1]["boundary"]):
+        reject("S redelivery requires the corrected sealed correction of this parent")
+    if child.get("supersedes")!=prior or res.get("successor")!=report:
+        reject("S sealed correction successor differs from the requested redelivery")
+    return rows[-1]["resolution"]
 
 
 def current_revision(root,state,active,boundary,*,historical=False):
@@ -163,7 +214,7 @@ def workspace_identity(root,workflow,boundary):
     return canonical_digest(capture_v2_baseline(root,controls=controls,frontier=boundary["baseline"]))
 
 
-def make_record(root,state,report,raw,dependencies,*,previous=None,reason=None,prior_candidate=None):
+def make_record(root,state,report,raw,dependencies,*,previous=None,reason=None,prior_candidate=None,correction_resolution=None):
     from knowledge_artifact_history import retain_bytes
     from knowledge_provenance import store
     active,b,claim=active_boundary(root,state)
@@ -184,6 +235,8 @@ def make_record(root,state,report,raw,dependencies,*,previous=None,reason=None,p
            "dependencies":dependencies,"dependency_snapshots":pairs,"workspace_digest":workspace,
            "supersedes":previous,"correction_type":"contract_correction" if previous else None,
            "correction_reason":reason,"prior_candidate":prior_candidate}
+    if correction_resolution is not None:
+        value["correction_resolution"]=correction_resolution
     ref=store(root,workflow,"delivery-revision",value)
     chain(root,workflow,b,ref)
     return ref
@@ -281,7 +334,9 @@ def redeliver(root,state,request):
         reject("Correction cannot reactivate a superseded report identity")
     if correction_count(root,workflow,k,b,prior)>=correction_limit(root,k,b):
         reject("Logical slot delivery correction budget exhausted")
-    if dependencies!=old["dependencies"] or not equivalent(b["state"],old_raw,raw):
+    # A committed S correction already proved factual equivalence against the selected seal.
+    bound=s_sealed_correction(root,workflow,k,b,prior,report)
+    if dependencies!=old["dependencies"] or (bound is None and not equivalent(b["state"],old_raw,raw)):
         reject("Correction is not mechanically evidence-preserving; fresh execution or reviewed recovery required")
     rows=matches(state,b["dispatch_id"])
     if len(rows)>1:
@@ -293,7 +348,7 @@ def redeliver(root,state,request):
             reject("Provisional candidate differs from superseded delivery")
         outputs.remove(rows[0])
     new=make_record(root,state,report,raw,dependencies,previous=prior,reason=reason,
-                    prior_candidate=previous_candidate)
+                    prior_candidate=previous_candidate,correction_resolution=bound)
     block.update(delivered_report=report,delivery_revision=new)
     return {"outcome":"delivery_revised","project_knowledge":copy.deepcopy(k),
             "dispatch_return":block,"agent_outputs":outputs,"delivery_revision":new}

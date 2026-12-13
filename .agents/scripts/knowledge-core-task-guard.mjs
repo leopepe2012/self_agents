@@ -20,6 +20,10 @@ const OCCUPANT = ROOT + '.knowledge-core-worktree-occupant.json';
 const DELIVERY = new Set(['wf_feature_development','wf_bug_resolving','wf_quick_update']);
 const TERMINAL = new Set(['COMPLETED','DEFERRED','CANCELLED']);
 const CORRECTION_MARKER = 'KNOWLEDGE_CORE_CORRECTION ';
+const F_PROFILE = 'knowledge-core/flex-v1';
+const S_PROFILE = 'knowledge-core/flex-v2';
+const CORRECTION_BOUNDARY = 'knowledge-core-correction-boundary/v1';
+const isFlex = k => k?.contract_profile===F_PROFILE || k?.contract_profile===S_PROFILE;
 const CORE = new Set(['PREPARE_CODEBASE','PRE_IMPLEMENT_TESTING','IMPLEMENTATION','TESTING','REMEDIATION','CODE_REVIEW']);
 const liveCandidate = state => state?.workflow_definition_version === 6 && DELIVERY.has(state.workflow_name) && !TERMINAL.has(state.current_state);
 function sessionPathDigest(file) {
@@ -274,20 +278,27 @@ function pinnedPolicy(root, workflow, state) {
       Object.hasOwn(k,'native_guard') || Object.hasOwn(k,'native_adoption_ref') ||
       k.policy?.ref !== ROOT + workflow + '-evidence/knowledge-policy.json')
     throw new Error('checked core bootstrap required');
-  if (Object.hasOwn(k,'contract_profile') && !['knowledge-core/b1-v1','knowledge-core/b2-v1','knowledge-core/b3-v1','knowledge-core/b4-v1','knowledge-core/harness-v1','knowledge-core/flex-v1'].includes(k.contract_profile))
+  if (Object.hasOwn(k,'contract_profile') && !['knowledge-core/b1-v1','knowledge-core/b2-v1','knowledge-core/b3-v1','knowledge-core/b4-v1','knowledge-core/harness-v1',F_PROFILE,S_PROFILE].includes(k.contract_profile))
     throw new Error('unsupported explicit core contract profile; compatible reader required');
   evidence(root, workflow, k.policy);
-  if(k.contract_profile!=='knowledge-core/flex-v1' && ['tester_open','tester_abandonments'].some(key=>Object.hasOwn(k,key)))
+  const flex=isFlex(k);
+  if(!flex && ['tester_open','tester_abandonments'].some(key=>Object.hasOwn(k,key)))
     throw new Error('tester retirement evidence requires explicit F profile');
-  if(k.contract_profile==='knowledge-core/flex-v1' && ['worktree_identity','native_guard','native_adoption_ref'].some(key=>Object.hasOwn(k,key)))
+  if(k.contract_profile!==S_PROFILE && ['correction_head','deferred_obligations'].some(key=>Object.hasOwn(k,key)))
+    throw new Error('correction head and deferred obligations require explicit S profile');
+  if(k.contract_profile===S_PROFILE && Object.hasOwn(k,'correction_head') &&
+     !(k.correction_head && Object.keys(k.correction_head).sort().join()==='ref,sha256' && typeof k.correction_head.ref==='string' && SHA.test(k.correction_head.sha256)))
+    throw new Error('correction head must be an evidence pointer');
+  if(flex && ['worktree_identity','native_guard','native_adoption_ref'].some(key=>Object.hasOwn(k,key)))
     throw new Error('F profile cannot mix with Harness or native ownership');
   if (k.contract_profile!=='knowledge-core/b4-v1' && ['plan_control_window','plan_control_registration','plan_control_history','plan_control_snapshots','plan_control_recoveries'].some(key=>Object.hasOwn(k,key)))
     throw new Error('planning controls require explicit B4 profile');
-  const typedRetry=['knowledge-core/b3-v1','knowledge-core/b4-v1'].includes(k.contract_profile);
+  const typedRetry=['knowledge-core/b3-v1','knowledge-core/b4-v1',S_PROFILE].includes(k.contract_profile);
   if (!typedRetry && ['retry_policy','retry_policy_ref','retry_extensions'].some(key=>Object.hasOwn(k,key)))
     throw new Error('retry accounting cannot mix with legacy profiles');
-  if (typedRetry && (k.retry_policy?.contract!=='knowledge-core-retry-policy/v1' || k.retry_policy.workflow_id!==workflow || k.retry_policy.workflow_name!==state.workflow_name || !samePointer(k.retry_policy.knowledge_policy,k.policy)))
-    throw new Error('missing or foreign pinned B3 retry policy');
+  const retryContract=k.contract_profile===S_PROFILE?'knowledge-core-retry-policy/v2':'knowledge-core-retry-policy/v1';
+  if (typedRetry && (k.retry_policy?.contract!==retryContract || k.retry_policy.workflow_id!==workflow || k.retry_policy.workflow_name!==state.workflow_name || !samePointer(k.retry_policy.knowledge_policy,k.policy)))
+    throw new Error('missing or foreign pinned retry policy');
   if (typedRetry) {
     if(k.retry_policy_ref?.ref!==ROOT+workflow+'-evidence/core-retry-policy.json')
       throw new Error('missing canonical B3 policy snapshot');
@@ -475,7 +486,7 @@ function lifecycleRef(workflow,boundary,phase) {
 }
 function flexNative(root,workflow,operation,value,phase=null) {
   const current=read(root,ROOT+workflow+'.json');
-  if(current.value.execution?.project_knowledge?.contract_profile!=='knowledge-core/flex-v1') return null;
+  if(!isFlex(current.value.execution?.project_knowledge)) return null;
   const owner=verifiedBindingOwner(root,workflow,current.value);
   const request={workflow_id:workflow,state_sha256:hash(current.raw),owner,operation,phase,value,
     raw:JSON.stringify(value)+'\n'};
@@ -660,9 +671,34 @@ export function attachedCoreRoot(ctx) {
 
 export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, locate = null, audit = verifyTerminal, releaseBinding = publishBindingRelease, verifyPlanner = verifyPlannerWindow) {
   const selectedOwner = (root, ctx, event = null) => selectedOwnerWith(root, ctx, audit, event);
+  // S has no worktree occupant: resolve exactly one live workflow whose armed, claimed correction
+  // boundary belongs to the selected parent and whose started native child is this agent.
+  function selectedCorrectionFor(root, agent) {
+    if(agent?.kind!=='sub') return null;
+    const dir=path.join(fs.realpathSync(root),ROOT);
+    if(!fs.existsSync(dir)) return null;
+    const found=[];
+    for(const item of fs.readdirSync(dir,{withFileTypes:true})) {
+      if(!item.isFile()||!/^[A-Za-z0-9_-]{1,80}\.json$/.test(item.name)) continue;
+      let state;
+      try {state=read(root,ROOT+item.name).value;} catch {continue;}
+      const k=state.execution?.project_knowledge;
+      if(!liveCandidate(state)||k?.contract_profile!==S_PROFILE||!k.correction_boundary||!k.correction_claim) continue;
+      const started=lifecyclePointer(root,state.workflow_id,k.correction_boundary,'started');
+      if(!started) continue;
+      const record=evidence(root,state.workflow_id,started),boundary=evidence(root,state.workflow_id,k.correction_boundary);
+      const admission=record.admission?evidence(root,state.workflow_id,record.admission):null;
+      if(boundary.contract!==CORRECTION_BOUNDARY||!samePointer(boundary.parent_boundary,k.outstanding_boundary||k.expected_review)||
+         !admission||!samePointer(admission.boundary,k.correction_boundary)||!samePointer(admission.claim,k.correction_claim)) continue;
+      const child=record.child_id;
+      if(agent.id===child||agent.parentId===child||agent.id?.startsWith(child+'.')) found.push({...boundary,workflow_id:state.workflow_id});
+    }
+    if(found.length>1) throw new Error('ambiguous selected correction child');
+    return found[0]??null;
+  }
   function correctionFor(root, agent) {
     const occupant=occupantOwner(root);
-    if(!occupant) return null;
+    if(!occupant) return selectedCorrectionFor(root,agent);
     const state=read(root,ROOT+occupant.workflow_id+'.json').value;
     const active=state.execution?.project_knowledge?.correction_boundary;
     if(!active) return null;
@@ -1095,7 +1131,7 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
           const state=read(root,ROOT+correction.workflow_id+'.json').value;
           const policy=pinnedPolicy(root,correction.workflow_id,state);
           verifiedOnce(event,'worktree',root,correction.workflow_id,state,null,()=>verifyWorktree(root,correction.workflow_id,policy));
-          requireCurrentOwner(root,correction.workflow_id,state,correction.native_owner);
+          if(policy.contract_profile!==S_PROFILE) requireCurrentOwner(root,correction.workflow_id,state,correction.native_owner);
           const ref=path.relative(root,path.resolve(root,event.input?.path??'')).split(path.sep).join('/');
           if(!correction.allowed_paths.includes(ref)) return fail('correction writes only canonical allowed artifacts');
           safeFile(root,ref,true);

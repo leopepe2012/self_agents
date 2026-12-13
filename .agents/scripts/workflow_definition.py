@@ -90,10 +90,21 @@ B4_PROFILE_WRITER_ENABLED = False  # H6/H11 staged; no release or migration
 HARNESS_CONTRACT_PROFILE = "knowledge-core/harness-v1"
 HARNESS_ENROLLMENT_ENABLED = False
 FLEX_CONTRACT_PROFILE = "knowledge-core/flex-v1"
+S_CONTRACT_PROFILE = "knowledge-core/flex-v2"
+S_PROFILE_WRITER_ENABLED = False  # isolated fixtures only; no release or migration
+S_ONLY_FIELDS = ("correction_head", "deferred_obligations")
+
+
+def s_profile(knowledge):
+    return core_contract_profile(knowledge) == S_CONTRACT_PROFILE
 
 
 def flex_profile(knowledge):
-    return core_contract_profile(knowledge) == FLEX_CONTRACT_PROFILE
+    """F tester-open/abandonment and publication-fence capability (F and S).
+
+    The F-only ordinal retry rule keys on `FLEX_CONTRACT_PROFILE` directly.
+    """
+    return core_contract_profile(knowledge) in (FLEX_CONTRACT_PROFILE, S_CONTRACT_PROFILE)
 
 
 def harness_profile(knowledge):
@@ -106,11 +117,12 @@ def b_family_profile(knowledge):
 
 
 def b2_profile(knowledge):
-    return core_contract_profile(knowledge) in (B2_CONTRACT_PROFILE, B3_CONTRACT_PROFILE, B4_CONTRACT_PROFILE)
+    return core_contract_profile(knowledge) in (B2_CONTRACT_PROFILE, B3_CONTRACT_PROFILE, B4_CONTRACT_PROFILE, S_CONTRACT_PROFILE)
 
 
 def b3_profile(knowledge):
-    return core_contract_profile(knowledge) in (B3_CONTRACT_PROFILE, B4_CONTRACT_PROFILE)
+    """Typed retry accounting capability (B3, B4 and S)."""
+    return core_contract_profile(knowledge) in (B3_CONTRACT_PROFILE, B4_CONTRACT_PROFILE, S_CONTRACT_PROFILE)
 
 
 def b4_profile(knowledge):
@@ -118,8 +130,10 @@ def b4_profile(knowledge):
 
 
 def core_contract_profile(knowledge):
-    if knowledge.get("contract_profile") != FLEX_CONTRACT_PROFILE and any(key in knowledge for key in ("tester_open", "tester_abandonments")):
+    if knowledge.get("contract_profile") not in (FLEX_CONTRACT_PROFILE, S_CONTRACT_PROFILE) and any(key in knowledge for key in ("tester_open", "tester_abandonments")):
         raise ValueError("Tester retirement evidence requires explicit F profile")
+    if knowledge.get("contract_profile") != S_CONTRACT_PROFILE and any(key in knowledge for key in S_ONLY_FIELDS):
+        raise ValueError("Correction head and deferred obligations require explicit S profile")
     planning_fields=("plan_control_window","plan_control_registration","plan_control_history","plan_control_snapshots","plan_control_recoveries")
     if knowledge.get("contract_profile")!=B4_CONTRACT_PROFILE and any(key in knowledge for key in planning_fields):
         raise ValueError("H6 planning controls require explicit B4 profile")
@@ -128,14 +142,28 @@ def core_contract_profile(knowledge):
             raise ValueError("Retry accounting requires explicit B3 profile")
         return None
     value=knowledge["contract_profile"]
-    if value not in (B1_CONTRACT_PROFILE,B2_CONTRACT_PROFILE,B3_CONTRACT_PROFILE,B4_CONTRACT_PROFILE,HARNESS_CONTRACT_PROFILE,FLEX_CONTRACT_PROFILE):
+    if value not in (B1_CONTRACT_PROFILE,B2_CONTRACT_PROFILE,B3_CONTRACT_PROFILE,B4_CONTRACT_PROFILE,HARNESS_CONTRACT_PROFILE,FLEX_CONTRACT_PROFILE,S_CONTRACT_PROFILE):
         raise ValueError("Unsupported explicit core contract profile; compatible reader required")
-    if value == FLEX_CONTRACT_PROFILE and any(key in knowledge for key in ("worktree_identity", "native_guard", "native_adoption_ref")):
+    if value in (FLEX_CONTRACT_PROFILE, S_CONTRACT_PROFILE) and any(key in knowledge for key in ("worktree_identity", "native_guard", "native_adoption_ref")):
         raise ValueError("F profile cannot mix with Harness or native ownership")
-    if value not in (B3_CONTRACT_PROFILE,B4_CONTRACT_PROFILE) and ("retry_policy" in knowledge or "retry_policy_ref" in knowledge or "retry_extensions" in knowledge):
+    if value not in (B3_CONTRACT_PROFILE,B4_CONTRACT_PROFILE,S_CONTRACT_PROFILE) and ("retry_policy" in knowledge or "retry_policy_ref" in knowledge or "retry_extensions" in knowledge):
         raise ValueError("Retry accounting cannot mix with legacy profiles")
     if value in (B3_CONTRACT_PROFILE,B4_CONTRACT_PROFILE) and not isinstance(knowledge.get("retry_policy"), dict):
         raise ValueError("B3 profile requires pinned retry policy")
+    if value == S_CONTRACT_PROFILE:
+        # The bare identity is readable for inspection; pinned evidence is checked
+        # by the retry-policy and lineage readers, never inferred from absence.
+        if "retry_policy" in knowledge and not isinstance(knowledge["retry_policy"], dict):
+            raise ValueError("S profile requires an object retry policy pin")
+        if "deferred_obligations" in knowledge and (
+                "correction_head" not in knowledge or not isinstance(knowledge["deferred_obligations"], list)):
+            raise ValueError("Deferred obligations require a correction head and list projection")
+        head = knowledge.get("correction_head")
+        if "correction_head" in knowledge and not (
+                isinstance(head, dict) and set(head) == {"ref", "sha256"}
+                and isinstance(head["ref"], str) and head["ref"].strip()
+                and isinstance(head["sha256"], str) and re.fullmatch(r"[0-9a-f]{64}", head["sha256"])):
+            raise ValueError("Correction head must be an evidence pointer")
     return value
 
 
@@ -153,6 +181,12 @@ def profile_history_required(knowledge):
 
 
 def require_profile_writer(knowledge):
+    if s_profile(knowledge):
+        if not S_PROFILE_WRITER_ENABLED:
+            raise ValueError("S correction writer remains staged; historical read only")
+        if not default_live_enabled():
+            raise ValueError("Pinned S profile requires a compatible active v6 writer; historical read only")
+        return
     if b4_profile(knowledge):
         if not B4_PROFILE_WRITER_ENABLED:
             raise ValueError("B4 planning writer remains staged; historical read only")
@@ -162,7 +196,18 @@ def require_profile_writer(knowledge):
         raise ValueError("Pinned B1 profile requires a compatible active v6 writer; historical read only")
 
 
+def s_fresh_eligible():
+    """Fresh S needs its own switch alone; it never mixes with another writer."""
+    return (S_PROFILE_WRITER_ENABLED and default_live_enabled()
+            and not any((B1_PROFILE_WRITER_ENABLED, B2_PROFILE_WRITER_ENABLED, B3_PROFILE_WRITER_ENABLED,
+                         B4_PROFILE_WRITER_ENABLED, HARNESS_ENROLLMENT_ENABLED)))
+
+
 def fresh_core_profile():
+    """Implicit fresh selection; S is only ever selected by its exact explicit fragment."""
+    if S_PROFILE_WRITER_ENABLED and any((B1_PROFILE_WRITER_ENABLED, B2_PROFILE_WRITER_ENABLED, B3_PROFILE_WRITER_ENABLED,
+                                         B4_PROFILE_WRITER_ENABLED, HARNESS_ENROLLMENT_ENABLED)):
+        raise ValueError("S writer configuration cannot mix with other writer switches")
     if HARNESS_ENROLLMENT_ENABLED:
         if any((B1_PROFILE_WRITER_ENABLED, B2_PROFILE_WRITER_ENABLED,
                 B3_PROFILE_WRITER_ENABLED, B4_PROFILE_WRITER_ENABLED)):

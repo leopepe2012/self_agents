@@ -49,7 +49,7 @@ def validate(root, value, source_path):
         reject("; ".join(validator.errors))
 
 
-def current_return(root, state, event, *, advisor_route=False):
+def current_return(root, state, event, *, advisor_route=False, effective=None):
     k, _, workflow = context(root, state)
     records = closed(root, workflow, k)
     if not records:
@@ -67,6 +67,14 @@ def current_return(root, state, event, *, advisor_route=False):
     matches_event = payload.get("proposed_event") == event or (
         advisor_route and state["current_state"] == "CODE_REVIEW" and event == "findings_found"
         and payload.get("proposed_event") == "review_accepted" and resolution["outcome"] == "accepted")
+    if not matches_event and effective is not None and not issues:
+        # S only: the raw event stays raw; the effective event needs every shortfall
+        # covered by a freshly verified individual decision and a real run/review.
+        from knowledge_stage_evidence import effective_gate
+        gate = effective_gate(root, state, boundary, resolution, payload)
+        if gate is not None and gate["effective_event"] == event:
+            matches_event = True
+            effective.update(gate)
     if (issues or not matches_event or payload.get("dispatch_id") != boundary["dispatch_id"]
             or report["schema"]["outcome"] != "valid" or report["dispatch_boundary"]["outcome"] != "verified"
             or report["transition"]["in_allowed_events"] is not True):
@@ -108,13 +116,19 @@ def final_test(root, state):
     k, _, workflow = context(root, state)
     records = closed(root, workflow, k)
     mutations = [(b, e) for b,e in records if b["state"] != "CODE_REVIEW"]
-    if not mutations or mutations[-1][0]["state"] != "TESTING" or mutations[-1][1]["outcome"] != "accepted":
+    if not mutations or mutations[-1][0]["state"] != "TESTING":
         reject("Completion requires current successful final test before reviewer")
     test = mutations[-1][1]
     from knowledge_result_lineage import committed_payload
     payload, issues = committed_payload(root,workflow,mutations[-1][0],test)
-    if issues or payload.get("proposed_event") != "tests_passed":
-        reject("Completion requires actual final test pass")
+    gate = None
+    if test["outcome"] != "accepted" or issues or payload.get("proposed_event") != "tests_passed":
+        # S only: raw status stays failed; an effective pass needs verified item decisions.
+        from knowledge_stage_evidence import effective_gate
+        gate = None if issues else effective_gate(root, state, mutations[-1][0], test, payload)
+        if gate is None:
+            reject("Completion requires actual final test pass")
+    raw_event = payload["proposed_event"]
     report = state["execution"].get("dispatch_return", {}).get("delivered_report")
     if not report or report["ref"] != state["artifacts"].get("test_report"):
         reject("Completion requires the current delivered final report")
@@ -123,26 +137,28 @@ def final_test(root, state):
         reject("Final report is not the one pinned in accepted testing resolution")
     data = pointer(root, workflow, report)
     projected = payload["result"]["test_report"]
-    if (data.get("status") != "passed" or data.get("cycle_token") != projected["cycle_token"]
-            or report["ref"] != projected["report_ref"] or state["testing"].get("last_result") != "passed"):
+    expected_last = "passed" if raw_event == "tests_passed" else "blocked" if raw_event == "testing_blocked" else "failed"
+    if (data.get("status") != projected["status"] or (not gate and data.get("status") != "passed")
+            or data.get("cycle_token") != projected["cycle_token"]
+            or report["ref"] != projected["report_ref"] or state["testing"].get("last_result") != expected_last):
         reject("Final tester evidence does not support completion")
     # Existing normal testing guards remain authoritative for semantic validity
     # of individual executed/reused cases. Reject explicit failure contradictions.
     conclusion = data.get("conclusion") or {}
-    if conclusion.get("result") != "passed" or conclusion.get("blocking_failures") or data.get("failures"):
+    if not gate and (conclusion.get("result") != "passed" or conclusion.get("blocking_failures") or data.get("failures")):
         reject("Final test conclusion does not support completion")
     from knowledge_stage_evidence import artifact_pointer, verify_final_report
     plan_ref = artifact_pointer(root,state,"test_execution_plan")
     if test_receipt.get("tester_plan") != plan_ref:
         reject("Final execution plan differs from accepted testing resolution")
-    verify_final_report(root,state,pointer(root,workflow,plan_ref),data)
+    verify_final_report(root,state,pointer(root,workflow,plan_ref),data,require_success=gate is None)
     from knowledge_stage_evidence import dependent_evidence,validate_tester_delivery
     from workflow_definition import b2_profile
     if b2_profile(k) or "delivery_dependencies" in state["execution"]["dispatch_return"]:
         # Validation view only: the workflow is still in CODE_REVIEW.
         test_state={**state,"current_state":"TESTING"}
         dependencies=validate_tester_delivery(root,test_state,pointer(root,workflow,report,json=False),
-                                              result=projected,event="tests_passed")
+                                              result=projected,event=raw_event)
         if b2_profile(k):
             from knowledge_delivery_revision import verify_live
             revision=test.get("delivery_revision")
@@ -338,7 +354,8 @@ def proposal(root, state, request, *, audit=None):
         last=state.get("history",[])[-1:]
         if not last or last[0].get("to_state")!="PLAN_REVIEW":
             reject("Approval requires an actual checked plan-review entry")
-        original=pointer(root,workflow,last[0]["ordinary_decision"])
+        from knowledge_transition_history import chain_replacements, effective_pointer
+        original=pointer(root,workflow,effective_pointer(chain_replacements(root,workflow,k),last[0]["ordinary_decision"]))
         if original.get("plan_check")!=k.get("plan_check") or not k.get("plan_check"):
             reject("Bound approval must use the exact plan check presented for review")
     if "explicit_user" in guard:
@@ -449,7 +466,10 @@ def proposal(root, state, request, *, audit=None):
                 reject("Recovery BLOCKED decision differs from original logical slot or blocker")
             payload=None
         else:
-            _, resolution, payload = current_return(root, state, event, advisor_route=advisor_route)
+            gate = {}
+            _, resolution, payload = current_return(root, state, event, advisor_route=advisor_route, effective=gate)
+            if gate:
+                audit["effective_gate"] = gate
         audit["resolution"]=k["boundary_history"][-1]
         if source=="IMPLEMENTATION" and target=="TESTING":
             proof=implementation_exit_aggregate(root,state)
@@ -479,11 +499,11 @@ def proposal(root, state, request, *, audit=None):
                 else:
                     projection=payload["result"]["pre_test_report" if source=="PRE_IMPLEMENT_TESTING" else "test_report"]
                     dependencies=validate_tester_delivery(root,state,pointer(root,workflow,delivered,json=False),
-                        result=projection,event=event)
+                        result=projection,event=payload["proposed_event"] if audit.get("effective_gate") else event)
                 if (receipt.get("tester_delivery")!=delivered or receipt.get("tester_plan")!=tester_plan(root,state)
                         or receipt.get("stage_dependencies")!=dependencies):
                     reject("Tester evidence differs from accepted resolution")
-        if target == "COMPLETED" and resolution["outcome"] != "accepted":
+        if target == "COMPLETED" and resolution["outcome"] != "accepted" and not audit.get("effective_gate"):
             reject("Failed resolution cannot authorize completion")
     elif decision.get("recovery_resolution") is not None:
         reject("Only an original core stage may consume recovery resolution")
@@ -496,6 +516,15 @@ def proposal(root, state, request, *, audit=None):
         if not same_reconciliation(receipt, pointer(root,workflow,request["completion"])) or receipt.get("outcome") not in PASS:
             reject("Current completion evidence differs or is not successful")
         result["execution"]["project_knowledge"]["completion"] = request["completion"]
+        from workflow_definition import s_profile
+        if s_profile(k):
+            # Approved debt is shown, not success: every item appears in state order
+            # with its literal approval in the final report pinned by this transition.
+            # Necessity derives from the verified decisions, never the cached projection.
+            from advisor_reconciliation_runtime import deferred_debt, verify_deferred_report
+            debt = deferred_debt(root, state)
+            if debt:
+                audit["deferred_report"] = verify_deferred_report(root, state, debt)
         if (state["execution"].get("advisor_reconciliation") or {}).get("completion_profile")=="advisor-completion/v1":
             from advisor_reconciliation_runtime import prepare_completion
             projection, observed = prepare_completion(root,state,decision)
@@ -537,8 +566,10 @@ def proposal(root, state, request, *, audit=None):
             reject("Testing cycle limit exhausted")
         result["testing"]["cycle"]+=1
     if source == "TESTING" and event!="cancelled":
-        result["testing"]["last_result"] = "passed" if event == "tests_passed" else (
-            "blocked" if event == "testing_blocked" else "failed")
+        # Carry the raw tester status; an effective gate never rewrites it.
+        raw_event = audit["effective_gate"]["raw_event"] if audit.get("effective_gate") else event
+        result["testing"]["last_result"] = "passed" if raw_event == "tests_passed" else (
+            "blocked" if raw_event == "testing_blocked" else "failed")
     stamp = datetime.now(timezone.utc).isoformat()
     result["metadata"]["updated_at"] = stamp
     result["history"].append({"sequence":len(result["history"])+1,"from_state":source,"event":event,
@@ -730,6 +761,15 @@ def _publish(root, ref, expected, request, *, update=False):
                     worktree.require_parent_idle(root,workflow)
                     if implementation_exit_aggregate(root,state)!=aggregate_proof:
                         reject("Implementation exit aggregate changed before CAS")
+                from workflow_definition import s_profile as s_profile_at_cas
+                if not update and updated["current_state"] == "COMPLETED" and s_profile_at_cas(
+                        updated["execution"]["project_knowledge"]):
+                    # Recheck debt evidence, report necessity and report bytes immediately before the CAS.
+                    from advisor_reconciliation_runtime import deferred_debt, verify_deferred_report
+                    debt = deferred_debt(root, state)
+                    if bool(debt) != bool(audit.get("deferred_report")) or (
+                            debt and verify_deferred_report(root, state, debt) != audit["deferred_report"]):
+                        reject("Deferred debt report changed before CAS")
                 if audit.get("advisor_completion"):
                     from advisor_reconciliation_runtime import verify_live_completion
                     verify_live_completion(root,state,updated["execution"]["advisor_reconciliation"],audit["advisor_assessment"])

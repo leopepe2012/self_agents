@@ -20,7 +20,7 @@ from check_knowledge_targets import (capture_v2_baseline, make_scope_check, stat
 from knowledge_bootstrap import canonical_bytes, fragment
 from knowledge_activation import plan_check, bind_checked, publish_update
 from knowledge_core import (context, prepare, resolve, CLAIM, complete, completed_blocked_review,
-    logical_slot, MUTATION, RESOLUTION)
+    logical_slot, MUTATION, RESOLUTION, closed)
 from knowledge_transition import model, publish as publish_transition
 from check_result_contract import build_report
 from test_check_result_contract import build_dispatch, build_result, build_evidence, DATA_REL, GATE
@@ -39,6 +39,397 @@ def remove_git_dir(path):
         os.chmod(target, stat.S_IWRITE)
         func(target)
     shutil.rmtree(path, onexc=writable)
+
+
+@contextlib.contextmanager
+def s_writer_enabled():
+    """Fixture-only S writer switch: in-process patch plus a sitecustomize for child CLIs.
+
+    Children cannot inherit a Python patch of the release switch, so a temporary
+    `sitecustomize` (outside the repository) flips the same module constant in each child
+    interpreter. No production file or flag is edited; both are undone on exit.
+    """
+    with tempfile.TemporaryDirectory() as shim:
+        Path(shim, "sitecustomize.py").write_text(
+            "import sys\nsys.path.insert(0, %r)\nimport workflow_definition\n"
+            "workflow_definition.S_PROFILE_WRITER_ENABLED = True\n" % str(REPO_ROOT / ".agents/scripts"),
+            encoding="utf-8")
+        previous = os.environ.get("PYTHONPATH")
+        os.environ["PYTHONPATH"] = shim + (os.pathsep + previous if previous else "")
+        try:
+            with patch("workflow_definition.S_PROFILE_WRITER_ENABLED", True):
+                yield
+        finally:
+            if previous is None:
+                os.environ.pop("PYTHONPATH", None)
+            else:
+                os.environ["PYTHONPATH"] = previous
+
+
+def read_chain_and_verify(fx):
+    """In-process reopen with the production readers (a second reader beside the fresh process)."""
+    from knowledge_transition_history import verify_correction_chain
+    state = fx.state()
+    return verify_correction_chain(fx.root, state, historical=False)
+
+
+def s_format_defect(fx):
+    """Leave the real PRE report with a format-only defect (flow row for the canonical block row).
+
+    The facts are unchanged, but `validate_tester_delivery` refuses it, so a charged correction can fix it.
+    """
+    from knowledge_stage_evidence import validate_tester_delivery
+    path = fx.root / (fx.folder + "pre-test-report.md")
+    original = path.read_bytes()
+    defect = re.sub(r"(?m)^(\s+)- artifact_id: (\S+)\n\s+requirement_or_case_ids: (\[[^\n]*\])\n\s+observation: (\S+)",
+                    r"\1- {artifact_id: \2, requirement_or_case_ids: \3, observation: \4}",
+                    original.decode("utf-8")).encode()
+    fx.test.assertNotEqual(defect, original)
+    path.write_bytes(defect)
+    with fx.test.assertRaises(CheckError):
+        validate_tester_delivery(fx.root, fx.state(), defect)
+    return original, defect
+
+
+class SLifecycle:
+    """Private copy of one real isolated-S lifecycle capture (flex-v2 state driven through `run_stages`).
+
+    Only the fixture S writer switch is patched. Publication goes through `publish_update`
+    (state CAS), readers are the production closed/chain/historical readers and nothing is
+    stubbed; evidence helpers here only build immutable request bytes and fixture native records.
+    """
+
+    def __init__(self, test, capture=None, limits=None, corrected=False, *, root=None, rooted=False):
+        from knowledge_provenance import store as provenance_store
+        self.test = test
+        self.workflow = WORKFLOW_ID
+        self.state_ref = f".agents/orchestration/runtime/{self.workflow}.json"
+        self.folder = f".agents/orchestration/runtime/{self.workflow}-evidence/"
+        if root is not None:
+            # Attached to the live lifecycle drive itself (the writer switch is already enabled there).
+            self.root = root
+        else:
+            captures = core_lifecycle_captures(flex=True, s_limits=limits or {}, s_correct=corrected, s_root=rooted)
+            self.root = Path(tempfile.mkdtemp(prefix="s-lifecycle-"))
+            test.addCleanup(remove_git_dir, self.root)
+            shutil.copytree(captures[capture], self.root, dirs_exist_ok=True)
+            binding = self.root / ".agents/orchestration/runtime/.knowledge-core-session-binding.json"
+            data = json.loads(binding.read_text(encoding="utf-8"))
+            data["workspace"] = str(self.root.resolve())
+            binding.write_text(json.dumps(data), encoding="utf-8")
+            writer = patch("workflow_definition.S_PROFILE_WRITER_ENABLED", True)
+            writer.start()
+            test.addCleanup(writer.stop)
+        binding = json.loads((self.root / ".agents/orchestration/runtime/.knowledge-core-session-binding.json").read_text("utf-8"))
+        self.owner = binding["session_sha256"]
+        self.store = lambda kind, value: provenance_store(self.root, self.workflow, kind, value)
+
+    def classify_independent(self, request_id, subject, *, rule="format.defect", kind="artifact"):
+        """One independent root with five real proofs, published through the state CAS."""
+        proofs = {name: self.save(f"{subject}-{name}.json", {"subject": subject, "name": name})
+                  for name in ("support", "delta", "rule_region", "before_check", "after_check")}
+        data = {"rule_code": rule, "subject_kind": kind, "subject_id": subject,
+                "diagnosis": "failure of " + subject, "relation": "independent", "parent_root_ids": [],
+                **{name: proofs[name] for name in ("delta", "rule_region", "before_check", "after_check")}}
+        ref, _ = self.decision(request_id, "classification", data, [proofs["support"]])
+        return ref
+
+    def state(self):
+        return json.loads((self.root / self.state_ref).read_text(encoding="utf-8"))
+
+    def knowledge(self):
+        return self.state()["execution"]["project_knowledge"]
+
+    def state_bytes(self):
+        return (self.root / self.state_ref).read_bytes()
+
+    def save(self, name, value=None, *, raw=None):
+        from knowledge_correction_lineage import canonical_bytes as lineage_bytes
+        data = raw if raw is not None else lineage_bytes(value)
+        path = self.root / (self.folder + name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return {"ref": self.folder + name, "sha256": sha256(data)}
+
+    def publish(self, operation, request):
+        return publish_update(self.root, self.state_ref, sha256(self.state_bytes()), operation, request)
+
+    def refused(self, operation, request, code=None, text=None):
+        """Publication must refuse with the intended invariant and leave authoritative state untouched."""
+        before = self.state_bytes()
+        with self.test.assertRaises(CheckError) as caught:
+            self.publish(operation, request)
+        if code is not None:
+            self.test.assertEqual(caught.exception.code, code, str(caught.exception))
+        if text is not None:
+            self.test.assertRegex(str(caught.exception), text)
+        self.test.assertEqual(self.state_bytes(), before)
+        return caught.exception
+
+    def frame(self, request_id, operation="record-correction-decision"):
+        """Frontier frame built by the production frontier readers (not hand-assigned counters)."""
+        from knowledge_activation import _s_frontier, _s_frame
+        from knowledge_correction_lineage import project
+        state = self.state()
+        k, workflow, policy, records, events, resolve, pending, children = _s_frontier(self.root, state, operation)
+        view = project(policy, records, events, resolve, pending=pending, children=children)
+        return _s_frame(state, k, policy, records, view, request_id, pending=pending)
+
+    def frame_held(self, request_id):
+        """The frame the same decision would state were the frontier not held (used for refusal controls)."""
+        from knowledge_core import pointer
+        from knowledge_activation import _s_frame
+        from knowledge_correction_lineage import project, read_chain, read_children
+        from knowledge_retry_policy import pinned_policy
+        state = self.state()
+        k = state["execution"]["project_knowledge"]
+        policy = pinned_policy(self.root, k, self.workflow, workflow_name=state["workflow_name"])
+        records = closed(self.root, self.workflow, k)
+        events, resolve = read_chain(self.root, self.workflow, k)
+        active = k.get("outstanding_boundary") or k.get("expected_review")
+        pending = pointer(self.root, self.workflow, active) if active else None
+        view = project(policy, records, events, resolve, pending=pending, children=read_children(self.root, self.workflow, k))
+        return _s_frame(state, k, policy, records, view, request_id, pending=pending)
+
+    def decision(self, request_id, kind, data, evidence, approval=None):
+        from knowledge_correction_lineage import DECISION_CONTRACT
+        try:
+            frame = self.frame(request_id)
+        except CheckError as error:
+            if error.code != "correction_held":
+                raise
+            frame = self.frame_held(request_id)
+        payload = {"contract": DECISION_CONTRACT, **frame, "kind": kind, "approval": approval,
+                   "evidence": evidence, "data": data}
+        return self.save("decision-" + request_id + ".json", payload), payload
+
+    def pointer_of(self, ref):
+        return {"ref": ref, "sha256": sha256((self.root / ref).read_bytes())}
+
+    def parent_observation(self, parent):
+        """The retained native-context observation of the claimed parent (written by the lifecycle drive)."""
+        return self.pointer_of(self.folder + parent["dispatch_id"] + "-context.json")
+
+    def native_child(self, active, boundary, claim, artifact, *, status="completed"):
+        """Fixture native child records for one charged correction boundary; the real capture parser runs on them.
+
+        `status="started"` stops before any terminal (live or uncertain child); `finish_native` completes it.
+        """
+        from harness_evidence_fixture import NativeEvidenceFixture, MODEL
+        from capture_context_observation import selected_gate
+        did = boundary["dispatch_id"]
+        session = Path(tempfile.mkdtemp(prefix="s-child-")) / (did + ".jsonl")
+        self.test.addCleanup(shutil.rmtree, session.parent, ignore_errors=True)
+        transcript = NativeEvidenceFixture.transcript(action="write", action_path=artifact)
+        session.write_bytes(transcript.replace(b".codex/AGENTS.md", selected_gate(self.root, MODEL).encode()))
+        session_sha = sha256(str(session.resolve()).encode())
+        name = lambda phase: lifecycle_ref(self.workflow, active, phase).split(self.folder)[-1]
+        admission = self.save(name("admitted"), {
+            "contract": "knowledge-core-native-admission/v1", "workflow_id": self.workflow, "boundary": active,
+            "claim": claim, "dispatch_id": did, "role": boundary["role"], "state": boundary["state"],
+            "owner": self.owner, "tool_call_id": did, "index": 0})
+        started = self.save(name("started"), {
+            "contract": "knowledge-core-native-start/v1", "admission": admission, "child_id": did,
+            "session_sha256": session_sha})
+        self.sessions = getattr(self, "sessions", {})
+        self.sessions[did] = (session, admission, started, session_sha, name("terminal"))
+        return None if status == "started" else self.finish_native(boundary, active, status)
+
+    def finish_native(self, boundary, active, status="completed"):
+        from capture_context_observation import capture as capture_observation
+        did = boundary["dispatch_id"]
+        session, admission, started, session_sha, terminal = self.sessions[did]
+        self.save(terminal, {"contract": "knowledge-core-native-terminal/v1", "admission": admission,
+                             "started": started, "child_id": did, "session_sha256": session_sha, "status": status})
+        if status != "completed":
+            return None
+        observed = capture_observation(self.root, self.workflow, active, session)
+        self.test.assertEqual(observed["verdict"], "evidenced", observed)
+        return self.save(did + "-context.json", observed)
+
+    def finish_child(self, result, *, status="completed", expect=None, successor=None):
+        """Terminal native record, then the real resolve and commit of an opened child."""
+        import knowledge_return_correction as correction
+        result.observation = self.finish_native(result.boundary, result.ref, status)
+        request = {"context_observation": result.observation} if result.observation else {}
+        if successor is not None:
+            request["successor"] = successor
+        value = correction.resolve(self.root, self.state(), request)["resolution"]
+        if expect is not None:
+            self.test.assertEqual(value["outcome"], expect, value)
+        result.resolution = value
+        result.resolution_ref = self.save(f"{result.parent['dispatch_id']}-c{result.index}-resolution.json", value)
+        request["resolution"] = result.resolution_ref
+        self.test.assertEqual(self.publish("correction-commit", request)["outcome"], "correction_committed")
+        return result
+
+    def child(self, *, roots=(), edit=None, status="completed", mode="default", supersedes=None, successor=None,
+              request_id=None, settle=True, expect=None, index_ptr=None, veto=False):
+        """Real prepare -> arm -> claim -> native child -> resolve -> commit of one charged S correction.
+
+        `edit` is the bytes the child leaves in the canonical artifact (None keeps it unchanged).
+        Returns a namespace of the retained boundary, claim, observation and (when settled) resolution.
+        """
+        import knowledge_return_correction as correction
+        from types import SimpleNamespace
+        from knowledge_artifact_history import retain_bytes
+        state = self.state()
+        k = state["execution"]["project_knowledge"]
+        active = k.get("outstanding_boundary") or k.get("expected_review")
+        parent = correction.pointer(self.root, self.workflow, active)
+        claim = k["dispatch_claim"]
+        did = parent["dispatch_id"]
+        lineage = k.get("correction_lineage", {}).get(did, [])
+        index = len(lineage) + 1
+        kind, allowed = correction.canonical_artifacts(state, parent, {})
+        if lineage:
+            originals = correction.pointer(self.root, self.workflow, lineage[0]["boundary"])["originals"]
+        else:
+            originals = [{"original": {"ref": ref, "sha256": sha256((self.root / ref).read_bytes())},
+                          "snapshot": retain_bytes(self.root, self.workflow, (self.root / ref).read_bytes())}
+                         for ref in allowed]
+        request_value = {"contract": correction.S_REQUEST, "workflow_id": self.workflow,
+                         "request_id": request_id or f"{did}-c{index}-request", "prior_head": k.get("correction_head"),
+                         "parent_boundary": active, "parent_claim": claim, "intent_digest": parent["intent_digest"],
+                         "root_ids": sorted(roots), "mode": mode, "originals": originals}
+        dispatch = self.save(f"{did}-c{index}-dispatch.json", {
+            "dispatch_id": f"{did}-c{index}", "workflow_id": self.workflow, "agent": parent["role"],
+            "current_state": parent["state"], "receipt_policy": "model-gate/v1",
+            "agent_config": {"model": "openai-codex/gpt-6-astra"}})
+        request = {"dispatch": dispatch, "context_observation": self.parent_observation(parent),
+                   "correction": self.save(f"{did}-c{index}-request.json", request_value)}
+        if supersedes is not None:
+            request["supersedes"] = supersedes
+        if index_ptr is not None:
+            request["index"] = index_ptr
+        boundary = correction.prepare(self.root, state, request)["boundary"]
+        ref = self.save(f"{did}-c{index}-boundary.json", boundary)
+        self.test.assertEqual(self.publish("correction-arm", {"boundary": ref})["outcome"], "correction_armed")
+        claim_ptr = self.save(f"{did}-c{index}-claim.json", {
+            "contract": CLAIM, "workflow_id": self.workflow, "boundary": ref, "dispatch_id": boundary["dispatch_id"],
+            "intent_digest": boundary["intent_digest"]})
+        self.test.assertEqual(self.publish("correction-claim", {"boundary": ref, "claim": claim_ptr})["outcome"], "claimed")
+        result = SimpleNamespace(boundary=boundary, ref=ref, claim=claim_ptr, parent=parent, active=active,
+                                 parent_claim=claim, observation=None, resolution=None, resolution_ref=None, index=index)
+        if edit is not None:
+            (self.root / allowed[0]).write_bytes(edit)
+        if veto:
+            # Exact claimed veto: the owner refused before any native admission (no child session exists).
+            self.save(lifecycle_ref(self.workflow, ref, "vetoed").split(self.folder)[-1], {
+                "contract": "knowledge-core-native-veto/v1", "workflow_id": self.workflow, "boundary": ref,
+                "claim": claim_ptr, "dispatch_id": boundary["dispatch_id"], "role": boundary["role"],
+                "state": boundary["state"], "owner": self.owner, "tool_call_id": boundary["dispatch_id"], "index": 0,
+                "reason": "fixture owner veto before native start"})
+            value = correction.resolve(self.root, self.state(), {})["resolution"]
+            if expect is not None:
+                self.test.assertEqual(value["outcome"], expect, value)
+            result.resolution = value
+            result.resolution_ref = self.save(f"{did}-c{index}-resolution.json", value)
+            self.test.assertEqual(self.publish("correction-commit", {"resolution": result.resolution_ref})["outcome"],
+                                  "correction_committed")
+            return result
+        self.native_child(ref, boundary, claim_ptr, allowed[0], status="started")
+        if status == "started":
+            return result
+        if not settle:
+            result.observation = self.finish_native(boundary, ref, status)
+            return result
+        return self.finish_child(result, status=status, expect=expect, successor=successor)
+
+    def projection(self):
+        """Production verified view (closed records, children, decision chain) of the reopened state."""
+        from knowledge_retry_policy import pinned_policy
+        from knowledge_correction_lineage import verify_state, pending_boundary
+        state = self.state()
+        k = state["execution"]["project_knowledge"]
+        policy = pinned_policy(self.root, k, self.workflow, workflow_name=state["workflow_name"])
+        records = closed(self.root, self.workflow, k)
+        pending = pending_boundary(self.root, self.workflow, k)
+        return policy, verify_state(self.root, self.workflow, k, policy, records, pending=pending)
+
+    def grant(self, request_id, rows, *, user_text="Yes, grant exactly these increases.", reason="approved increase",
+              confirmed=True, stop_reasons=None):
+        """Exact S grant receipt whose confirmation binds the whole displayed vector (verbatim approval)."""
+        from knowledge_retry_extension import CONTRACT_V2, CONFIRMATION_V2
+        _, view = self.projection()
+        receipt = {"contract": CONTRACT_V2, "previous_extension": view["last_extension"], "reason": reason,
+                   "window_id": view["window_id"], "checkpoint_root_ids": view["pending_checkpoint_root_ids"],
+                   "changes": rows, **self.frame(request_id, "extend-retry-budget")}
+        if stop_reasons is not None:
+            receipt["stop_reasons"] = stop_reasons  # e.g. the incomplete frame a root-only display would show
+        confirmation = self.save("grant-confirmation-" + request_id + ".json", {
+            "contract": CONFIRMATION_V2, "confirmed": confirmed, "user_text": user_text,
+            "extension": copy.deepcopy(receipt)})
+        receipt["confirmation"] = confirmation
+        return self.save("grant-" + request_id + ".json", receipt), receipt
+
+    def defer_decision(self, request_id, boundary, obligation, *, owner="tester", impact="one nonblocking verification shortfall",
+                       revisit="next release", gate="TESTING", cycle=0, category="unmet_test", user_text=None):
+        """One per-item `defer` decision: independent proof, verbatim approval bound to the receipt, state CAS."""
+        from knowledge_correction_lineage import DECISION_CONTRACT
+        from advisor_reconciliation_runtime import APPROVAL_CONTRACT
+        # Independent proof: a fresh execution of the same fixture check, with its exit code and output retained.
+        check = subprocess.run([sys.executable, "-c", "assert 1 == 2, 'fixture check " + obligation + " fails'"],
+                               capture_output=True, text=True)
+        proof = self.save(f"defer-proof-{obligation}.json", {"independent_rerun": True, "obligation": obligation,
+                          "exit": check.returncode, "output": check.stdout + check.stderr})
+        item = {"gate": gate, "cycle": cycle, "boundary": boundary, "obligation_id": obligation, "category": category,
+                "impact": impact, "owner": owner, "revisit_condition": revisit, "proof": proof}
+        payload = {"contract": DECISION_CONTRACT, **self.frame(request_id), "kind": "defer", "approval": None,
+                   "evidence": [proof], "data": {"items": [item]}}
+        approval = self.save(f"defer-approval-{obligation}.json", {
+            "contract": APPROVAL_CONTRACT, "workflow_id": self.workflow, "request_id": request_id, "confirmed": True,
+            "user_text": user_text or f"Yes, defer {obligation} exactly.",
+            "subject_digest": canonical_digest({k: v for k, v in payload.items() if k != "approval"})})
+        payload["approval"] = approval
+        ref = self.save("decision-" + request_id + ".json", payload)
+        self.publish("record-correction-decision", {"decision": ref})
+        return item, approval
+
+    def sealed_successor(self):
+        """Real sealed-tester correction: an equivalent reformat, a corrected sealed child and its published successor."""
+        from types import SimpleNamespace
+        from knowledge_core import pointer
+        from knowledge_result_lineage import matches
+        state = self.state()
+        k = state["execution"]["project_knowledge"]
+        block = state["execution"]["dispatch_return"]
+        seal, report_ref = block["delivery_revision"], block["delivered_report"]["ref"]
+        active = k["outstanding_boundary"]
+        parent = pointer(self.root, self.workflow, active)
+        live = self.root / report_ref
+        original = live.read_bytes()
+        rows = matches(state, parent["dispatch_id"])
+        index_pin = rows[0]["candidate"] if rows else None
+        corrected = original + b"  "
+        successor = {"ref": report_ref, "sha256": sha256(corrected)}
+        live.write_bytes(original + b" ")                        # the equivalent reformat to be corrected
+        child = self.child(mode="sealed", supersedes=seal, index_ptr=index_pin, edit=corrected, successor=successor,
+                           expect="corrected")
+        self.test.assertEqual(self.publish("redeliver", {"report": successor, "supersedes": seal,
+                                                         "correction_reason": "equivalent reformat"})["outcome"],
+                              "delivery_revised")
+        return SimpleNamespace(active=active, parent=parent, seal=seal, report_ref=report_ref, original=original,
+                               corrected=corrected, successor=successor, child=child,
+                               revision=self.state()["execution"]["dispatch_return"]["delivery_revision"])
+
+    def fresh_verify(self, historical=False):
+        """Independent process reopens the retained state with the production readers."""
+        script = (
+            "import json,sys\nfrom pathlib import Path\nsys.path.insert(0, sys.argv[1])\n"
+            "from check_knowledge_targets import CheckError\nfrom knowledge_core import closed\n"
+            "from knowledge_transition_history import verify_correction_chain\n"
+            "root, ref, historical = Path(sys.argv[2]), sys.argv[3], sys.argv[4] == '1'\n"
+            "state = json.loads((root / ref).read_text(encoding='utf-8'))\n"
+            "try:\n    closed(root, state['workflow_id'], state['execution']['project_knowledge'], historical=historical)\n"
+            "    verify_correction_chain(root, state, historical=historical)\n    print(json.dumps({'ok': True}))\n"
+            "except CheckError as error:\n    print(json.dumps({'ok': False, 'code': error.code, 'message': str(error)}))\n")
+        with s_writer_enabled():
+            run = subprocess.run([sys.executable, "-c", script, str(REPO_ROOT / ".agents/scripts"), str(self.root),
+                                  self.state_ref, "1" if historical else "0"],
+                                 capture_output=True, text=True, encoding="utf-8", timeout=120)
+        self.test.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        return json.loads(run.stdout.strip().splitlines()[-1])
 
 
 class CandidateIntegrationTests(unittest.TestCase):
@@ -1781,6 +2172,1397 @@ class CandidateIntegrationTests(unittest.TestCase):
         with self.assertRaises(CheckError):
             completed_blocked_review(root,state,boundary)
 
+    # --- Slice 3 PRE representatives (isolated S, DEC-002 recipe) -------------------------------
+    S_WORKFLOW_NAME = "wf_feature_development"
+
+    def s_fixture(self, *, workflow_limit=None):
+        """Private git root with a really bootstrapped, enabled S profile.
+
+        The writer switch is patched in-process only; no real flex-v1/flex-v2 instance, no shared
+        config. `workflow_limit` tightens only the per-workflow total in this private config copy.
+        """
+        from types import SimpleNamespace
+        from knowledge_bootstrap import fragment as bootstrap_fragment, publish as bootstrap_publish
+        from workflow_definition import S_CONTRACT_PROFILE
+        ws = Workspace(self, index=False)
+        root = ws.root
+        with (root / ".git/info/exclude").open("a", encoding="utf-8") as handle:
+            handle.write("\n.agents/orchestration/runtime/\n")
+        shutil.copytree(REPO_ROOT / ".agents/orchestration", root / ".agents/orchestration",
+                        ignore=shutil.ignore_patterns("runtime"), dirs_exist_ok=True)
+        if workflow_limit is not None:
+            config_path = root / ".agents/orchestration/orchestration.config.json"
+            config = json.loads(config_path.read_text(encoding="utf-8"))
+            config["retry_policy"]["workflows"][self.S_WORKFLOW_NAME]["limits"] = {
+                "max_recovery_dispatches_per_workflow": workflow_limit}
+            config_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+        workflow = WORKFLOW_ID
+        model_text = (root / ".agents/orchestration" / self.S_WORKFLOW_NAME / "state-model.md").read_text(encoding="utf-8")
+        pristine = json.loads(re.search(r"## Runtime state template[\s\S]*?```json\n([\s\S]*?)\n```", model_text).group(1))
+        pristine.update(workflow_id=workflow, workflow_definition_version=6)
+        pristine["execution"]["project_knowledge"] = bootstrap_fragment(None, profile=S_CONTRACT_PROFILE)
+        pristine["metadata"]["updated_at"] = "2026-12-13T00:00:00+00:00"
+        state_ref = f".agents/orchestration/runtime/{workflow}.json"
+        raw = canonical_bytes(pristine)
+        ws.write(state_ref, raw.decode("utf-8"))
+        with patch("workflow_definition.S_PROFILE_WRITER_ENABLED", True):
+            created = bootstrap_publish(root, state_ref, sha256(raw))
+        self.assertEqual(created["outcome"], "ready")
+        state = json.loads((root / state_ref).read_text(encoding="utf-8"))
+        self.assertEqual(state["execution"]["project_knowledge"]["contract_profile"], S_CONTRACT_PROFILE)
+        folder = f".agents/orchestration/runtime/{workflow}-evidence/"
+
+        def save(name, value=None, *, raw=None):
+            from knowledge_correction_lineage import canonical_bytes as lineage_bytes
+            data = raw if raw is not None else lineage_bytes(value)
+            path = root / (folder + name)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            return {"ref": folder + name, "sha256": sha256(data)}
+        from knowledge_retry_policy import pinned_policy
+        policy = pinned_policy(root, state["execution"]["project_knowledge"], workflow,
+                               workflow_name=self.S_WORKFLOW_NAME)
+        return SimpleNamespace(root=root, ws=ws, workflow=workflow, state=state, state_ref=state_ref,
+                               folder=folder, save=save, policy=policy)
+
+    def s_classify(self, fx, subject="obligation-1"):
+        """Genesis classification event of one independent root; returns (head pointer, root id)."""
+        from knowledge_correction_lineage import DECISION_CONTRACT, EVENT_CONTRACT, root_id
+        proofs = {name: fx.save(f"{subject}-{name}.json", {"subject": subject, "name": name})
+                  for name in ("proof", "delta", "region", "before", "after")}
+        frame = {"workflow_id": fx.workflow, "request_id": "classify-" + subject,
+                 "policy_digest": canonical_digest(fx.policy), "prior_head": None, "after": 0,
+                 "history_digest": canonical_digest([]), "state": "TESTING", "stage_entry": 1,
+                 "intent_digest": "b" * 64, "slot_id": None, "role": None, "dispatch_id": None,
+                 "root_ids": [], "stop_reasons": []}
+        payload = {"contract": DECISION_CONTRACT, **frame, "kind": "classification", "approval": None,
+                   "evidence": [proofs["proof"]],
+                   "data": {"rule_code": "test.failure", "subject_kind": "obligation", "subject_id": subject,
+                            "diagnosis": "fixture failure", "relation": "independent", "parent_root_ids": [],
+                            "delta": proofs["delta"], "rule_region": proofs["region"],
+                            "before_check": proofs["before"], "after_check": proofs["after"]}}
+        payload_pointer = fx.save("classification-" + subject + ".json", payload)
+        event = {"contract": EVENT_CONTRACT, **frame, "sequence": 1, "previous_digest": None,
+                 "event_id": "event-" + subject, "parent_dispatch_id": None, "kind": "classification",
+                 "payload": payload_pointer, "payload_digest": canonical_digest(payload),
+                 "evidence": [proofs["proof"]]}
+        return fx.save("correction-event-" + subject + ".json", event), root_id("test.failure", "obligation", subject)
+
+    def s_dispatch(self, fx, records, did, *, slot="s", roots=(), outcome="failed", disposition="rejected",
+                   role="tester", stage="TESTING"):
+        """Append one closed (boundary, resolution) pair whose reservation the real replay derives."""
+        from knowledge_retry_policy import empty_counts, replay, reservation
+        view = replay(fx.policy, records)
+        counts = view["slots"].get(slot, empty_counts(fx.policy))
+        previous = next((r for b, r in reversed(records) if b["slot_id"] == slot), None)
+        boundary = {"workflow_id": fx.workflow, "slot_id": slot, "dispatch_id": did, "role": role,
+                    "state": stage, "intent_digest": "b" * 64, "attempt": counts["dispatches"] + 1}
+        if roots:
+            boundary["targeted_roots"] = sorted(roots)
+        boundary["retry_reservation"] = reservation(fx.policy, counts, view["workflow_recovery"], boundary, previous)
+        records.append((boundary, {"dispatch_id": did, "outcome": outcome, "return_disposition": disposition}))
+
+    def s_nested_child(self, fx, parent, index, *, slot="s", roots=(), outcome="correction_failed",
+                       role="tester", state="TESTING", parent_id=None):
+        """One settled S correction child under its parent, as arm and commit retain it."""
+        from knowledge_return_correction import BOUNDARY, RESOLUTION
+        boundary = fx.save(f"{parent}-c{index}-boundary.json", {
+            "contract": BOUNDARY, "workflow_id": fx.workflow, "parent_dispatch_id": parent_id or parent,
+            "dispatch_id": f"{parent}-c{index}", "index": index, "role": role, "state": state,
+            "intent_digest": "b" * 64, "mode": "default", "slot_id": slot, "root_ids": sorted(roots)})
+        row = {"index": index, "boundary": boundary}
+        if outcome is not None:
+            row["resolution"] = fx.save(f"{parent}-c{index}-resolution.json", {
+                "contract": RESOLUTION, "workflow_id": fx.workflow, "boundary": boundary,
+                "dispatch_id": parent, "index": index, "outcome": outcome})
+        return row
+
+    def s_reopened(self, fx, head, lineage):
+        """The persisted S state as a reader reopens it: pinned policy, decision head and child rows."""
+        state = copy.deepcopy(fx.state)
+        k = state["execution"]["project_knowledge"]
+        k["correction_head"] = head
+        k["correction_lineage"] = copy.deepcopy(lineage)
+        return state
+
+    def s_defer_head(self, fx, head, rid, records, boundary, subject):
+        """Append one exactly approved `defer` event for `subject` after the settled records."""
+        from knowledge_correction_lineage import DECISION_CONTRACT, EVENT_CONTRACT, project, read_chain
+        from advisor_reconciliation_runtime import APPROVAL_CONTRACT
+        proof = fx.save("defer-proof.json", {"independent": "check output", "subject": subject})
+        frame = {"workflow_id": fx.workflow, "request_id": "defer-" + subject,
+                 "policy_digest": canonical_digest(fx.policy), "prior_head": head, "after": len(records),
+                 "history_digest": canonical_digest(records), "state": "TESTING", "stage_entry": 1,
+                 "intent_digest": "b" * 64, "slot_id": records[-1][0]["slot_id"], "role": records[-1][0]["role"],
+                 "dispatch_id": records[-1][0]["dispatch_id"], "root_ids": [rid], "stop_reasons": []}
+        data = {"items": [{"gate": "TESTING", "cycle": 0, "boundary": boundary, "obligation_id": subject,
+                           "category": "unmet_test", "impact": "one nonblocking verification shortfall",
+                           "owner": "tester", "revisit_condition": "next release", "proof": proof}]}
+        payload = {"contract": DECISION_CONTRACT, **frame, "kind": "defer", "approval": None,
+                   "evidence": [proof], "data": data}
+        # The subject digest binds the receipt minus its approval pointer.
+        approval = fx.save("defer-approval.json", {
+            "contract": APPROVAL_CONTRACT, "workflow_id": fx.workflow, "request_id": frame["request_id"],
+            "confirmed": True, "user_text": "Yes, defer " + subject + " exactly.",
+            "subject_digest": canonical_digest({k: v for k, v in payload.items() if k != "approval"})})
+        payload["approval"] = approval
+        payload_pointer = fx.save("defer-" + subject + ".json", payload)
+        event = {"contract": EVENT_CONTRACT, **frame, "sequence": 2, "previous_digest": head["sha256"],
+                 "event_id": "event-defer-" + subject, "parent_dispatch_id": None, "kind": "defer",
+                 "payload": payload_pointer, "payload_digest": canonical_digest(payload), "evidence": [proof]}
+        deferred_head = fx.save("correction-event-defer-" + subject + ".json", event)
+        return deferred_head, data
+
+    def test_slice3_review_prepare_admits_exactly_deferred_failed_post_and_retains_raw_failure(self):
+        """VP-007/008: an exactly deferred eligible shortfall of a failed POST is an effective gate for review."""
+        from knowledge_core import prepare, REVIEW
+        from knowledge_correction_lineage import project, read_chain
+
+        def reopened(tester_outcome):
+            fx = self.s_fixture()
+            head, rid = self.s_classify(fx, "VP-OBL-7")
+            records = []
+            self.s_dispatch(fx, records, "writer", slot="w", outcome="accepted", disposition="accepted",
+                            role="implementer", stage="IMPLEMENTATION")
+            self.s_dispatch(fx, records, "tester", slot="t", outcome=tester_outcome, disposition="accepted")
+            boundary = fx.save("tester-boundary.json", records[-1][0])
+            receipt_body = {"intent_digest": "b" * 64, "outcome": "passed"}
+            committed = None
+            if tester_outcome == "failed":
+                # A failed final gate is only an effective gate over its really retained evidence: the
+                # committed return, the test plan and report with an actual execution and one
+                # nonblocking shortfall (test-artifact fixture repair; assertions unchanged).
+                report = fx.save("tester-report.json", {
+                    "case_results": [{"case_id": "VP-PASS", "result": "passed", "evidence_mode": "executed"},
+                                     {"case_id": "VP-OBL-7", "result": "failed", "evidence_mode": "executed"}],
+                    "failures": [{"case_id": "VP-OBL-7", "classification": "test_artifact"}]})
+                plan = fx.save("tester-plan.json", {"selected_cases": {"direct": ["VP-PASS", "VP-OBL-7"]}})
+                receipt_body.update(tester_delivery=report, tester_plan=plan)
+                committed = fx.save("tester-return.json", {"proposed_event": "tests_failed"})
+            receipt = fx.save("tester-receipt.json", receipt_body)
+            writer_receipt = fx.save("writer-receipt.json", {"intent_digest": "b" * 64, "outcome": "passed"})
+            records[-1][1].update(boundary=boundary, receipt=receipt, **{"return": committed or receipt})
+            state = self.s_reopened(fx, head, {})
+            k = state["execution"]["project_knowledge"]
+            if tester_outcome == "failed":
+                deferred_head, data = self.s_defer_head(fx, head, rid, records, boundary, "VP-OBL-7")
+                k["correction_head"] = deferred_head
+                events, resolve = read_chain(fx.root, fx.workflow, k)
+                k["deferred_obligations"] = project(fx.policy, records, events, resolve)["deferred"]
+            k["intent"] = {"ref": fx.folder + "intent.json", "sha256": "b" * 64}
+            k["results"] = [{"dispatch_id": "writer", "evidence": writer_receipt},
+                            {"dispatch_id": "tester", "evidence": receipt}]
+            state["current_state"] = "CODE_REVIEW"
+            state["history"] = [{"sequence": 1, "from_state": "TESTING", "to_state": "CODE_REVIEW"}]
+            state["approval"] = {}
+            state["metadata"] = {"raw_context": {"agent_outputs": []}}
+            state["execution"]["review_cycle"] = 0
+            dispatch = {"dispatch_id": "review-1"}
+            request = {"dispatch": fx.save("review-dispatch.json", dispatch)}
+            patches = (patch("knowledge_core.context", return_value=(k, {}, fx.workflow)),
+                       patch("knowledge_core.closed", return_value=records),
+                       patch("knowledge_core.dispatch_identity", return_value=(dispatch, "code_reviewer", "review_reports")),
+                       patch("knowledge_core.reconcile", return_value={"snapshot_digest": "d" * 64}),
+                       patch("knowledge_execution_units.current_projection", return_value={}),
+                       patch("knowledge_execution_units.dispatch_fields", return_value={}),
+                       patch("knowledge_staging_schedule.effective_schedule", return_value=(None, None)),
+                       patch("knowledge_provenance.check_live", return_value=(request["dispatch"], None)))
+            with contextlib.ExitStack() as stack:
+                for item in patches:
+                    stack.enter_context(item)
+                return records, prepare(fx.root, state, request, review=True)
+        # Prerequisite: with an accepted final TESTING the very same review preparation is admitted.
+        records, ordinary = reopened("accepted")
+        self.assertEqual(ordinary["boundary"]["contract"], REVIEW)
+        try:
+            records, admitted = reopened("failed")
+        except CheckError as refusal:
+            if "successful final testing" not in str(refusal):
+                raise
+            self.fail("review preparation refused an exactly deferred eligible shortfall: " + str(refusal))
+        self.assertEqual(admitted["boundary"]["contract"], REVIEW)
+        # The raw failure stays visible; the deferral never rewrites it.
+        self.assertEqual(records[-1][1]["outcome"], "failed")
+
+    def test_slice3_failed_dependent_replay_retains_one_charge_and_original_decision(self):
+        """VP-009: an authorized correction that fails dependent replay is a retained charge, not a lost attempt."""
+        from knowledge_activation import publish_update
+        from knowledge_correction_lineage import REPLACEMENT_CONTRACT, project, read_chain
+        from knowledge_transition_history import chain_replacements
+
+        def attempt(dependent_replay_valid):
+            fx = self.s_fixture()
+            head, rid = self.s_classify(fx, "OBL-8")
+            records = []
+            self.s_dispatch(fx, records, "tester", slot="t", outcome="failed", disposition="accepted")
+            records[-1][0]["entry_sequence"] = 0
+            original = fx.save("decision-original.json", {"rationale": "mistaken"})
+            replacement = fx.save("decision-replacement.json", {"rationale": "corrected"})
+            notice = fx.save("decision-notice.json", {"contract": "knowledge-core-replacement-notice/v1"})
+            state = self.s_reopened(fx, head, {})
+            state["current_state"] = "CODE_REVIEW"
+            state["history"] = [{"sequence": 1, "from_state": "TESTING", "event": "tests_passed",
+                                 "to_state": "CODE_REVIEW", "guard": "g", "ordinary_decision": original}]
+            state["execution"]["project_knowledge"]["intent"] = {"ref": fx.folder + "intent.json", "sha256": "b" * 64}
+            owner = records[-1][0]
+            frame = {"workflow_id": fx.workflow, "request_id": "replace-8", "policy_digest": canonical_digest(fx.policy),
+                     "prior_head": head, "after": len(records), "history_digest": canonical_digest(records),
+                     "state": "CODE_REVIEW", "stage_entry": 1, "intent_digest": "b" * 64,
+                     "slot_id": owner["slot_id"], "role": owner["role"], "dispatch_id": owner["dispatch_id"],
+                     "root_ids": [rid], "stop_reasons": []}
+            receipt = fx.save("replacement-receipt.json", {
+                **frame, "contract": REPLACEMENT_CONTRACT, "original": original, "original_digest": original["sha256"],
+                "error": "mistaken rationale", "root_id": rid, "replacement": replacement, "affected_suffix": [],
+                "authority_diff": {"before": "a" * 64, "after": "a" * 64}, "notification": notice, "approval": None})
+            raw = canonical_bytes(state)
+            fx.ws.write(fx.state_ref, raw.decode("utf-8"))
+            dependent = (patch("knowledge_provenance.verify_effective", return_value=None) if dependent_replay_valid else
+                         patch("knowledge_provenance.verify_effective",
+                               side_effect=CheckError("provenance_invalid", "fabricated downstream proof")))
+            with patch("knowledge_core.closed", return_value=records), \
+                    patch("knowledge_activation.closed", return_value=records), \
+                    patch("knowledge_activation.candidate", side_effect=lambda root, value: (
+                        value["execution"]["project_knowledge"], fx.workflow)), \
+                    patch("knowledge_transition_history.check_replacement", return_value=(original["sha256"], replacement)), \
+                    dependent:
+                try:
+                    publish_update(fx.root, fx.state_ref, sha256(raw), "replace-decision", {"replacement": receipt})
+                    refused = None
+                except CheckError as error:
+                    refused = error
+                reopened = json.loads((fx.root / fx.state_ref).read_text(encoding="utf-8"))
+                k = reopened["execution"]["project_knowledge"]
+                events, resolve = read_chain(fx.root, fx.workflow, k)
+                view = project(fx.policy, records, events, resolve)
+                effective = chain_replacements(fx.root, fx.workflow, k)
+            return refused, view, effective, original, replacement
+        # Prerequisite: when the downstream proof replays, the replacement applies with exactly one charge.
+        refused, view, effective, original, replacement = attempt(True)
+        self.assertIsNone(refused)
+        self.assertEqual(view["slot_spend"]["t"]["corrections"], 1)
+        self.assertEqual(effective, {original["sha256"]: replacement})
+        # A correction whose dependent replay fails still spends one logical correction and leaves the
+        # original decision effective after the refusal is reopened.
+        refused, view, effective, original, replacement = attempt(False)
+        self.assertIsNotNone(refused)
+        self.assertEqual(view["slot_spend"]["t"]["corrections"], 1)
+        self.assertEqual(effective, {})
+
+    def s_closed_fixture(self):
+        """One closed, cooperating no-start parent that the real `closed` verifies end to end."""
+        from knowledge_core import MUTATION
+        from knowledge_retry_policy import empty_counts, reservation
+        from knowledge_return_rejection import RESOLUTION_V2
+        fx = self.s_fixture()
+        boundary = {"contract": MUTATION, "workflow_id": fx.workflow, "dispatch_id": "parent", "slot_id": "s",
+                    "role": "implementer", "state": "IMPLEMENTATION", "intent_digest": "b" * 64, "attempt": 1,
+                    "native_owner": None, "dispatch": fx.save("parent-dispatch.json", {"dispatch_id": "parent"}),
+                    "baseline": fx.save("parent-baseline.json", {"files": {}}),
+                    "preflight": fx.save("parent-preflight.json", {"outcome": "ready"})}
+        boundary["retry_reservation"] = reservation(fx.policy, empty_counts(fx.policy), 0, boundary, None)
+        boundary_pointer = fx.save("parent-boundary.json", boundary)
+        diagnostic = fx.save("parent-no-start.json", {
+            "contract": "knowledge-core-no-start/v1", "workflow_id": fx.workflow, "boundary": boundary_pointer,
+            "dispatch_id": "parent", "outcome": "not_started", "source": "cooperating-dispatch-owner",
+            "reason": "owner declined before start"})
+        entry = fx.save("parent-resolution.json", {
+            "contract": RESOLUTION_V2, "workflow_id": fx.workflow, "boundary": boundary_pointer,
+            "dispatch_id": "parent", "outcome": "not_started", "return_disposition": "not_delivered",
+            "diagnostic": diagnostic, "claim": None, "native_lifecycle": None, "receipt": None,
+            "return": None, "acceptance": None})
+        state = copy.deepcopy(fx.state)
+        k = state["execution"]["project_knowledge"]
+        k["boundary_history"] = [entry]
+        k["results"] = []
+        return fx, state, k, boundary
+
+    def test_slice3_closed_record_verification_refuses_corrupted_s_child_linkage(self):
+        """VP-010/012: retained S lineage is verified by the closed-record reader; a corrupted child linkage is refused."""
+        from knowledge_core import closed
+        fx, state, k, boundary = self.s_closed_fixture()
+        # Prerequisite: the intact closed parent verifies and carries no correction children.
+        records = closed(fx.root, fx.workflow, k)
+        self.assertEqual([b["dispatch_id"] for b, _ in records], ["parent"])
+        self.assertEqual(k.get("correction_lineage", {}), {})
+        # Corrupt only the child linkage: a charged child whose slot differs from its parent's.
+        k["correction_lineage"] = {"parent": [self.s_nested_child(fx, "parent", 1, slot="other-slot")]}
+        with self.assertRaises(CheckError):
+            closed(fx.root, fx.workflow, k)
+
+    def test_slice3_reviewer_findings_pinned_independently_reject_changed_findings_on_redelivery(self):
+        """VP-011: format redelivery reproduces the pinned findings; a changed finding is refused."""
+        from knowledge_core import REVIEW
+        from knowledge_return_correction import S_FINDINGS, pin_review_findings, report_result, review_rows
+        fx = self.s_fixture()
+        findings = [{"id": "F-1", "content": "Nonblocking naming note", "severity": "Medium", "disposition": "nonblocking"},
+                    {"id": "F-2", "content": "Missing explanatory comment", "severity": "Low", "disposition": "nonblocking"}]
+        def report(items, *, fenced=False):
+            body = json.dumps({"review_summary": {"assessment": "approved with notes"}, "review_findings": items},
+                              indent=None if fenced else 2)
+            return ("# Review\n\n```json\n" + body + "\n```\n").encode() if fenced else body.encode()
+        original = fx.save("review-report.md", raw=report(findings))
+        readiness = fx.save("review-readiness.json", {"outcome": "ready"})
+        boundary = {"contract": REVIEW, "cycle": 0, "readiness": readiness, "snapshot_digest": "d" * 64}
+        active = fx.save("review-boundary.json", boundary)
+        claim = fx.save("review-claim.json", {"claim": "review-1"})
+        state = copy.deepcopy(fx.state)
+        k = state["execution"]["project_knowledge"]
+        k.update(expected_review=active, dispatch_claim=claim)
+        state["artifacts"] = {"review_report": original["ref"]}
+        state["execution"]["review_cycle"] = 0
+
+        def pin(items):
+            rows = [{**row, "assessment": "approved with notes", "evidence": []} for row in review_rows(
+                report_result(report(items)))]
+            return fx.save("review-findings.json", {
+                "contract": S_FINDINGS, "workflow_id": fx.workflow, "boundary": active, "claim": claim,
+                "cycle": 0, "report": original, "findings": rows})
+        with patch("knowledge_return_correction.context", return_value=(k, {}, fx.workflow)), \
+                patch("knowledge_core.reconcile", return_value={"snapshot_digest": "d" * 64}), \
+                patch("knowledge_core.same_reconciliation", return_value=True):
+            pinned = pin_review_findings(fx.root, state, {"findings": pin(findings)})
+            self.assertEqual([row["id"] for row in pinned["rows"]], ["F-1", "F-2"])
+            # Format-only redelivery (different layout, same facts) reproduces the pinned facts.
+            self.assertEqual(review_rows(report_result(report(list(reversed(findings)), fenced=True))), pinned["rows"])
+            # Changed findings differ from the pinned facts.
+            changed = [{**findings[0], "severity": "Low"}, findings[1]]
+            self.assertNotEqual(review_rows(report_result(report(changed, fenced=True))), pinned["rows"])
+            # A pin that disagrees with the actual review report cannot be established.
+            with self.assertRaises(CheckError) as refused:
+                pin_review_findings(fx.root, state, {"findings": pin(changed)})
+            self.assertEqual(refused.exception.code, "correction_uncertain")
+
+    def test_slice3_nested_third_round_produces_checkpoint_in_reopened_assessment(self):
+        """VP-005: two settled rounds plus a verified nested third on one unresolved root ask after three."""
+        from knowledge_runtime import correction_assessment
+        fx = self.s_fixture()
+        head, rid = self.s_classify(fx)
+        records = []
+        self.s_dispatch(fx, records, "i0")
+        self.s_dispatch(fx, records, "c1", roots=(rid,))
+        self.s_dispatch(fx, records, "c2", roots=(rid,))
+        # Prerequisite: after exactly two settled rounds the root is open, charged twice, no stop yet.
+        with patch("knowledge_core.closed", return_value=records):
+            before = correction_assessment(fx.root, self.s_reopened(fx, head, {}))
+        self.assertEqual(before["open_roots"], [rid])
+        self.assertEqual(before["roots"][rid]["rounds"], 2)
+        self.assertEqual(before["stop_reasons"], [])
+        lineage = {"i0": [self.s_nested_child(fx, "i0", 1, roots=(rid,))]}
+        with patch("knowledge_core.closed", return_value=records):
+            after = correction_assessment(fx.root, self.s_reopened(fx, head, lineage))
+        self.assertEqual(after["roots"][rid]["rounds"], 3)
+        self.assertEqual(after["pending_checkpoint_root_ids"], [rid])
+        self.assertIn("root_checkpoint", after["stop_reasons"])
+
+    def test_slice3_tightened_workflow_total_used_by_nested_child_asks_at_ordinary_admission(self):
+        """VP-006: a settled child spends the last tightened workflow allowance; the next ordinary correction asks."""
+        from knowledge_correction_lineage import verify_state
+        from knowledge_core import require_s_admission
+        proposal = {"slot_id": "s", "role": "tester", "category": "correction"}
+
+        def admission(limit):
+            fx = self.s_fixture(workflow_limit=limit)
+            head, rid = self.s_classify(fx)
+            records = []
+            self.s_dispatch(fx, records, "i0")
+            lineage = {"i0": [self.s_nested_child(fx, "i0", 1, roots=(rid,))]}
+            state = self.s_reopened(fx, head, lineage)
+            k = state["execution"]["project_knowledge"]
+            projection = verify_state(fx.root, fx.workflow, k, fx.policy, records)
+            return fx, state, projection, {**proposal, "targeted_roots": [rid]}
+        # Prerequisite: with the default total the very same ordinary admission is open.
+        fx, state, projection, ordinary = admission(None)
+        self.assertEqual(fx.policy["effective"]["max_recovery_dispatches_per_workflow"], 15)
+        require_s_admission(fx.policy, ordinary, projection)
+        fx, state, projection, ordinary = admission(1)
+        self.assertEqual(fx.policy["effective"]["max_recovery_dispatches_per_workflow"], 1)
+        with self.assertRaises(CheckError) as stop:
+            require_s_admission(fx.policy, ordinary, projection)
+        self.assertEqual(stop.exception.code, "core_retry_budget_exhausted")
+        self.assertIn("workflow_exhausted", str(stop.exception))
+        self.assertNotEqual(state["current_state"], "BLOCKED")
+
+    def test_slice3_vp005_vp006_reopened_stop_report_matches_admission_and_offers_only_valid_options(self):
+        """VP-005/006: the reopened assessment, admission and status agree on one stop; no automatic action."""
+        from knowledge_correction_lineage import verify_state
+        from knowledge_core import require_s_admission
+        from knowledge_runtime import correction_assessment
+
+        def reopened(limit):
+            fx = self.s_fixture(workflow_limit=limit)
+            head, rid = self.s_classify(fx)
+            records = []
+            self.s_dispatch(fx, records, "i0")
+            lineage = {"i0": [self.s_nested_child(fx, "i0", 1, roots=(rid,))]}
+            return fx, rid, records, head, lineage
+
+        # Default total: one nested correction spent, no stop and only the stop option beyond the decisions.
+        fx, rid, records, head, lineage = reopened(None)
+        with patch("knowledge_core.closed", return_value=records):
+            open_view = correction_assessment(fx.root, self.s_reopened(fx, head, lineage))
+        self.assertEqual(open_view["stop_reasons"], [])
+        self.assertEqual(open_view["workflow"], {"spend": 1, "limit": 15, "remaining": 14})
+        self.assertEqual(open_view["options"], ["request-stop"])
+        # Tightened total spent by that child: one stop with exactly the valid options, repeated on reopen.
+        fx, rid, records, head, lineage = reopened(1)
+        state = self.s_reopened(fx, head, lineage)
+        with patch("knowledge_core.closed", return_value=records):
+            first = correction_assessment(fx.root, state)
+            second = correction_assessment(fx.root, self.s_reopened(fx, head, lineage))
+            projection = verify_state(fx.root, fx.workflow, state["execution"]["project_knowledge"], fx.policy, records)
+        self.assertEqual(first, second)
+        self.assertEqual(first["stop_reasons"], ["workflow_exhausted"])
+        self.assertEqual(first["workflow"], {"spend": 1, "limit": 1, "remaining": 0})
+        self.assertEqual(first["open_roots"], [rid])
+        self.assertEqual(first["roots"][rid]["rounds"], 1)
+        self.assertEqual(first["slot_spend"], projection["slot_spend"])
+        # A hard workflow stop cannot be acknowledged: continuation is not offered, a grant is.
+        self.assertNotIn("record-correction-decision:continuation", first["options"])
+        for option in ("extend-retry-budget", "record-correction-decision:redirect",
+                       "record-correction-decision:defer", "request-stop"):
+            self.assertIn(option, first["options"])
+        # Admission refuses with the same stop, writes nothing and never enters BLOCKED.
+        before = (fx.root / fx.state_ref).read_bytes()
+        proposal = {"slot_id": "s", "role": "tester", "category": "correction", "targeted_roots": [rid]}
+        with self.assertRaises(CheckError) as stop:
+            require_s_admission(fx.policy, proposal, projection)
+        self.assertEqual(stop.exception.code, "core_retry_budget_exhausted")
+        self.assertIn("workflow_exhausted", str(stop.exception))
+        self.assertEqual((fx.root / fx.state_ref).read_bytes(), before)
+        self.assertNotEqual(state["current_state"], "BLOCKED")
+        # The initial assignment of a fresh slot is never charged against the exhausted total.
+        require_s_admission(fx.policy, {"slot_id": "fresh", "role": "tester", "category": "initial"}, projection)
+
+    # --- Slice 3 final variants: common debt (VP-007), terminal gate (VP-008), replacement (VP-009) ---
+    def s_gate(self, fx, *, gate="TESTING", rows=(), failures=(), selected=None, with_report=True,
+               envelope=None, outcome="failed", findings=None, slot="g"):
+        """One closed gate dispatch whose committed return, receipt, plan and report are really retained."""
+        records = []
+        role = "tester" if gate == "TESTING" else "code_reviewer"
+        self.s_dispatch(fx, records, "gate", slot=slot, role=role, stage=gate, outcome=outcome,
+                        disposition="accepted" if outcome in ("failed", "accepted") else "not_delivered")
+        if gate == "CODE_REVIEW":
+            records[-1][0]["cycle"] = 0
+        boundary = fx.save("gate-boundary.json", records[-1][0])
+        receipt_body = {"intent_digest": "b" * 64, "outcome": "passed"}
+        if gate == "TESTING" and with_report:
+            report = fx.save("gate-report.json", {"case_results": list(rows), "failures": list(failures)})
+            plan = fx.save("gate-plan.json", {"selected_cases": {"direct": selected or [r["case_id"] for r in rows]}})
+            receipt_body.update(tester_delivery=report, tester_plan=plan)
+        receipt = fx.save("gate-receipt.json", receipt_body)
+        if envelope is not None:
+            payload = fx.save("gate-return.json", raw=envelope)
+        elif gate == "TESTING":
+            payload = fx.save("gate-return.json", {"proposed_event": "tests_failed"})
+        else:
+            payload = fx.save("gate-return.json", {
+                "proposed_event": "findings_found",
+                "result": {"review_summary": {"assessment": "approved with notes"}, **(findings or {})}})
+        records[-1][1].update(boundary=boundary, receipt=receipt, **{"return": payload})
+        if gate == "CODE_REVIEW":
+            records[-1][1]["completed_review_cycle"] = 0
+        return records, boundary
+
+    def s_defer_decision(self, fx, boundary, items, *, approval_text=None, with_approval=True, proof_name="independent"):
+        """A defer decision payload with its exactly bound verbatim approval, as `evaluate_deferred_items` reads it."""
+        from knowledge_correction_lineage import DECISION_CONTRACT
+        from advisor_reconciliation_runtime import APPROVAL_CONTRACT
+        proof = fx.save(f"defer-{proof_name}.json", {"independent": "recorded command output"})
+        rows = [{"gate": "TESTING", "cycle": 0, "boundary": boundary, "category": "unmet_test",
+                 "impact": "one nonblocking shortfall", "owner": "tester", "revisit_condition": "next release",
+                 "proof": proof, **item} for item in items]
+        payload = {"contract": DECISION_CONTRACT, "kind": "defer", "request_id": "defer-" + proof_name,
+                   "data": {"items": rows}, "approval": None}
+        if with_approval:
+            names = ", ".join(row["obligation_id"] for row in rows)
+            approval = fx.save(f"defer-approval-{proof_name}.json", {
+                "contract": APPROVAL_CONTRACT, "workflow_id": fx.workflow, "request_id": payload["request_id"],
+                "confirmed": True, "user_text": approval_text or ("Yes, defer exactly " + names + "."),
+                "subject_digest": canonical_digest({k: v for k, v in payload.items() if k != "approval"})})
+            payload["approval"] = approval
+        return payload
+
+    def s_evaluate(self, fx, records, boundary, items, **kw):
+        from advisor_reconciliation_runtime import evaluate_deferred_items
+        state = self.s_reopened(fx, None, {})
+        decision = self.s_defer_decision(fx, boundary, items, **kw)
+        with patch("knowledge_core.closed", return_value=records):
+            return evaluate_deferred_items(fx.root, state, decision)
+
+    def test_slice3_vp007_only_proven_nonblocking_items_with_exact_approval_become_debt_once(self):
+        """VP-007: each eligible kind yields exactly one debt row; duplicates and alternatives do not."""
+        from advisor_reconciliation_runtime import item_key
+        passed = {"case_id": "VP-PASS", "result": "passed", "evidence_mode": "executed"}
+        eligible = {
+            "unmet test": (dict(rows=[passed, {"case_id": "VP-X", "result": "failed", "evidence_mode": "executed"}],
+                                failures=[{"case_id": "VP-X", "classification": "test_artifact"}]),
+                           {"obligation_id": "VP-X", "category": "unmet_test"}),
+            "environment check": (dict(rows=[passed, {"case_id": "VP-ENV", "result": "failed", "evidence_mode": "executed"}],
+                                       failures=[{"case_id": "VP-ENV", "classification": "environment_or_tooling"}]),
+                                  {"obligation_id": "VP-ENV", "category": "environment_check"}),
+            "documentation": (dict(gate="CODE_REVIEW", findings={"documentation_comment_findings": [
+                                  {"id": "DOC-1", "level": "Low"}]}),
+                              {"obligation_id": "DOC-1", "category": "documentation", "gate": "CODE_REVIEW"}),
+            "comment": (dict(gate="CODE_REVIEW", findings={"documentation_comment_findings": [
+                            {"id": "CMT-1", "level": "Medium"}]}),
+                        {"obligation_id": "CMT-1", "category": "comment", "gate": "CODE_REVIEW"}),
+            "medium finding": (dict(gate="CODE_REVIEW", findings={"review_findings": [{"id": "F-M", "level": "Medium"}]}),
+                               {"obligation_id": "F-M", "category": "review_finding", "gate": "CODE_REVIEW"}),
+            "low finding": (dict(gate="CODE_REVIEW", findings={"review_findings": [{"id": "F-L", "level": "Low"}]}),
+                            {"obligation_id": "F-L", "category": "review_finding", "gate": "CODE_REVIEW"}),
+        }
+        for label, (gate, item) in eligible.items():
+            with self.subTest(label=label):
+                fx = self.s_fixture()
+                records, boundary = self.s_gate(fx, **gate)
+                rows = self.s_evaluate(fx, records, boundary, [item])
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(rows[0]["obligation_id"], item["obligation_id"])
+                self.assertEqual(rows[0]["key"], item_key(fx.workflow, {**rows[0]}))
+                # The same item twice in one decision is a duplicate, never a second debt.
+                with self.assertRaises(CheckError) as duplicate:
+                    self.s_evaluate(fx, records, boundary, [item, item], proof_name="duplicate")
+                self.assertEqual(duplicate.exception.code, "correction_defer_ineligible")
+                # No advisor enrollment is implied or required for the common evaluation.
+                self.assertNotIn("advisor_reconciliation", self.s_reopened(fx, None, {})["execution"])
+
+    def test_slice3_vp007_ineligible_items_and_unproven_approvals_stay_required(self):
+        """VP-007: blocking, unproven, altered or blanket-approved items are refused and nothing becomes debt."""
+        failing = lambda klass: dict(
+            rows=[{"case_id": "VP-X", "result": "failed", "evidence_mode": "executed"}],
+            failures=[{"case_id": "VP-X", "classification": klass}])
+        item = {"obligation_id": "VP-X", "category": "unmet_test"}
+        review = lambda level, **flag: dict(gate="CODE_REVIEW", findings={"review_findings": [
+            {"id": "F-1", "level": level, **flag}]})
+        review_item = {"obligation_id": "F-1", "category": "review_finding", "gate": "CODE_REVIEW"}
+        scenarios = {
+            "production defect": (failing("production_code"), item, {}),
+            "unknown classification": (failing("unknown"), item, {}),
+            "unclassified failure": (dict(rows=[{"case_id": "VP-X", "result": "failed", "evidence_mode": "executed"}]), item, {}),
+            "high finding": (review("High"), review_item, {}),
+            "critical finding": (review("Critical"), review_item, {}),
+            "blocking flag": (review("Low", blocking=True), review_item, {}),
+            "missing receipt report": (dict(rows=[], with_report=False), {"obligation_id": "missing_test_report",
+                                                                          "category": "unmet_test"}, {}),
+            "bad envelope": (dict(envelope=b"not a result envelope"), item, {}),
+            "unknown lifecycle": (dict(**failing("test_artifact"), outcome="interrupted"), item, {}),
+            "wrong category": (failing("environment_or_tooling"), item, {}),
+            "not a shortfall": (failing("test_artifact"), {"obligation_id": "VP-OTHER", "category": "unmet_test"}, {}),
+            "absent approval": (failing("test_artifact"), item, {"with_approval": False}),
+            "blanket approval": (failing("test_artifact"), item, {"approval_text": "Defer everything that is left."}),
+            "unknown category": (failing("test_artifact"), {**item, "category": "convenience"}, {}),
+        }
+        for label, (gate, entry, options) in scenarios.items():
+            with self.subTest(label=label):
+                fx = self.s_fixture()
+                records, boundary = self.s_gate(fx, **gate)
+                before = (fx.root / fx.state_ref).read_bytes()
+                with self.assertRaises(CheckError) as refused:
+                    self.s_evaluate(fx, records, boundary, [entry], **options)
+                self.assertIn(refused.exception.code, ("correction_defer_ineligible", "correction_approval_invalid"), label)
+                self.assertEqual((fx.root / fx.state_ref).read_bytes(), before)
+        # Altered evidence: the approved decision no longer replays once the retained report changes.
+        fx = self.s_fixture()
+        records, boundary = self.s_gate(fx, **failing("test_artifact"))
+        self.assertEqual(len(self.s_evaluate(fx, records, boundary, [item], proof_name="intact")), 1)
+        report = fx.root / (fx.folder + "gate-report.json")
+        report.write_bytes(report.read_bytes().replace(b"test_artifact", b"production_code"))
+        with self.assertRaises(CheckError):
+            self.s_evaluate(fx, records, boundary, [item], proof_name="altered")
+        # Independent proof must not be the approval, the boundary or the committed return itself.
+        fx = self.s_fixture()
+        records, boundary = self.s_gate(fx, **failing("test_artifact"))
+        from advisor_reconciliation_runtime import evaluate_deferred_items
+        for label, forbidden in (("the boundary", boundary), ("the return", records[-1][1]["return"])):
+            payload = self.s_defer_decision(fx, boundary, [item], proof_name="reuse")
+            payload["data"]["items"][0]["proof"] = forbidden
+            payload["approval"] = None
+            approval = fx.save("proof-approval.json", {
+                "contract": "knowledge-core-correction-approval/v1", "workflow_id": fx.workflow,
+                "request_id": payload["request_id"], "confirmed": True, "user_text": "Yes, defer exactly VP-X.",
+                "subject_digest": canonical_digest({k: v for k, v in payload.items() if k != "approval"})})
+            payload["approval"] = approval
+            with patch("knowledge_core.closed", return_value=records), self.assertRaises(CheckError, msg=label):
+                evaluate_deferred_items(fx.root, self.s_reopened(fx, None, {}), payload)
+
+    def s_prepare_review(self, *, rows, failures=(), selected=None, with_report=True, defer=True, cycle=0,
+                         max_cycles=None):
+        """Real review preparation over a failed TESTING gate, optionally with its exact defer decision."""
+        from knowledge_core import prepare
+        from knowledge_correction_lineage import project, read_chain
+        fx = self.s_fixture()
+        head, rid = self.s_classify(fx, "VP-OBL-8")
+        records = []
+        self.s_dispatch(fx, records, "writer", slot="w", outcome="accepted", disposition="accepted",
+                        role="implementer", stage="IMPLEMENTATION")
+        gate_records, boundary = self.s_gate(fx, rows=rows, failures=failures, selected=selected,
+                                             with_report=with_report, slot="t")
+        records.extend(gate_records)
+        receipt = records[-1][1]["receipt"]
+        writer_receipt = fx.save("writer-receipt.json", {"intent_digest": "b" * 64, "outcome": "passed"})
+        state = self.s_reopened(fx, head, {})
+        k = state["execution"]["project_knowledge"]
+        if defer:
+            deferred_head, _ = self.s_defer_head(fx, head, rid, records, boundary, "VP-OBL-8")
+            k["correction_head"] = deferred_head
+            events, resolve = read_chain(fx.root, fx.workflow, k)
+            k["deferred_obligations"] = project(fx.policy, records, events, resolve)["deferred"]
+        k["intent"] = {"ref": fx.folder + "intent.json", "sha256": "b" * 64}
+        k["results"] = [{"dispatch_id": "writer", "evidence": writer_receipt},
+                        {"dispatch_id": "tester", "evidence": receipt}]
+        state["current_state"] = "CODE_REVIEW"
+        state["history"] = [{"sequence": 1, "from_state": "TESTING", "to_state": "CODE_REVIEW"}]
+        state["approval"] = {}
+        state["metadata"] = {"raw_context": {"agent_outputs": []}}
+        state["execution"]["review_cycle"] = cycle
+        if max_cycles is not None:
+            state["execution"]["max_review_cycles"] = max_cycles
+        dispatch = {"dispatch_id": "review-1"}
+        request = {"dispatch": fx.save("review-dispatch.json", dispatch)}
+        patches = (patch("knowledge_core.context", return_value=(k, {}, fx.workflow)),
+                   patch("knowledge_core.closed", return_value=records),
+                   patch("knowledge_core.dispatch_identity", return_value=(dispatch, "code_reviewer", "review_reports")),
+                   patch("knowledge_core.reconcile", return_value={"snapshot_digest": "d" * 64}),
+                   patch("knowledge_execution_units.current_projection", return_value={}),
+                   patch("knowledge_execution_units.dispatch_fields", return_value={}),
+                   patch("knowledge_staging_schedule.effective_schedule", return_value=(None, None)),
+                   patch("knowledge_provenance.check_live", return_value=(request["dispatch"], None)))
+        with contextlib.ExitStack() as stack:
+            for item in patches:
+                stack.enter_context(item)
+            return records, prepare(fx.root, state, request, review=True)
+
+    def test_slice3_vp008_review_admission_needs_actual_execution_every_shortfall_and_no_blocking_item(self):
+        """VP-008: only a fully deferred, nonblocking, actually executed failed final gate reaches review."""
+        from knowledge_core import REVIEW
+        executed = [{"case_id": "VP-PASS", "result": "passed", "evidence_mode": "executed"},
+                    {"case_id": "VP-OBL-8", "result": "failed", "evidence_mode": "executed"}]
+        nonblocking = [{"case_id": "VP-OBL-8", "classification": "test_artifact"}]
+        records, admitted = self.s_prepare_review(rows=executed, failures=nonblocking)
+        self.assertEqual(admitted["boundary"]["contract"], REVIEW)
+        # The raw failed result is retained verbatim next to the effective admission.
+        self.assertEqual(records[-1][1]["outcome"], "failed")
+        refused_scenarios = {
+            "no defer decision": dict(rows=executed, failures=nonblocking, defer=False),
+            "unresolved production defect": dict(rows=executed, failures=[
+                {"case_id": "VP-OBL-8", "classification": "production_code"}]),
+            "no actual final execution": dict(rows=[
+                {"case_id": "VP-PASS", "result": "passed", "evidence_mode": "reused"},
+                {"case_id": "VP-OBL-8", "result": "failed", "evidence_mode": "reused"}], failures=nonblocking),
+            "required test report missing": dict(rows=executed, failures=nonblocking, with_report=False),
+            "second shortfall not individually deferred": dict(rows=[
+                *executed, {"case_id": "VP-OTHER", "result": "failed", "evidence_mode": "executed"}],
+                failures=[*nonblocking, {"case_id": "VP-OTHER", "classification": "test_artifact"}]),
+        }
+        for label, options in refused_scenarios.items():
+            with self.subTest(label=label):
+                try:
+                    self.s_prepare_review(**options)
+                except CheckError as refusal:
+                    self.assertTrue(str(refusal), label)
+                else:
+                    self.fail(f"review preparation admitted a gate with fault: {label}")
+
+    def test_slice3_vp008_terminal_report_shows_each_debt_item_in_state_order_with_verbatim_approval(self):
+        """VP-008: the final report must carry every debt item, in state order, with its literal approval."""
+        from advisor_reconciliation_runtime import verify_deferred_report
+        from knowledge_correction_lineage import project, read_chain
+        fx = self.s_fixture()
+        head, rid = self.s_classify(fx, "VP-OBL-9")
+        gate_records, boundary = self.s_gate(
+            fx, rows=[{"case_id": "VP-PASS", "result": "passed", "evidence_mode": "executed"},
+                      {"case_id": "VP-OBL-9", "result": "failed", "evidence_mode": "executed"}],
+            failures=[{"case_id": "VP-OBL-9", "classification": "test_artifact"}], slot="t2")
+        deferred_head, data = self.s_defer_head(fx, head, rid, gate_records, boundary, "VP-OBL-9")
+        state = self.s_reopened(fx, deferred_head, {})
+        k = state["execution"]["project_knowledge"]
+        events, resolve = read_chain(fx.root, fx.workflow, k)
+        debt = project(fx.policy, gate_records, events, resolve)["deferred"]
+        self.assertEqual([row["obligation_id"] for row in debt], ["VP-OBL-9"])
+        item = debt[0]
+        text = ("# Final report\n" + "\n".join((item["obligation_id"], item["impact"], item["owner"],
+                                                 item["revisit_condition"], "Yes, defer VP-OBL-9 exactly.")) + "\n")
+        fx.ws.write(fx.folder + "final-report.md", text)
+        state["artifacts"] = {"final_report": fx.folder + "final-report.md"}
+        pin = verify_deferred_report(fx.root, state, debt)
+        self.assertEqual(pin["ref"], fx.folder + "final-report.md")
+        # A retained pin replays the exact bytes shown at completion, not the live file.
+        self.assertEqual(verify_deferred_report(fx.root, state, debt, pin=pin), pin)
+        for label, mutated in (("omits the impact", text.replace(item["impact"], "")),
+                               ("omits the verbatim approval", text.replace("Yes, defer VP-OBL-9 exactly.", "")),
+                               ("reorders owner before impact", "\n".join([item["obligation_id"], item["owner"],
+                                                                            item["impact"], item["revisit_condition"],
+                                                                            "Yes, defer VP-OBL-9 exactly."]))):
+            with self.subTest(label=label):
+                fx.ws.write(fx.folder + "final-report.md", mutated)
+                with self.assertRaises(CheckError):
+                    verify_deferred_report(fx.root, state, debt)
+        # A changed live report cannot satisfy the retained pin.
+        with self.assertRaises(CheckError):
+            verify_deferred_report(fx.root, state, debt, pin=pin)
+
+    def s_replacement(self, mode):
+        """One S replacement publication of a settled ordinary decision; returns every observation."""
+        from knowledge_activation import publish_update
+        from knowledge_correction_lineage import REPLACEMENT_CONTRACT, project, read_chain
+        from knowledge_transition_history import ReplayFailure, chain_replacements
+        fx = self.s_fixture()
+        head, rid = self.s_classify(fx, "OBL-8")
+        records = []
+        self.s_dispatch(fx, records, "tester", slot="t", outcome="failed", disposition="accepted")
+        records[-1][0]["entry_sequence"] = 0
+        original = fx.save("decision-original.json", {"rationale": "mistaken"})
+        replacement = fx.save("decision-replacement.json", {"rationale": "corrected"})
+        notice = fx.save("decision-notice.json", {"contract": "knowledge-core-replacement-notice/v1"})
+        state = self.s_reopened(fx, head, {})
+        state["current_state"] = "CODE_REVIEW"
+        state["history"] = [{"sequence": 1, "from_state": "TESTING", "event": "tests_passed",
+                             "to_state": "CODE_REVIEW", "guard": "g", "ordinary_decision": original}]
+        state["execution"]["project_knowledge"]["intent"] = {"ref": fx.folder + "intent.json", "sha256": "b" * 64}
+        owner = records[-1][0]
+        frame = {"workflow_id": fx.workflow, "request_id": "replace-8", "policy_digest": canonical_digest(fx.policy),
+                 "prior_head": head, "after": len(records), "history_digest": canonical_digest(records),
+                 "state": "CODE_REVIEW", "stage_entry": 1, "intent_digest": "b" * 64,
+                 "slot_id": owner["slot_id"], "role": owner["role"], "dispatch_id": owner["dispatch_id"],
+                 "root_ids": [rid], "stop_reasons": []}
+        receipt = fx.save("replacement-receipt.json", {
+            **frame, "contract": REPLACEMENT_CONTRACT, "original": original, "original_digest": original["sha256"],
+            "error": "mistaken rationale", "root_id": rid, "replacement": replacement, "affected_suffix": [],
+            "authority_diff": {"before": "a" * 64, "after": "a" * 64}, "notification": notice, "approval": None})
+        raw = canonical_bytes(state)
+        fx.ws.write(fx.state_ref, raw.decode("utf-8"))
+        check = {"applied": dict(return_value=(original["sha256"], replacement)),
+                 "downstream": dict(return_value=(original["sha256"], replacement)),
+                 "replay_failure": dict(side_effect=ReplayFailure("correction_replacement_invalid", "downstream replay differs")),
+                 "structural": dict(side_effect=CheckError("correction_replacement_invalid", "authority changed without approval"))}[mode]
+        verify = (patch("knowledge_provenance.verify_effective", side_effect=CheckError("provenance_invalid", "fabricated downstream proof"))
+                  if mode == "downstream" else patch("knowledge_provenance.verify_effective", return_value=None))
+        def publish(expected):
+            try:
+                return publish_update(fx.root, fx.state_ref, expected, "replace-decision", {"replacement": receipt}), None
+            except CheckError as error:
+                return None, error
+        def observe(records):
+            current = json.loads((fx.root / fx.state_ref).read_text(encoding="utf-8"))["execution"]["project_knowledge"]
+            events, resolve = read_chain(fx.root, fx.workflow, current)
+            return project(fx.policy, records, events, resolve), chain_replacements(fx.root, fx.workflow, current)
+        with patch("knowledge_core.closed", return_value=records), \
+                patch("knowledge_activation.closed", return_value=records), \
+                patch("knowledge_activation.candidate", side_effect=lambda root, value: (
+                    value["execution"]["project_knowledge"], fx.workflow)), \
+                patch("knowledge_transition_history.check_replacement", **check), verify:
+            baseline = observe(records)
+            first_result, first_error = publish(sha256(raw))
+            after_bytes = (fx.root / fx.state_ref).read_bytes()
+            view, effective = observe(records)
+            replay_result, replay_error = publish(sha256(after_bytes))
+            replayed_bytes = (fx.root / fx.state_ref).read_bytes()
+            replay_view, replay_effective = observe(records)
+        return dict(fx=fx, rid=rid, original=original, replacement=replacement, raw=raw, baseline=baseline[0],
+                    first=(first_result, first_error), view=view, effective=effective, after_bytes=after_bytes,
+                    replay=(replay_result, replay_error), replayed_bytes=replayed_bytes, replay_view=replay_view,
+                    replay_effective=replay_effective)
+
+    def test_slice3_vp009_applied_and_validated_failed_replacement_each_charge_once_and_replay_inert(self):
+        """VP-009: applied and validated-failed publications both spend +1 total, root and slot; replay is inert."""
+        for mode in ("applied", "downstream", "replay_failure"):
+            with self.subTest(mode=mode):
+                seen = self.s_replacement(mode)
+                base, view, rid = seen["baseline"], seen["view"], seen["rid"]
+                self.assertEqual(base["workflow_spend"], 0)
+                self.assertEqual(view["workflow_spend"], base["workflow_spend"] + 1)
+                self.assertEqual(view["root_spend"][rid], base["root_spend"][rid] + 1)
+                self.assertEqual(view["slot_spend"]["t"]["corrections"], base["slot_spend"]["t"]["corrections"] + 1)
+                # No role ran: no dispatch or execution was reserved for the logical correction.
+                self.assertEqual(view["slot_spend"]["t"]["dispatches"], base["slot_spend"]["t"]["dispatches"])
+                self.assertEqual(view["slot_spend"]["t"]["executions"], base["slot_spend"]["t"]["executions"])
+                disposition = "applied" if mode == "applied" else "validated_failed"
+                self.assertEqual([row["disposition"] for row in view["replacements"]], [disposition])
+                if mode == "applied":
+                    self.assertIsNone(seen["first"][1])
+                    self.assertEqual(seen["effective"], {seen["original"]["sha256"]: seen["replacement"]})
+                else:
+                    # The refusal is a settled charged disposition; the original decision stays effective.
+                    self.assertIsNotNone(seen["first"][1])
+                    self.assertEqual(seen["effective"], {})
+                # Exact replay is inert: no append, no second charge, identical bytes and projection.
+                self.assertEqual(seen["replayed_bytes"], seen["after_bytes"])
+                self.assertEqual(seen["replay_view"], view)
+                self.assertEqual(seen["replay_effective"], seen["effective"])
+                if mode == "applied":
+                    self.assertEqual(seen["replay"][0]["outcome"], "decision_already_replaced")
+                else:
+                    self.assertIsNotNone(seen["replay"][1])
+                    self.assertEqual(seen["replay"][1].code, seen["first"][1].code)
+
+    def test_slice3_vp009_structural_authority_or_approval_defects_are_refused_uncharged(self):
+        """VP-009: a replacement that is not admissible (rights change without approval) costs nothing."""
+        seen = self.s_replacement("structural")
+        self.assertIsNotNone(seen["first"][1])
+        self.assertEqual(seen["first"][1].code, "correction_replacement_invalid")
+        self.assertEqual(seen["after_bytes"], seen["raw"])
+        self.assertEqual(seen["view"], seen["baseline"])
+        self.assertEqual(seen["view"]["workflow_spend"], 0)
+        self.assertEqual(seen["view"]["replacements"], [])
+        self.assertEqual(seen["effective"], {})
+
+    # --- Slice 3 final variants: indexed/sealed lineage (VP-010) and reviewer correction (VP-011) ---
+    def test_slice3_vp010_retained_correction_lineage_charges_once_and_refuses_each_corruption(self):
+        """VP-010/012: the S lineage reader accepts only children bound to their parent, slot, role, state and index."""
+        from knowledge_correction_lineage import verify_state
+        def reopened():
+            fx = self.s_fixture()
+            head, rid = self.s_classify(fx)
+            records = []
+            self.s_dispatch(fx, records, "i0")
+            return fx, head, rid, records
+        fx, head, rid, records = reopened()
+        def verify(lineage, fx=fx, head=head, records=records):
+            state = self.s_reopened(fx, head, lineage)
+            return verify_state(fx.root, fx.workflow, state["execution"]["project_knowledge"], fx.policy, records)
+        intact = {"i0": [self.s_nested_child(fx, "i0", 1, roots=(rid,))]}
+        first = verify(intact)
+        # The settled child is charged once against total, root and slot; replay reads the same projection.
+        self.assertEqual((first["workflow_spend"], first["root_spend"][rid], first["slot_spend"]["s"]["corrections"]),
+                         (1, 1, 1))
+        self.assertEqual(first["pending"], [])
+        self.assertEqual(verify(intact), first)
+        corrupted = {
+            "child slot differs from its parent": {"i0": [self.s_nested_child(fx, "i0", 1, slot="other-slot", roots=(rid,))]},
+            "child role differs from its parent": {"i0": [self.s_nested_child(fx, "i0", 1, role="implementer", roots=(rid,))]},
+            "child state differs from its parent": {"i0": [self.s_nested_child(fx, "i0", 1, state="CODE_REVIEW", roots=(rid,))]},
+            "child names another parent": {"i0": [self.s_nested_child(fx, "i0", 1, parent_id="someone-else", roots=(rid,))]},
+            "child index skips its predecessor": {"i0": [{**self.s_nested_child(fx, "i0", 1, roots=(rid,)), "index": 2}]},
+            "lineage names a dispatch that was never reserved": {"ghost": [self.s_nested_child(fx, "ghost", 1, roots=(rid,))]},
+            "child targets an unknown root": {"i0": [self.s_nested_child(fx, "i0", 1, roots=("unknown-root",))]},
+        }
+        for label, lineage in corrupted.items():
+            with self.subTest(label=label):
+                with self.assertRaises(CheckError):
+                    verify(lineage)
+        # A removed child proof is refused as unknown provenance, never read as success.
+        removed = {"i0": [self.s_nested_child(fx, "i0", 1, roots=(rid,))]}
+        (fx.root / removed["i0"][0]["boundary"]["ref"]).unlink()
+        with self.assertRaises(CheckError):
+            verify(removed)
+        # A started child that has not settled keeps its reservation: the charge is retained, not dropped.
+        fx, head, rid, records = reopened()
+        started = {"i0": [self.s_nested_child(fx, "i0", 1, roots=(rid,), outcome=None)]}
+        view = verify(started, fx, head, records)
+        self.assertEqual((view["workflow_spend"], view["root_spend"][rid], view["pending"]), (1, 1, ["i0-c1"]))
+        # The retained closed parent still verifies end to end without any correction child.
+        from knowledge_core import closed
+        closed_fx, _, k, _ = self.s_closed_fixture()
+        self.assertEqual([b["dispatch_id"] for b, _ in closed(closed_fx.root, closed_fx.workflow, k)], ["parent"])
+
+    def s_review_pin_fixture(self):
+        from knowledge_core import REVIEW
+        from knowledge_return_correction import S_FINDINGS, report_result, review_rows
+        fx = self.s_fixture()
+        findings = [{"id": "F-1", "content": "Nonblocking naming note", "severity": "Medium", "disposition": "nonblocking"},
+                    {"id": "F-2", "content": "Missing explanatory comment", "severity": "Low", "disposition": "nonblocking"}]
+        def report(items, *, fenced=False):
+            body = json.dumps({"review_summary": {"assessment": "approved with notes"}, "review_findings": items},
+                              indent=None if fenced else 2)
+            return ("# Review\n\n```json\n" + body + "\n```\n").encode() if fenced else body.encode()
+        original = fx.save("review-report.md", raw=report(findings))
+        readiness = fx.save("review-readiness.json", {"outcome": "ready"})
+        active = fx.save("review-boundary.json", {"contract": REVIEW, "cycle": 0, "readiness": readiness,
+                                                  "snapshot_digest": "d" * 64})
+        claim = fx.save("review-claim.json", {"claim": "review-1"})
+        state = copy.deepcopy(fx.state)
+        k = state["execution"]["project_knowledge"]
+        k.update(expected_review=active, dispatch_claim=claim)
+        state["artifacts"] = {"review_report": original["ref"]}
+        state["execution"]["review_cycle"] = 0
+        def pin(items, **overrides):
+            rows = [{**row, "assessment": "approved with notes", "evidence": []}
+                    for row in review_rows(report_result(report(items)))]
+            body = {"contract": S_FINDINGS, "workflow_id": fx.workflow, "boundary": active, "claim": claim,
+                    "cycle": 0, "report": original, "findings": rows, **overrides}
+            return fx.save("review-findings.json", body)
+        return fx, state, findings, report, pin
+
+    def test_slice3_vp011_format_correction_keeps_only_the_independently_pinned_findings(self):
+        """VP-011: reformatting and duplicate redelivery keep the pinned facts; any changed fact is refused."""
+        from knowledge_return_correction import pin_review_findings, report_result, review_rows
+        fx, state, findings, report, pin = self.s_review_pin_fixture()
+        k = state["execution"]["project_knowledge"]
+        with patch("knowledge_return_correction.context", return_value=(k, {}, fx.workflow)), \
+                patch("knowledge_core.reconcile", return_value={"snapshot_digest": "d" * 64}), \
+                patch("knowledge_core.same_reconciliation", return_value=True):
+            pinned = pin_review_findings(fx.root, state, {"findings": pin(findings)})
+            rows = pinned["rows"]
+            # Formatting and ordering never change the facts; a duplicate corrected return is identical.
+            for layout in (report(findings, fenced=True), report(list(reversed(findings)), fenced=True),
+                           report(findings), report(findings)):
+                self.assertEqual(review_rows(report_result(layout)), rows)
+            self.assertEqual(pin_review_findings(fx.root, state, {"findings": pin(findings)})["rows"], rows)
+            # Every changed, removed or added fact differs from the pinned rows.
+            changes = {
+                "severity changed": [{**findings[0], "severity": "Low"}, findings[1]],
+                "content changed": [{**findings[0], "content": "Rewritten"}, findings[1]],
+                "disposition changed": [{**findings[0], "disposition": "blocking"}, findings[1]],
+                "finding removed": [findings[0]],
+                "finding added": [*findings, {"id": "F-3", "content": "New", "severity": "Low", "disposition": "nonblocking"}],
+                "identity changed": [{**findings[0], "id": "F-9"}, findings[1]],
+            }
+            for label, items in changes.items():
+                with self.subTest(label=label):
+                    self.assertNotEqual(review_rows(report_result(report(items, fenced=True))), rows)
+                    # A pin that disagrees with the actual review report cannot be established.
+                    with self.assertRaises(CheckError) as refused:
+                        pin_review_findings(fx.root, state, {"findings": pin(items)})
+                    self.assertEqual(refused.exception.code, "correction_uncertain")
+            # Wrong reviewer or cycle: a pin bound to another claim or cycle is not the pinned review.
+            other_claim = fx.save("other-review-claim.json", {"claim": "someone-else"})
+            for label, overrides in (("another reviewer claim", {"claim": other_claim}), ("another cycle", {"cycle": 2})):
+                with self.subTest(label=label):
+                    with self.assertRaises(CheckError):
+                        pin_review_findings(fx.root, state, {"findings": pin(findings, **overrides)})
+            # Missing evidence: the report the findings name is not the retained one.
+            with self.assertRaises(CheckError):
+                pin_review_findings(fx.root, state, {"findings": pin(findings, report=fx.save("elsewhere.md", raw=b"x"))})
+            # Mutating the retained report file changes the evidence the pin names.
+            (fx.root / state["artifacts"]["review_report"]).write_bytes(b"{}")
+            with self.assertRaises(CheckError):
+                pin_review_findings(fx.root, state, {"findings": pin(findings)})
+
+    def test_slice3_vp011_review_accounting_uses_cycles_with_default_three_and_a_lower_cap(self):
+        """VP-011: genuine reviews are counted as cycles; the fourth default cycle and a lower cap are refused."""
+        from knowledge_core import REVIEW
+        executed = [{"case_id": "VP-PASS", "result": "passed", "evidence_mode": "executed"},
+                    {"case_id": "VP-OBL-8", "result": "failed", "evidence_mode": "executed"}]
+        nonblocking = [{"case_id": "VP-OBL-8", "classification": "test_artifact"}]
+        for cycle in (0, 1, 2):
+            with self.subTest(default_cycle=cycle):
+                _, admitted = self.s_prepare_review(rows=executed, failures=nonblocking, cycle=cycle)
+                self.assertEqual((admitted["boundary"]["contract"], admitted["boundary"]["cycle"]), (REVIEW, cycle))
+        for label, options in (("fourth default cycle", {"cycle": 3}),
+                               ("lower configured cap", {"cycle": 2, "max_cycles": 2}),
+                               ("cap of one", {"cycle": 1, "max_cycles": 1})):
+            with self.subTest(label=label):
+                with self.assertRaises(CheckError) as refused:
+                    self.s_prepare_review(rows=executed, failures=nonblocking, **options)
+                self.assertIn("Review cycle limit exhausted", str(refused.exception))
+        _, admitted = self.s_prepare_review(rows=executed, failures=nonblocking, cycle=1, max_cycles=2)
+        self.assertEqual(admitted["boundary"]["cycle"], 1)
+
+    # --- Review remediation 1: detecting checks on real isolated-S lifecycle captures ------------
+    def test_rr1_vp001_cr001_classification_causal_proof_is_resolved_on_publication_and_retained_replay(self):
+        """Only distinct, resolvable, digest-true causal proof separates roots; retained replay re-reads it."""
+        from knowledge_correction_lineage import read_chain, root_id
+        fx = SLifecycle(self, "s_pre_open_testing")
+        self.assertEqual(fx.fresh_verify(), {"ok": True})
+        self.assertGreaterEqual(len(closed(fx.root, fx.workflow, fx.knowledge())), 2)  # real PRE and IMPLEMENTATION history
+
+        def proofs(subject, **override):
+            made = {name: fx.save(f"{subject}-{name}.json", {"subject": subject, "name": name, "nonce": subject + name})
+                    for name in ("support", "delta", "rule_region", "before_check", "after_check")}
+            made.update(override)
+            return made
+
+        def classify(request_id, subject, made, *, diagnosis=None):
+            data = {"rule_code": "test.failure", "subject_kind": "obligation", "subject_id": subject,
+                    "diagnosis": diagnosis or "failure of " + subject, "relation": "independent",
+                    "parent_root_ids": [], **{name: made[name] for name in ("delta", "rule_region", "before_check", "after_check")}}
+            ref, _ = fx.decision(request_id, "classification", data, [made["support"]])
+            return {"decision": ref}
+
+        # First root: four real proofs, published through the state CAS and replayed by a fresh process.
+        first = proofs("OBL-A")
+        outcome = fx.publish("record-correction-decision", classify("c1", "OBL-A", first))
+        self.assertEqual(outcome["outcome"], "correction_decision_recorded")
+        head_after_first = fx.knowledge()["correction_head"]
+        self.assertEqual(fx.fresh_verify(), {"ok": True})
+        rid_a = root_id("test.failure", "obligation", "OBL-A")
+        self.assertEqual(outcome["correction"]["open_roots"], [rid_a])
+
+        # Prerequisite control: the second root's diagnosis and every proof differ, so it separates.
+        second = proofs("OBL-B")
+        for name in ("delta", "rule_region", "before_check", "after_check"):
+            self.assertNotEqual(second[name]["sha256"], first[name]["sha256"])
+
+        # Same bytes under a new name never separate roots (content digest, not reference name).
+        for name in ("delta", "rule_region", "before_check", "after_check"):
+            renamed = fx.save(f"OBL-B-renamed-{name}.json", raw=(fx.root / first[name]["ref"]).read_bytes())
+            self.assertEqual(renamed["sha256"], first[name]["sha256"])
+            fx.refused("record-correction-decision", classify("rename-" + name, "OBL-B", {**second, name: renamed}),
+                       text="shares causal evidence")
+        # Each causal pointer that is absent, foreign to the workflow or digest-changed refuses publication.
+        foreign_other = ".agents/orchestration/runtime/other-workflow-evidence/foreign.json"
+        (fx.root / foreign_other).parent.mkdir(parents=True, exist_ok=True)
+        (fx.root / foreign_other).write_bytes(b'{"foreign":true}\n')
+        for name in ("delta", "rule_region", "before_check", "after_check"):
+            absent = {"ref": fx.folder + f"never-written-{name}.json", "sha256": sha256(b"never written " + name.encode())}
+            foreign = {"ref": foreign_other, "sha256": sha256(b'{"foreign":true}\n')}
+            changed = {"ref": second[name]["ref"], "sha256": sha256(b"different bytes than the pinned file")}
+            for label, bad in (("absent", absent), ("foreign", foreign), ("digest_changed", changed)):
+                with self.subTest(pointer=name, variant=label):
+                    fx.refused("record-correction-decision", classify(f"{label}-{name}", "OBL-B", {**second, name: bad}),
+                               code="core_boundary_invalid" if label == "foreign" else "evidence_unusable")
+                    self.assertEqual(fx.knowledge()["correction_head"], head_after_first)
+        self.assertEqual(fx.fresh_verify(), {"ok": True})
+
+        # Intact control: independent second root is recorded with a valid outer decision.
+        independent = classify("c2", "OBL-B", second)
+        outcome = fx.publish("record-correction-decision", independent)
+        self.assertEqual(outcome["outcome"], "correction_decision_recorded")
+        rid_b = root_id("test.failure", "obligation", "OBL-B")
+        self.assertEqual(sorted(outcome["correction"]["open_roots"]), sorted([rid_a, rid_b]))
+        self.assertEqual(fx.fresh_verify(), {"ok": True})
+        before = fx.state_bytes()
+        self.assertEqual(fx.publish("record-correction-decision", independent)["outcome"],
+                         "correction_decision_already_recorded")
+        self.assertEqual(fx.state_bytes(), before)
+
+        # Retained replay: one missing or altered causal proof at a time invalidates the otherwise valid chain.
+        events, _ = read_chain(fx.root, fx.workflow, fx.knowledge())
+        self.assertEqual(len(events), 2)
+        for owner, made in (("OBL-A", first), ("OBL-B", second)):
+            for name in ("delta", "rule_region", "before_check", "after_check"):
+                path = fx.root / made[name]["ref"]
+                original = path.read_bytes()
+                for label in ("missing", "altered"):
+                    with self.subTest(replay=owner, pointer=name, variant=label):
+                        try:
+                            path.unlink() if label == "missing" else path.write_bytes(original + b" ")
+                            replay = fx.fresh_verify()
+                            self.assertFalse(replay["ok"], (owner, name, label))
+                            self.assertEqual(replay["code"], "evidence_unusable", replay)
+                            with self.assertRaises(CheckError):
+                                read_chain_and_verify(fx)
+                        finally:
+                            path.write_bytes(original)
+                        self.assertEqual(fx.fresh_verify(), {"ok": True})
+
+    def test_rr1_vp003_cr003_accepted_s_predecessor_permits_one_exact_workflow_grant(self):
+        """A real accepted correction that spent the last tightened workflow unit still accepts one exact grant."""
+        from knowledge_runtime import correction_assessment
+        from knowledge_retry_extension import read_extensions
+        from knowledge_retry_policy import verified_state_view
+        limit = {"max_recovery_dispatches_per_workflow": 1}
+        key = "max_recovery_dispatches_per_workflow"
+        fx = SLifecycle(self, "s_pre_open_testing", limit, corrected=True)
+        k0 = fx.knowledge()
+        records = closed(fx.root, fx.workflow, k0)
+        # Prerequisite: the settled predecessor is the accepted PRE tester whose real child correction spent the unit.
+        self.assertEqual(records[-1][1]["outcome"], "accepted")
+        self.assertEqual([row["resolution"] is not None for rows in k0["correction_lineage"].values() for row in rows], [True])
+        policy, view = fx.projection()
+        self.assertEqual((view["workflow_spend"], policy["effective"][key]), (1, 1))
+        self.assertEqual(view["stop_reasons"], ["workflow_exhausted"])
+        slot = records[-1][0]["slot_id"]
+        self.assertLess(view["slot_spend"][slot]["corrections"], policy["effective"]["max_delivery_corrections"])  # slot room
+        before_assessment = correction_assessment(fx.root, fx.state())
+        self.assertEqual(before_assessment["workflow"], {"spend": 1, "limit": 1, "remaining": 0})
+        self.assertNotIn("record-correction-decision:continuation", before_assessment["options"])
+        self.assertIn("extend-retry-budget", before_assessment["options"])
+        row = {"scope": "workflow", "id": fx.workflow, "key": key, "old": 1, "increment": 1, "new": 2}
+
+        # Controls: changed confirmation, an increase that does not block this action, a changed old limit: no effect.
+        unconfirmed, _ = fx.grant("g-unconfirmed", [row], confirmed=False)
+        fx.refused("extend-retry-budget", {"extension": unconfirmed}, text="confirmation")
+        from knowledge_correction_lineage import slot_limits
+        cap = slot_limits(policy, view["limits"], slot, records[-1][0]["role"])
+        unneeded, _ = fx.grant("g-unneeded", [
+            {"scope": "slot", "id": slot, "key": key_, "old": cap[key_], "increment": 1, "new": cap[key_] + 1}
+            for key_ in ("max_delivery_corrections", "max_execution_attempts", "max_dispatches_per_slot")])
+        fx.refused("extend-retry-budget", {"extension": unneeded}, text="does not block this action")
+        wrong_old, _ = fx.grant("g-wrong-old", [{**row, "old": 2, "increment": 0, "new": 2}])
+        fx.refused("extend-retry-budget", {"extension": wrong_old}, code="core_retry_extension_invalid")
+        self.assertEqual(fx.knowledge().get("retry_extensions", []), [])
+
+        # The exact grant publishes, reopens through the retained replay and leaves spend and pin untouched.
+        grant_ref, receipt = fx.grant("g-exact", [row])
+        self.assertEqual(receipt["stop_reasons"], ["workflow_exhausted"])
+        self.assertEqual(fx.publish("extend-retry-budget", {"extension": grant_ref})["outcome"], "retry_budget_extended")
+        state = fx.state()
+        self.assertEqual(state["execution"]["project_knowledge"]["retry_extensions"], [grant_ref])
+        self.assertEqual(read_extensions(fx.root, fx.workflow, state["execution"]["project_knowledge"])[0]["changes"], [row])
+        verified_state_view(fx.root, state)
+        self.assertEqual(fx.fresh_verify(), {"ok": True})
+        policy2, view2 = fx.projection()
+        self.assertEqual(policy2["effective"][key], 1)                                  # pin unchanged
+        self.assertEqual((view2["workflow_spend"], view2["limits"]["workflow"]), (1, {key: 2}))
+        after = correction_assessment(fx.root, state)
+        self.assertEqual((after["workflow"], after["stop_reasons"]), ({"spend": 1, "limit": 2, "remaining": 1}, []))
+        # Duplicate request is inert; a second grant of the now unexhausted total is refused.
+        before = fx.state_bytes()
+        self.assertEqual(fx.publish("extend-retry-budget", {"extension": grant_ref})["outcome"], "retry_budget_already_extended")
+        self.assertEqual(fx.state_bytes(), before)
+        again, _ = fx.grant("g-again", [{**row, "old": 2, "new": 3}])
+        fx.refused("extend-retry-budget", {"extension": again}, text="verified blockers")
+
+    VECTOR = {"max_root_rounds": 1, "root_checkpoint": 1, "max_delivery_corrections": 1, "max_task_retries": 1,
+              "max_infrastructure_retries": 2, "max_no_start_recoveries": 1, "max_execution_attempts": 3,
+              "max_dispatches_per_slot": 6}
+
+    def test_rr1_vp007_cr007_root_and_slot_exhaustion_report_together_and_need_one_complete_vector(self):
+        """Admission, status and the decision frame show root and slot stops together; partial grants never publish."""
+        from knowledge_runtime import correction_assessment
+        from knowledge_core import pointer
+        fx = SLifecycle(self, "s_pre_close_pre_implement_testing", self.VECTOR, rooted=True)
+        s_format_defect(fx)
+        parent = pointer(fx.root, fx.workflow, fx.knowledge()["outstanding_boundary"])
+        slot = parent["slot_id"]
+        policy, view = fx.projection()
+        rid = view["open_roots"][0]
+        self.assertEqual((view["roots"][rid]["rounds"], view["roots"][rid]["cap"]), (0, 1))
+        fx.child(roots=(rid,), expect="correction_failed")     # one real child: root round 1/1 and slot C 1/1 together
+        policy, view = fx.projection()
+        self.assertEqual((view["roots"][rid]["rounds"], view["slot_spend"][slot]["corrections"]), (1, 1))
+        self.assertEqual(view["stop_reasons"], ["root_exhausted"])  # the root-level projection alone omits the slot
+
+        # Status, decision frame and admission agree on the complete action-specific stop vector.
+        both = ["root_exhausted", "slot_exhausted"]
+        status = correction_assessment(fx.root, fx.state())
+        self.assertEqual(status["stop_reasons"], both)
+        self.assertEqual(fx.frame("probe-frame", "extend-retry-budget")["stop_reasons"], both)
+        with self.assertRaises(CheckError) as stop:
+            fx.child(roots=(rid,), settle=False)
+        self.assertEqual(stop.exception.code, "correction_grant_required")
+        self.assertIn("root_exhausted,slot_exhausted", str(stop.exception))
+        # A hard stop cannot be acknowledged by a continuation.
+        self.assertNotIn("record-correction-decision:continuation", status["options"])
+
+        root_row = {"scope": "root", "id": rid, "key": "max_root_rounds", "old": 1, "increment": 1, "new": 2}
+        def slot_row(key, old, new):
+            return {"scope": "slot", "id": slot, "key": key, "old": old, "increment": new - old, "new": new}
+        c_row, e_row, d_row = (slot_row("max_delivery_corrections", 1, 2), slot_row("max_execution_attempts", 3, 4),
+                               slot_row("max_dispatches_per_slot", 6, 7))
+        head = fx.knowledge().get("correction_head")
+        # Partial or incoherent vectors refuse without any append (the displayed incomplete frame as well).
+        incomplete, _ = fx.grant("g-incomplete-frame", [root_row], stop_reasons=["root_exhausted"])
+        fx.refused("extend-retry-budget", {"extension": incomplete}, code="correction_frontier_stale")
+        for label, rows, text in (("root only", [root_row], "blocked by: slot_exhausted"),
+                                  ("slot without E and D", [root_row, c_row], "E and D headroom"),
+                                  ("slot without D", [root_row, c_row, e_row], "E and D headroom"),
+                                  ("slot only", [c_row, e_row, d_row], "blocked by: root_exhausted")):
+            with self.subTest(partial=label):
+                ref, receipt = fx.grant("g-" + label.replace(" ", "-"), rows)
+                self.assertEqual(receipt["stop_reasons"], both)
+                fx.refused("extend-retry-budget", {"extension": ref}, text=text)
+                self.assertEqual(fx.knowledge().get("correction_head"), head)
+                self.assertEqual(fx.knowledge().get("retry_extensions", []), [])
+
+        # One complete approval clears both for exactly one further action; nothing unrelated widens.
+        ref, receipt = fx.grant("g-complete", [root_row, c_row, e_row, d_row])
+        before_complete = fx.state_bytes()
+        try:
+            outcome = fx.publish("extend-retry-budget", {"extension": ref})
+        except CheckError as error:
+            self.assertEqual(fx.state_bytes(), before_complete)
+            self.fail("the one complete, exactly approved vector was refused: " + error.code + ": " + str(error))
+        self.assertEqual(outcome["outcome"], "retry_budget_extended")
+        policy, view = fx.projection()
+        self.assertEqual(view["limits"], {"root": {rid: 2}, "workflow": {},
+                                          "slot": {slot: {"max_delivery_corrections": 2, "max_execution_attempts": 4,
+                                                          "max_dispatches_per_slot": 7}}})
+        self.assertEqual(correction_assessment(fx.root, fx.state())["stop_reasons"], [])
+        self.assertEqual(fx.fresh_verify(), {"ok": True})
+        before = fx.state_bytes()
+        self.assertEqual(fx.publish("extend-retry-budget", {"extension": ref})["outcome"], "retry_budget_already_extended")
+        self.assertEqual(fx.state_bytes(), before)
+        fx.child(roots=(rid,), expect="correction_failed")      # reopened admission agrees: exactly one more
+        policy, view = fx.projection()
+        self.assertEqual((view["roots"][rid]["rounds"], view["slot_spend"][slot]["corrections"], view["workflow_spend"]),
+                         (2, 2, 2))
+        self.assertEqual(correction_assessment(fx.root, fx.state())["stop_reasons"], both)
+        with self.assertRaises(CheckError) as restop:
+            fx.child(roots=(rid,), settle=False)
+        self.assertEqual(restop.exception.code, "correction_grant_required")
+        self.assertEqual(fx.fresh_verify(), {"ok": True})
+
+    def test_rr1_vp006_cr006_s_redelivery_is_authorized_only_by_a_matching_sealed_child_and_charges_once(self):
+        """Equivalent reformatting of an S seal needs its committed sealed correction; the child alone is charged."""
+        from knowledge_core import pointer
+        from knowledge_delivery_revision import chain
+        from knowledge_retry_policy import verified_state_view
+        fx = SLifecycle(self, "s_sealed_testing")
+        state = fx.state()
+        k0 = state["execution"]["project_knowledge"]
+        block = state["execution"]["dispatch_return"]
+        seal, report_ref = block["delivery_revision"], block["delivered_report"]["ref"]
+        parent_active = k0["outstanding_boundary"]
+        parent = pointer(fx.root, fx.workflow, parent_active)
+        slot = parent["slot_id"]
+        live = fx.root / report_ref
+        original = live.read_bytes()
+        self.assertEqual(sha256(original), block["delivered_report"]["sha256"])      # real seal of the real report
+        self.assertEqual(len(chain(fx.root, fx.workflow, parent, seal)), 1)
+        self.assertEqual(k0.get("correction_lineage", {}), {})
+
+        def counts():
+            """Correction fold and retry replay of the reopened state for the sealed tester's slot."""
+            policy, view = fx.projection()
+            slots = verified_state_view(fx.root, fx.state())["slots"][slot]
+            return {"workflow": view["workflow_spend"], "corrections": view["slot_spend"][slot]["corrections"],
+                    "reserved_dispatches": view["slot_spend"][slot]["dispatches"],
+                    "executions": slots["executions"], "dispatches": slots["dispatches"], "reserved": slots["reserved"]}
+        baseline = counts()
+        def replay_revisions():
+            """Legacy retry replay tallies published revisions only; a subset of the folded children, never summed."""
+            return verified_state_view(fx.root, fx.state())["slots"][slot]["corrections"]
+
+        # A mechanically equivalent reformat of the sealed report changes only whitespace.
+        reformat = original + b" "
+        live.write_bytes(reformat)
+        request = {"report": {"ref": report_ref, "sha256": sha256(reformat)}, "supersedes": seal,
+                   "correction_reason": "equivalent reformat"}
+        fx.refused("redeliver", request, code="tester_delivery_revision_invalid", text="committed sealed correction")
+        self.assertEqual(counts(), baseline)                    # no child, no revision, no charge
+
+        # A failed sealed child is charged but authorizes nothing.
+        from knowledge_result_lineage import matches
+        rows = matches(fx.state(), parent["dispatch_id"])
+        index_pin = rows[0]["candidate"] if rows else None     # an indexed delivery also binds its candidate
+        failed = fx.child(mode="sealed", supersedes=seal, index_ptr=index_pin, edit=None, expect="correction_failed")
+        after_failed = counts()
+        self.assertEqual(after_failed["corrections"], baseline["corrections"] + 1)
+        fx.refused("redeliver", request, code="tester_delivery_revision_invalid", text="corrected sealed correction")
+        self.assertEqual(counts(), after_failed)
+
+        # A corrected child authorizes exactly one successor, and only the bytes it selected.
+        corrected = original + b"  "
+        successor = {"ref": report_ref, "sha256": sha256(corrected)}
+        child = fx.child(mode="sealed", supersedes=seal, index_ptr=index_pin, edit=corrected, successor=successor,
+                         expect="corrected")
+        self.assertEqual(child.resolution["successor"], successor)
+        settled = counts()
+        self.assertEqual(settled["corrections"], after_failed["corrections"] + 1)
+        self.assertEqual(settled["workflow"], after_failed["workflow"] + 1)
+        live.write_bytes(original + b"   ")                     # mismatched bytes: not the child's successor
+        fx.refused("redeliver", {**request, "report": {"ref": report_ref, "sha256": sha256(original + b"   ")}},
+                   code="tester_delivery_revision_invalid", text="successor differs")
+        live.write_bytes(corrected)
+        request = {**request, "report": successor}
+        fx.refused("redeliver", {**request, "supersedes": {"ref": fx.folder + "x.json", "sha256": "2" * 64}},
+                   code="tester_delivery_revision_invalid", text="Stale redelivery predecessor")
+        self.assertEqual(counts(), settled)
+
+        # The authorized successor publishes once; neither publication nor replay charges again.
+        outcome = fx.publish("redeliver", request)
+        self.assertEqual(outcome["outcome"], "delivery_revised")
+        published = counts()
+        self.assertEqual(published, settled)
+        self.assertLessEqual(replay_revisions(), published["corrections"])
+        revision = fx.state()["execution"]["dispatch_return"]["delivery_revision"]
+        values = chain(fx.root, fx.workflow, parent, revision)
+        self.assertEqual([v["revision"] for _, v, _ in values], [1, 2])
+        self.assertEqual(values[0][0], seal)                                  # the original seal survives
+        self.assertEqual(values[0][2], original)
+        self.assertEqual((values[1][1]["correction_resolution"], values[1][1]["report"]), (child.resolution_ref, successor))
+        before = fx.state_bytes()
+        self.assertEqual(fx.publish("redeliver", request)["outcome"], "delivery_already_current")
+        self.assertEqual(fx.state_bytes(), before)
+        self.assertEqual(counts(), settled)
+        self.assertEqual(fx.fresh_verify(), {"ok": True})
+        # A retained revision whose settlement link is removed cannot stand beside its valid predecessor.
+        unlinked = {name: value for name, value in json.loads((fx.root / revision["ref"]).read_text("utf-8")).items()
+                    if name != "correction_resolution"}
+        with self.assertRaisesRegex(CheckError, "Invalid mechanical delivery supersession"):
+            chain(fx.root, fx.workflow, parent, fx.save("unlinked-revision.json", unlinked))
+
+    def test_rr1_vp004_cr004_sealed_successor_resolves_from_retained_snapshot_after_canonical_path_reuse(self):
+        """A later tester cycle reusing the canonical report path cannot change what the older selection resolved."""
+        import knowledge_return_correction as correction
+        fx = SLifecycle(self, "s_sealed_testing")
+        done = fx.sealed_successor()
+        k = fx.knowledge()
+        lineage = k["correction_lineage"][done.parent["dispatch_id"]]
+        resolution = correction.pointer(fx.root, fx.workflow, lineage[-1]["resolution"])
+        snapshot = resolution["attempt_snapshots"][0]["snapshot"]
+        canonical = fx.root / done.report_ref
+        self.assertEqual(canonical.read_bytes(), done.corrected)
+        self.assertEqual((fx.root / snapshot["ref"]).read_bytes(), done.corrected)
+        self.assertEqual(snapshot["sha256"], done.successor["sha256"])
+        # Intact control: the live selection verifies at the current seal and historically.
+        for historical in (False, True):
+            self.assertEqual(correction.verify_lineage(fx.root, fx.workflow, lineage, done.active,
+                                                       historical=historical, k=k), lineage)
+        self.assertEqual(fx.fresh_verify(historical=True), {"ok": True})
+        current = correction.select_s_successor(fx.root, fx.state(), lineage[-1]["resolution"])
+        self.assertEqual(current["selected_digest"], done.successor["sha256"])
+
+        # A later legitimate tester cycle writes different bytes to the same canonical path.
+        later = done.corrected + b'\n'
+        canonical.write_bytes(later)
+        self.assertNotEqual(sha256(later), done.successor["sha256"])
+        selected = correction.successor_selection(fx.root, fx.workflow, correction.pointer(fx.root, fx.workflow, lineage[-1]["boundary"]),
+                                                  resolution, historical=True)
+        self.assertEqual((selected["successor"], selected["selected_digest"]), (done.successor, done.successor["sha256"]))
+        self.assertEqual(correction.verify_lineage(fx.root, fx.workflow, lineage, done.active, historical=True, k=k), lineage)
+        self.assertEqual(fx.fresh_verify(historical=True), {"ok": True})
+        # The current selection is different: live canonical bytes must still equal what it selected.
+        with self.assertRaises(CheckError):
+            correction.select_s_successor(fx.root, fx.state(), lineage[-1]["resolution"])
+        with self.assertRaises(CheckError):
+            correction.tester_corrected_selection(fx.root, fx.state(), done.successor)
+        correction.corrected_selection(fx.root, fx.workflow, lineage, done.active, [done.successor], historical=True, k=k)
+        canonical.write_bytes(done.corrected)                                  # restored: the live selection verifies
+        correction.tester_corrected_selection(fx.root, fx.state(), done.successor)
+        canonical.write_bytes(later)
+
+        # Missing, swapped or altered old snapshot refuse historically, even when canonical bytes match again.
+        snap_path = fx.root / snapshot["ref"]
+        retained = snap_path.read_bytes()
+        for label, change in (("missing", lambda: snap_path.unlink()),
+                              ("altered", lambda: snap_path.write_bytes(retained + b" ")),
+                              ("swapped", lambda: snap_path.write_bytes(done.original))):
+            for canonical_bytes_ in (later, done.corrected):
+                with self.subTest(snapshot=label, canonical_matches=canonical_bytes_ == done.corrected):
+                    canonical.write_bytes(canonical_bytes_)
+                    try:
+                        change()
+                        with self.assertRaises(CheckError):
+                            correction.verify_lineage(fx.root, fx.workflow, lineage, done.active, historical=True, k=k)
+                    finally:
+                        snap_path.write_bytes(retained)
+            self.assertEqual(correction.verify_lineage(fx.root, fx.workflow, lineage, done.active,
+                                                       historical=True, k=k), lineage)
+
+    def test_rr1_vp009_s_correction_veto_releases_only_the_execution_reservation(self):
+        """A proved no-start child keeps its dispatch, slot, root and workflow spend and releases only E (child level)."""
+        from knowledge_core import pointer
+        fx = SLifecycle(self, "s_pre_close_pre_implement_testing", {}, rooted=True)
+        s_format_defect(fx)
+        parent = pointer(fx.root, fx.workflow, fx.knowledge()["outstanding_boundary"])
+        slot = parent["slot_id"]
+        policy, view = fx.projection()
+        rid = view["open_roots"][0]
+        before = {"workflow": view["workflow_spend"], "slot": dict(view["slot_spend"][slot]), "root": view["root_spend"][rid]}
+        workspace = fx.state_bytes()
+        child = fx.child(roots=(rid,), veto=True, expect="correction_not_started")
+        policy, after_view = fx.projection()
+        spent = after_view["slot_spend"][slot]
+        # Original charges stay: one workflow total, one root round, one slot correction and one dispatch.
+        self.assertEqual(after_view["workflow_spend"], before["workflow"] + 1)
+        self.assertEqual(after_view["root_spend"][rid], before["root"] + 1)
+        self.assertEqual(spent["corrections"], before["slot"]["corrections"] + 1)
+        self.assertEqual(spent["dispatches"], before["slot"]["dispatches"] + 1)
+        # Only the execution reservation is released: no execution counted, nothing left reserved for the child.
+        self.assertEqual(spent["executions"], before["slot"]["executions"])
+        self.assertEqual(spent["reserved"], before["slot"]["reserved"])
+        self.assertEqual(child.resolution["delta"], [])                       # unchanged workspace
+        self.assertEqual(child.resolution["outcome"], "correction_not_started")
+        self.assertEqual(fx.fresh_verify(), {"ok": True})
+
+    def test_rr1_vp009_replacement_leg_targeted_dispatch_no_start_is_replaced_by_one_n_without_a_new_correction(self):
+        """Dispatch level: a vetoed targeted corrective dispatch keeps D, total, slot C and root round; its N adds one total only."""
+        def genesis(root):
+            fx = SLifecycle(self, root=root)
+            fx.publish("record-correction-decision", {"decision": fx.classify_independent("root-genesis", "FORMAT-R")})
+        with s_writer_enabled():
+            outcome = self.run_stages(lifecycle=True, active_v6=True, flex_profile=True, s_profile=True, s_limits={},
+                                      s_prelude=genesis, s_replace=True)
+        self.assertEqual(outcome, "s_replaced")
+
+    def test_rr1_vp005_cr005_failed_post_debt_needs_exact_ordered_state_and_report_parity(self):
+        """Real S lifecycle: a failed POST with two shortfalls, two recorded defers, review, completion and replay."""
+        with s_writer_enabled():
+            self.run_stages(lifecycle=True, active_v6=True, flex_profile=True, s_profile=True, s_limits={}, s_deferral=True)
+
     def test_external_owner_retirement_partial_mutation_and_crash_cleanup(self):
         self.run_stages(lifecycle=True,preparation=True,owner_recovery="started",active_v6=True)
 
@@ -2230,12 +4012,17 @@ class CandidateIntegrationTests(unittest.TestCase):
     def run_stages(self, *, lifecycle, preparation=False, remediation=None, workflow_name="wf_feature_development", advisor_only=False,
                    resume=False, revision=False, expand_scope=False,recovery_cancel=False,owner_recovery=False,active_v6=False,supplied_plan=False,capture=None,b1_profile=False,b2_profile=False,reject_review=False,reject_mutation=False,reject_artifact=False,sealed_recovery=False,b3_infrastructure=False,b3_delivery=False,b4_planning=False,static_reuse=False,reuse_origin=None,shared_workspace=None,incident_close=False,local_operator=False,schedule_retry=False,blocker_preflight=False,index_refusal=False,foreign_scope=False,
                    harness_lifecycle=False,harness_post_retry=False,harness_indexed_uncorrectable=False,
-                   harness_correction_exhausted=False,full_matrix=False,open_capture=None,implementation_refusal_stop=False,idle_cancel_stage=None,idle_operational_stage=None,revision_debt_probe=False,closure_unindexed=False,stop_fence=False,stop_claimed=False,stop_native_terminal=False,stop_indexed=False,stop_partial=False,logical_staging=False,unit_revision=False,tester_facade=False,legacy_tester_seal=False,planning_trace=False,trace_units=False,remediation_units=False,verification_reapproval=False,capture_post_revision=False,capture_pre_revision=False,flex_profile=False,flex_retry=None):
+                   harness_correction_exhausted=False,full_matrix=False,open_capture=None,implementation_refusal_stop=False,idle_cancel_stage=None,idle_operational_stage=None,revision_debt_probe=False,closure_unindexed=False,stop_fence=False,stop_claimed=False,stop_native_terminal=False,stop_indexed=False,stop_partial=False,logical_staging=False,unit_revision=False,tester_facade=False,legacy_tester_seal=False,planning_trace=False,trace_units=False,remediation_units=False,verification_reapproval=False,capture_post_revision=False,capture_pre_revision=False,flex_profile=False,flex_retry=None,s_profile=False,s_limits=None,s_correct=False,s_prelude=None,s_replace=False,s_deferral=False):
         b2_profile=b2_profile or b3_delivery or b4_planning
+        if s_profile:
+            # Isolated S: the same real F lifecycle on the flex-v2 profile (fixture writer switch only).
+            self.assertTrue(flex_profile)
         if flex_profile:
             self.assertTrue(lifecycle and active_v6 and not (harness_lifecycle or b1_profile or b2_profile
                             or b3_infrastructure or preparation or remediation))
             self.assertTrue(not capture or (flex_retry and capture == "greenfield"))
+        if s_profile:
+            b2_profile = True  # S is B2-family indexed delivery on top of F tester open/abandon.
         if flex_retry:
             self.assertTrue(flex_profile and capture == "greenfield")
             harness_post_retry = True
@@ -2265,6 +4052,11 @@ class CandidateIntegrationTests(unittest.TestCase):
                 ws.write("tests/test_refund.py","fixture unchanged verification\n")
         with (root / ".git/info/exclude").open("a", encoding="utf-8") as handle:
             handle.write("\n.agents/orchestration/runtime/\n")
+        if s_profile:
+            # Real parent session transcripts: the actual capture parser and native lifecycle checks run on them.
+            from harness_evidence_fixture import NativeEvidenceFixture, MODEL
+            from capture_context_observation import capture as capture_observation, selected_gate
+            ws.write(".codex/AGENTS.md", "Fixture gate\n")
         if harness_lifecycle:
             from workflow_definition import HARNESS_ENROLLMENT_ENABLED
             from harness_evidence_fixture import NativeEvidenceFixture, MODEL
@@ -2391,7 +4183,7 @@ class CandidateIntegrationTests(unittest.TestCase):
             shutil.copytree(REPO_ROOT / ".agents/orchestration" / name, orch / name, dirs_exist_ok=True)
             shutil.copy2(REPO_ROOT / ".agents/orchestration/runtime-state.common.schema.json", orch)
             for slot in ("spec", "tasks", "verification_plan"):
-                ws.write(f".agents/plans/b07/{slot}.md", "REQ-001 VP-001 TASK-001\n")
+                ws.write(f".agents/plans/b07/{slot}.md", "REQ-001 VP-001 "+("VP-002 " if s_deferral else "")+"TASK-001\n")
             if planning_trace:
                 ws.write(".agents/plans/b07/spec.md",trace_doc({"requirements":[
                     {"id":"REQ-001","disposition":"change_required"},
@@ -2434,11 +4226,22 @@ class CandidateIntegrationTests(unittest.TestCase):
             # Genuine creation: the exact pristine F fragment is published
             # through the real bootstrap before the delivery state exists.
             from knowledge_bootstrap import canonical_bytes as bootstrap_bytes, fragment as bootstrap_fragment, publish as bootstrap_publish
-            from workflow_definition import FLEX_CONTRACT_PROFILE
+            from workflow_definition import FLEX_CONTRACT_PROFILE, S_CONTRACT_PROFILE
+            if s_profile:
+                # S pins complete configured retry defaults; the private copy stays out of the scope delta.
+                config_ref = ".agents/orchestration/orchestration.config.json"
+                (root / config_ref).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(REPO_ROOT / config_ref, root / config_ref)
+                if s_limits:
+                    config = json.loads((root / config_ref).read_text(encoding="utf-8"))
+                    config["retry_policy"]["workflows"][name]["limits"] = dict(s_limits)
+                    (root / config_ref).write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+                with (root / ".git/info/exclude").open("a", encoding="utf-8") as handle:
+                    handle.write("\n" + config_ref + "\n")
             model_text = (root / ".agents/orchestration" / name / "state-model.md").read_text(encoding="utf-8")
             pristine = json.loads(re.search(r"## Runtime state template[\s\S]*?```json\n([\s\S]*?)\n```",model_text).group(1))
             pristine.update(workflow_id=workflow, workflow_definition_version=6)
-            pristine["execution"]["project_knowledge"]=bootstrap_fragment(None,profile=FLEX_CONTRACT_PROFILE)
+            pristine["execution"]["project_knowledge"]=bootstrap_fragment(None,profile=S_CONTRACT_PROFILE if s_profile else FLEX_CONTRACT_PROFILE)
             pristine["metadata"]["updated_at"]="2026-10-24T12:00:00+00:00"
             pristine_ref = f".agents/orchestration/runtime/{workflow}.json"
             pristine_raw = bootstrap_bytes(pristine)
@@ -2458,7 +4261,7 @@ class CandidateIntegrationTests(unittest.TestCase):
             harness_worktree.enroll(root, workflow, identity)
             state["execution"]["project_knowledge"] = fragment(policy,
                 profile="knowledge-core/harness-v1", worktree_identity=identity)
-        if b1_profile or b2_profile:
+        if (b1_profile or b2_profile) and not s_profile:
             from workflow_definition import B1_CONTRACT_PROFILE,B2_CONTRACT_PROFILE
             state["execution"]["project_knowledge"]["contract_profile"]=B2_CONTRACT_PROFILE if b2_profile else B1_CONTRACT_PROFILE
         if b3_infrastructure or b3_delivery or b4_planning:
@@ -2486,7 +4289,7 @@ class CandidateIntegrationTests(unittest.TestCase):
             save(folder+"pre-plan.json",{"verification_plan_ref":template["artifacts"]["verification_plan"],
                 "source_snapshot_ref":folder+"pre-baseline.json",
                 "obligations":[{"requirement_or_case_ids":["REQ-001","VP-001"],"expected_result":"fixture"}]})
-            save(folder+"test-plan.json",{"selected_cases":{"direct":["VP-001"],"impacted_regression":[],"conditional":[]},"unresolved_cases":[],
+            save(folder+"test-plan.json",{"selected_cases":{"direct":["VP-001","VP-002"] if s_deferral else ["VP-001"],"impacted_regression":[],"conditional":[]},"unresolved_cases":[],
                 "source_change_ref":template["artifacts"]["implementation_report"]})
             if planning_trace:
                 pre_plan=json.loads((root/template["artifacts"]["pre_test_execution_plan"]).read_text(encoding="utf-8"))
@@ -3416,12 +5219,23 @@ class CandidateIntegrationTests(unittest.TestCase):
             request={"dispatch":dispatch,"context_observation":parent_observation}
             if ordinary is not None:
                 request.update(raw_return=original,ordinary_evidence=ordinary)
+            if s_profile:
+                # S admission: the exact current parent, head, mode and retained originals (no roots here).
+                from knowledge_artifact_history import retain_bytes
+                pk=persisted["execution"]["project_knowledge"]
+                _,paths=correction.canonical_artifacts(persisted,parent,{})
+                request["correction"]=save(folder+parent_did+"-s-request.json",{
+                    "contract":correction.S_REQUEST,"workflow_id":workflow,"request_id":parent_did+"-s-c1",
+                    "prior_head":pk.get("correction_head"),"parent_boundary":pk["outstanding_boundary"],
+                    "parent_claim":parent_claim,"intent_digest":parent["intent_digest"],"root_ids":[],"mode":"default",
+                    "originals":[{"original":{"ref":ref,"sha256":sha256((root/ref).read_bytes())},
+                                  "snapshot":retain_bytes(root,workflow,(root/ref).read_bytes())} for ref in paths]})
             if parent["state"]=="PRE_IMPLEMENT_TESTING":
                 before=(root/state_ref).read_bytes()
                 refusal=stage_tool("close",expected=1)
                 self.assertFalse(refusal["runtime_updated"])
                 recovery=refusal["preseal_recovery"]
-                self.assertEqual(recovery["action"],"inspect_harness_correction",recovery)
+                self.assertEqual(recovery["action"],"inspect_s_correction" if s_profile else "inspect_harness_correction",recovery)
                 self.assertEqual(recovery["claim"],parent_claim)
                 self.assertEqual(recovery["dispatch_id"],parent_did)
                 self.assertEqual(recovery["cycle_token"],persisted["execution"]["dispatch_return"]["cycle_token"])
@@ -3623,12 +5437,15 @@ class CandidateIntegrationTests(unittest.TestCase):
                     did = f"{stage.lower()}-{visits[stage]}-{unit_prefix}{attempt}"
                     prefix = folder+did+"-"
                     event = passed_event if success else failed_event
+                    if s_deferral and stage=="TESTING":
+                        event = "test_artifact_failure"  # real failed POST: two test-artifact shortfalls
                     if lifecycle and event in ("blocked","spec_or_scope_change_required"):
                         success=False
                     if harness_post_retry and event=="testing_blocked":
                         success=False
                     dispatch = build_dispatch(workflow_id=workflow, dispatch_id=did, current_state=stage,
-                        agent=agent, variant=variant, allowed_events=[passed_event, failed_event],
+                        agent=agent, variant=variant,
+                        allowed_events=[passed_event, failed_event]+(["test_artifact_failure"] if s_deferral and stage=="TESTING" else []),
                         mutation_boundary={"ownership": "review_reports" if review else "test_only" if agent == "tester" else "approved_production",
                             "write_intent": "none" if review else "test_artifacts" if agent == "tester" else "production",
                             "baseline_required": not review})
@@ -3840,6 +5657,8 @@ class CandidateIntegrationTests(unittest.TestCase):
                                                 **reuse_origin["reference"]["source"],"cycle_token":"foreign-cycle"}}})
                             save(state_ref,persisted)
                             extra=["--testing-source-state",persisted["testing"]["source_state"],"--report",persisted["artifacts"]["implementation_report"]] if stage=="TESTING" else []
+                            if s_deferral and stage=="TESTING":
+                                extra+=["--case-id","VP-002"]
                             if b4_planning:
                                 from knowledge_stage_evidence import tester_inputs
                                 slot="pre_test_execution_plan" if stage=="PRE_IMPLEMENT_TESTING" else "test_execution_plan"
@@ -3899,6 +5718,8 @@ class CandidateIntegrationTests(unittest.TestCase):
                                     path.write_bytes(original_plan)
                             if open_capture is not None:
                                 open_capture("pre_open", stage, root)
+                            if s_prelude is not None and stage=="PRE_IMPLEMENT_TESTING":
+                                s_prelude(root)  # real publications before the first dispatch; state is re-read below
                             opened=stage_tool("open","--case-id","VP-001","--requirement-id","REQ-001",*extra)
                             token=opened["cycle_token"]
                             persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
@@ -4043,6 +5864,14 @@ class CandidateIntegrationTests(unittest.TestCase):
                             prepare(root,persisted,denied)
                         self.assertEqual(failure.exception.code,"planning_trace_invalid")
                         self.assertEqual((root/state_ref).read_bytes(),state_bytes)
+                    if s_replace and stage == "IMPLEMENTATION":
+                        # RR1 VP-009: a targeted S corrective top-level dispatch (named open root, correction purpose).
+                        s_fx = SLifecycle(self, root=root)
+                        s_policy, s_view = s_fx.projection()
+                        s_rid = s_view["open_roots"][0]
+                        s_before = {"workflow": s_view["workflow_spend"], "root": s_view["root_spend"][s_rid],
+                                    "slots": copy.deepcopy(s_view["slot_spend"])}
+                        request["targeted_roots"] = [s_rid]
                     proposal = prepare(root, persisted, request, review=review)
                     if flex_retry and stage == "TESTING" and visits[stage] == 2:
                         observe("prepared")
@@ -4103,6 +5932,65 @@ class CandidateIntegrationTests(unittest.TestCase):
                     active = save(prefix+"boundary.json", boundary)
                     request["boundary"] = active
                     armed = publish_update(root, state_ref, before["sha256"], "review-arm" if review else "arm", request)
+                    if s_replace and stage == "IMPLEMENTATION":
+                        # Original targeted dispatch is reserved: one workflow total, one root round, slot C, D and E.
+                        orig_slot = boundary["slot_id"]
+                        self.assertEqual(boundary["retry_reservation"]["category"], "correction")
+                        self.assertEqual(boundary["targeted_roots"], [s_rid])
+                        self.assertNotIn(orig_slot, s_before["slots"])
+                        _, s_armed = s_fx.projection()
+                        self.assertEqual((s_armed["workflow_spend"], s_armed["root_spend"][s_rid]),
+                                         (s_before["workflow"] + 1, s_before["root"] + 1))
+                        self.assertEqual(s_armed["slot_spend"][orig_slot], {
+                            "dispatches": 1, "executions": 0, "reserved": 1, "corrections": 1,
+                            "task_retries": 0, "infrastructure": 0, "no_start": 0})
+                        # Claim, then prove the owner's exact pre-start veto with an unchanged workspace.
+                        claim = save(prefix+"claim.json", {"contract": CLAIM, "workflow_id": workflow,
+                            "boundary": active, "dispatch_id": did, "intent_digest": req["intent"]["sha256"]})
+                        publish_update(root, state_ref, armed["state_sha256"], "claim", {"boundary": active, "claim": claim})
+                        persisted = json.loads((root/state_ref).read_text(encoding="utf-8"))
+                        workspace_before = (root/source).read_bytes() if (root/source).exists() else None
+                        save(lifecycle_ref(workflow, active, "vetoed"), {"contract": "knowledge-core-native-veto/v1",
+                            "workflow_id": workflow, "boundary": active, "claim": claim, "dispatch_id": did, "role": agent,
+                            "state": stage, "owner": owner, "tool_call_id": "call", "index": 0,
+                            "reason": "fixture owner veto before native start"})
+                        veto_diag = save(prefix+"veto-diagnostic.json", no_start(root, persisted, {})["diagnostic"])
+                        veto_res = save(prefix+"veto-resolution.json", no_start(root, persisted, {"diagnostic": veto_diag})["resolution"])
+                        before = save(state_ref, persisted)
+                        publish_update(root, state_ref, before["sha256"], "no-start", {"diagnostic": veto_diag, "resolution": veto_res})
+                        self.assertEqual((root/source).read_bytes() if (root/source).exists() else None, workspace_before)
+                        persisted = json.loads((root/state_ref).read_text(encoding="utf-8"))
+                        _, s_vetoed = s_fx.projection()
+                        # E is released without any execution; D, total, slot C and the root round remain spent.
+                        self.assertEqual(s_vetoed["slot_spend"][orig_slot], {
+                            "dispatches": 1, "executions": 0, "reserved": 0, "corrections": 1,
+                            "task_retries": 0, "infrastructure": 0, "no_start": 0})
+                        self.assertEqual((s_vetoed["workflow_spend"], s_vetoed["root_spend"][s_rid]),
+                                         (s_before["workflow"] + 1, s_before["root"] + 1))
+                        # The replacement of the unexecuted original: same slot, purpose N, roots carried.
+                        s_replacement = {**copy.deepcopy(dispatch), "dispatch_id": did+"-replacement"}
+                        s_request = {"dispatch": save(prefix+"replacement-dispatch.json", s_replacement),
+                                     "allowed_paths": request["allowed_paths"], "targeted_roots": [s_rid]}
+                        s_proposal = prepare(root, persisted, s_request)
+                        s_boundary = dict(s_proposal["boundary"])
+                        self.assertEqual(s_boundary["slot_id"], orig_slot)
+                        self.assertEqual(s_boundary["retry_reservation"]["category"], "no_start")
+                        self.assertEqual(s_boundary["retry_reservation"]["roots"], [s_rid])
+                        for key in ("baseline", "preflight"):
+                            s_request[key] = save(prefix+"replacement-"+key+".json", s_proposal[key])
+                        s_boundary.update(baseline=s_request["baseline"], preflight=s_request["preflight"])
+                        s_request["boundary"] = save(prefix+"replacement-boundary.json", s_boundary)
+                        publish_update(root, state_ref, sha256((root/state_ref).read_bytes()), "arm", s_request)
+                        _, s_replaced = s_fx.projection()
+                        # One more workflow total and one N; no new C and no new root round; no execution so far.
+                        self.assertEqual(s_replaced["workflow_spend"], s_before["workflow"] + 2)
+                        self.assertEqual(s_replaced["root_spend"][s_rid], s_before["root"] + 1)
+                        self.assertEqual(s_replaced["roots"][s_rid]["rounds"], s_before["root"] + 1)
+                        self.assertEqual(s_replaced["slot_spend"][orig_slot], {
+                            "dispatches": 2, "executions": 0, "reserved": 1, "corrections": 1,
+                            "task_retries": 0, "infrastructure": 0, "no_start": 1})
+                        self.assertEqual(s_fx.fresh_verify(), {"ok": True})
+                        return "s_replaced"
                     if flex_retry and stage == "TESTING" and visits[stage] == 2:
                         observe("armed")
                     if index_refusal:
@@ -4435,11 +6323,15 @@ class CandidateIntegrationTests(unittest.TestCase):
                         return
                     # Signed recovery modes stage their own unknown/started native chain below; a pre-recorded completed chain would hide it.
                     observation=None
-                    if harness_lifecycle:
+                    parent_context=None
+                    if harness_lifecycle or s_profile:
                         observation=harness_native(active,boundary,claim,
                             action="read" if review else "write",
                             action_path=verification if agent=="tester" else source,
                             late=harness_indexed_uncorrectable=="receipt" and stage=="IMPLEMENTATION")
+                        if s_profile:
+                            # The retained `<dispatch>-context.json` serves correction; S finalization carries none.
+                            parent_context, observation = observation, None
                     elif active_v6 and not (owner_recovery and owner_recovery!="sealed" and not local_operator):
                         admission=save(lifecycle_ref(workflow,active,"admitted"),{
                             "contract":"knowledge-core-native-admission/v1","workflow_id":workflow,
@@ -4861,7 +6753,23 @@ class CandidateIntegrationTests(unittest.TestCase):
                                 conclusion={"result":"blocked","blocking_failures":["fixture runner unavailable"]},
                                 failures=[{"classification":"environment_or_tooling","probable_cause":"fixture runner unavailable"}])
                             report=save(report["ref"],value)
-                        payload["result"] = {"test_report": {"status": "passed" if success else "blocked",
+                        if s_deferral and stage=="TESTING":
+                            # Each verdict is derived from really executing a failing fixture check; its output is the evidence.
+                            executed_rows=[]
+                            for case in ("VP-001","VP-002"):
+                                check=subprocess.run([sys.executable,"-c","assert 1 == 2, 'fixture check "+case+" fails'"],
+                                                     capture_output=True,text=True)
+                                ws.write(folder+case+"-check-output.log","exit="+str(check.returncode)+"\n"+check.stdout+check.stderr)
+                                executed_rows.append({"case_id":case,"result":"passed" if check.returncode==0 else "failed",
+                                    "evidence_mode":"executed","evidence_refs":[folder+case+"-check-output.log"]})
+                            self.assertEqual([row["result"] for row in executed_rows],["failed","failed"])
+                            failed_report=json.loads((root/report["ref"]).read_bytes())
+                            failed_report.update(status="failed", case_results=executed_rows,
+                                conclusion={"result":"failed","blocking_failures":[]},
+                                failures=[{"case_id":case,"classification":"test_artifact","stack_trace_ref":folder+case+"-check-output.log",
+                                           "probable_cause":"fixture check "+case+" exits nonzero"} for case in ("VP-001","VP-002")])
+                            report=save(report["ref"],failed_report)
+                        payload["result"] = {"test_report": {"status": "failed" if (s_deferral and stage=="TESTING") else "passed" if success else "blocked",
                             "cycle_token": token, "report_ref": report["ref"] if report else None}}
                     elif review:
                         payload["result"] = {"review_summary": {"assessment": "no blocking findings" if success else "block"},
@@ -4957,7 +6865,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                     persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
                     index_entry={"result_contract":"result-contract/v1","dispatch_id":did,"agent":agent,
                                  "variant":variant,"result_ref":ret["ref"],"acceptance_ref":acceptance["ref"]}
-                    if harness_lifecycle and not harness_post_retry and not harness_indexed_uncorrectable and closure_unindexed!="default" and stage=="PRE_IMPLEMENT_TESTING":
+                    if (harness_lifecycle or s_correct) and not harness_post_retry and not harness_indexed_uncorrectable and closure_unindexed!="default" and stage=="PRE_IMPLEMENT_TESTING":
                         # Artifact slots are orchestrator-owned; publish them
                         # before correction but do not index the ordinary return.
                         candidate=copy.deepcopy(persisted)
@@ -4973,7 +6881,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                         if harness_correction_exhausted:
                             exhaust_pre_corrections(boundary,claim,observation,artifact,malformed)
                             return
-                        harness_correction(boundary,claim,observation,artifact,correct,malformed)
+                        harness_correction(boundary,claim,parent_context if s_profile else observation,artifact,correct,malformed)
                         # Both values are valid PRE observations. A valid
                         # grammar is insufficient after correction settlement.
                         tampered=correct.replace(b"observation: passed",b"observation: expected_red")
@@ -5012,6 +6920,8 @@ class CandidateIntegrationTests(unittest.TestCase):
                         # cycle-token check in the sealed owner-retirement lane.
                         expected_error=("Actual native terminal lifecycle is not established"
                                         if owner_recovery=="sealed" and stage=="TESTING"
+                                        else "B3 pending tester cycle differs from allocated boundary"
+                                        if s_profile
                                         else "cycle token|Armed F token differs from open cycle"
                                         if flex_profile
                                         else "B3 pending tester cycle differs from allocated boundary"
@@ -5477,7 +7387,12 @@ class CandidateIntegrationTests(unittest.TestCase):
                             advance("cancelled","CANCELLED")
                             self.assertEqual(historical(root,persisted)["resolution_count"],3)
                             return
-                        if stage=="TESTING":
+                        if stage=="TESTING" and not s_deferral:
+                            if s_profile and open_capture is not None:
+                                # Sealed claimed S tester (real seal, native terminal and index-free delivery);
+                                # S redelivery is the separately exercised correction contract, not this B2 matrix.
+                                open_capture("sealed", stage, root)
+                                return
                             block=persisted["execution"]["dispatch_return"]
                             original=block["delivery_revision"]
                             report_path=root/block["delivered_report"]["ref"]
@@ -5946,7 +7861,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                     else:
                         result = publish_update(root, state_ref, before["sha256"],
                             "review-commit" if review else "commit", resolution_request)
-                    self.assertIs(result["ordinary_success"], success and event!="findings_found")
+                    self.assertIs(result["ordinary_success"], success and event not in ("findings_found","test_artifact_failure"))
                     self.assertFalse(result["transition_authorized"])
                     persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
                     self.assertEqual(persisted["current_state"], stage)
@@ -6434,6 +8349,102 @@ class CandidateIntegrationTests(unittest.TestCase):
                             self.assertEqual(persisted["testing"]["source_state"],"TEST_REMEDIATION")
                     elif review:
                         completion=save(folder+"completion.json",complete(root,persisted))
+                        if s_deferral:
+                            # RR1 VP-005 (inline: each attempt drives `advance`, which owns `persisted`). Debt must equal the
+                            # independently re-evaluated decisions in content and order, and the terminal report must show it.
+                            from advisor_reconciliation_runtime import deferred_debt
+                            from knowledge_correction_lineage import verify_state
+                            from knowledge_retry_policy import pinned_policy
+                            from knowledge_core import closed
+                            intact_state=copy.deepcopy(persisted)
+                            debt=deferred_debt(root,intact_state)
+                            self.assertEqual([row["obligation_id"] for row in debt],["VP-001","VP-002"])
+                            blocks=["\n".join((row["obligation_id"],row["impact"],row["owner"],row["revisit_condition"],
+                                               "Yes, defer "+row["obligation_id"]+" exactly.")) for row in debt]
+                            report_ref=folder+"final-report.md"
+                            intact_report="# Final report\n\n"+"\n\n".join(blocks)+"\n"
+                            def first_row(update):
+                                return lambda kk: kk["deferred_obligations"][0].update(update)
+                            cache_cases=[
+                                ("all rows omitted",lambda kk: kk.pop("deferred_obligations")),
+                                ("second row omitted",lambda kk: kk["deferred_obligations"].pop()),
+                                ("rows reordered",lambda kk: kk["deferred_obligations"].reverse()),
+                                ("extra row",lambda kk: kk["deferred_obligations"].append(
+                                    {**kk["deferred_obligations"][-1],"obligation_id":"VP-EXTRA","key":"e"*64})),
+                                ("same key, owner changed",first_row({"owner":"someone else"})),
+                                ("same key, impact changed",first_row({"impact":"a different impact"})),
+                                ("same key, revisit condition changed",first_row({"revisit_condition":"never"})),
+                                ("same key, proof alias changed",lambda kk: kk["deferred_obligations"][0].update(
+                                    proof={**kk["deferred_obligations"][0]["proof"],
+                                           "ref":kk["deferred_obligations"][0]["proof"]["ref"]+".alias"})),
+                                ("field omitted",lambda kk: kk["deferred_obligations"][0].pop("revisit_condition")),
+                                ("cycle retyped",lambda kk: kk["deferred_obligations"][0].update(
+                                    cycle=str(kk["deferred_obligations"][0]["cycle"]))),
+                            ]
+                            # Candidate verification (the production state reader) and the debt re-evaluation refuse every cache edit.
+                            for label,mutate in cache_cases:
+                                with self.subTest(cache=label):
+                                    mutated=copy.deepcopy(intact_state)
+                                    mk=mutated["execution"]["project_knowledge"]
+                                    mutate(mk)
+                                    with self.assertRaises(CheckError):
+                                        deferred_debt(root,mutated)
+                                    with self.assertRaises(CheckError):
+                                        verify_state(root,workflow,mk,pinned_policy(root,mk,workflow,workflow_name=mutated["workflow_name"]),
+                                                     closed(root,workflow,mk))
+                            refusal_count=[0]
+                            def refused_completion(label,state):
+                                # Direct publisher attempt (advance's own request probes assume an intact state).
+                                refusal_count[0]+=1
+                                _,edges=model(root,name)
+                                edge=next(e for e in edges if (e[0],e[1],e[3])==("CODE_REVIEW",passed_event,target))
+                                value={"contract":"orchestrator-transition-decision/v1","workflow_id":workflow,
+                                       "from_state":"CODE_REVIEW","event":passed_event,"to_state":target,"guard":edge[2],
+                                       "rationale":"fixture ordinary evaluation","evidence":[checked],
+                                       "approval_ref":state["approval"].get("knowledge_approval_ref")}
+                                selected=json.loads((root/state["execution"]["project_knowledge"]["boundary_history"][-1]["ref"]).read_text(encoding="utf-8"))
+                                value["evidence"].extend(selected[field] for field in ("return","acceptance","diagnostic"))
+                                decision=save(folder+f"decision-refused-{refusal_count[0]}.json",value)
+                                attempt_before=save(state_ref,state)
+                                with self.subTest(completion=label):
+                                    with self.assertRaises(CheckError):
+                                        publish_transition(root,state_ref,attempt_before["sha256"],
+                                            {"event":passed_event,"target":target,"decision":decision,"completion":completion})
+                                    published=json.loads((root/state_ref).read_text(encoding="utf-8"))
+                                    self.assertEqual(published["current_state"],"CODE_REVIEW")
+                                    self.assertEqual(published["history"],state["history"])
+                                save(state_ref,intact_state)
+                            # Report slot absent: refused with the cache intact, and with the cache omitted together with it.
+                            refused_completion("report slot absent",intact_state)
+                            omitted_together=copy.deepcopy(intact_state)
+                            omitted_together["execution"]["project_knowledge"].pop("deferred_obligations")
+                            refused_completion("cache and report both omitted",omitted_together)
+                            ws.write(report_ref,intact_report)
+                            candidate=copy.deepcopy(persisted)
+                            candidate["artifacts"]["final_report"]=report_ref
+                            ordinary_update(candidate,"final-report-slot")
+                            intact_state=copy.deepcopy(persisted)
+                            completion=save(folder+"completion.json",complete(root,persisted))
+                            # Intact report, edited cache: each edit isolated and refused by the real completion publisher.
+                            for label,mutate in cache_cases:
+                                mutated=copy.deepcopy(intact_state)
+                                mutate(mutated["execution"]["project_knowledge"])
+                                refused_completion("cache "+label,mutated)
+                            # Intact cache, divergent or absent terminal report.
+                            report_cases=[("second item omitted","# Final report\n\n"+blocks[0]+"\n"),
+                                          ("verbatim approval omitted",intact_report.replace("Yes, defer VP-002 exactly.","")),
+                                          ("items reordered","# Final report\n\n"+blocks[1]+"\n\n"+blocks[0]+"\n"),
+                                          ("approval reworded",intact_report.replace("Yes, defer VP-001 exactly.","Yes, defer VP-001.")),
+                                          ("report absent",None)]
+                            try:
+                                for label,text in report_cases:
+                                    if text is None:
+                                        (root/report_ref).unlink()
+                                    else:
+                                        ws.write(report_ref,text)
+                                    refused_completion("report "+label,intact_state)
+                            finally:
+                                ws.write(report_ref,intact_report)
                         if tester_facade:
                             dependency_path=root/post_case_evidence["ref"]
                             dependency_bytes=dependency_path.read_bytes()
@@ -6476,11 +8487,63 @@ class CandidateIntegrationTests(unittest.TestCase):
                                     advance(passed_event,target)
                             finally:
                                 manifest.write_bytes(original)
+                        if s_deferral and stage=="TESTING":
+                            # RR1 VP-005: the real failed POST (raw result stays failed) becomes an effective gate only
+                            # through one individually recorded, exactly approved defer decision per shortfall.
+                            from advisor_reconciliation_runtime import deferred_debt
+                            from knowledge_core import closed
+                            sfx=SLifecycle(self,root=root)
+                            k=persisted["execution"]["project_knowledge"]
+                            raw_boundary,raw_resolution=closed(root,workflow,k)[-1]
+                            self.assertEqual((raw_boundary["state"],raw_resolution["outcome"]),("TESTING","failed"))
+                            self.assertEqual(deferred_debt(root,persisted),[])         # no implied debt: no synthetic rows
+                            self.assertNotIn("deferred_obligations",k)
+                            with self.assertRaises(CheckError):
+                                advance("tests_passed","CODE_REVIEW")                  # raw failure is not an effective gate yet
+                            sfx.defer_decision("defer-vp001",raw_resolution["boundary"],"VP-001")
+                            persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
+                            with self.assertRaises(CheckError):
+                                advance("tests_passed","CODE_REVIEW")                  # second shortfall not individually deferred
+                            sfx.defer_decision("defer-vp002",raw_resolution["boundary"],"VP-002",owner="verification",
+                                               impact="second nonblocking shortfall",revisit="after the next change")
+                            persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
+                            k=persisted["execution"]["project_knowledge"]
+                            debt=deferred_debt(root,persisted)
+                            self.assertEqual([row["obligation_id"] for row in debt],["VP-001","VP-002"])
+                            self.assertEqual(k["deferred_obligations"],debt)
+                            self.assertEqual(closed(root,workflow,k)[-1][1]["outcome"],"failed")  # raw result never rewritten
                         if logical_staging=="same_side" and stage=="IMPLEMENTATION":
                             self.assertTrue(later_peer and success)
                             advance(passed_event,target,probe_stale_aggregate=True)
                         else:
                             advance(passed_event,target)
+        if s_deferral:
+            # Terminal: the completed workflow replays with the intact report; edited cache or report cannot replay.
+            from knowledge_recovery import historical as terminal_historical
+            from knowledge_core import closed
+            sfx=SLifecycle(self,root=root)
+            self.assertEqual(persisted["current_state"],"COMPLETED")
+            self.assertEqual(terminal_historical(root,persisted)["resolution_count"],len(stages))
+            self.assertEqual(sfx.fresh_verify(historical=True),{"ok":True})
+            self.assertEqual([row["outcome"] for _,row in closed(root,workflow,persisted["execution"]["project_knowledge"],historical=True)
+                              if row["outcome"]!="accepted"],["failed"])
+            terminal_report=root/persisted["artifacts"]["final_report"]
+            report_bytes=terminal_report.read_bytes()
+            try:
+                terminal_report.write_bytes(report_bytes.replace(b"VP-002",b"VP-003"))
+                with self.assertRaises(CheckError):
+                    terminal_historical(root,persisted)
+            finally:
+                terminal_report.write_bytes(report_bytes)
+            for label,mutate in ((("second row omitted"),lambda kk: kk["deferred_obligations"].pop()),
+                                 (("owner changed, same key"),lambda kk: kk["deferred_obligations"][0].update(owner="someone else")),
+                                 (("all rows omitted"),lambda kk: kk.pop("deferred_obligations"))):
+                with self.subTest(terminal=label):
+                    mutated=copy.deepcopy(persisted)
+                    mutate(mutated["execution"]["project_knowledge"])
+                    with self.assertRaises(CheckError):
+                        terminal_historical(root,mutated)
+            self.assertEqual(terminal_historical(root,persisted)["resolution_count"],len(stages))
         expected_count=2*len(stages) if full_matrix else (len(stages) if lifecycle else 12)
         if logical_staging:
             expected_count+=7 if logical_staging=="same_side" else 4 if logical_staging in ("post_shared","skip_frontier") else 2
@@ -6801,7 +8864,7 @@ class CandidateIntegrationTests(unittest.TestCase):
 
 _CORE_CAPTURES = {}
 
-def core_lifecycle_captures(flex=False):
+def core_lifecycle_captures(flex=False, s_limits=None, s_correct=False, s_root=False):
     """DEC-003: real active-v6 core workspace snapshots, built once per process.
 
     One run_stages(lifecycle=True, active_v6=True) drive; the workspace is
@@ -6814,7 +8877,8 @@ def core_lifecycle_captures(flex=False):
     delivery (exact pristine fragment published through knowledge_bootstrap),
     naming its captures with a ``flex_`` prefix.
     """
-    key = "flex" if flex else "core"
+    s_profile = s_limits is not None  # isolated S: flex-v2 with the given per-workflow tightening
+    key = (("s:" + json.dumps(s_limits, sort_keys=True)) + (":corrected" if s_correct else "") + (":rooted" if s_root else "")) if s_profile else "flex" if flex else "core"
     if key in _CORE_CAPTURES:
         return _CORE_CAPTURES[key]["captures"]
     import atexit
@@ -6829,12 +8893,21 @@ def core_lifecycle_captures(flex=False):
         target = Path(tempfile.mkdtemp(prefix="core-lifecycle-"))
         target.rmdir()
         shutil.copytree(root, target)
-        holder[("flex_" if flex else "") + f"{point}_{stage.lower()}"] = target
+        holder[("s_" if s_profile else "flex_" if flex else "") + f"{point}_{stage.lower()}"] = target
     # The shell never runs, so its own Workspace cleanup never fires; sweep
     # the snapshot copies at process exit (git object files are read-only).
     atexit.register(_discard_captures, key, holder)
-    CandidateIntegrationTests.run_stages(shell, lifecycle=True, active_v6=True,
-                                        open_capture=open_capture, flex_profile=flex)
+    if s_profile:
+        with s_writer_enabled():
+            CandidateIntegrationTests.run_stages(shell, lifecycle=True, active_v6=True, open_capture=open_capture,
+                                                flex_profile=True, s_profile=True, s_limits=s_limits, s_correct=s_correct,
+                                                s_prelude=(lambda root: SLifecycle(shell, root=root).publish(
+                                                    "record-correction-decision",
+                                                    {"decision": SLifecycle(shell, root=root).classify_independent(
+                                                        "root-genesis", "FORMAT-R")})) if s_root else None)
+    else:
+        CandidateIntegrationTests.run_stages(shell, lifecycle=True, active_v6=True,
+                                            open_capture=open_capture, flex_profile=flex)
     _CORE_CAPTURES[key] = {"captures": holder, "shell": shell}
     return holder
 

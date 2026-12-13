@@ -22,6 +22,10 @@ Recover an explicitly enrolled workflow owner without rebinding silently or rewr
 - A committed external selection head prevents automatic resurrection after runtime writes/reopen; only an explicitly validated reselect can restore the original association. A corrupt advisor source proves no side. Unresolved detached work remains writer-excluded in this checkout, including old profiles without an occupant.
 - Original admitted core/native lifecycle may finish against its exact call and authority after detach; late advisor association must not target a successor or replace pending review. Leaving a session does not prove cessation, authorize an attempt, repair history or grant a new owner.
 
+- S settles verified nonexecution (signed infrastructure absence, or an exact claimed veto/no-start with unchanged workspace) once: only the execution reservation is released; the original dispatch and corrective-purpose charges (D, root/slot, workflow total) stay spent, and the replacement uses the infrastructure or no-start allowance, adding dispatch/execution and one workflow total but no new C/root correction round. A real rejected return or unverified absence is reconciled as an actual return; uncertain work stays reserved and never redispatches.
+- A settled child leaves its completed parent dormant: a scoped correction decision may name that parent while no writer or child is live. Only one correction child is live; the parent keeps its claim, cycle and intent. A prepared journal or armed correction takes precedence on crash: recover the exact reservation/lifecycle, never commit twice.
+- S has no worktree occupant. Correction children are selected by the guard from the started native record of the armed, claimed correction (one workflow, one agent); owner recovery stays on the original binding lineage.
+
 ## Reasons and decisions
 
 The user explicitly accepted local cooperative trust rather than requiring key provisioning. It does not protect against a same-OS agent or process deliberately forging declarations, driving the console or bypassing guards. It is not independent attestation, process fencing or a sandbox. The distinct local authority contract makes older readers reject the entire enrolled instance rather than admit its retired owner.
@@ -43,6 +47,7 @@ The console command uses `/dev/tty` or `CONIN$`/`CONOUT$`; stdin, argv, environm
 - `.agents/scripts/knowledge_core.py`: closed historical cessation validation and prepare owner_epoch.
 - `.agents/scripts/knowledge_provenance.py` and `knowledge_recovery.py`: retained intent/terminal owner audit.
 - `.agents/scripts/knowledge_request_validation.py` and `knowledge_infrastructure_evidence.py`: closed enrollment requests and signed-only B3 exclusion.
+- S: `knowledge_correction_lineage.py` (replay), `knowledge_return_correction.py` (dormant-parent correction lifecycle) and `knowledge-core-task-guard.mjs` (`selectedCorrectionFor`).
 
 ## Not yet surveyed
 
@@ -51,6 +56,10 @@ Installed operator-console acceptance, independent supervisor provisioning, othe
 Source-delta review at [`3d12569`](https://github.com/chiendao1808/self_agents/blob/3d12569c9918861fec68c4692475c36cda099a18/docs/domain/index.md): static review of changes to the indexed sources since the previous substantive document commit; no installed acceptance, test pass or release approval is inferred.
 
 ## Change history
+
+- Documented S verified nonexecution and dormant-parent ownership while S stays disabled: [approved slice-3 plan](../../../.agents/plans/2026-12-12-flexible-guards/slice-3/implementation-plan.md).
+
+- Corrected S nonexecution accounting (original D and purpose spend retained, replacement adds no C/root round): [review remediation 1 plan](../../../.agents/plans/2026-12-12-flexible-guards/slice-3/review-remediation-1/implementation-plan.md).
 
 - Separated session escape from retained ownership/recovery authority: [approved slice-2 plan](../../../.agents/plans/2026-12-12-flexible-guards/slice-2/implementation-plan.md).
 

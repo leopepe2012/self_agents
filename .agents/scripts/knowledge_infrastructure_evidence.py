@@ -5,6 +5,8 @@ statement type. It must observe the actual runner/provider event and establish
 that task execution did not occur. This is an opt-in external assertion, not
 automatic native error classification. No private key is handled by the core.
 Local authority and operator cessation are never eligible.
+The typed-retry capability covers B3, B4 and S; for S a verified infrastructure
+absence releases only E and its replacement uses the infrastructure allowance.
 """
 from check_knowledge_targets import CheckError, baseline_matches
 

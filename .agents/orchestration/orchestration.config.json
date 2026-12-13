@@ -1,0 +1,22 @@
+{
+  "retry_policy": {
+    "defaults": {
+      "max_root_rounds": 5,
+      "root_checkpoint": 3,
+      "max_no_progress_rounds": 2,
+      "min_open_roots": 2,
+      "max_recovery_dispatches_per_workflow": 15,
+      "max_delivery_corrections": 5,
+      "max_task_retries": 1,
+      "max_infrastructure_retries": 2,
+      "max_no_start_recoveries": 1,
+      "max_execution_attempts": 7,
+      "max_dispatches_per_slot": 10
+    },
+    "workflows": {
+      "wf_feature_development": {"limits": {}, "roles": {}},
+      "wf_bug_resolving": {"limits": {}, "roles": {}},
+      "wf_quick_update": {"limits": {}, "roles": {}}
+    }
+  }
+}

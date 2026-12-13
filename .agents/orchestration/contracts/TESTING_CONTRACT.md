@@ -270,6 +270,16 @@ existing transition routes. No tester result is fabricated. Result schemas, hand
 role write ownership and independent final verification remain unchanged.
 
 
+### S raw versus effective results (disabled)
+
+For a pinned `knowledge-core/flex-v2` instance the tester still reports raw results exactly as
+above; `failed`, `blocked` and missing cases are never rewritten. Only the orchestrator-derived
+effective gate may route on verified individual deferrals, and only with a current real POST
+execution (`baseline_ready` always needs the actual PRE report and manifest). An unsealed failed
+PRE or POST report is retained for original-role correction; a sealed report is corrected only as
+an immutable successor that reproduces the sealed facts. Canonical table:
+[RUNTIME_CONTRACT S section](./RUNTIME_CONTRACT.md#s-flexible-guard-profile-creation-disabled).
+
 ### Partitioned PRE integration and recovery (dormant)
 
 Partitioned PRE integration is dormant tooling: the prepare/finalize aggregation barrier (`validate_pre_partition_aggregation.py` prepare/finalize), the canonical integrator profile, and the recovery/precedence rules live in [`PRE_TEST_PARTITIONER.md`](./PRE_TEST_PARTITIONER.md) and are not an active execution path. Single-tester PRE remains the only authorized execution; no partial worker outcome, stale sibling evidence, or aggregation result authorizes `baseline_ready` or raises final coverage.

@@ -258,6 +258,9 @@ def proposal(root,state,request):
     active=k.get("outstanding_boundary") or k.get("expected_review")
     if not active or k.get("partial_recovery"):
         reject("Rejection requires active boundary without unresolved partial recovery")
+    if k.get("correction_boundary") or k.get("correction_claim"):
+        # A settled rejection is a fresh retry linked to its immutable predecessor; it never reopens a live correction.
+        reject("Outstanding correction must settle before explicit rejection")
     worktree.require_parent_idle(root,workflow)
     b=pointer(root,workflow,active)
     if (b["state"]!=state["current_state"] or b["role"]!=state["active_agent"]

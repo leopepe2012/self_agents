@@ -428,18 +428,67 @@ def live(root: Path, args: argparse.Namespace, state: dict, output: dict) -> Non
                       review_report_sha256=review["report_sha256"])
 
 
+STOP_CODES = ("core_retry_budget_exhausted", "correction_decision_required", "correction_grant_required")
+
+
+def correction_assessment(root: Path, state: dict) -> dict | None:
+    """Read-only S frontier for the one decision the user is asked for; null for every other profile.
+
+    Shows the settled roots, spend, remaining counts and next options. It grants
+    nothing: each option publishes through its own guarded operation.
+    """
+    from workflow_definition import s_profile
+    execution = state.get("execution")
+    knowledge = execution.get("project_knowledge") if isinstance(execution, dict) else None
+    if (not isinstance(knowledge, dict) or state.get("current_state") in TERMINAL
+            or not requires_default(state) or not s_profile(knowledge)):
+        return None
+    from knowledge_core import closed
+    from knowledge_retry_policy import pinned_policy
+    from knowledge_correction_lineage import (verify_state, pending_boundary, WORKFLOW_KEY, decision_owner,
+                                              action_capacity, action_stops)
+    workflow = state["workflow_id"]
+    policy = pinned_policy(root, knowledge, workflow, workflow_name=state.get("workflow_name"))
+    records = closed(root, workflow, knowledge)
+    pending = pending_boundary(root, workflow, knowledge)
+    # The same verified projection admission uses: settled records, nested children and decisions.
+    view = verify_state(root, workflow, knowledge, policy, records, pending=pending)
+    total = view["limits"]["workflow"].get(WORKFLOW_KEY, policy["effective"][WORKFLOW_KEY])
+    # One action-specific view: the owner's next action, its slot capacity and every applicable stop.
+    owner = decision_owner(records, pending)
+    capacity = action_capacity(policy, view, owner)
+    stops = action_stops(policy, view, owner)
+    options = ["request-stop"] if not stops else [
+        *(["record-correction-decision:continuation"]
+          if not {"root_exhausted", "workflow_exhausted", "slot_exhausted"} & set(stops) else []),
+        "extend-retry-budget", "record-correction-decision:defer", "record-correction-decision:redirect",
+        "record-correction-decision:classification", "request-stop"]
+    return {"correction_head": knowledge.get("correction_head"), "window_id": view["window_id"],
+            "stop_reasons": stops, "open_roots": view["open_roots"],
+            "pending_checkpoint_root_ids": view["pending_checkpoint_root_ids"],
+            "roots": {rid: {"status": root["status"], "rounds": root["rounds"], "cap": root["cap"],
+                            "remaining": root["cap"] - root["rounds"], "parents": root["parents"],
+                            "aliases": root["aliases"]} for rid, root in view["roots"].items()},
+            "slot_spend": view["slot_spend"],
+            "action": None if capacity is None else {
+                "slot_id": capacity["slot_id"], "role": capacity["role"], "category": capacity["category"],
+                "remaining": capacity["remaining"], "stops": capacity["stops"]},
+            "workflow": {"spend": view["workflow_spend"], "limit": total, "remaining": total - view["workflow_spend"]},
+            "streak": view["streak"], "deferred_keys": view["deferred_keys"], "options": options}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--root", type=Path, default=Path("."))
     parser.add_argument("--state", required=True)
     parser.add_argument("--core-request",help="immutable request/source evidence; use core-request-build and core-request-preflight for non-authorizing previews")
     parser.add_argument("--expected-state-sha256", type=sha_arg,help="exact canonical state preimage; conflict requires reload/reconciliation, not blind retry")
-    parser.add_argument("--publish-operation", choices=("amend-staging-schedule", "correction-arm", "correction-claim", "correction-commit", "uncorrectable", "recover-occupant", "recover-plan-controls", "register-supplied-plan", "declare-plan-controls", "register-plan-controls", "extend-retry-budget", "index-result", "finalize-return", "record-indexed-hold", "record-finalization-hold", "request-stop", "redeliver", "reject-return", "bind", "arm", "commit", "review-arm", "review-commit", "no-start", "interrupted", "record-partial", "recover-parent", "recover-writer", "recover-lease", "recover-lock", "recover-binding", "recover-orphan-arm", "enroll-recovery-authority", "recover-owner", "recover-owner-cleanup", "claim", "complete"))
+    parser.add_argument("--publish-operation", choices=("amend-staging-schedule", "correction-arm", "correction-claim", "correction-commit", "uncorrectable", "recover-occupant", "recover-plan-controls", "register-supplied-plan", "declare-plan-controls", "register-plan-controls", "extend-retry-budget", "record-correction-decision", "replace-decision", "index-result", "finalize-return", "record-indexed-hold", "record-finalization-hold", "request-stop", "redeliver", "reject-return", "bind", "arm", "commit", "review-arm", "review-commit", "no-start", "interrupted", "record-partial", "recover-parent", "recover-writer", "recover-lease", "recover-lock", "recover-binding", "recover-orphan-arm", "enroll-recovery-authority", "recover-owner", "recover-owner-cleanup", "claim", "complete"))
     parser.add_argument("--phase", choices=("bootstrap", "bootstrap-publish", "scope-plan", "plan", "preflight", "result", "review", "complete", "verify", "native-enrollment-check",
                                          "core-correction-prepare", "core-correction-resolve", "core-uncorrectable", "core-admission-refusal", "core-recover-occupant", "core-prepare", "core-arm", "core-resolve", "core-commit",
                                          "core-review-prepare", "core-review-arm", "core-review-resolve",
                                          "core-review-commit", "core-complete", "core-no-start", "core-recovery-status", "core-interrupted", "core-record-partial", "core-recover-parent", "core-recover-writer", "core-recover-lock", "core-recover-binding", "core-recover-orphan-arm", "core-observe-owner-recovery", "core-history", "core-reject-return", "core-request-build", "core-request-preflight", "activation-plan", "activation-intent", "activation-publish", "transition-publish", "ordinary-publish"), required=True)
-    parser.add_argument("--preflight-operation",choices=("transition-publish","ordinary-publish","activation-plan","activation-intent","core-prepare","core-review-prepare","amend-staging-schedule","finalize-return"))
+    parser.add_argument("--preflight-operation",choices=("transition-publish","ordinary-publish","activation-plan","activation-intent","core-prepare","core-review-prepare","amend-staging-schedule","finalize-return","record-correction-decision","replace-decision","extend-retry-budget"))
     parser.add_argument("--implementation-plan")
     parser.add_argument("--planned-path", action="append", default=[])
     parser.add_argument("--control-path", action="append", default=[])
@@ -542,6 +591,12 @@ def main(argv: list[str] | None = None) -> int:
             elif operation=="amend-staging-schedule":
                 from knowledge_staging_schedule import proposal
                 output.update(proposal(root,state,request))
+            elif operation in ("record-correction-decision","replace-decision","extend-retry-budget"):
+                # Fold-level preview: nothing is retained; publication repeats every check under CAS.
+                from knowledge_activation import record_correction_decision, replace_decision, extend_retry_budget
+                preview=({"record-correction-decision":record_correction_decision,"replace-decision":replace_decision,
+                          "extend-retry-budget":extend_retry_budget}[operation])(root,state,request,preview=True)
+                output.update(outcome="preflight_checked",correction=preview.get("correction"))
             elif operation=="finalize-return":
                 # Shape and pinned bytes only; no acceptance, journal or
                 # candidate is created by preflight. Live CAS revalidates all.
@@ -610,6 +665,9 @@ def main(argv: list[str] | None = None) -> int:
                 if args.core_request:
                     refuse("Recovery status has no caller-selected evidence")
                 output.update(recovery_status(root,state))
+                assessment = correction_assessment(root, state)
+                if assessment is not None:
+                    output["correction_assessment"] = assessment
             elif args.phase == "core-complete":
                 if args.core_request:
                     refuse("Completion has no caller-selected evidence")
@@ -771,6 +829,14 @@ def main(argv: list[str] | None = None) -> int:
         else:
             output["state_mutated"]=False
         output.update(outcome="failed" if code == 1 else "error",findings=[finding])
+        if finding["code"] in STOP_CODES and root is not None and isinstance(state, dict):
+            # A stop must be actionable: show the frontier instead of a bare refusal.
+            try:
+                assessment = correction_assessment(root, state)
+            except (CheckError, OSError, ValueError, TypeError, KeyError, AttributeError):
+                assessment = None
+            if assessment is not None:
+                output["correction_assessment"] = assessment
         if getattr(exc,"publication_diagnostic",None):
             output["publication_diagnostic"]=exc.publication_diagnostic
         if getattr(exc,"publication_diagnostic_error",None):

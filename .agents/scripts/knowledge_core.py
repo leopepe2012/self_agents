@@ -16,7 +16,7 @@ from check_knowledge_targets import (
 )
 from knowledge_bootstrap import verify_default_policy
 import knowledge_worktree as worktree
-from workflow_definition import requires_default, TERMINAL, b3_profile, harness_profile
+from workflow_definition import requires_default, TERMINAL, b3_profile, harness_profile, s_profile
 from check_result_contract import build_report, dispatch_problems, extract_payload, registry_problems, match_row, Refusal
 
 MUTATION = "knowledge-core-boundary/v1"
@@ -410,6 +410,20 @@ def _closed(root, workflow, k, *, historical=False):
                     # The report may be overwritten in a later cycle; exact
                     # immutable snapshot coverage was verified above.
                     corrected_selection(root, workflow, lineage, entry["boundary"], selected, historical=True)
+        elif s_profile(k):
+            # S nested children are verified against their exact parent for live and retained
+            # readers; the fold in `verify_state` charges them, this proves their identity.
+            from knowledge_return_correction import verify_lineage, verified_selection
+            lineage = k.get("correction_lineage", {}).get(boundary["dispatch_id"], [])
+            verify_lineage(root, workflow, lineage, entry["boundary"], historical=historical, k=k)
+            if lineage and entry.get("return") is not None:
+                if boundary["role"] == "tester":
+                    selected = [read(entry["receipt"]).get("tester_delivery")]
+                    if boundary["state"] == "PRE_IMPLEMENT_TESTING":
+                        selected.append(read(entry["receipt"]).get("stage_dependencies", {}).get("manifest"))
+                else:
+                    selected = [entry["return"]]
+                verified_selection(root, workflow, k, lineage, entry["boundary"], selected, historical=True)
         records.append((boundary, entry))
     if b2_profile(k):
         from knowledge_delivery_revision import chain,CORRECTION_LIMIT
@@ -417,11 +431,21 @@ def _closed(root, workflow, k, *, historical=False):
         predecessors={}
         typed=b3_profile(k)
         if typed:
-            from knowledge_retry_policy import pinned_policy, replay_verified_lineage, limits
+            from knowledge_retry_policy import pinned_policy, replay_verified_lineage, limits, is_s_policy
             from knowledge_retry_extension import read_extensions,effective_policy
             policy=pinned_policy(root,k,workflow)
             extensions=read_extensions(root,workflow,k,historical=historical)
-            replay_verified_lineage(root,workflow,policy,records,historical=historical,extensions=extensions)
+            active_ref=[k[key] for key in ("outstanding_boundary","expected_review") if k.get(key)]
+            # An S grant on a dormant claimed parent is replayed against that pending boundary, never a caller assertion.
+            dormant=read(active_ref[0]) if is_s_policy(policy) and extensions and active_ref and not historical else None
+            replay_verified_lineage(root,workflow,policy,records,pending=dormant,historical=historical,extensions=extensions)
+            if is_s_policy(policy):
+                # Every reservation/settlement and decision must fold into one
+                # coherent lineage; a live armed boundary is the sole pending one.
+                from knowledge_correction_lineage import verify_state
+                active=[k[key] for key in ("outstanding_boundary","expected_review") if k.get(key)]
+                verify_state(root,workflow,k,policy,records,pending=read(active[0]) if active else None,
+                             historical=historical)
         for ordinal,(b,e) in enumerate(records):
             slot=b["slot_id"]
             counts[slot]=counts.get(slot,0)+int(is_rejected(predecessors.get(slot,{})))
@@ -640,11 +664,31 @@ def post_retry_eligible(k, attempt, role, stage, intent_digest, writer, records,
     """REQ-001: the unreserved POST exception requires a genuine failed return.
     The caller has already validated closed records and same-slot ancestry.
     Recovery resolutions consume attempts but do not establish a return.
+    The ordinal-two rule is F/Harness only; S uses `s_post_retry_eligible`.
     """
-    from workflow_definition import flex_profile
-    if not ((harness_profile(k) or flex_profile(k)) and attempt == 2 and role == "tester"
+    from workflow_definition import core_contract_profile, FLEX_CONTRACT_PROFILE
+    if not ((harness_profile(k) or core_contract_profile(k) == FLEX_CONTRACT_PROFILE) and attempt == 2
+            and role == "tester" and stage == "TESTING" and prior):
+        return False
+    return qualified_post_retry(role, stage, intent_digest, writer, records, prior)
+
+
+def s_post_retry_eligible(k, attempt, role, stage, intent_digest, writer, records, prior):
+    """S exception to the earlier-ID schedule, independent of the attempt ordinal.
+
+    Needs the same qualified failed tester return as the F rule; a later writer,
+    mere abandonment, a rejected return or a recovery-only predecessor never
+    qualifies. Same plan, scope, verification and approval are rechecked by
+    `flex_retry_authority` at claim and in historical replay.
+    """
+    from workflow_definition import s_profile
+    if not (s_profile(k) and type(attempt) is int and attempt > 1 and role == "tester"
             and stage == "TESTING" and prior):
         return False
+    return qualified_post_retry(role, stage, intent_digest, writer, records, prior)
+
+
+def qualified_post_retry(role, stage, intent_digest, writer, records, prior):
     previous_boundary, predecessor = prior[-1]
     # A writer accepted after the failed tester does not justify that retry.
     # Both callers supply the verified ordered prefix, excluding this attempt.
@@ -763,8 +807,10 @@ def check_dispatch_schedule(k, schedule, boundary, records, prior, *, historical
                               for b, _ in records):
         raise CheckError("schedule_order_violation", "Historical dispatch order violates approved schedule" if historical
                          else "Earlier dispatch order differs from approved schedule")
-    if boundary["attempt"] > 1 and did not in earlier and not post_retry_eligible(
-            k, boundary["attempt"], role, boundary["state"], boundary["intent_digest"], writer, records, prior):
+    if boundary["attempt"] > 1 and did not in earlier and not (post_retry_eligible(
+            k, boundary["attempt"], role, boundary["state"], boundary["intent_digest"], writer, records, prior)
+            or s_post_retry_eligible(
+            k, boundary["attempt"], role, boundary["state"], boundary["intent_digest"], writer, records, prior)):
         raise CheckError("retry_not_eligible", "Historical retry lacks reserved schedule ID" if historical
                          else "Scheduled retry requires reserved earlier ID or explicit reapproval")
     from workflow_definition import flex_profile
@@ -772,6 +818,43 @@ def check_dispatch_schedule(k, schedule, boundary, records, prior, *, historical
         if root is None or workflow is None:
             reject("F retry requires verified retained authority context")
         flex_retry_authority(root,workflow,k,boundary,records,prior,writer,historical=historical)
+
+
+def s_deferred_gate(root, state, boundary, resolution, *, historical=False):
+    """S only: a raw non-success gate result that the verified effective gate covers.
+
+    The raw outcome stays `failed`. It is effective only when `effective_gate`,
+    evaluated against the committed return and every recorded defer decision,
+    finds every shortfall individually deferred, no blocking item and an actual
+    execution; partial coverage or an unreadable committed return is not enough.
+    """
+    k = state["execution"]["project_knowledge"]
+    if (not s_profile(k) or resolution.get("outcome") != "failed" or resolution.get("return") is None
+            or resolution.get("return_disposition") != "accepted"):
+        return False
+    from knowledge_result_lineage import committed_payload
+    from knowledge_stage_evidence import effective_gate
+    try:
+        payload, issues = committed_payload(root, state["workflow_id"], boundary, resolution, historical=historical)
+        return (not issues and isinstance(payload, dict)
+                and effective_gate(root, state, boundary, resolution, payload, historical=historical) is not None)
+    except CheckError:
+        return False
+
+
+def require_s_admission(policy, boundary, projection):
+    """Refuse a charged S dispatch that any root, window, slot or total stop blocks.
+
+    All blocking reasons are gathered at once so one decision can address them.
+    Preview and replay of an exact identity never reach this charge.
+    """
+    from knowledge_retry_policy import s_slot_capacity
+    capacity = s_slot_capacity(policy, boundary, projection)
+    stops = capacity["stops"]
+    if stops:
+        hard = {"root_exhausted", "workflow_exhausted", "slot_exhausted"} & set(stops)
+        raise CheckError("core_retry_budget_exhausted" if hard else "correction_decision_required",
+                         "S dispatch blocked: " + ",".join(stops) + "; record a decision or approved grant, or stop")
 
 
 def prepare(root, state, request, *, review=False):
@@ -834,10 +917,22 @@ def prepare(root, state, request, *, review=False):
               "artifact_allocation":dispatch_artifact_allocation(workflow,did,state["current_state"],role),
               **unit_fields}
     if b3_profile(k):
-        from knowledge_retry_policy import pinned_policy, prepare_reservation
+        from knowledge_retry_policy import pinned_policy, prepare_reservation, is_s_policy
         from knowledge_retry_extension import read_extensions
-        common["retry_reservation"]=prepare_reservation(root,workflow,pinned_policy(root,k,workflow),records,common,
+        policy=pinned_policy(root,k,workflow)
+        if is_s_policy(policy):
+            from knowledge_correction_lineage import verify_state
+            projection=verify_state(root,workflow,k,policy,records)
+            # The boundary binds the correction head it was admitted against.
+            common["correction_head"]=k.get("correction_head")
+            if request.get("targeted_roots"):
+                common["targeted_roots"]=list(request["targeted_roots"])
+        elif "targeted_roots" in request:
+            reject("Targeted roots require the S profile")
+        common["retry_reservation"]=prepare_reservation(root,workflow,policy,records,common,
                                                         extensions=read_extensions(root,workflow,k))
+        if is_s_policy(policy):
+            require_s_admission(policy,common,projection)
     if k.get("recovery_authority"):
         common["owner_epoch"]=len(k.get("owner_transfers",[]))
     if review:
@@ -851,7 +946,7 @@ def prepare(root, state, request, *, review=False):
         # A verified failed test can legitimately route to implementation/remediation
         # under the ordinary state machine. Require the current final test success,
         # not a fabricated successful retry of every historical failed stage.
-        if not any(b["state"] == "TESTING" and e["outcome"] == "accepted"
+        if not any(b["state"] == "TESTING" and (e["outcome"] == "accepted" or s_deferred_gate(root, state, b, e))
                    and e.get("receipt") == last for b, e in records):
             reject("Latest result must be a successful final testing dispatch")
         readiness = reconcile(root, workflow, k, intent, "review",state=state)
@@ -987,7 +1082,9 @@ def claim_dispatch(root, state, request):
     if key == "outstanding_boundary":
         if boundary.get("staging_slot") != staging_slot(schedule, boundary):
             reject("Claim differs from approved staging reservation")
-    from workflow_definition import flex_profile
+    from workflow_definition import flex_profile, s_profile
+    if s_profile(k) and boundary.get("correction_head") != k.get("correction_head"):
+        reject("Claim differs from the correction head the boundary was admitted against")
     if boundary["role"] == "tester" and flex_profile(k):
         if boundary.get("tester_cycle_token") != require_flex_tester(root,state,records):
             reject("Claim differs from opened F tester token")
@@ -1141,6 +1238,11 @@ def actual_return(root, state, workflow, boundary, request, *, require_index=Tru
         from knowledge_return_correction import corrected_selection
         corrected_selection(root, workflow, k.get("correction_lineage", {}).get(boundary["dispatch_id"], []),
                             k.get("outstanding_boundary") or k.get("expected_review"), [request["return"]])
+    elif s_profile(k) and boundary["role"] != "tester":
+        # Only the verified corrected successor of an S lineage is a deliverable return.
+        from knowledge_return_correction import verified_selection
+        verified_selection(root, workflow, k, k.get("correction_lineage", {}).get(boundary["dispatch_id"], []),
+                           k.get("outstanding_boundary") or k.get("expected_review"), [request["return"]])
     from workflow_definition import flex_profile
     if flex_profile(k) and boundary["role"] == "tester":
         if boundary.get("tester_cycle_token") != state["execution"].get("dispatch_return",{}).get("cycle_token"):
@@ -1242,6 +1344,22 @@ def resolve(root,state,request,*,review=False,normalize=False):
                 selected = [resolution["return"]]
             corrected_selection(root, workflow, lineage, resolution["boundary"], selected)
         proposal["resolution"]["context_observation"] = observation
+    elif s_profile(k):
+        # Native S lineage: verified child identity and corrected selection, never a forged Harness occupant.
+        from knowledge_return_correction import verify_lineage, verified_selection
+        resolved = proposal["resolution"]
+        lineage = k.get("correction_lineage", {}).get(resolved["dispatch_id"], [])
+        verify_lineage(root, workflow, lineage, resolved["boundary"], k=k)
+        if lineage:
+            owner = pointer(root, workflow, resolved["boundary"])
+            if owner["role"] == "tester":
+                receipt = proposal["receipt"]
+                selected = [receipt.get("tester_delivery")]
+                if owner["state"] == "PRE_IMPLEMENT_TESTING":
+                    selected.append(receipt.get("stage_dependencies", {}).get("manifest"))
+            else:
+                selected = [resolved["return"]]
+            verified_selection(root, workflow, k, lineage, resolved["boundary"], selected)
     resolution=proposal["resolution"]
     boundary=pointer(root,workflow,resolution["boundary"])
     from workflow_definition import b2_profile
@@ -1632,7 +1750,8 @@ def complete(root, state):
     review = k.get("review")
     if (state["current_state"] != "CODE_REVIEW" or k.get("outstanding_boundary") or k.get("expected_review") or k.get("dispatch_claim")
             or not review or review["cycle"] != state["execution"]["review_cycle"]
-            or not records or records[-1][0]["contract"] != REVIEW or records[-1][1]["outcome"] != "accepted"
+            or not records or records[-1][0]["contract"] != REVIEW
+            or not (records[-1][1]["outcome"] == "accepted" or s_deferred_gate(root, state, *records[-1]))
             or records[-1][1]["boundary"] != review["boundary"]):
         reject("Completion requires current actual accepted reviewer and no outstanding boundary")
     final_boundary, final_resolution = records[-1]

@@ -336,6 +336,15 @@ def recovery_status(root,state):
                                         "unknown_failure":"execution_charge",
                                         "verified_native_veto":"no_start",
                                         "partial_mutation":"reconcile_first"}
+        from workflow_definition import s_profile
+        if s_profile(k):
+            # Verified nonexecution releases E only; the dispatch (D) and the
+            # original purpose stay charged, and an unverified absence is never
+            # an exemption. Stops are the fold's full current blocker set.
+            result["retry_classification"].update(
+                verified_nonexecution_releases="execution_only",
+                unverified_absence="reconcile_actual_return",
+                open_stops=result["retry_accounting"]["correction"]["stop_reasons"])
     if not active:
         result.update(status="no_outstanding_boundary")
         from knowledge_finalization import committed_status
@@ -1215,8 +1224,10 @@ def historical(root, state):
     if state["current_state"] == "COMPLETED":
         review = k.get("review")
         completion = k.get("completion")
+        from knowledge_core import s_deferred_gate
         if (not review or not completion or not records or records[-1][0]["contract"] != REVIEW
-                or records[-1][1]["outcome"] != "accepted" or records[-1][1]["boundary"] != review["boundary"]
+                or not (records[-1][1]["outcome"] == "accepted" or s_deferred_gate(root, state, *records[-1], historical=True))
+                or records[-1][1]["boundary"] != review["boundary"]
                 or review["cycle"] != state["execution"]["review_cycle"]):
             reject("Completed candidate lacks current accepted reviewer")
         # The exact accepted report bytes were checked via the immutable snapshot

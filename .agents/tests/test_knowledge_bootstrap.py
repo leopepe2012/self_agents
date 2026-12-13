@@ -105,6 +105,251 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(again["project_knowledge"]["contract_profile"],B1_CONTRACT_PROFILE)
         self.assertEqual(self.path.read_bytes(),original)
 
+    def test_slice3_s_profile_has_distinct_readable_identity(self):
+        import workflow_definition as wd
+
+        profile = "knowledge-core/flex-v2"
+        try:
+            actual = wd.core_contract_profile({"contract_profile": profile})
+        except ValueError as exc:
+            self.fail("approved flex-v2 profile cannot be read: " + str(exc))
+        self.assertEqual(actual, profile)
+        self.assertIsNone(wd.b_family_profile({"contract_profile": profile}))
+        self.assertFalse(wd.harness_profile({"contract_profile": profile}))
+
+    def test_slice3_isolated_s_bootstrap_pins_and_replays_after_config_drift(self):
+        from unittest.mock import patch
+
+        self.state["execution"]["project_knowledge"] = fragment(
+            None, profile="knowledge-core/flex-v2"
+        )
+        self.persist()
+        original = self.path.read_bytes()
+        with self.assertRaises(CheckError):
+            publish(self.root, self.ref, self.digest())
+        self.assertEqual(self.path.read_bytes(), original)
+
+        with patch("workflow_definition.S_PROFILE_WRITER_ENABLED", True):
+            result = publish(self.root, self.ref, self.digest())
+        knowledge = result["project_knowledge"]
+        self.assertEqual(knowledge["contract_profile"], "knowledge-core/flex-v2")
+        pin = self.root / knowledge["retry_policy_ref"]["ref"]
+        pin_bytes = pin.read_bytes()
+        state_bytes = self.path.read_bytes()
+        config = self.root / ".agents/orchestration/orchestration.config.json"
+        config.write_text("{}", encoding="utf-8")
+        replay = publish(self.root, self.ref, self.digest())
+        self.assertEqual(replay["project_knowledge"], knowledge)
+        self.assertEqual(pin.read_bytes(), pin_bytes)
+        self.assertEqual(self.path.read_bytes(), state_bytes)
+
+    S_PROFILE = "knowledge-core/flex-v2"
+    S_DEFAULTS = {
+        "max_root_rounds": 5, "root_checkpoint": 3, "max_no_progress_rounds": 2, "min_open_roots": 2,
+        "max_recovery_dispatches_per_workflow": 15, "max_delivery_corrections": 5,
+        "max_task_retries": 1, "max_infrastructure_retries": 2, "max_no_start_recoveries": 1,
+        "max_execution_attempts": 7, "max_dispatches_per_slot": 10,
+    }
+
+    def s_config(self, *, defaults=None, workflow=None, raw=None):
+        """Write the sole retry-policy input into this fixture's private config copy."""
+        body = {"retry_policy": {"defaults": dict(self.S_DEFAULTS if defaults is None else defaults),
+                                 "workflows": {"wf_feature_development": workflow or {"limits": {}, "roles": {}}}}}
+        path = self.root / ".agents/orchestration/orchestration.config.json"
+        path.write_text(raw if raw is not None else json.dumps(body), encoding="utf-8")
+        return path
+
+    def s_state(self, workflow_id, *, profile=S_PROFILE):
+        """Persist one pristine S-intent workflow state and return (ref, digest)."""
+        state = self.template("wf_feature_development")
+        state["workflow_id"] = workflow_id
+        state["execution"]["project_knowledge"] = fragment(None, profile=profile)
+        ref = f".agents/orchestration/runtime/{workflow_id}.json"
+        target = self.root / ref
+        target.write_bytes(canonical_bytes(state))
+        return ref, hashlib.sha256(target.read_bytes()).hexdigest()
+
+    def test_slice3_vp001_default_limits_tightening_pins_and_new_workflow_reads_new_config(self):
+        """VP-001: S defaults and a valid tightening are pinned per workflow; drift never changes a pin."""
+        from unittest.mock import patch
+        from knowledge_retry_policy import limits, pinned_policy
+
+        tight = {"limits": {"max_delivery_corrections": 4, "max_execution_attempts": 6, "max_dispatches_per_slot": 9},
+                 "roles": {"tester": {"max_delivery_corrections": 3, "max_execution_attempts": 5,
+                                      "max_dispatches_per_slot": 8}}}
+        order = ("max_root_rounds", "root_checkpoint", "max_no_progress_rounds", "min_open_roots",
+                 "max_recovery_dispatches_per_workflow", "max_delivery_corrections", "max_task_retries",
+                 "max_infrastructure_retries", "max_no_start_recoveries", "max_execution_attempts",
+                 "max_dispatches_per_slot")
+        self.assertEqual([self.S_DEFAULTS[key] for key in order], [5, 3, 2, 2, 15, 5, 1, 2, 1, 7, 10])
+        with patch("workflow_definition.S_PROFILE_WRITER_ENABLED", True):
+            # Shipped default configuration: the effective limits are exactly the approved S defaults.
+            shipped = json.loads((ROOT / ".agents/orchestration/orchestration.config.json").read_text(encoding="utf-8"))
+            self.assertEqual(shipped["retry_policy"]["defaults"], self.S_DEFAULTS)
+            ref_a, digest_a = self.s_state("wf-s-default")
+            default = publish(self.root, ref_a, digest_a)["project_knowledge"]
+            default_policy = pinned_policy(self.root, default, "wf-s-default", workflow_name="wf_feature_development")
+            self.assertEqual([default_policy["effective"][key] for key in order], [5, 3, 2, 2, 15, 5, 1, 2, 1, 7, 10])
+            self.assertEqual(default_policy["workflow_overrides"], {})
+            self.assertEqual(limits(default_policy, "tester"), default_policy["effective"])
+            # Tightened configuration affects only the workflow pinned after the edit.
+            self.s_config(workflow=tight)
+            ref_b, digest_b = self.s_state("wf-s-tight")
+            tightened = publish(self.root, ref_b, digest_b)["project_knowledge"]
+            tight_policy = pinned_policy(self.root, tightened, "wf-s-tight", workflow_name="wf_feature_development")
+            effective = tight_policy["effective"]
+            self.assertEqual((effective["max_delivery_corrections"], effective["max_execution_attempts"],
+                              effective["max_dispatches_per_slot"]), (4, 6, 9))
+            self.assertEqual((effective["max_task_retries"], effective["max_infrastructure_retries"],
+                              effective["max_no_start_recoveries"]), (1, 2, 1))
+            role = limits(tight_policy, "tester")
+            self.assertEqual((role["max_delivery_corrections"], role["max_execution_attempts"],
+                              role["max_dispatches_per_slot"]), (3, 5, 8))
+            self.assertEqual(limits(tight_policy, "implementer"), effective)
+            self.assertNotEqual(tightened["retry_policy_ref"]["sha256"], default["retry_policy_ref"]["sha256"])
+            # Drift: the config is no longer an input after the pin; both pins replay byte-identically.
+            snapshots = {name: (self.root / value["retry_policy_ref"]["ref"]).read_bytes()
+                         for name, value in (("default", default), ("tight", tightened))}
+            states = {ref: (self.root / ref).read_bytes() for ref in (ref_a, ref_b)}
+            self.s_config(defaults={**self.S_DEFAULTS, "max_execution_attempts": 9, "max_dispatches_per_slot": 12},
+                          workflow={"limits": {}, "roles": {}})
+            self.assertEqual(publish(self.root, ref_a, hashlib.sha256(states[ref_a]).hexdigest())["project_knowledge"], default)
+            self.assertEqual(publish(self.root, ref_b, hashlib.sha256(states[ref_b]).hexdigest())["project_knowledge"], tightened)
+            for name, value in (("default", default), ("tight", tightened)):
+                self.assertEqual((self.root / value["retry_policy_ref"]["ref"]).read_bytes(), snapshots[name])
+            for ref, raw in states.items():
+                self.assertEqual((self.root / ref).read_bytes(), raw)
+            # A different workflow started after the drift reads the new sole input.
+            ref_c, digest_c = self.s_state("wf-s-drifted")
+            drifted = publish(self.root, ref_c, digest_c)["project_knowledge"]
+            drifted_policy = pinned_policy(self.root, drifted, "wf-s-drifted", workflow_name="wf_feature_development")
+            self.assertEqual((drifted_policy["effective"]["max_execution_attempts"],
+                              drifted_policy["effective"]["max_dispatches_per_slot"]), (9, 12))
+
+    def test_slice3_vp001_unsafe_or_ambiguous_configuration_is_refused_with_unchanged_bytes(self):
+        """VP-001: unsafe capacity, role widening, bools, unknown keys, duplicates and incomplete defaults fail closed."""
+        from unittest.mock import patch
+
+        valid = {"max_delivery_corrections": 4, "max_execution_attempts": 6, "max_dispatches_per_slot": 9}
+        cases = {
+            "E one lower": {"workflow": {"limits": {**valid, "max_execution_attempts": 5}, "roles": {}}},
+            "D one lower": {"workflow": {"limits": {**valid, "max_dispatches_per_slot": 8}, "roles": {}}},
+            "role widening": {"workflow": {"limits": valid, "roles": {"tester": {"max_delivery_corrections": 5}}}},
+            "role E too low": {"workflow": {"limits": valid, "roles": {"tester": {
+                "max_delivery_corrections": 3, "max_execution_attempts": 4, "max_dispatches_per_slot": 8}}}},
+            "bool limit": {"workflow": {"limits": {"max_delivery_corrections": True}, "roles": {}}},
+            "unknown key": {"workflow": {"limits": {"max_unknown": 1}, "roles": {}}},
+            "growth above default": {"workflow": {"limits": {"max_root_rounds": 6}, "roles": {}}},
+            "checkpoint above cap": {"workflow": {"limits": {"max_root_rounds": 2}, "roles": {}}},
+            "min open override": {"workflow": {"limits": {"min_open_roots": 2}, "roles": {}}},
+            "unknown role": {"workflow": {"limits": {}, "roles": {"auditor": {"max_task_retries": 0}}}},
+            "duplicate key": {"raw": '{"retry_policy":{"defaults":{"max_root_rounds":5,"max_root_rounds":4},"workflows":{}}}'},
+            "old-only file": {"raw": '{"retry_policy":{"workflows":{}}}'},
+            "incomplete defaults": {"defaults": {key: value for key, value in self.S_DEFAULTS.items()
+                                                 if key != "max_no_start_recoveries"}},
+            "incoherent defaults": {"defaults": {**self.S_DEFAULTS, "max_execution_attempts": 6}},
+        }
+        for label, config in cases.items():
+            with self.subTest(label=label):
+                self.s_config(**config)
+                workflow_id = "wf-" + re.sub(r"[^a-z]+", "-", label)
+                ref, digest = self.s_state(workflow_id)
+                original = (self.root / ref).read_bytes()
+                evidence = self.root / f".agents/orchestration/runtime/{workflow_id}-evidence"
+                with patch("workflow_definition.S_PROFILE_WRITER_ENABLED", True):
+                    with self.assertRaises(CheckError) as refusal:
+                        publish(self.root, ref, digest)
+                self.assertEqual(refusal.exception.code, "core_retry_policy_invalid", label)
+                self.assertEqual((self.root / ref).read_bytes(), original)
+                self.assertFalse((evidence / "core-retry-policy.json").exists(), label)
+
+    def test_slice3_vp001_other_profiles_keep_behavior_and_s_rejects_retrofit_mixing_and_tamper(self):
+        """VP-001: old profiles ignore S-only config; S is never retrofitted, mixed or silently repinned."""
+        import workflow_definition as wd
+        from unittest.mock import patch
+        from knowledge_retry_policy import pinned_policy
+
+        self.s_config(raw='{"retry_policy":{"workflows":{}}}')
+        # Old-only configuration: an unprofiled workflow bootstraps exactly as before (no S identity or pin).
+        state = self.template("wf_feature_development")
+        state["workflow_id"] = "wf-old"
+        (self.root / ".agents/orchestration/runtime/wf-old.json").write_bytes(canonical_bytes(state))
+        old = publish(self.root, ".agents/orchestration/runtime/wf-old.json",
+                      hashlib.sha256((self.root / ".agents/orchestration/runtime/wf-old.json").read_bytes()).hexdigest())
+        self.assertIsNone(old["project_knowledge"].get("contract_profile"))
+        self.assertNotIn("retry_policy", old["project_knowledge"])
+        # Explicit retrofit: an already bootstrapped workflow cannot be relabelled S.
+        retrofit = json.loads((self.root / ".agents/orchestration/runtime/wf-old.json").read_text(encoding="utf-8"))
+        retrofit["execution"]["project_knowledge"]["contract_profile"] = self.S_PROFILE
+        raw = canonical_bytes(retrofit)
+        (self.root / ".agents/orchestration/runtime/wf-old.json").write_bytes(raw)
+        with patch("workflow_definition.S_PROFILE_WRITER_ENABLED", True):
+            with self.assertRaises(CheckError):
+                publish(self.root, ".agents/orchestration/runtime/wf-old.json", hashlib.sha256(raw).hexdigest())
+        self.assertEqual((self.root / ".agents/orchestration/runtime/wf-old.json").read_bytes(), raw)
+        # Mixed identities: S never absorbs Harness or native ownership; a wrong profile is unreadable.
+        for extra in ({"worktree_identity": {}}, {"native_guard": {}}, {"native_adoption_ref": {}}):
+            with self.subTest(extra=sorted(extra)):
+                with self.assertRaises(ValueError):
+                    wd.core_contract_profile({**fragment(None, profile=self.S_PROFILE), **extra})
+        with self.assertRaisesRegex(ValueError, "Unsupported explicit core contract profile"):
+            wd.core_contract_profile({"contract_profile": "knowledge-core/flex-v3"})
+        self.assertTrue(wd.s_profile({"contract_profile": self.S_PROFILE}))
+        self.assertFalse(wd.s_profile({"contract_profile": "knowledge-core/flex-v1"}))
+        self.assertTrue(wd.flex_profile({"contract_profile": self.S_PROFILE}))
+        # Bootstrap one S workflow with the sole valid input, then tamper with its immutable pin.
+        self.s_config()
+        ref, digest = self.s_state("wf-s-pin")
+        with patch("workflow_definition.S_PROFILE_WRITER_ENABLED", True):
+            pinned = publish(self.root, ref, digest)["project_knowledge"]
+        stored = json.loads((self.root / ref).read_text(encoding="utf-8"))["execution"]["project_knowledge"]
+        self.assertEqual(stored, pinned)
+        # Reader mismatch: a B3 policy under the S profile identity is refused, not reinterpreted.
+        from knowledge_retry_policy import pin as b3_pin
+        wrong = {**stored, "retry_policy": b3_pin("wf-s-pin", "wf_feature_development", stored["policy"])}
+        with self.assertRaises(CheckError):
+            pinned_policy(self.root, wrong, "wf-s-pin", workflow_name="wf_feature_development")
+        snapshot = self.root / stored["retry_policy_ref"]["ref"]
+        original = snapshot.read_bytes()
+        state_bytes = (self.root / ref).read_bytes()
+        snapshot.write_bytes(original.replace(b'"max_execution_attempts":7', b'"max_execution_attempts":9'))
+        self.assertNotEqual(snapshot.read_bytes(), original)
+        with self.assertRaises(CheckError) as tamper:
+            pinned_policy(self.root, stored, "wf-s-pin", workflow_name="wf_feature_development")
+        self.assertEqual(tamper.exception.code, "evidence_unusable")
+        with self.assertRaises(CheckError):
+            publish(self.root, ref, hashlib.sha256(state_bytes).hexdigest())
+        self.assertEqual((self.root / ref).read_bytes(), state_bytes)
+
+    def test_slice3_vp012_rollout_hold_keeps_s_creation_off_and_readers_agree(self):
+        """VP-012: creation stays off by default; readers, schema and the writer gate agree on the S identity."""
+        import workflow_definition as wd
+        from unittest.mock import patch
+
+        self.assertFalse(wd.S_PROFILE_WRITER_ENABLED)
+        knowledge = fragment(None, profile=self.S_PROFILE)
+        with self.assertRaisesRegex(ValueError, "staged"):
+            wd.require_profile_writer(knowledge)
+        self.assertFalse(wd.s_fresh_eligible())
+        # S never mixes with another writer switch, even when its own switch is on.
+        with patch("workflow_definition.S_PROFILE_WRITER_ENABLED", True), \
+                patch("workflow_definition.B3_PROFILE_WRITER_ENABLED", True):
+            with self.assertRaisesRegex(ValueError, "cannot mix"):
+                wd.fresh_core_profile()
+            self.assertFalse(wd.s_fresh_eligible())
+        # Every reader agrees on one identity: Python reader, schema enum and the retained F identity.
+        schema = json.loads((ROOT / ".agents/orchestration/runtime-state.common.schema.json").read_text(encoding="utf-8"))
+        text = json.dumps(schema)
+        self.assertIn(self.S_PROFILE, text)
+        self.assertIn("knowledge-core/flex-v1", text)
+        self.assertEqual(wd.core_contract_profile({"contract_profile": self.S_PROFILE}), wd.S_CONTRACT_PROFILE)
+        # A held creation request on an enabled switch is refused with unchanged bytes for the held lane.
+        ref, digest = self.s_state("wf-held")
+        original = (self.root / ref).read_bytes()
+        with self.assertRaises(CheckError):
+            publish(self.root, ref, digest)
+        self.assertEqual((self.root / ref).read_bytes(), original)
+
     def test_vp001_flex_profile_creation_and_mixed_identity_refusal(self):
         """AC-006/008: only the exact null-policy F fragment acquires F; all other lanes keep their readers."""
         import workflow_definition as wd
@@ -484,8 +729,8 @@ publish(Path(sys.argv[2]), ".agents/orchestration/runtime/w1.json", sys.argv[3])
         from workflow_definition import B3_CONTRACT_PROFILE, default_live_enabled, require_profile_writer
         if not default_live_enabled():
             self.skipTest("B3 writer is not available in staged v5")
-        config=self.root/".agents/orchestration/retry-policy.json"
-        config.write_text(json.dumps({"workflows":{"wf_feature_development":{"limits":{"max_execution_attempts":1}}}}))
+        config=self.root/".agents/orchestration/orchestration.config.json"
+        config.write_text(json.dumps({"retry_policy":{"workflows":{"wf_feature_development":{"limits":{"max_execution_attempts":1}}}}}))
         with patch("workflow_definition.B3_PROFILE_WRITER_ENABLED",True):
             first=publish(self.root,self.ref,self.digest())
         k=first["project_knowledge"]

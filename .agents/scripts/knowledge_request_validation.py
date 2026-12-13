@@ -26,6 +26,8 @@ def validate_request(operation,request):
         "reject-return":{"raw_return":"EvidencePointer","ordinary_evidence":"EvidencePointer","checker":"EvidencePointer",
                          "correction_unavailable_reason":"nonblank string","diagnostic":"EvidencePointer","resolution":"EvidencePointer"},
         "extend-retry-budget":{"extension":"EvidencePointer"},
+        "record-correction-decision":{"decision":"EvidencePointer"},
+        "replace-decision":{"replacement":"EvidencePointer"},
         "amend-staging-schedule":{"amendment":"EvidencePointer"},
         "declare-plan-controls":{"dispatch_id":"nonblank string","planned_paths":"path list",
                                  "control_paths":"path list","baseline":"EvidencePointer"},
@@ -116,6 +118,8 @@ def validate_request(operation,request):
         reject("request_field_invalid","request","amendment only","remove_extra_schedule_fields")
     if operation=="activation-plan" and "verification_revision" in request:
         fields={**fields,"verification_revision":"EvidencePointer"}
+    if operation in ("core-prepare","core-review-prepare") and "targeted_roots" in request:
+        fields={**fields,"targeted_roots":"root ID list"}
     for field,expected in fields.items():
         hint="generate_completion_receipt" if field=="completion" else "supply_required_request_field"
         if field not in request:
@@ -127,6 +131,9 @@ def validate_request(operation,request):
                    and isinstance(value["sha256"],str) and bool(re.fullmatch(r"[0-9a-f]{64}",value["sha256"])))
         elif expected=="path list":
             valid=isinstance(value,list) and all(isinstance(x,str) and x.strip() for x in value)
+        elif expected=="root ID list":
+            valid=(isinstance(value,list) and all(isinstance(x,str) and x.strip() for x in value)
+                   and value==sorted(set(value)))
         else:
             valid=isinstance(value,str) and bool(value.strip())
         if not valid:

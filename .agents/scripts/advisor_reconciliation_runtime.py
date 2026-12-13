@@ -242,6 +242,183 @@ def _report(raw):
     return value
 
 
+# --- Shared per-item debt evaluation (advisor A and S decisions) -------------
+# One definition of item identity, independent proof, exact user approval and
+# eligibility, so S debt never depends on advisor enrollment and A keeps its
+# own raw verdict, enrollment and stop behavior.
+ITEM_TYPES = ("unmet_test", "review_finding", "documentation", "comment", "environment_check")
+APPROVAL_CONTRACT = "knowledge-core-correction-approval/v1"
+ITEM_FIELDS = ("gate", "cycle", "boundary", "obligation_id", "category", "impact", "owner",
+               "revisit_condition", "proof")
+
+
+def _ineligible(message):
+    raise CheckError("correction_defer_ineligible", message)
+
+
+def item_key(workflow, item):
+    """Identity of one common item; must equal the lineage fold's key."""
+    return canonical_digest([workflow, item["gate"], item["cycle"], item["boundary"]["sha256"],
+                             item["obligation_id"], item["proof"]["sha256"]])
+
+
+def check_independent_proof(root, workflow, proofs, forbidden, *, historical=False):
+    """Proof must be intact immutable evidence distinct from any decision or approval."""
+    from knowledge_core import pointer
+    for proof in proofs:
+        if proof in forbidden:
+            raise ValueError("independent evidence cannot be a completion decision or approval")
+        pointer(root, workflow, proof, json=False, historical=historical)
+
+
+def verify_approval(root, workflow, receipt, *, required, historical=False):
+    """Trusted verbatim user approval bound to the receipt minus `approval`.
+
+    Returns the approval record, or None when the receipt is expressly exempt.
+    """
+    from knowledge_core import pointer
+    pinned = receipt.get("approval")
+    if pinned is None:
+        if required:
+            raise CheckError("correction_approval_invalid", "Receipt requires recorded user approval")
+        return None
+    try:
+        value = pointer(root, workflow, pinned, historical=historical)
+    except CheckError as exc:
+        raise CheckError("correction_approval_invalid", str(exc)) from exc
+    subject = canonical_digest({k: v for k, v in receipt.items() if k != "approval"})
+    if (not isinstance(value, dict)
+            or set(value) != {"contract", "workflow_id", "request_id", "confirmed", "user_text", "subject_digest"}
+            or value["contract"] != APPROVAL_CONTRACT or value["workflow_id"] != workflow
+            or value["request_id"] != receipt.get("request_id") or value["confirmed"] is not True
+            or not isinstance(value["user_text"], str) or not value["user_text"].strip()
+            or value["subject_digest"] != subject):
+        raise CheckError("correction_approval_invalid",
+                         "Approval differs from the exact receipt or lacks the verbatim user response")
+    return value
+
+
+def evaluate_deferred_items(root, state, decision, *, historical=False):
+    """Validate every item of a `defer` decision; return the debt rows.
+
+    Eligibility needs an actual closed return at a deferrable gate, a real
+    shortfall of that boundary that is not blocking, intact independent proof
+    and the user's approval naming each obligation. Missing receipts alone
+    prove nothing. Raises `correction_defer_ineligible` on any failure.
+    """
+    from knowledge_core import closed
+    from knowledge_correction_lineage import DECISION_CONTRACT, is_pointer
+    workflow = state["workflow_id"]
+    k = state["execution"]["project_knowledge"]
+    data = decision.get("data") if isinstance(decision, dict) else None
+    if (not isinstance(decision, dict) or decision.get("contract") != DECISION_CONTRACT
+            or decision.get("kind") != "defer" or not isinstance(data, dict) or set(data) != {"items"}
+            or not isinstance(data["items"], list) or not data["items"]):
+        _ineligible("Defer decision requires a nonempty item list")
+    approval = verify_approval(root, workflow, decision, required=True, historical=historical)
+    records = closed(root, workflow, k, historical=historical)
+    forbidden = [decision["approval"]]
+    rows, seen = [], set()
+    for item in data["items"]:
+        if (not isinstance(item, dict) or set(item) != set(ITEM_FIELDS) or not isinstance(item["gate"], str)
+                or type(item["cycle"]) is not int or item["cycle"] < 0
+                or not is_pointer(item["boundary"]) or not is_pointer(item["proof"])
+                or any(not isinstance(item[f], str) or not item[f].strip()
+                       for f in ("obligation_id", "category", "impact", "owner", "revisit_condition"))):
+            _ineligible("Deferred item fields differ")
+        if item["category"] not in ITEM_TYPES:
+            _ineligible("Item category is not a deferrable obligation type")
+        key = item_key(workflow, item)
+        if key in seen:
+            _ineligible("Duplicate deferred item")
+        seen.add(key)
+        if item["obligation_id"] not in approval["user_text"]:
+            _ineligible("Approval does not explicitly cover obligation " + item["obligation_id"])
+        match = [(b, e) for b, e in records if e.get("boundary") == item["boundary"]]
+        if len(match) != 1:
+            _ineligible("Item boundary is not a closed dispatch of this workflow")
+        boundary, resolution = match[0]
+        if (boundary["state"] != item["gate"] or item["gate"] not in ("TESTING", "CODE_REVIEW")
+                or resolution.get("return") is None or resolution["outcome"] in ("not_started", "interrupted")
+                or ("cycle" in boundary and boundary["cycle"] != item["cycle"])):
+            _ineligible("Item gate, cycle or lifecycle is not an actual deferrable result")
+        try:
+            check_independent_proof(root, workflow, [item["proof"]],
+                                    [*forbidden, item["boundary"], resolution["return"]], historical=historical)
+        except (ValueError, CheckError) as exc:
+            _ineligible("Independent proof unavailable: " + str(exc))
+        from knowledge_result_lineage import committed_payload
+        from knowledge_stage_evidence import shortfalls
+        payload, issues = committed_payload(root, workflow, boundary, resolution, historical=historical)
+        if issues:
+            _ineligible("Committed return is not intact")
+        known = shortfalls(root, workflow, boundary, resolution, payload, historical=historical)["items"]
+        spec = known.get(item["obligation_id"])
+        if spec is None or spec["blocking"] or item["category"] not in spec["allowed"]:
+            _ineligible("Obligation is not an eligible nonblocking shortfall of that gate")
+        rows.append({**{f: item[f] for f in ITEM_FIELDS}, "key": key})
+    return rows
+
+
+def deferred_debt(root, state, *, historical=False, upto_entry=None):
+    """Re-evaluate every recorded defer decision; the rows must equal the projection.
+
+    The full projection is compared field by field, strictly typed and in order, so
+    an absent implied row, an extra row, a reorder or any changed field refuses even
+    when keys match; absence is legitimate only before any defer decision.
+    `upto_entry` keeps only decisions recorded before that history entry, for
+    replaying an earlier gate; that prefix is rederived and never compared with
+    the later full projection.
+    """
+    from knowledge_correction_lineage import read_chain
+    k = state["execution"]["project_knowledge"]
+    events, resolve = read_chain(root, state["workflow_id"], k, historical=historical)
+    rows = []
+    for event in events:
+        if event["kind"] != "defer" or (upto_entry is not None and event["stage_entry"] > upto_entry):
+            continue
+        for row in evaluate_deferred_items(root, state, resolve(event["payload"]), historical=historical):
+            if all(old["key"] != row["key"] for old in rows):
+                rows.append(row)
+    if upto_entry is None:
+        cached = k.get("deferred_obligations", [])
+        if not isinstance(cached, list) or canonical_digest(rows) != canonical_digest(cached):
+            _ineligible("Deferred obligation projection differs from re-evaluated decisions")
+    return rows
+
+
+def verify_deferred_report(root, state, debt, *, pin=None, historical=False):
+    """Final report shows each item in state order with its literal approval; returns its pin.
+
+    A retained `pin` replays the exact bytes shown at completion, not the live file.
+    """
+    from knowledge_core import pointer
+    ref = state.get("artifacts", {}).get("final_report")
+    if not isinstance(ref, str) or (pin is not None and pin.get("ref") != ref):
+        _ineligible("Deferred debt requires artifacts.final_report")
+    raw = evidence_bytes(root, ref, pin["sha256"] if pin is not None else None)
+    text = raw.decode("utf-8")
+    from knowledge_correction_lineage import read_chain
+    k = state["execution"]["project_knowledge"]
+    events, resolve = read_chain(root, state["workflow_id"], k, historical=historical)
+    approvals = {}
+    for event in events:
+        if event["kind"] == "defer":
+            decision = resolve(event["payload"])
+            text_value = pointer(root, state["workflow_id"], decision["approval"], historical=historical)["user_text"]
+            for item in decision["data"]["items"]:
+                approvals.setdefault(item_key(state["workflow_id"], item), text_value)
+    cursor = 0
+    for row in debt:
+        for part in (row["obligation_id"], row["impact"], row["owner"], row["revisit_condition"],
+                     approvals[row["key"]]):
+            position = text.find(part, cursor)
+            if position < 0:
+                _ineligible("Final report omits or reorders deferred item " + row["obligation_id"])
+            cursor = position
+    return {"ref": ref, "sha256": digest_bytes(raw)}
+
+
 def assessment_identity(value):
     # Prompt/session presentation is not approval identity. The complete item
     # projection and raw evidence frontier still have to match.
@@ -298,10 +475,8 @@ def validate_disposition(root, state, report, decision_pointer, *, history_diges
                     **{k: entry[k] for k in fields if k != "approval_verbatim"}}
         if approval != expected:
             raise ValueError("approval must record the exact user's individual item choice and terms")
-        for p in entry["independent_evidence_refs"]:
-            if p in (decision_pointer, approval_pointer, decision.get("assessment")):
-                raise ValueError("independent evidence cannot be a completion decision or approval")
-            _pointer(root, workflow, p, json_value=False)
+        check_independent_proof(root, workflow, entry["independent_evidence_refs"],
+                                (decision_pointer, approval_pointer, decision.get("assessment")))
         debt.append({"key": item["key"], "id": item["id"], "evidence_digest": item["evidence_digest"],
                      "obligation_type": entry["obligation_type"], "approval_ref": approval_pointer,
                      "independent_evidence_refs": entry["independent_evidence_refs"],

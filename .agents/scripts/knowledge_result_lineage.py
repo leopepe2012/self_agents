@@ -78,6 +78,8 @@ def verified_record(root,workflow,boundary,record_ref,*,historical=False,retaine
         return raw
     retained_field("return","raw_snapshot")
     strict_json(retained_field("ordinary_evidence","ordinary_snapshot"),"ordinary evidence","core_result_lineage_invalid")
+    if "supersedes" in record:
+        verify_supersession(root,workflow,boundary,record,historical=historical)
     report=strict_json(retained_field("acceptance","acceptance_snapshot"),"checker evidence","core_result_lineage_invalid")
     if (report.get("dispatch_id")!=boundary["dispatch_id"] or report.get("variant")!=dispatch["variant"]
             or report.get("schema",{}).get("outcome")!="valid"
@@ -86,6 +88,33 @@ def verified_record(root,workflow,boundary,record_ref,*,historical=False,retaine
             or report.get("transition_authorized") is not False):
         reject("Candidate checker does not establish provisional eligibility")
     return record
+
+
+def verify_supersession(root,workflow,boundary,record,*,historical):
+    """An S successor candidate must be the exact return a committed indexed correction selected."""
+    from knowledge_core import pointer
+    prior=verified_record(root,workflow,boundary,record["supersedes"],historical=historical,retained_only=True)
+    res=pointer(root,workflow,record["correction_resolution"],historical=historical)
+    child=pointer(root,workflow,res.get("boundary"),historical=historical)
+    if (res.get("outcome")!="corrected" or res.get("successor")!=record["return"] or child.get("mode")!="indexed"
+            or child.get("supersedes")!=record["supersedes"] or child.get("parent_boundary")!=record["boundary"]
+            or prior["boundary"]!=record["boundary"]):
+        reject("Result candidate supersession differs from its committed correction")
+
+
+def s_supersession(root,workflow,k,boundary,previous,request):
+    """S only: a committed indexed correction may replace the candidate it superseded."""
+    from knowledge_core import pointer
+    from workflow_definition import s_profile
+    rows=k.get("correction_lineage",{}).get(boundary["dispatch_id"],[]) if s_profile(k) else []
+    if len(previous)!=1 or not rows or rows[-1].get("resolution") is None:
+        reject("Conflicting eligible result; controlled supersession required")
+    child=pointer(root,workflow,rows[-1]["boundary"])
+    res=pointer(root,workflow,rows[-1]["resolution"])
+    if (child.get("mode")!="indexed" or res.get("outcome")!="corrected"
+            or child.get("supersedes")!=previous[0].get("candidate") or res.get("successor")!=request["return"]):
+        reject("Conflicting eligible result; controlled supersession required")
+    return {"supersedes":previous[0]["candidate"],"correction_resolution":rows[-1]["resolution"]}
 
 
 def selected_candidate(root,state,boundary,request):
@@ -243,6 +272,12 @@ def ingest(root,state,request,*,normalize=False):
         if projection.get("report_ref") or revision:
             delivered_report(root,state,payload)
     raw=pointer(root,workflow,request["return"],json=False)
+    previous=matches(state,boundary["dispatch_id"])
+    supersession=None
+    if previous and not (len(previous)==1 and previous[0].get("result_ref")==request["return"]["ref"]
+                         and previous[0].get("acceptance_ref")==request["acceptance"]["ref"]
+                         and verified_record(root,workflow,boundary,previous[0]["candidate"],retained_only=True)["return"]==request["return"]):
+        supersession=s_supersession(root,workflow,k,boundary,previous,request)
     record={"contract":CONTRACT,"workflow_id":workflow,"dispatch_id":boundary["dispatch_id"],
             "dispatch":boundary["dispatch"],"boundary":active,"intent_digest":boundary["intent_digest"],
             "agent":payload["agent"],"variant":payload["variant"],"return":request["return"],
@@ -253,12 +288,17 @@ def ingest(root,state,request,*,normalize=False):
             "delivery_revision":revision}
     if boundary["role"]=="code_reviewer":
         record["review_report_ref"]=state["artifacts"].get("review_report")
+    if supersession:
+        record.update(supersession)
     ref=store(root,workflow,"result-candidate",record)
     entry={"result_contract":"result-contract/v1","dispatch_id":boundary["dispatch_id"],
            "agent":payload["agent"],"variant":payload["variant"],"result_ref":request["return"]["ref"],
            "acceptance_ref":request["acceptance"]["ref"],"candidate":ref}
     outputs=copy.deepcopy(index(state))
-    previous=matches(state,boundary["dispatch_id"])
+    if supersession:
+        outputs.remove(previous[0])
+        outputs.append(entry)
+        return {"outcome":"result_superseded","project_knowledge":copy.deepcopy(k),"agent_outputs":outputs,"candidate":ref}
     if previous and previous!=[entry]:
         reject("Conflicting eligible result; controlled supersession required")
     if not previous:

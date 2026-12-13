@@ -640,6 +640,99 @@ retains compatible readers/writers through drain/release or quarantine; never st
 or delete evidence. Local validation is not installed-runtime acceptance.
 
 
+### S flexible-guard profile (creation disabled)
+
+`knowledge-core/flex-v2` (S) is a separate raw identity, never F, Harness or B1–B4. It exists for
+isolated fixtures only: `S_PROFILE_WRITER_ENABLED` stays false, the F rollout hold applies
+unchanged, and enabling fresh S needs the same coordinated reader/fence rollout, separate
+installed and CI acceptance and explicit release authorization. Only
+`knowledge_bootstrap.initial_profile` on the exact pristine `fragment(None, profile=S)` with that
+switch alone enabled selects S; `fresh_core_profile()` never does. Initialized S instances replay
+their pinned bytes; no migration, relabelling or downgrade exists. This contract does not change
+unprofiled, F, B or Harness behavior.
+
+Capacity has one source: `retry_policy` in `.agents/orchestration/orchestration.config.json`,
+pinned as `knowledge-core-retry-policy/v2` (`core-retry-policy.json`) and rederived from the pin
+only. S requires complete defaults; a fresh B workflow reads the same section only to tighten v1
+limits. Roots, checkpoint, no-progress window, minimum open roots and the single workflow
+recovery total are workflow-wide; roles tighten slot bounds only.
+
+S receipts share one frontier frame (workflow, request ID, policy digest, prior correction head,
+settled-prefix digest, stage entry, intent, slot, role, dispatch, open roots, stop reasons); a
+mismatch is `correction_frontier_stale`, live or uncertain work is `correction_held`. Routes, all
+through `knowledge_runtime.py --phase activation-publish` with `--expected-state-sha256` and
+`transition_authorized=false`:
+
+| Route | Request | Effect |
+|---|---|---|
+| `record-correction-decision` | `{decision:P}` classification, continuation, defer or redirect | One appended event and new `correction_head`; defer yields validated debt |
+| `extend-retry-budget` | `{extension:P}` v2 vector approved verbatim | Opens one window; E/D headroom is part of the same vector |
+| `replace-decision` | `{replacement:P}` | Independently replayed replacement of a published decision; settles `applied` or `validated_failed` |
+| `core-correction-prepare` | `{dispatch,context_observation,correction}` + role inputs | `knowledge-core-correction-boundary/v1` for default, indexed, sealed or reviewer mode |
+| `correction-arm` / `correction-claim` / `core-correction-resolve` / `correction-commit` | boundary, claim, `{context_observation[,successor]}`, resolution | One physical correction; commit once |
+
+Read-only `core-recovery-status`, and every stop refusal, shows `correction_assessment` (roots, spend,
+remaining counts, options). The Harness correction rules below (two corrections, mutation boundaries
+only, no indexed/sealed result) do not apply to S.
+
+One ordered fold (`knowledge_correction_lineage.project`) derives every S stop. Reserve/settle
+chronology comes from the verified closed boundary records plus the one armed boundary; each
+`correction_lineage` child folds right after its parent's reservation, at the correction head it
+was armed against, and is charged exactly once (one workflow total, one round per targeted root,
+one slot correction, one dispatch and execution; a verified no-start releases only the execution
+reservation and keeps the original dispatch and corrective-purpose spend). Ordinary
+admission, correction admission, `correction_assessment`, publication, stops and retained replay all
+read that projection; there is no second child tally. Closed-record, resolution and selection
+readers verify the S lineage (`verify_lineage(..., k=...)`, `verified_selection`) and a corrupted
+child linkage is refused. A new `independent` root must differ from every live root by diagnosis
+and by the content digest of its delta, rule-region and before/after evidence; otherwise it joins
+the prior root.
+
+A `replace-decision` is one logical correction against the original decision's slot (one workflow
+total, one root round, one slot correction, one progress observation; no dispatch or execution).
+Malformed, unauthorized, stale or over-capacity requests are refused uncharged. Once admitted, the
+dependent replay settles it as `applied` (the replacement becomes the effective decision) or
+`validated_failed` (the charge is retained with the failure reason as a settlement receipt, the
+original stays effective and the request is refused); both are replayed independently and an exact
+replay returns the same disposition.
+
+Debt is never success: raw role result and receipt stay in state; the effective gate is derived
+afterwards and recorded beside the raw event. `baseline_ready` still needs the real PRE report
+and manifest; `tests_passed` as an effective edge needs a current real POST run;
+`review_accepted` needs a completed independent review and no blocking finding. Review preparation,
+completion and retained completion replay accept a raw failed gate only when its exact verified defer
+decisions cover it (`knowledge_core.s_deferred_gate`).
+
+**S operating table** (S only; other profiles keep their existing path):
+
+| Stage / evidence | Allowed action | Charge | Replay / recovery |
+|---|---|---|---|
+| Fresh bootstrap, isolated enabled pristine fragment | Publish immutable pin | None | Same bytes; no config reread |
+| Initial assignment or genuine non-correction task retry | Ordinary dispatch | D/E; retry uses T | Recompute slot and eligibility |
+| TESTING after earlier accepted writer and qualified failed tester return (same plan, scope, verification, approval, intent) | Schedule exception independent of ordinal (`s_post_retry_eligible`) | T or C | Later writer, abandonment, rejected or recovery-only predecessor never qualify |
+| Failed tests, authorized owner repair or rerun | Repair dispatch in owner scope | C + D/E | New execution evidence required |
+| Signed infrastructure absence or exact claimed veto/no-start, unchanged workspace | Settle nonexecution once; replacement uses I or N | Releases E only; original D and purpose/root/slot/total spend kept; replacement adds dispatch/execution and one workflow total, no new C/root round | Match proof once |
+| Real rejected return or unverified absence | Reconcile actual return | D/E, applicable C | Uncertain pending stays reserved |
+| Checkpoint, no progress or insufficient capacity | Ask once: grant/continue, eligible defer, redirect or confirmed cancel | None until authorized | Stale decision refused; spent preserved |
+| Eligible item with current independent proof | Record defer; evaluate remaining set | None | Raw results and mandatory gates unchanged |
+| Published orchestrator decision found wrong | Validated replacement (`applied` or `validated_failed`) | C once in either case, no role run | Full suffix replayed; exact replay returns the same disposition |
+| PRE, POST, implementation or remediation, completed parent, in-scope delta, unsealed format defect | Original-role correction (retained preseal evidence) | C + D/E | Same parent claim and token; settle child once |
+| Indexed or sealed delivery, provable drift of intact index/seal, equivalent successor | Immutable successor through correction | C once; no second charge on publication | Successor chain matches; divergent bytes refused |
+| CODE_REVIEW, completed read-only parent, pinned findings, malformed return | Reviewer return-only correction | C + D/E; no cycle increment | One review commit; duplicate inert |
+| Crash before arm / armed without settlement / prepared journal / after CAS | Reprepare / recover exact reservation and lifecycle / journal only / return committed result | None new | Never redispatch on uncertainty |
+| Concurrent edit, duplicate or changed lease, pin, seal or approval | Stop; reload and reconcile | Keep reservation | Same ID and digest replays; conflict refuses |
+| Unknown lifecycle, unprovable provenance or irreplayable replacement | No correction, defer or advancement; safe recovery, cancel when settled, detach/isolate | No refund | Preserve bytes and owner |
+
+C = one workflow dispatch, one slot correction and one round per targeted root; D/E = dispatch
+and execution capacity. Admission blocked by a root, slot or workflow limit returns
+`correction_grant_required`; a checkpoint or no-progress latch returns
+`correction_decision_required`. Wrong owner is `correction_ineligible`, unprovable originals or
+findings `correction_uncertain`, unsafe delta `correction_baseline_mismatch`, unresolved
+lifecycle `correction_held`. A correction never mints a successor by rerunning work, changes a
+result, status, command, finding, scope or approval, or creates a review cycle. Rollback stops new S
+creation and keeps compatible readers, snapshots, locks, owner recovery and debt through drain
+or quarantine.
+
 ### B1 reader-first profile and request diagnostics
 
 The existing definition-6 unprofiled core continues to read/write `knowledge-plan-check/v2`; no active instance is silently migrated. The supported explicit `execution.project_knowledge.contract_profile` value `knowledge-core/b1-v1` pins strict history and `knowledge-plan-check/v3`. V3 includes the normalized preparation declaration, canonical declaration digest and checked scope digest alongside the original plan SHA and scope-check pointer. Live check/bind/context verify current plan bytes and projection; historical replay verifies retained receipts rather than replaying today's mutable plan. Transition and intent provenance carry the pinned profile for B1 instances. Other contract IDs and topology remain unchanged. Unknown explicit profiles and mixed v2/v3 receipt combinations fail closed.
@@ -696,7 +789,7 @@ For a failed canonical unsealed PRE report validation, `tester_stage.py close` m
 
 PRE/POST correction eligibility distinguishes mechanical normalization (in-memory PRE flow-row normalization passes full delivery validation), targeted producer correction (known missing PRE reason or exact pinned POST reference repair, with final evidence-preserving checks), certain-ineligible original evidence, and invalid/stale or unproved evidence. Certain-ineligible evidence is an unpinned reference in a field the delivery validator always resolves, whose raw value is not a workspace-relative POSIX path or names an absent path; no correction can supply it, so `core-correction-prepare` refuses `correction_ineligible` and `core-uncorrectable` settles the parent as `uncorrectable_return` through its stage BLOCKED edge with the blocker recorded. Unsafe (symlink, reparse point, non-regular), unreadable, unclassified or otherwise unproved evidence holds the parent (`correction_uncertain`, diagnostic `unclassified_or_unproved`); its only exit is existing parent recovery: `core-recovery-status`, then `core-record-partial` and exact baseline restoration when `unreconciled_paths` is nonempty, then `core-interrupted`, or quarantine-successor when ownership cannot be verified. No redispatch or new execution route exists from a held, claimed tester boundary. `core-correction-prepare` can report `correction_policy` without changing persisted boundary schema. No automatic report edits, inferred assertions, or test verdict changes. Tester correction revalidates current phase/cycle, pinned plan, inputs and original referenced evidence at claim, resolution and corrected selection; drift refuses rather than settling an invalid correction as an execution result, except that pinned artifacts the correction child may edit are judged by the correction's own fact check. Existing profile-specific freshness/reuse validators remain authoritative; no extension of B2 redelivery or unprofiled correction permissions.
 
-Parent implementation decision for this plan: correction applies only to mutation boundaries. Review boundaries have no baseline/allowed paths; `core-correction-prepare` refuses `correction_not_applicable_review_boundary` and preserves existing review/rejected-return routes. No reviewer boundary schema is widened.
+Parent implementation decision for this plan (Harness profile): correction applies only to mutation boundaries. Review boundaries have no baseline/allowed paths; `core-correction-prepare` refuses `correction_not_applicable_review_boundary` and preserves existing review/rejected-return routes. No reviewer boundary schema is widened. S alone adds the return-only reviewer correction described in the [S section](#s-flexible-guard-profile-creation-disabled).
 
 **Prepared finalization (default unprofiled implementer lane).** Use `knowledge_runtime.py --phase activation-publish --publish-operation finalize-return --state <canonical-state-ref> --expected-state-sha256 <current-raw-digest> --core-request <immutable-request-ref>`. The request contains exactly `boundary`, `return` and `ordinary_evidence` (immutable evidence pointers). Existing canonical artifact slots must already be published under their own guards. Core validates the original boundary, claim, intent/owner, terminal lifecycle, ordinary return, actual Git delta, scope and reconciliation; it generates the checker acceptance, receipt and resolution. The in-memory index is provisional. Under the existing state lock, a single immutable `knowledge-core-finalization-journal/v1` slot per boundary pins the request, preimage, claim, owner/epoch, native lifecycle, receipt and proposed resolution digest. The journal alone is never acceptance. The existing runtime-state CAS atomically publishes index and resolution and closes the boundary; history pins and validates the journal. Exact pre-CAS replay revalidates the same inputs; changed input, preimage or projection refuses without overwriting the journal. `core-recovery-status` reports a prepared or conflicting journal without authorizing execution. Use exact existing lock recovery if the publication lock was retained; do not redispatch the agent. Ordinary publication and legacy commit cannot bypass an outstanding prepared journal. If evidence drift prevents exact replay, hold for authorized recovery; do not edit the journal or restore source mutations automatically. Stage transition remains separate. This slice does not yet cover post-CAS idempotent acknowledgement, tester/reviewer or profiled lanes, or legacy indexed-return abort; installed certification remains gated.
 

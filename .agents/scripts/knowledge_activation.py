@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 
 from check_knowledge_targets import (
-    CheckError, bind_intent, capture_v2_baseline, digest_bytes, evidence_bytes, ignored_runtime_ref,
+    CheckError, bind_intent, canonical_digest, capture_v2_baseline, digest_bytes, evidence_bytes, ignored_runtime_ref,
     load_intent, make_scope_check, prospective_preview, read_scope_check,
     strict_json, strict_v6_git_boundary,
 )
@@ -544,6 +544,234 @@ def completion_fragment(root, state, request):
     return {"outcome": "completion_pinned", "project_knowledge": updated}
 
 
+# --- S decision, grant and replacement publication (DEC-005..007) -------------
+# Each route appends one immutable event to the correction chain, rebuilds the
+# candidate state from verified evidence and never grants transition authority.
+def _s_frontier(root, state, operation):
+    """Verified S frontier. Live or uncertain work is held; a settled dormant parent may decide."""
+    from workflow_definition import s_profile
+    from knowledge_retry_policy import pinned_policy
+    from knowledge_correction_lineage import read_chain, read_children
+    k, workflow = candidate(root, state)
+    if not s_profile(k):
+        raise CheckError("correction_decision_invalid", operation + " requires the S profile")
+    if any(k.get(key) for key in ("partial_recovery", "correction_boundary", "correction_claim")):
+        raise CheckError("correction_held", operation + " is held while execution or recovery is live")
+    pending = None
+    active = k.get("outstanding_boundary") or k.get("expected_review")
+    if active or k.get("dispatch_claim"):
+        # A retained claim is live execution unless native completion and settled children prove
+        # a dormant parent; its claim, cycle and boundary are never released here.
+        from knowledge_return_correction import dormant_parent
+        try:
+            proof = dormant_parent(root, state)
+        except CheckError as error:
+            raise CheckError("correction_held", operation + " is held while execution or recovery is live: "
+                             + str(error)) from error
+        pending = pointer(root, workflow, proof["active"])
+    records = closed(root, workflow, k)
+    policy = pinned_policy(root, k, workflow, workflow_name=state["workflow_name"])
+    events, resolve = read_chain(root, workflow, k)
+    # Settled and armed nested children are part of every frontier the decision is made against.
+    return k, workflow, policy, records, events, resolve, pending, read_children(root, workflow, k)
+
+
+def _s_frame(state, k, policy, records, view, request_id, owner=None, *, pending=None):
+    """Frontier frame every receipt must state.
+
+    Slot, role and dispatch default to the dormant claimed parent, else the last settled dispatch;
+    `after` and the history digest cover closed records only. Stops are the action-specific set.
+    """
+    from knowledge_correction_lineage import action_stops, decision_owner
+    owner = owner or decision_owner(records, pending)
+    return {"workflow_id": state["workflow_id"], "request_id": request_id, "policy_digest": canonical_digest(policy),
+            "prior_head": k.get("correction_head"), "after": len(records), "history_digest": canonical_digest(records),
+            "state": state["current_state"], "stage_entry": len(state["history"]),
+            "intent_digest": k["intent"]["sha256"], **owner,
+            "root_ids": view["open_roots"], "stop_reasons": action_stops(policy, view, owner)}
+
+
+def _check_frame(receipt, frame, code):
+    from knowledge_correction_lineage import FRAME
+    if any(name not in receipt for name in FRAME):
+        raise CheckError(code, "Receipt lacks the frontier frame")
+    stale = [name for name in FRAME if receipt[name] != frame[name]]
+    if stale:
+        raise CheckError("correction_frontier_stale", "Receipt differs from the current verified frontier: " + ", ".join(stale))
+
+
+def _s_event(view, frame, kind, payload_ref, payload, evidence, pending=None):
+    from knowledge_correction_lineage import EVENT_CONTRACT
+    prior = frame["prior_head"]
+    # A decision on the dormant claimed parent names that parent, never the last closed record.
+    dormant = pending is not None and frame["dispatch_id"] == pending["dispatch_id"]
+    return {"contract": EVENT_CONTRACT, **copy.deepcopy(frame), "sequence": view["sequence"] + 1,
+            "previous_digest": prior["sha256"] if prior else None,
+            "event_id": canonical_digest([frame["workflow_id"], frame["request_id"], kind]),
+            "parent_dispatch_id": frame["dispatch_id"] if dormant else None, "kind": kind, "payload": payload_ref,
+            "payload_digest": canonical_digest(payload), "evidence": evidence}
+
+
+def _append_event(root, state, k, workflow, policy, records, events, resolve, pending, event, *, preview=False,
+                  children=None):
+    """Fold the event over the verified prefix, retain it, then replay the whole candidate independently.
+
+    A preview stops after the fold: it writes no evidence and proves nothing beyond it.
+    """
+    from knowledge_correction_lineage import project
+    from knowledge_provenance import store
+    from knowledge_retry_policy import verified_state_view
+    from knowledge_transition_history import verify_correction_chain
+    view = project(policy, records, [*events, event], resolve, pending=pending, children=children)
+    if preview:
+        return {"project_knowledge": k, "correction_head": k.get("correction_head"), "correction": view,
+                "effective": None, "verified": state}
+    head = store(root, workflow, "correction-event", event)
+    updated = copy.deepcopy(k)
+    updated["correction_head"] = head
+    if event["kind"] == "defer":
+        updated["deferred_obligations"] = copy.deepcopy(view["deferred"])
+    elif event["kind"] == "extension":
+        updated.setdefault("retry_extensions", []).append(event["payload"])
+    verified = copy.deepcopy(state)
+    verified["execution"]["project_knowledge"] = updated
+    verified_state_view(root, verified)
+    effective = verify_correction_chain(root, verified, historical=False)
+    return {"project_knowledge": updated, "correction_head": head, "correction": view,
+            "effective": effective, "verified": verified}
+
+
+def record_correction_decision(root, state, request, *, preview=False):
+    """Classification, continuation, defer or redirect against the current frontier."""
+    from knowledge_correction_lineage import DECISION_CONTRACT, DECISION_KINDS, FRAME, is_pointer, project
+    from knowledge_transition_history import approval_required
+    from advisor_reconciliation_runtime import verify_approval, evaluate_deferred_items
+    k, workflow, policy, records, events, resolve, pending, children = _s_frontier(root, state, "record-correction-decision")
+    ref = request["decision"]
+    if any(event["payload"] == ref for event in events):
+        return {"outcome": "correction_decision_already_recorded", "correction_head": k.get("correction_head")}
+    decision = pointer(root, workflow, ref)
+    if (not isinstance(decision, dict) or set(decision) != set(FRAME) | {"contract", "kind", "data", "evidence", "approval"}
+            or decision["contract"] != DECISION_CONTRACT or decision["kind"] not in DECISION_KINDS
+            or not isinstance(decision["evidence"], list) or not all(is_pointer(p) for p in decision["evidence"])
+            or not (decision["approval"] is None or is_pointer(decision["approval"]))):
+        raise CheckError("correction_decision_invalid", "Decision fields differ from the v1 contract")
+    view = project(policy, records, events, resolve, pending=pending, children=children)
+    frame = _s_frame(state, k, policy, records, view, decision["request_id"], pending=pending)
+    _check_frame(decision, frame, "correction_decision_invalid")
+    verify_approval(root, workflow, decision, required=approval_required(decision["kind"], decision["stop_reasons"]))
+    if decision["kind"] == "defer":
+        evaluate_deferred_items(root, state, decision)
+    event = _s_event(view, frame, decision["kind"], ref, decision, decision["evidence"], pending)
+    result = _append_event(root, state, k, workflow, policy, records, events, resolve, pending, event,
+                           preview=preview, children=children)
+    return {"outcome": "correction_decision_recorded", "project_knowledge": result["project_knowledge"],
+            "correction_head": result["correction_head"], "correction": result["correction"]}
+
+
+def publish_s_extension(root, state, request, *, preview=False):
+    """S grant: one exact vector, approved verbatim, appended once and opening one window."""
+    from knowledge_correction_lineage import is_pointer, project
+    from knowledge_retry_extension import validate_s_extension
+    k, workflow, policy, records, events, resolve, pending, children = _s_frontier(root, state, "extend-retry-budget")
+    ref = request["extension"]
+    if ref in k.get("retry_extensions", []):
+        return {"outcome": "retry_budget_already_extended", "correction_head": k.get("correction_head")}
+    extension = pointer(root, workflow, ref)
+    if not (records or pending) or not isinstance(extension, dict):
+        raise CheckError("core_retry_extension_invalid", "Grant requires exhausted settled lineage or a settled dormant parent")
+    view = project(policy, records, events, resolve, pending=pending, children=children)
+    frame = _s_frame(state, k, policy, records, view, extension.get("request_id"), pending=pending)
+    _check_frame(extension, frame, "core_retry_extension_invalid")
+    if not is_pointer(extension.get("confirmation")):
+        raise CheckError("core_retry_extension_invalid", "Grant requires a recorded confirmation pointer")
+    validate_s_extension(policy, view, extension, pointer(root, workflow, extension["confirmation"]))
+    event = _s_event(view, frame, "extension", ref, extension, [extension["confirmation"]], pending)
+    result = _append_event(root, state, k, workflow, policy, records, events, resolve, pending, event,
+                           preview=preview, children=children)
+    return {"outcome": "retry_budget_extended", "project_knowledge": result["project_knowledge"],
+            "correction_head": result["correction_head"], "correction": result["correction"]}
+
+
+def replace_decision(root, state, request, *, preview=False):
+    """Append an independently replayed replacement of a published ordinary decision."""
+    from knowledge_correction_lineage import (FRAME, SETTLEMENT_CONTRACT, is_pointer, project,
+                                              replacement_blockers, replacement_disposition)
+    from knowledge_transition_history import (chain_replacements, check_replacement, decision_slot, locate_original,
+                                              ReplayFailure)
+    from knowledge_provenance import verify_effective, store
+    k, workflow, policy, records, events, resolve, pending, children = _s_frontier(root, state, "replace-decision")
+    ref = request["replacement"]
+    for event in events:
+        if event["payload"] == ref:
+            # Exact replay returns the settled disposition: no append, charge or effect.
+            disposition, settlement = replacement_disposition(event, resolve(ref), resolve)
+            if disposition == "applied":
+                return {"outcome": "decision_already_replaced", "correction_head": k.get("correction_head")}
+            return {"outcome": "decision_replacement_already_refused", "correction_head": k.get("correction_head"),
+                    "refusal": settlement["failure"]}
+    receipt = pointer(root, workflow, ref)
+    if (not isinstance(receipt, dict) or not is_pointer(receipt.get("original"))
+            or any(name not in receipt for name in FRAME) or not isinstance(receipt.get("root_id"), str)):
+        raise CheckError("correction_replacement_invalid", "Replacement receipt fields differ")
+    effective = chain_replacements(root, workflow, k)
+    index, entry = locate_original(state, receipt["original"], effective, len(state["history"]))
+    view = project(policy, records, events, resolve, pending=pending, children=children)
+    frame = _s_frame(state, k, policy, records, view, receipt["request_id"], decision_slot(records, index, entry))
+    _check_frame(receipt, frame, "correction_replacement_invalid")
+    # Capacity is admission: an over-capacity request is refused without a charge.
+    stops = replacement_blockers(policy, view, frame["slot_id"], frame["role"], receipt["root_id"])
+    if stops:
+        hard = {"root_exhausted", "workflow_exhausted", "slot_exhausted"} & set(stops)
+        raise CheckError("core_retry_budget_exhausted" if hard else "correction_decision_required",
+                         "Replacement blocked: " + ",".join(stops) + "; record a decision or approved grant, or stop")
+    # Structural, authority and approval defects raise here uncharged; only a proven downstream
+    # replay failure of an admitted request is a settled, charged disposition.
+    failure = None
+    try:
+        check_replacement(root, state, receipt, effective, historical=False)
+    except ReplayFailure as error:
+        failure = error
+    evidence = [receipt["replacement"], *[p for p in (receipt["approval"], receipt["notification"]) if p is not None]]
+    if failure is None:
+        event = _s_event(view, frame, "replacement", ref, receipt, evidence, pending)
+        result = _append_event(root, state, k, workflow, policy, records, events, resolve, pending, event,
+                               preview=preview, children=children)
+        if preview:
+            return {"outcome": "decision_replaced", "project_knowledge": k, "correction_head": k.get("correction_head"),
+                    "correction": result["correction"]}
+        try:
+            verify_effective(root, result["verified"], result["effective"], closed(root, workflow, result["project_knowledge"]))
+        except CheckError as error:
+            failure = error
+        else:
+            return {"outcome": "decision_replaced", "project_knowledge": result["project_knowledge"],
+                    "correction_head": result["correction_head"], "correction": result["correction"]}
+    settlement = {"contract": SETTLEMENT_CONTRACT, "workflow_id": workflow, "request_id": receipt["request_id"],
+                  "original_digest": receipt["original_digest"], "disposition": "validated_failed",
+                  "failure": {"code": getattr(failure, "code", "correction_replacement_invalid"),
+                              "message": str(failure) or "Dependent replay failed"}}
+    if preview:
+        return {"outcome": "decision_replacement_refused", "project_knowledge": k,
+                "correction_head": k.get("correction_head"), "refusal": settlement["failure"]}
+    # The original decision stays effective; the validated failure keeps its one charge.
+    event = _s_event(view, frame, "replacement", ref, receipt,
+                     [*evidence, store(root, workflow, "replacement-settlement", settlement)], pending)
+    result = _append_event(root, state, k, workflow, policy, records, events, resolve, pending, event, children=children)
+    return {"outcome": "decision_replacement_refused", "project_knowledge": result["project_knowledge"],
+            "correction_head": result["correction_head"], "correction": result["correction"],
+            "refusal": settlement["failure"]}
+
+
+def extend_retry_budget(root, state, request, *, preview=False):
+    """B3 v1 grants keep their route; the S v2 vector publishes through the correction chain."""
+    from workflow_definition import s_profile
+    from knowledge_retry_extension import publish_extension
+    if s_profile(state["execution"]["project_knowledge"]):
+        return publish_s_extension(root, state, request, preview=preview)
+    return publish_extension(root, state, request)
+
+
 def publish_update(root, state_ref, expected_sha, operation, request):
     """Preserve a rejection diagnostic without granting retry or transition authority."""
     try:
@@ -565,11 +793,17 @@ def publish_update(root, state_ref, expected_sha, operation, request):
         if operation in ("recover-lock","recover-binding"):
             from knowledge_recovery_control import recover_lock,recover_binding
             return {"recover-lock":recover_lock,"recover-binding":recover_binding}[operation](root,state_ref,expected_sha,request)
-        return _publish_update(root,state_ref,expected_sha,operation,request)
+        result = _publish_update(root,state_ref,expected_sha,operation,request)
+        refusal = result.get("refusal") if isinstance(result, dict) else None
+        if refusal is None:
+            return result
     except (CheckError,OSError,ValueError,TypeError,KeyError,AttributeError) as error:
         from knowledge_recovery import attach_publication_failure
         attach_publication_failure(root,state_ref,expected_sha,operation,error)
         raise
+    # A settled, charged replacement refusal is committed; report it as the refusal it is.
+    raise CheckError(refusal["code"], refusal["message"] + " (the logical correction is charged and settled; state sha256 "
+                     + result["state_sha256"] + ")")
 
 
 @observe_state_commit
@@ -593,7 +827,6 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
         from knowledge_core import finalize_return
         from knowledge_delivery_revision import redeliver
         from knowledge_return_rejection import commit as reject_return
-        from knowledge_retry_extension import publish_extension
         from knowledge_staging_schedule import proposal as amend_schedule
         from knowledge_plan_controls import publish_declaration,publish_registration,publish_supplied,publish_recovery
         from knowledge_return_correction import arm as correction_arm, claim as correction_claim, commit as correction_commit, commit_uncorrectable
@@ -607,7 +840,9 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
             "recover-plan-controls": publish_recovery,
             "declare-plan-controls": publish_declaration,
             "register-plan-controls": publish_registration,
-            "extend-retry-budget": publish_extension,
+            "extend-retry-budget": extend_retry_budget,
+            "record-correction-decision": record_correction_decision,
+            "replace-decision": replace_decision,
             "reject-return": reject_return,
             "index-result": ingest,
             "finalize-return": lambda r,s,q: finalize_return(r,s,q,expected_sha=expected_sha),
@@ -662,7 +897,9 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
             read_expected_state(root,state_ref,expected_sha)
             proposal.update(state_sha256=expected_sha,transition_authorized=False)
             return proposal
-        if proposal.get("outcome") in ("correction_already_armed","correction_already_committed","result_already_indexed","delivery_already_current","already_committed"):
+        if proposal.get("outcome") in ("correction_already_armed","correction_already_committed","result_already_indexed","delivery_already_current","already_committed",
+                                       "correction_decision_already_recorded","retry_budget_already_extended","decision_already_replaced",
+                                       "decision_replacement_already_refused"):
             # Exact replay is a true state-byte no-op, not another publication.
             read_expected_state(root,state_ref,expected_sha)
             proposal.update(state_sha256=expected_sha,transition_authorized=False)
