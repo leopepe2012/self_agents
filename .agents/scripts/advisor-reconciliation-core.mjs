@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { associationSelected, bindingIdentity, digest, physical, sessionIdentity, selectionHead, publishSelection, reserveBinding, detachedHolds } from './advisor-session.mjs';
 
 export const CONTRACT = 'advisor-reconciliation/v1';
 const ledgerVersions = new WeakMap(); // optimistic write token, not serialized
@@ -21,7 +22,15 @@ function safeFile(base, relative) {
   return abs;
 }
 function regular(file, root) {
-  if (!fs.lstatSync(file).isFile()) throw new Error('not a regular file');
+  if(!within(root,file)) throw new Error('source escapes sessions root');
+  let at=root;
+  const parts=path.relative(root,file).split(path.sep);
+  for(const [index,part] of parts.entries()) {
+    at=path.join(at,part);
+    const st=fs.lstatSync(at);
+    if(st.isSymbolicLink() || (index===parts.length-1?!st.isFile():!st.isDirectory()))
+      throw new Error('unsafe source entry');
+  }
   if (!within(root, fs.realpathSync(file))) throw new Error('source escapes sessions root');
 }
 function writeAtomic(filename, object) {
@@ -38,12 +47,52 @@ export function newLedger(workflowId) {
   if (!safeId(workflowId)) throw new Error('invalid workflow_id');
   return { contract: CONTRACT, workflow_id: workflowId, mode: 'observe', inventory: { attestation: 'unverified', sessions_root: null, expected_dispatch_ids: [], sessions: [] }, scan: { watermarks: {}, issues: [] }, concerns: [], checkpoint: { status: 'pending', review_ref: null, review_digest: null } };
 }
+function validLedger(ledger, workflowId) {
+  if(!isObj(ledger) || ledger.contract!==CONTRACT || ledger.workflow_id!==workflowId || ledger.mode!=='observe' ||
+      !isObj(ledger.inventory) || !Array.isArray(ledger.inventory.sessions) ||
+      !Array.isArray(ledger.inventory.expected_dispatch_ids) ||
+      ledger.inventory.expected_dispatch_ids.some(id=>!safeId(id)) ||
+      !isObj(ledger.scan) || !isObj(ledger.scan.watermarks) || !Array.isArray(ledger.scan.issues) ||
+      ledger.scan.issues.some(p=>typeof p!=='string') || !Array.isArray(ledger.concerns) || !isObj(ledger.checkpoint))
+    return false;
+  if(ledger.inventory.sessions.some(s=>!isObj(s) || !safeId(s.session_id) ||
+      !['main','sub'].includes(s.kind) || typeof s.session_file!=='string' ||
+      !['enabled','disabled','unknown'].includes(s.advisor_state))) return false;
+  if(ledger.concerns.some(c=>!isObj(c) || !safeId(c.id) ||
+      !['nit','concern','blocker'].includes(c.severity) ||
+      !['open','needs_evidence','resolved','invalid','superseded','deferred','suppressed','informational'].includes(c.status) ||
+      !Array.isArray(c.source_refs) || c.source_refs.some(s=>!isObj(s)||typeof s.record_key!=='string') ||
+      (c.resolution!==null && c.resolution!==undefined && !isObj(c.resolution)))) return false;
+  if(ledger.pending_review!=null && (!isObj(ledger.pending_review) ||
+      !['pending','acknowledged','failed','conflict'].includes(ledger.pending_review.state) ||
+      !/^[a-f0-9]{64}$/.test(ledger.pending_review.invocation_key??''))) return false;
+  if(Object.values(ledger.scan.watermarks).some(w=>!isObj(w)||!Number.isSafeInteger(w.offset)||w.offset<0||
+      !/^[a-f0-9]{64}$/.test(w.prefix_sha256??''))) return false;
+  if(ledger.inventory.native_gaps!==undefined && (!Array.isArray(ledger.inventory.native_gaps) ||
+      ledger.inventory.native_gaps.some(g=>typeof g!=='string'))) return false;
+  for(const c of ledger.concerns) {
+    if(c.fingerprint!==undefined && !/^[a-f0-9]{64}$/.test(c.fingerprint)) return false;
+    const refs=c.resolution?.evidence_refs;
+    if(refs!==undefined && (!Array.isArray(refs)||refs.some(r=>!isObj(r)||typeof r.path!=='string'||
+        !/^[a-f0-9]{64}$/.test(r.sha256??'')))) return false;
+  }
+  for(const record of [ledger.checkpoint,ledger.pending_review].filter(Boolean)) {
+    if(record.review_sha256!=null && !/^[a-f0-9]{64}$/.test(record.review_sha256)) return false;
+    if(record.review_ref!=null && (typeof record.review_ref!=='string' ||
+        !record.review_ref.startsWith(`.agents/orchestration/runtime/${workflowId}-evidence/`) ||
+        record.review_ref.includes('\\') || record.review_ref.split('/').some(s=>s==='.'||s==='..'))) return false;
+  }
+  return true;
+}
 export function loadLedger(root, workflowId) {
   const filename = ledgerPath(root, workflowId);
   if (!fs.existsSync(filename)) { const fresh = newLedger(workflowId); ledgerVersions.set(fresh, null); return fresh; }
-  const ledger = JSON.parse(fs.readFileSync(filename, 'utf8'));
-  if (ledger.contract !== CONTRACT || ledger.workflow_id !== workflowId || ledger.mode !== 'observe' || !isObj(ledger.inventory) || !isObj(ledger.scan) || !Array.isArray(ledger.concerns)) throw new Error('invalid ledger');
-  ledgerVersions.set(ledger, hash(fs.readFileSync(filename)));
+  regular(filename, fs.realpathSync(root));
+  if (fs.lstatSync(filename).isSymbolicLink()) throw new Error('unsafe ledger');
+  const raw = fs.readFileSync(filename);
+  const ledger = JSON.parse(raw);
+  if (!validLedger(ledger,workflowId)) throw new Error('invalid ledger');
+  ledgerVersions.set(ledger, hash(raw));
   return ledger;
 }
 export function saveLedger(root, ledger) {
@@ -216,25 +265,46 @@ export function assess(ledger) {
   return { status: 'needs_resolution', problems: ['batch_a_cannot_certify_pass'], outstanding: ledger.concerns.filter(x => x.status === 'open').map(x => x.id) };
 }
 /** Hook needs an explicit main-session binding, never guesses from timestamps/names. */
-export function findBoundLedger(root, mainSessionFile) {
-  if (!mainSessionFile) return null;
+/** Discovery preserves invalid-source diagnostics separately from positive matches.
+ * Historical readers opt out of selection filtering; terminal ledgers stay discoverable. */
+export function discoverSessionLedgers(root, sessionFile, { childId = null, active = false } = {}) {
+  const matches = [], diagnostics = [];
   const runtimeDir = path.join(root, '.agents', 'orchestration', 'runtime');
-  if (!fs.existsSync(runtimeDir)) return null;
-  const matches = [];
-  for (const name of fs.readdirSync(runtimeDir)) {
+  if (!fs.existsSync(runtimeDir)) return { matches, diagnostics };
+  const actual = physical(sessionFile);
+  const session = sessionIdentity(root, sessionFile).session_sha256;
+  for (const name of fs.readdirSync(runtimeDir).sort()) {
     if (!/^[A-Za-z0-9_-]+-evidence$/.test(name)) continue;
-    const workflowId = name.slice(0, -'-evidence'.length);
-    const file = ledgerPath(root, workflowId);
+    const workflowId = name.slice(0, -'-evidence'.length), file = ledgerPath(root, workflowId);
     if (!fs.existsSync(file)) continue;
     try {
       const ledger = loadLedger(root, workflowId);
-      const main = ledger.inventory.sessions.find(s => s.kind === 'main');
-      if (!main) continue;
-      const abs = path.resolve(ledger.inventory.sessions_root, main.session_file);
-      if (fs.realpathSync(abs) === fs.realpathSync(mainSessionFile)) matches.push(ledger);
-    } catch { /* invalid ledger is not a valid session binding */ }
+      const candidates = ledger.inventory.sessions.filter(s => childId
+        ? s.kind === 'sub' && s.agent_id === childId : s.kind === 'main');
+      const matched = candidates.some(s => {
+        const base = s.source_root || ledger.inventory.sessions_root;
+        if (typeof base !== 'string' || !path.isAbsolute(base)) throw Error('unsafe_session_root');
+        const source = safeFile(fs.realpathSync(base), s.session_file);
+        regular(source, fs.realpathSync(base));
+        return physical(source) === actual;
+      });
+      if (!matched) continue;
+      if (active && !childId && !associationSelected(root, session, workflowId, bindingIdentity('advisor', workflowId, session))) continue;
+      matches.push(ledger);
+    } catch {
+      // Do not disclose parser text or infer ownership from a corrupt source.
+      diagnostics.push({ category: 'D5b', reason: 'ledger_unreadable_or_invalid', evidence: {
+        ref: `.agents/orchestration/runtime/${workflowId}-evidence/advisor-concerns.json`,
+        sha256: (() => { try { return digest(fs.readFileSync(file)); } catch { return 'unavailable'; } })()
+      } });
+    }
   }
-  if (matches.length > 1) throw new Error('ambiguous_main_session_binding');
+  return { matches, diagnostics };
+}
+export function findBoundLedger(root, mainSessionFile, { active = false } = {}) {
+  if (!mainSessionFile) return null;
+  const { matches } = discoverSessionLedgers(root, mainSessionFile, { active });
+  if (matches.length > 1) throw Error('ambiguous_main_session_binding');
   return matches[0] ?? null;
 }
 
@@ -263,19 +333,19 @@ function reviewSlot(state) {
     default: throw new Error('runtime is not in a review state');
   }
 }
-function evidenceIdentity(root, workflowId, reference) {
+function evidenceIdentity(root, workflowId, reference, readEvidence = null) {
   if (reference === null || reference === undefined) return null;
   if (typeof reference !== 'string') return { inline_sha256: hash(JSON.stringify(reference)) };
   if (!sameEvidenceRoot(workflowId, reference)) return { reference, identity: 'unverified' };
-  try { return { reference, sha256: hash(fs.readFileSync(checkedRef(root, reference))) }; }
+  try { return { reference, sha256: hash(readEvidence ? readEvidence(reference) : fs.readFileSync(checkedRef(root, reference))) }; }
   catch { return { reference, identity: 'missing_or_unsafe' }; }
 }
-function reviewInputs(root, runtime, slot, state) {
+function reviewInputs(root, runtime, slot, state, readEvidence = null) {
   const artifacts = runtime.artifacts || {};
   const reviewRef = artifacts[slot];
   if (!sameEvidenceRoot(runtime.workflow_id, reviewRef)) throw new Error(`artifacts.${slot} must be a workflow-local evidence path`);
-  const reviewSha256 = hash(fs.readFileSync(checkedRef(root, reviewRef)));
-  const evidence = ['implementation_report', 'remediation_report', 'test_report', 'test_execution_plan', 'compile_validation'].map(k => [k, evidenceIdentity(root, runtime.workflow_id, artifacts[k])]);
+  const reviewSha256 = hash(readEvidence ? readEvidence(reviewRef) : fs.readFileSync(checkedRef(root, reviewRef)));
+  const evidence = ['implementation_report', 'remediation_report', 'test_report', 'test_execution_plan', 'compile_validation'].map(k => [k, evidenceIdentity(root, runtime.workflow_id, artifacts[k], readEvidence)]);
   return {
     review_state: state,
     review_cycle: runtime.execution?.review_cycle,
@@ -316,21 +386,21 @@ export function markAcceptedReview(root, ledger, runtime) {
   }
   return { status: 'review_checkpoint_recorded', changed, ...bound };
 }
-export function reviewCheckpointIssues(root, ledger, runtime) {
+export function reviewCheckpointIssues(root, ledger, runtime, readEvidence = null) {
   const cp = ledger.checkpoint;
   if (!cp?.review_ref || !cp?.review_sha256) return ['review_checkpoint_missing'];
   if (ledger.workflow_id !== runtime.workflow_id) return ['workflow_id_mismatch'];
   const expectedSlot = reviewSlot(cp.review_state);
   if (runtime.artifacts?.[expectedSlot] !== cp.review_ref) return ['review_artifact_ref_changed'];
   let current;
-  try { current = reviewInputs(root, runtime, expectedSlot, cp.review_state); }
+  try { current = reviewInputs(root, runtime, expectedSlot, cp.review_state, readEvidence); }
   catch (e) { return [`review_evidence_unavailable:${e.message}`]; }
   const fields = ['review_cycle', 'review_sha256', 'approval_digest', 'testing_digest', 'evidence_digest'];
   const issues = fields.filter(f => current[f] !== cp[f]).map(f => `checkpoint_stale:${f}`);
   for (const concern of ledger.concerns) {
     for (const ref of concern.resolution?.evidence_refs || []) {
       try {
-        if (!sameEvidenceRoot(ledger.workflow_id, ref.path) || hash(fs.readFileSync(checkedRef(root, ref.path))) !== ref.sha256)
+        if (!sameEvidenceRoot(ledger.workflow_id, ref.path) || hash(readEvidence ? readEvidence(ref.path) : fs.readFileSync(checkedRef(root, ref.path))) !== ref.sha256)
           issues.push(`resolution_evidence_stale:${concern.id}`);
       } catch { issues.push(`resolution_evidence_unavailable:${concern.id}`); }
     }
@@ -498,6 +568,10 @@ export function recordReviewerLifecycle(ledger, reviewState, event, dispatchCycl
   }
   ledger.pending_review = {
     invocation_key: invocationKey,
+    native_dispatch_id: nativeDispatchId(ledger.workflow_id,event.parentToolCallId,event.index,event.agent),
+    native_child_id: event.id,
+    native_call_sha256: hash(event.parentToolCallId),
+    native_session_sha256: (()=>{try{return hash(fs.realpathSync(event.sessionFile));}catch{return null;}})(),
     review_state: reviewState,
     dispatch_cycle: Number.isSafeInteger(dispatchCycle) && dispatchCycle >= 0 ? dispatchCycle : null,
     state: event.status === 'completed' ? 'pending' : 'failed'
@@ -509,23 +583,48 @@ export function recordReviewerLifecycle(ledger, reviewState, event, dispatchCycl
 /** V3.1 Stage 3: bind from a successful main-session write of the exact workflow runtime.
  * Never infer the workflow from timestamps, active-state counts, or a task prompt.
  * This binds the main only; child ancestry/advisor settlement remain unverified. */
-export function bindCheckpointMainSession(root, workflowId, mainSessionFile) {
+export function bindCheckpointMainSession(root, workflowId, mainSessionFile, { automatic = false } = {}) {
   const runtime = loadWorkflowRuntime(root, workflowId);
   const config = runtime.execution?.advisor_reconciliation;
   if (config?.mode !== 'checkpoint') return { status: 'not_checkpoint' };
   if (runtime.status !== 'running') throw new Error('checkpoint_binding_requires_running_workflow');
   if (config.ledger_ref !== `.agents/orchestration/runtime/${workflowId}-evidence/advisor-concerns.json`)
     throw new Error('invalid_checkpoint_ledger_reference');
-  if (typeof mainSessionFile !== 'string' || !path.isAbsolute(mainSessionFile) ||
-      !mainSessionFile.endsWith('.jsonl')) throw new Error('main_session_file_unavailable');
-  const sessionFile = fs.realpathSync(mainSessionFile);
+  if (typeof mainSessionFile !== 'string' || !path.isAbsolute(mainSessionFile))
+    throw new Error('main_session_file_unavailable');
+  // Check the extension on the physical spelling: a case alias must not defeat it.
+  let sessionFile;
+  try { sessionFile = physical(mainSessionFile); } catch { throw new Error('main_session_file_unavailable'); }
+  if (!sessionFile.endsWith('.jsonl')) throw new Error('main_session_file_unavailable');
   if (!fs.lstatSync(mainSessionFile).isFile()) throw new Error('unsafe_main_session_file');
-  const prior = findBoundLedger(root, sessionFile);
+  const identity = sessionIdentity(root, sessionFile);
+  const head = selectionHead(root, identity.session_sha256);
+  if (automatic && head?.value.action === 'detach' && head.value.workflow_id === workflowId)
+    return { status: 'detached', workflow_id: workflowId };
+  const prior = findBoundLedger(root, sessionFile, { active: true });
   if (prior && prior.workflow_id !== workflowId) throw new Error('session_bound_to_other_workflow');
-  if (prior) return { status: 'already_bound', workflow_id: workflowId };
+  const select = () => {
+    const binding = { side: 'advisor', identity: bindingIdentity('advisor', workflowId, identity.session_sha256),
+      evidence: { ref: config.ledger_ref, sha256: digest(fs.readFileSync(ledgerPath(root, workflowId))) } };
+    const bindings = [...(head?.value.action === 'bind' && head.value.workflow_id === workflowId
+      ? head.value.bindings.filter(b => b.side !== 'advisor') : []), binding];
+    return publishSelection(root, sessionFile, workflowId, 'bind', bindings, head?.sha256 ?? null, { automatic });
+  };
+  if (prior) {
+    if (!head || !head.value.bindings.some(b => b.side === 'advisor')) select();
+    return { status: 'already_bound', workflow_id: workflowId };
+  }
+  if(detachedHolds(root).some(id=>id!==workflowId)) throw Error('detached_or_interrupted_worktree_requires_isolation');
   const ledger = loadLedger(root, workflowId);
+  const historical = findBoundLedger(root, sessionFile);
+  if (historical?.workflow_id === workflowId) {
+    reserveBinding(root,sessionFile,workflowId,'advisor',head?.sha256??null);
+    select();
+    return { status: 'bound', workflow_id: workflowId };
+  }
   if (ledger.inventory?.sessions?.length || ledger.pending_review)
     throw new Error('existing_inventory_requires_explicit_binding_review');
+  reserveBinding(root,sessionFile,workflowId,'advisor',head?.sha256??null);
   const sessionsRoot = path.dirname(sessionFile);
   const sessionBase = path.basename(sessionFile);
   const transcriptDir = sessionFile.slice(0, -'.jsonl'.length);
@@ -544,6 +643,7 @@ export function bindCheckpointMainSession(root, workflowId, mainSessionFile) {
     }]
   });
   saveLedger(root, ledger);
+  select();
   return { status: 'bound', workflow_id: workflowId, advisor_state: advisorState };
 }
 
@@ -673,28 +773,8 @@ export function recordNativeChildLifecycle(ledger, event) {
 /** A child extension can register nested task calls only when its native id and
  * actual session path match a previously observed, persisted parent child. */
 export function findBoundChildLedger(root, childId, childSessionFile) {
-  if (typeof childId !== 'string' || !childId.trim() ||
-      typeof childSessionFile !== 'string' || !path.isAbsolute(childSessionFile)) return null;
-  const directory = path.join(root, '.agents', 'orchestration', 'runtime');
-  if (!fs.existsSync(directory)) return null;
-  let normalized;
-  try { normalized = path.join(fs.realpathSync(path.dirname(childSessionFile)), path.basename(childSessionFile)); }
-  catch { return null; }
-  const matches = [];
-  for (const name of fs.readdirSync(directory)) {
-    if (!/^[A-Za-z0-9_-]+-evidence$/.test(name)) continue;
-    const workflowId = name.slice(0, -'-evidence'.length);
-    if (!fs.existsSync(ledgerPath(root, workflowId))) continue;
-    try {
-      const ledger = loadLedger(root, workflowId);
-      for (const child of ledger.inventory.sessions || []) {
-        if (child.kind !== 'sub' || child.agent_id !== childId) continue;
-        const base = child.source_root || ledger.inventory.sessions_root;
-        const file = path.join(fs.realpathSync(base), child.session_file);
-        if (file === normalized) matches.push(ledger);
-      }
-    } catch { /* invalid sources do not authorize nested access */ }
-  }
-  if (matches.length > 1) throw new Error('ambiguous_native_child_binding');
-  return matches[0] || null;
+  if (!childId || !childSessionFile) return null;
+  const { matches } = discoverSessionLedgers(root, childSessionFile, { childId });
+  if (matches.length > 1) throw Error('ambiguous_native_child_binding');
+  return matches[0] ?? null;
 }

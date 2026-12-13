@@ -2136,6 +2136,15 @@ class CandidateIntegrationTests(unittest.TestCase):
             target.write_bytes(original_bytes)
         self.assertEqual(historical(root,persisted)["resolution_count"],1)
 
+    def test_review_and_remediation_settled_cancellation_across_deliveries(self):
+        for name in ("wf_feature_development", "wf_bug_resolving", "wf_quick_update"):
+            for stage in ("CODE_REVIEW", "REMEDIATION"):
+                with self.subTest(workflow=name, stage=stage):
+                    result = self.run_stages(lifecycle=True, active_v6=True, workflow_name=name,
+                                             remediation="production" if stage == "REMEDIATION" else None,
+                                             idle_cancel_stage=stage)
+                    self.assertEqual(result, "idle_cancelled")
+
     def test_recovered_no_start_can_block_and_cancel_without_fabricated_return(self):
         self.run_stages(lifecycle=True, active_v6=True, recovery_cancel=True)
 
@@ -6192,7 +6201,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                             self.assertIsNone(persisted["execution"]["project_knowledge"]["completion"])
                             remove_git_dir(root/".git")
                             self.assertEqual(historical(root,persisted)["resolution_count"],len(boundaries))
-                        return
+                        return "idle_cancelled"
                     if implementation_refusal_stop and stage=="IMPLEMENTATION":
                         # Reproduce incident B using the actual unprofiled v6
                         # publisher and accepted return, not a fabricated failure.

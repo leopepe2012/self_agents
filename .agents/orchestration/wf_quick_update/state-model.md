@@ -300,6 +300,12 @@ The `cancelled` edges from core execution phases are orchestrator-only user deci
 | `REMEDIATION` | `cancelled` | `user_cancelled_at_idle_frontier` | `CANCELLED` |
 | `BLOCKED` | `cancelled` | `user_cancelled` | `CANCELLED` |
 
+## Leaving CODE_REVIEW or REMEDIATION
+
+Neither source has a direct BLOCKED resume edge. Preserve the actual diagnostic and settle outstanding native/core/delegated work through its existing recovery route. At a proven idle frontier, obtain fresh explicit user cancellation tied to the current state SHA, history, intent and boundary tail; publish the existing `cancelled → CANCELLED` edge with `user_cancelled_at_idle_frontier`. Preserve all delta and evidence. Any successor needs separate approval and an isolated physical checkout, not inherited unfinished changes.
+
+If settlement is uncertain, use `workflow_session_detach` to leave session selection only, retain/quarantine the original and investigate from a separate session. Detach never releases a claim, lease or owner. Already BLOCKED instances use only their recorded legal resolution/cancellation; do not invent `resume_code_review` or `resume_remediation`. The operational blocker route is limited to PREPARE_CODEBASE, PRE_IMPLEMENT_TESTING, IMPLEMENTATION and TESTING. See [exact cancellation and inventory prerequisites](../contracts/RUNTIME_CONTRACT.md#read-only-runtime-exit-inventory).
+
 ## Runtime state template
 
 Definition 6 delivery: the null policy is a template-only bootstrap placeholder. Materialize a fresh ID and timestamp, then complete `knowledge_core_bind` and ordinary validation before the first child. See [Default v6 core lifecycle](../contracts/RUNTIME_CONTRACT.md#default-v6-core-lifecycle).

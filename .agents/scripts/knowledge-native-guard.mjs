@@ -7,6 +7,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { findBoundLedger, loadWorkflowRuntime, nativeDispatchId } from './advisor-reconciliation-core.mjs';
+import { sessionIdentity, selectionHead } from './advisor-session.mjs';
+import { advisorEnrollmentIssues } from './advisor-reconciliation-enforcement.mjs';
 
 const MUTATING = new Set(['implementer', 'tester', 'worker']);
 const REVIEWER = 'code_reviewer';
@@ -84,7 +86,8 @@ export function nativeEnrollment(runtime) {
   return 'staged-native';
 }
 
-function rejectStagedNative(runtime) {
+function rejectStagedNative(runtime, root = null) {
+  if(root && advisorEnrollmentIssues(root,runtime).length) throw new Error('advisor completion enrollment unverified');
   if (nativeEnrollment(runtime) === 'staged-native')
     throw new Error('native v6 execution is staged pending activation prerequisites');
 }
@@ -135,7 +138,7 @@ export function createKnowledgeGuard(pi, run = python) {
         if (!params || typeof params.dispatch_id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(params.dispatch_id) ||
             !['implementer','tester','worker','code_reviewer'].includes(params.role)) throw new Error('invalid dispatch identity or role');
         const session = ctx.sessionManager?.getSessionFile?.();
-        const ledger = findBoundLedger(ctx.cwd, session);
+        const ledger = findBoundLedger(ctx.cwd, session, { active:true });
         if (!ledger || ledger.workflow_id !== params.workflow_id) throw new Error('bind the existing advisor checkpoint session first');
         const runtime = loadWorkflowRuntime(ctx.cwd, ledger.workflow_id);
         rejectStagedNative(runtime);
@@ -165,7 +168,7 @@ export function createKnowledgeGuard(pi, run = python) {
 
   function before(event, ctx, ledger, runtime) {
     try {
-      rejectStagedNative(runtime);
+      rejectStagedNative(runtime, ctx.cwd);
       const configured = runtime.execution?.project_knowledge?.native_guard;
       if (!configured && !fs.existsSync(path.join(ctx.cwd, canonicalRef(ledger.workflow_id)))) {
         const known = unbound({toolName:'task'}, ctx);
@@ -185,7 +188,7 @@ export function createKnowledgeGuard(pi, run = python) {
       if (items.length !== 1) return fail('parallel/mixed mutation or review task is not certified');
       const session = ctx.sessionManager?.getSessionFile?.();
       const arm = armed.get(session);
-      const owner = findBoundLedger(ctx.cwd, session);
+      const owner = findBoundLedger(ctx.cwd, session, { active:true });
       if (!owner || owner.workflow_id !== ledger.workflow_id) return fail('native main session binding changed');
       const role = items[0].agent;
       const allowed = { PREPARE_CODEBASE: 'implementer', IMPLEMENTATION: 'implementer', REMEDIATION: 'implementer', PRE_IMPLEMENT_TESTING: 'tester', TESTING: 'tester', CODE_REVIEW: 'code_reviewer' };
@@ -221,33 +224,56 @@ export function createKnowledgeGuard(pi, run = python) {
     try {
       if (event.index !== 0 || event.agent !== call.role || typeof event.id !== 'string' || !event.id.trim() || !['started','completed','failed','aborted'].includes(event.status))
         throw new Error('native child identity mismatch');
-      // The persisted advisor inventory is the independent corroborating
-      // evidence. A callback alone is insufficient, even with a known call ID.
-      const owner = findBoundLedger(call.root, call.session);
-      if (!owner || owner.workflow_id !== call.id ||
-          nativeDispatchId(call.id, event.parentToolCallId, event.index, event.agent) !== call.nativeId ||
-          !owner.inventory.expected_dispatch_ids?.includes(call.nativeId) ||
-          owner.inventory.native_gaps?.some(gap => typeof gap === 'string' && gap.includes(call.nativeId)))
-        throw new Error('native lifecycle inventory unavailable or conflicted');
-      const matches = owner.inventory.sessions.filter(child => child.kind === 'sub' &&
-        (child.dispatch_ids || [child.dispatch_id]).includes(call.nativeId));
-      if (matches.length !== 1 || matches[0].agent_id !== event.id || matches[0].role !== call.role ||
-          matches[0].lifecycle_status !== event.status || typeof event.sessionFile !== 'string' ||
-          !path.isAbsolute(event.sessionFile) ||
-          fs.realpathSync(path.dirname(event.sessionFile)) !== fs.realpathSync(matches[0].source_root || owner.inventory.sessions_root) ||
-          path.basename(event.sessionFile) !== matches[0].session_file)
-        throw new Error('native lifecycle does not match persisted child session');
+      // While the advisor checkpoint is actively bound, its persisted inventory remains the
+      // independent corroborating evidence (a callback alone is insufficient). After detach or
+      // without an active ledger, native admission owns its lifecycle via the proof below.
+      const owner = findBoundLedger(call.root, call.session, { active:true });
+      if (owner) {
+        if (owner.workflow_id !== call.id ||
+            nativeDispatchId(call.id, event.parentToolCallId, event.index, event.agent) !== call.nativeId ||
+            !owner.inventory.expected_dispatch_ids?.includes(call.nativeId) ||
+            owner.inventory.native_gaps?.some(gap => typeof gap === 'string' && gap.includes(call.nativeId)))
+          throw new Error('native lifecycle inventory unavailable or conflicted');
+        const matches = owner.inventory.sessions.filter(child => child.kind === 'sub' &&
+          (child.dispatch_ids || [child.dispatch_id]).includes(call.nativeId));
+        if (matches.length !== 1 || matches[0].agent_id !== event.id || matches[0].role !== call.role ||
+            matches[0].lifecycle_status !== event.status || typeof event.sessionFile !== 'string' ||
+            !path.isAbsolute(event.sessionFile) ||
+            fs.realpathSync(path.dirname(event.sessionFile)) !== fs.realpathSync(matches[0].source_root || owner.inventory.sessions_root) ||
+            path.basename(event.sessionFile) !== matches[0].session_file)
+          throw new Error('native lifecycle does not match persisted child session');
+      }
+      if(typeof event.sessionFile!=='string' || !path.isAbsolute(event.sessionFile) ||
+          !fs.lstatSync(event.sessionFile).isFile()) throw Error('actual native session unavailable');
+      const session_sha256=hash(fs.realpathSync(event.sessionFile));
+      const prefix=canonicalRef(call.id).replace('knowledge-native.json','native-'+call.nativeId+'-');
+      const startRef=prefix+'lifecycle-start.json';
+      const phase=event.status==='started'?'start':'terminal';
+      const proof={contract:'knowledge-native-lifecycle/v1',workflow_id:call.id,native_id:call.nativeId,
+        call_id:event.parentToolCallId,role:call.role,child_id:event.id,session_sha256,status:event.status};
+      // Inventory-corroborated lifecycle may report terminal without a delivered start.
+      if(phase==='terminal' && (!owner || fs.existsSync(safeFile(call.root,startRef,true)))) {
+        const start=JSON.parse(fs.readFileSync(safeFile(call.root,startRef),'utf8'));
+        if(start.child_id!==event.id || start.session_sha256!==session_sha256 ||
+            start.call_id!==event.parentToolCallId || start.role!==call.role) throw Error('native start identity differs');
+      }
+      const proofRef=prefix+'lifecycle-'+phase+'.json';
+      if(fs.existsSync(safeFile(call.root,proofRef,true))) {
+        const old=JSON.parse(fs.readFileSync(safeFile(call.root,proofRef),'utf8'));
+        if(JSON.stringify(old)!==JSON.stringify(proof)) throw Error('native lifecycle conflict');
+      } else store(call.root,proofRef,proof);
       const runtime = loadWorkflowRuntime(call.root, call.id);
       const j = readJournal(call.root, call.id, runtime);
       const entry = j.data.entries.find(e => e.native_id === call.nativeId);
       if (!entry) throw new Error('native boundary missing');
       if (['completed','failed','aborted'].includes(entry.status)) {
         if (entry.status !== event.status && event.status !== 'started') throw new Error('native terminal status conflict');
+        call.terminal=true;
         return;
       }
       entry.status = event.status;
       store(call.root, j.ref, j.data, j.sha256);
-      if (event.status !== 'started') calls.delete(event.parentToolCallId);
+      if (event.status !== 'started') call.terminal=true;
     } catch (error) { console.warn('knowledge-native lifecycle refused: ' + error.message); }
   }
   function terminal(ctx, ledger, runtime) {
@@ -261,14 +287,77 @@ export function createKnowledgeGuard(pi, run = python) {
       return undefined;
     } catch (error) { return { decision: 'block', reason: 'Knowledge native completion: ' + error.message }; }
   }
-  function unbound(event, ctx) {
-    // DIRECT/unbound sessions are not guessed from workspace state. Only a
-    // session with an existing explicit arm is known to require its binding.
-    const session = ctx?.sessionManager?.getSessionFile?.();
-    if (event?.toolName === 'task' && session &&
-        (armed.has(session) || [...calls.values()].some(call => call.session === session)))
-      return fail('armed or outstanding native session lost its workflow binding');
+  function uncertainJournals(ctx,known_workflows,{terminalOnly=false}={}) {
+    const runtimeDir=path.join(ctx.cwd,'.agents/orchestration/runtime');
+    if(!fs.existsSync(runtimeDir)) return undefined;
+    for(const name of fs.readdirSync(runtimeDir).filter(n=>/^[A-Za-z0-9_-]+-evidence$/.test(n))) {
+      const id=name.slice(0,-'-evidence'.length);
+      if(known_workflows.includes(id) || !fs.existsSync(path.join(ctx.cwd,canonicalRef(id)))) continue;
+      try {
+        const runtime=loadWorkflowRuntime(ctx.cwd,id);
+        if(terminalOnly && runtime.status!=='completed' && runtime.current_state!=='COMPLETED') continue;
+        const journal=readJournal(ctx.cwd,id,runtime);
+        if(!terminalOnly && (!['completed','cancelled','deferred'].includes(runtime.status) ||
+            journal?.data.entries.some(e=>['expected','started'].includes(e.status))))
+          return fail('retained native authority is unresolved; binding uncertainty cannot admit another writer');
+        run(ctx.cwd,id,'verify');
+      } catch { return fail('retained native authority cannot be independently verified'); }
+    }
     return undefined;
   }
-  return { before, lifecycle, terminal, unbound };
+  function unbound(event, ctx, {uncertain=false,known_workflows=[]}={}) {
+    // No owner is inferred from uncertainty. Known arms/calls and retained
+    // journal authority still refuse mutation until their own proof is settled.
+    const session = ctx?.sessionManager?.getSessionFile?.();
+    if (event?.toolName === 'task' && session &&
+        ((armed.has(session) && !known_workflows.includes(armed.get(session).workflow_id)) ||
+          [...calls.values()].some(call => call.session === session && !call.terminal && !known_workflows.includes(call.id))))
+      return fail('armed or outstanding native session lost its workflow binding');
+    if(event?.toolName==='task' && session && ctx.cwd) {
+      let nativeKnown=false;
+      try {
+        const head=selectionHead(ctx.cwd,sessionIdentity(ctx.cwd,session).session_sha256);
+        if(head) {
+          const id=head.value.workflow_id;
+          nativeKnown=!known_workflows.includes(id) && fs.existsSync(path.join(ctx.cwd,canonicalRef(id)));
+          if(nativeKnown) {
+            const runtime=loadWorkflowRuntime(ctx.cwd,id),journal=readJournal(ctx.cwd,id,runtime);
+            if(!['completed','cancelled','deferred'].includes(runtime.status) ||
+                journal?.data.entries.some(e=>['expected','started'].includes(e.status)))
+              return fail('retained native workflow requires its exact active binding');
+            run(ctx.cwd,id,'verify');
+          }
+        }
+      } catch { if(nativeKnown || armed.has(session)) return fail('retained native session selection unavailable'); }
+    }
+    if(uncertain && ctx?.cwd && event?.toolName==='task') {
+      const items=Array.isArray(event.input?.tasks)?event.input.tasks:[event.input];
+      const mutation=items.some(item=>!item?.agent || MUTATING.has(item.agent)||item.agent===REVIEWER);
+      if(mutation) return uncertainJournals(ctx,known_workflows);
+    }
+    return undefined;
+  }
+  function terminalUnbound(ctx,{uncertain=false,known_workflows=[]}={}) {
+    const session=ctx?.sessionManager?.getSessionFile?.();
+    const ids=new Set([...calls.values()].filter(c=>c.session===session).map(c=>c.id));
+    if(armed.has(session)) ids.add(armed.get(session).workflow_id);
+    try {
+      const head=selectionHead(ctx.cwd,sessionIdentity(ctx.cwd,session).session_sha256);
+      if(head && fs.existsSync(path.join(ctx.cwd,canonicalRef(head.value.workflow_id)))) ids.add(head.value.workflow_id);
+    } catch { if(ids.size) return {decision:'block',reason:'Knowledge native completion: retained selection unavailable'}; }
+    for(const id of ids) {
+      try {
+        const runtime=loadWorkflowRuntime(ctx.cwd,id);
+        if(runtime.status==='completed' || runtime.current_state==='COMPLETED') {
+          readJournal(ctx.cwd,id,runtime); run(ctx.cwd,id,'verify');
+        }
+      } catch { return {decision:'block',reason:'Knowledge native completion: retained authority unavailable'}; }
+    }
+    if(uncertain) {
+      const verdict=uncertainJournals(ctx,[...new Set([...known_workflows,...ids])],{terminalOnly:true});
+      if(verdict) return {decision:'block',reason:verdict.reason};
+    }
+    return undefined;
+  }
+  return { before, lifecycle, terminal, terminalUnbound, unbound };
 }

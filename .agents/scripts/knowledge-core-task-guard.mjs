@@ -1,6 +1,6 @@
-/** Workflow/boundary-scoped core admission. Unrelated native tasks are not
- * excluded by another session, historical binding, lease or live writer.
- * Immutable evidence and per-runtime CAS remain cooperating safeguards.
+/** Workflow/boundary-scoped admission with durable session selection.
+ * Detach never transfers authority; unresolved detached work still excludes a
+ * successor writer in this checkout. These are cooperating guards, not a sandbox.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,6 +9,9 @@ import { isDeepStrictEqual } from 'node:util';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { verifyRetirement } from './knowledge_recovery_signature.mjs';
+import { selectionHead, associationSelected, bindingIdentity, publishSelection, reserveBinding, unsettledSelection, detachedHolds } from './advisor-session.mjs';
+import { findBoundLedger } from './advisor-reconciliation-core.mjs';
+import { advisorEnrollmentIssues } from './advisor-reconciliation-enforcement.mjs';
 
 const ROOT = '.agents/orchestration/runtime/';
 const LEASE = ROOT + '.knowledge-core-worktree-lease.json';
@@ -46,11 +49,99 @@ const selectedWorkflows = new Map();
 function workflowOwner(root, workflow, session) {
   return {workflow_id:workflow,state_ref:ROOT+workflow+'.json',session_sha256:session};
 }
-function selectedOwner(root, ctx) {
-  if(ctx?.agent?.kind!=='main'||!ctx.sessionManager?.getSessionFile?.()) return null;
-  try { return selectedWorkflows.get(fs.realpathSync(root)+'\0'+sessionIdentity(ctx)) ?? null; }
-  catch { return null; }
+// A binding verification error is skipped only when the retained binding itself proves the
+// workflow unrelated: a readable, well-formed, explicit foreign `session_sha256` digest and no
+// owner-transfer/recovery lineage that could move ownership. A missing or malformed identity,
+// unreadable bytes, this session's own digest or any transferable lineage refuses.
+function potentiallyOwned(root, workflow, session) {
+  try {
+    const retained=retainedBinding(root,workflow);
+    if(!retained) return false;
+    const owner=retained.value?.session_sha256;
+    if(typeof owner!=='string' || !SHA.test(owner) || owner===session) return true;
+    // hasLineage applies the authoritative shape validation: malformed lineage (including
+    // falsy values such as `recovery_authority: null`) throws and is treated as owned below.
+    return hasLineage(workflow,read(root,ROOT+workflow+'.json').value.execution?.project_knowledge);
+  } catch { return true; }
 }
+// `tolerant` is used for selection reconstruction (see potentiallyOwned).
+function coreAssociations(root, ctx, tolerant = false) {
+  const session = sessionIdentity(ctx), matches = [];
+  const dir = path.join(root, ROOT);
+  if (!fs.existsSync(dir)) return matches;
+  for (const name of fs.readdirSync(dir)) {
+    if (!/^[A-Za-z0-9_-]{1,80}\.json$/.test(name)) continue;
+    const workflow = name.slice(0,-5);
+    try {
+      const retained = retainedBinding(root, workflow);
+      if (!retained) continue;
+      const state = read(root, ROOT+name).value;
+      if (verifiedBindingOwner(root, workflow, state) !== session) continue;
+      matches.push({ ...workflowOwner(root,workflow,session), root:fs.realpathSync(root),
+        raw_session_path:ctx.sessionManager.getSessionFile(), terminal:TERMINAL.has(state.current_state),
+        proof:{side:'core',identity:bindingIdentity('core',workflow,session),
+          evidence:{ref:read(root,bindingRef(workflow),true)?bindingRef(workflow):BINDING,sha256:hash(retained.raw)}} });
+    } catch(error) {
+      if(!tolerant || potentiallyOwned(root,workflow,session)) throw error;
+    }
+  }
+  return matches;
+}
+// Owner lineage is verified by the Python reader, which also reads authority, trust-choice,
+// retirement, retained-snapshot and transfer evidence whose complete dependency set is not
+// derivable here, so ownership and terminal-audit results are never memoized: every
+// discovery, owner check and release audit re-verifies from current bytes.
+// A terminal workflow without a binding is released only after verified terminal history and
+// no remaining occupant or lease for it; otherwise selection is kept so release can finish.
+// Owners rebuilt from legacy provenance (not published by an explicit bind in this process).
+const reconstructedOwners = new WeakSet();
+function releaseSettled(root, workflow, state, audit) {
+  if(!TERMINAL.has(state.current_state)) return false;
+  // Any retained occupant keeps the selection (release verifies its identity; an explicit
+  // detach remains the exit for a successor's occupant); so does this workflow's lease.
+  if(occupantOwner(root) || read(root,LEASE,true)?.value?.workflow_id===workflow) return false;
+  try { audit(root,workflow); } catch { return false; }
+  return true;
+}
+function selectedOwnerWith(root, ctx, audit) {
+  if(ctx?.agent?.kind!=='main'||!ctx.sessionManager?.getSessionFile?.()) return null;
+  // An unavailable actual session file selects nothing (as before slice 2); protected
+  // operations and marked tasks still fail closed on their own identity checks.
+  let session;
+  try { session=sessionIdentity(ctx); } catch { return null; }
+  const head=selectionHead(root,session),key=fs.realpathSync(root)+'\0'+session,cached=selectedWorkflows.get(key)??null;
+  if(!head) {
+    if(cached) return cached;
+    // No durable head (legacy binding, or process restart): reconstruct only from a uniquely
+    // proven core binding owned by this exact session. Never derive it from cwd; ambiguity
+    // refuses rather than guesses.
+    // Every unreleased match counts (a terminal workflow with a retained binding is unreleased).
+    const candidates=coreAssociations(root,ctx,true);
+    if(!candidates.length) return null;
+    if(candidates.length>1) throw new Error('ambiguous legacy core association; explicit detach or recovery required');
+    const {proof,terminal,...owner}=candidates[0];
+    selectedWorkflows.set(key,owner);
+    reconstructedOwners.add(owner);
+    return owner;
+  }
+  if(head.value.action!=='bind' || !head.value.bindings.some(b=>b.side==='core')) {
+    selectedWorkflows.delete(key);
+    return null;
+  }
+  const workflow=head.value.workflow_id;
+  const owner=cached?.workflow_id===workflow ? cached
+    : {...workflowOwner(root,workflow,session),root:fs.realpathSync(root),raw_session_path:ctx.sessionManager.getSessionFile()};
+  if(!retainedBinding(root,workflow)) {
+    const current=read(root,owner.state_ref);
+    if(releaseSettled(root,workflow,current.value,audit)) {
+      selectedWorkflows.delete(key);
+      return null;
+    }
+  }
+  selectedWorkflows.set(key,owner);
+  return owner;
+}
+const selectedOwner = (root, ctx) => selectedOwnerWith(root, ctx, verifyTerminal);
 function rawSelection(root, ctx) {
   const raw = ctx.sessionManager?.getSessionFile?.();
   return [...selectedWorkflows.values()].find(value => value.root === fs.realpathSync(root) && value.raw_session_path === raw) ?? null;
@@ -96,15 +187,35 @@ function verifyWorktree(root, workflow, k) {
 }
 // Reuse the authoritative Python owner-lineage reader only for enrolled
 // workflows. Never derive a new owner from a cached selection or a raw transfer.
+// Returns whether the knowledge block carries owner lineage. Malformed lineage (non-array
+// owner_transfers, a non-pointer entry, or a present but non-pointer recovery_authority)
+// throws so callers fail closed instead of treating it as "no lineage".
+function hasLineage(workflow, k) {
+  if(k===undefined || k===null) return false;
+  if(typeof k!=='object' || Array.isArray(k)) throw new Error('invalid project knowledge');
+  const pointer=v=>v!==null && typeof v==='object' && !Array.isArray(v) &&
+    Object.keys(v).sort().join()==='ref,sha256' && typeof v.ref==='string' &&
+    v.ref.startsWith(ROOT+workflow+'-evidence/') && SHA.test(v.sha256);
+  const transfers=Object.hasOwn(k,'owner_transfers');
+  if(transfers && (!Array.isArray(k.owner_transfers) || !k.owner_transfers.every(pointer)))
+    throw new Error('invalid owner transfer lineage');
+  const authority=Object.hasOwn(k,'recovery_authority');
+  if(authority && !pointer(k.recovery_authority))
+    throw new Error('invalid recovery authority lineage');
+  return authority || (transfers && k.owner_transfers.length>0);
+}
 function verifiedBindingOwner(root, workflow, state) {
   const k=state.execution?.project_knowledge;
+  const lineage=hasLineage(workflow,k);
+  const advisorIssues=advisorEnrollmentIssues(root,state);
+  if(advisorIssues.length) throw new Error(advisorIssues.join(','));
   const retained=retainedBinding(root,workflow);
   if(!retained) throw new Error('original durable binding required');
   const identity=retained.value;
   if(identity.contract!=='knowledge-core-session-binding/v1'||identity.workflow_id!==workflow||
      identity.state_ref!==ROOT+workflow+'.json'||!sameDirectory(identity.workspace,root)||!SHA.test(identity.session_sha256??''))
     throw new Error('invalid per-workflow session provenance');
-  if(!k?.recovery_authority && !k?.owner_transfers?.length) return identity.session_sha256;
+  if(!lineage) return identity.session_sha256;
   const current=read(root,ROOT+workflow+'.json');
   if(!isDeepStrictEqual(current.value,state)) throw new Error('owner state changed during admission');
   const scripts=path.dirname(fileURLToPath(import.meta.url));
@@ -121,9 +232,7 @@ function verifiedBindingOwner(root, workflow, state) {
 }
 function requireCurrentOwner(root, workflow, state, session) {
   const k=state.execution?.project_knowledge;
-  if(k && Object.hasOwn(k,'owner_transfers') && !Array.isArray(k.owner_transfers))
-    throw new Error('invalid owner transfer lineage');
-  if(k?.contract_profile!=='knowledge-core/harness-v1' && !k?.recovery_authority && !k?.owner_transfers?.length)
+  if(k?.contract_profile!=='knowledge-core/harness-v1' && !hasLineage(workflow,k))
     return;
   if(verifiedBindingOwner(root,workflow,state)!==session)
     throw new Error('foreign or retired owner; use a separate linked worktree or authorized recovery');
@@ -550,6 +659,7 @@ export function attachedCoreRoot(ctx) {
 }
 
 export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, locate = null, audit = verifyTerminal, releaseBinding = publishBindingRelease, verifyPlanner = verifyPlannerWindow) {
+  const selectedOwner = (root, ctx, event = null) => selectedOwnerWith(root, ctx, audit, event);
   function correctionFor(root, agent) {
     const occupant=occupantOwner(root);
     if(!occupant) return null;
@@ -563,9 +673,11 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
   }
   const parentCalls=new Map();
   // One tool_call reaches guardWrite and then before() twice with the same event
-  // object; each re-verifies identical bytes (git/python spawns). Remember only a
-  // success, only for that event, and only for the exact fingerprint of every
-  // retained input. A failure, an unreadable input or any byte change re-verifies.
+  // object. Used only for the worktree identity check, and only within that single event:
+  // the fingerprint covers the workflow state, bindings, occupant and pinned identity file,
+  // not git topology, so it is never a cross-event cache. Remember only a success, only for
+  // that event; a failure, an unreadable input or any byte change re-verifies. Owner
+  // lineage is never routed through here.
   const eventVerified=new WeakMap();
   function verifiedOnce(event,kind,root,workflow,state,session,verify) {
     const fingerprint=()=>{
@@ -595,13 +707,24 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
     if(ctx?.agent?.kind!=='main') return;
     attached=null;
     try {
-      const root=attachedCoreRoot(ctx);
-      if(root) attached={root,owner:selectedOwner(root,ctx)};
+      const root=fs.realpathSync(ctx.cwd);
+      attached={root,owner:selectedOwner(root,ctx),ctx};
     } catch(error) { console.warn('knowledge-core attach refused: '+error.message); }
   }
   function restoreExpected(event) {
     if(!attached) return null;
-    const {root,owner}=attached;
+    const {root,ctx}=attached;
+    let owner=attached.owner;
+    if(!owner && ctx) {
+      const matches=coreAssociations(root,ctx).filter(candidate=>{
+        const state=read(root,candidate.state_ref).value,k=state.execution?.project_knowledge;
+        const boundary=k?.correction_boundary||k?.outstanding_boundary||k?.expected_review;
+        const admission=boundary?lifecyclePointer(root,candidate.workflow_id,boundary,'admitted'):null;
+        return admission && evidence(root,candidate.workflow_id,admission).tool_call_id===event?.parentToolCallId;
+      });
+      if(matches.length>1) throw new Error('ambiguous detached lifecycle admission');
+      owner=matches[0];
+    }
     if(!owner) return null;
     const workflow=owner.workflow_id,state=read(root,owner.state_ref).value;
     const k=pinnedPolicy(root,workflow,state);
@@ -816,7 +939,18 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
   function bind(workflow, ctx) {
     if (!ID.test(workflow ?? '') || !ctx?.cwd) throw new Error('canonical workflow identity required');
     const root = fs.realpathSync(ctx.cwd), session = sessionIdentity(ctx);
-    const key=root+'\0'+session,existing=selectedWorkflows.get(key);
+    const key=root+'\0'+session,selection=selectionHead(root,session);
+    let existing=selectedOwner(root,ctx);
+    // A reconstructed legacy selection still blocks a competing workflow below; an explicit
+    // bind of the same workflow re-verifies and publishes it through the normal path.
+    if(existing && reconstructedOwners.has(existing) && existing.workflow_id===workflow) {
+      selectedWorkflows.delete(key);
+      existing=null;
+    }
+    const advisor=findBoundLedger(root,ctx.sessionManager.getSessionFile(),{active:true});
+    if((existing && existing.workflow_id!==workflow) || (advisor && advisor.workflow_id!==workflow))
+      throw new Error('session_bound_to_other_workflow');
+    if(detachedHolds(root).some(id=>id!==workflow)) throw new Error('detached unresolved worktree; use isolated checkout');
     const current = read(root, ROOT + workflow + '.json');
     if (!liveCandidate(current.value) || current.value.workflow_id !== workflow)
       throw new Error('binding requires live v6 delivery candidate');
@@ -829,12 +963,18 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
       attach(ctx);
       return {status:'already_bound',workflow_id:workflow};
     }
+    const priorProvenance=retainedBinding(root,workflow);
+    if(priorProvenance && verifiedBindingOwner(root,workflow,current.value)!==session)
+      throw new Error('foreign or retired owner; use original recovery or isolated checkout');
+    if(!priorProvenance && detachedHolds(root).includes(workflow))
+      throw new Error('detached workflow requires original durable provenance');
+    reserveBinding(root,ctx.sessionManager.getSessionFile(),workflow,'core',selection?.sha256??null);
     if(!current.value.execution?.project_knowledge?.policy) bootstrap(root,workflow,current);
     const knowledge=pinnedPolicy(root,workflow,read(root,ROOT+workflow+'.json').value);
     verifyWorktree(root,workflow,knowledge);
     let retained=retainedBinding(root,workflow);
     if(!retained) {
-      if(knowledge.recovery_authority || knowledge.owner_transfers?.length)
+      if(hasLineage(workflow,knowledge))
         throw new Error('original durable binding required for enrolled workflow');
       const value={contract:'knowledge-core-session-binding/v1',workflow_id:workflow,
         state_ref:ROOT+workflow+'.json',workspace:root,session_sha256:session};
@@ -848,12 +988,39 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
        identity.state_ref!==ROOT+workflow+'.json'||!sameDirectory(identity.workspace,root)||!SHA.test(identity.session_sha256??''))
       throw new Error('invalid per-workflow session provenance');
     const effective=verifiedBindingOwner(root,workflow,read(root,ROOT+workflow+'.json').value);
-    if((knowledge.contract_profile==='knowledge-core/harness-v1'||knowledge.recovery_authority||knowledge.owner_transfers?.length) && effective!==session)
+    if((knowledge.contract_profile==='knowledge-core/harness-v1'||hasLineage(workflow,knowledge)) && effective!==session)
       throw new Error('foreign or retired owner; use a separate linked worktree');
     const value={...workflowOwner(root,workflow,effective),root,raw_session_path:ctx.sessionManager.getSessionFile()};
+    const head=selection;
+    const proof=coreAssociations(root,ctx).find(item=>item.workflow_id===workflow)?.proof;
+    if(!proof) throw new Error('exact core binding proof unavailable');
+    publishSelection(root,ctx.sessionManager.getSessionFile(),workflow,'bind',
+      [...(head?.value.action==='bind' && head.value.workflow_id===workflow
+        ? head.value.bindings.filter(b=>b.side!=='core') : []),proof],head?.sha256??null);
     selectedWorkflows.set(key,value);
     attach(ctx);
     return {status:'bound',workflow_id:workflow};
+  }
+  function detachProof(workflow,ctx) {
+    const root=fs.realpathSync(ctx.cwd);
+    const matches=coreAssociations(root,ctx);
+    const selected=matches.filter(m=>associationSelected(root,sessionIdentity(ctx),m.workflow_id,m.proof.identity));
+    if(selected.some(m=>m.workflow_id!==workflow)) throw new Error('conflicting core selection');
+    const proof=matches.find(m=>m.workflow_id===workflow)?.proof;
+    if(proof) return proof;
+    const head=selectionHead(root,sessionIdentity(ctx));
+    const prior=head?.value.workflow_id===workflow?head.value.bindings.find(b=>b.side==='core'):null;
+    if(prior && !retainedBinding(root,workflow)) {
+      const current=read(root,ROOT+workflow+'.json');
+      if(!TERMINAL.has(current.value.current_state)) throw new Error('core provenance unavailable');
+      audit(root,workflow);
+      return {...prior,evidence:{ref:ROOT+workflow+'.json',sha256:hash(current.raw)},released:true};
+    }
+    return null;
+  }
+  function detached(ctx) {
+    selectedWorkflows.delete(fs.realpathSync(ctx.cwd)+'\0'+sessionIdentity(ctx));
+    attached={root:fs.realpathSync(ctx.cwd),owner:null,ctx};
   }
   function release(workflow, ctx) {
     if (!ID.test(workflow ?? '') || !ctx?.cwd) throw new Error('canonical workflow identity required');
@@ -915,15 +1082,20 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
           return undefined; // same read-only support-task gate as before()
       }
       const root=fs.realpathSync(ctx.cwd);
-      const owner=selectedOwner(root,ctx)||parentOwner(root,ctx.agent);
+      if(event?.toolName==='workflow_session_detach') return undefined;
+      const owner=selectedOwner(root,ctx,event)||parentOwner(root,ctx.agent);
+      const holds=detachedHolds(root);
+      if(ctx.agent?.kind==='main' && ['knowledge_core_bind','advisor_checkpoint_bind'].includes(event?.toolName) &&
+          holds.length===1 && holds[0]===event.input?.workflow_id) return undefined;
+      if(holds.some(id=>id!==owner?.workflow_id) && !['read','grep','glob','find','ls'].includes(event?.toolName))
+        return fail('detached unresolved worktree; use isolated checkout or original recovery');
       const correction=correctionFor(root,ctx.agent);
       if(correction) {
         if(['write','edit'].includes(event?.toolName)) {
           const state=read(root,ROOT+correction.workflow_id+'.json').value;
           const policy=pinnedPolicy(root,correction.workflow_id,state);
           verifiedOnce(event,'worktree',root,correction.workflow_id,state,null,()=>verifyWorktree(root,correction.workflow_id,policy));
-          verifiedOnce(event,'owner',root,correction.workflow_id,state,correction.native_owner,
-            ()=>requireCurrentOwner(root,correction.workflow_id,state,correction.native_owner));
+          requireCurrentOwner(root,correction.workflow_id,state,correction.native_owner);
           const ref=path.relative(root,path.resolve(root,event.input?.path??'')).split(path.sep).join('/');
           if(!correction.allowed_paths.includes(ref)) return fail('correction writes only canonical allowed artifacts');
           safeFile(root,ref,true);
@@ -945,11 +1117,11 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
       if(owner) {
         const state=read(root,owner.state_ref).value;
         const k=state.execution?.project_knowledge;
-        if(k?.contract_profile==='knowledge-core/harness-v1'||k?.recovery_authority||k?.owner_transfers?.length) {
+        if(k?.contract_profile==='knowledge-core/harness-v1'||hasLineage(owner.workflow_id,k)) {
           const policy=pinnedPolicy(root,owner.workflow_id,state);
           verifiedOnce(event,'worktree',root,owner.workflow_id,state,null,()=>verifyWorktree(root,owner.workflow_id,policy));
           const session=ctx.agent?.kind==='main'?sessionIdentity(ctx):owner.session_sha256;
-          verifiedOnce(event,'owner',root,owner.workflow_id,state,session,()=>requireCurrentOwner(root,owner.workflow_id,state,session));
+          requireCurrentOwner(root,owner.workflow_id,state,session);
         }
       }
       if(!['write','edit'].includes(event?.toolName) || typeof event.input?.path!=='string')
@@ -1017,7 +1189,15 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
       if(ctx.agent?.kind==='sub' && correctionFor(root,ctx.agent))
         return fail('correction_execution_forbidden: nested tasks are not allowed');
       if(!marked && readonly) return undefined;
-      const selectedSession=selectedOwner(root,ctx);
+      const selectedSession=selectedOwner(root,ctx,event);
+      // An unavailable session file skips this check so the selected-identity diagnostic below
+      // (or the later identity requirement) reports it, as before slice 2.
+      let mainSession=null;
+      if(ctx.agent?.kind==='main') { try { mainSession=sessionIdentity(ctx); } catch { /* reported below */ } }
+      if(mainSession && unsettledSelection(root,mainSession).length)
+        return fail('interrupted session binding requires exact explicit rebind');
+      if(detachedHolds(root).some(id=>id!==selectedSession?.workflow_id))
+        return fail('detached unresolved worktree; use isolated checkout or original recovery');
       if(occupant && selectedSession?.workflow_id!==occupant.workflow_id && ctx.agent?.kind!=='sub')
         return fail('occupied worktree; use a separate linked worktree');
       if(!selectedSession && rawSelection(root,ctx))
@@ -1027,7 +1207,7 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
         const reason=coreNestedReason(ctx.cwd,ctx.agent,ctx.sessionManager?.getSessionFile?.());
         return reason ? fail(reason) : undefined;
       }
-      const selection=marked && !correctionMarked ? boundaryOwner(ctx.cwd,items,sessionIdentity(ctx)) : selectedOwner(ctx.cwd,ctx);
+      const selection=marked && !correctionMarked ? boundaryOwner(ctx.cwd,items,sessionIdentity(ctx)) : selectedOwner(ctx.cwd,ctx,event);
       if(!selection) return correctionMarked ? fail('correction task requires selected workflow') : undefined;
       const owner={...selection};
       const boundState = read(ctx.cwd,owner.state_ref).value;
@@ -1037,7 +1217,7 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
       if(read(ctx.cwd,stopFenceRef(owner.workflow_id),true))
         return fail("durable stop fence prohibits new task admission; reconcile exact boundary");
       const session=sessionIdentity(ctx);
-      verifiedOnce(event,'owner',root,owner.workflow_id,boundState,session,()=>requireCurrentOwner(root,owner.workflow_id,boundState,session));
+      requireCurrentOwner(root,owner.workflow_id,boundState,session);
       if(boundKnowledge.recovery_authority || boundKnowledge.contract_profile==='knowledge-core/harness-v1')
         owner.session_sha256=session; // derived selection, never a binding rewrite
       verifiedOnce(event,'worktree',root,owner.workflow_id,boundState,null,()=>verifyWorktree(root,owner.workflow_id,boundKnowledge));
@@ -1193,5 +1373,5 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
       }
     } catch (error) { return fail(error.message); }
   }
-  return { before, bind, release, guardWrite, lifecycle, attach };
+  return { before, bind, release, guardWrite, lifecycle, attach, detachProof, detached };
 }

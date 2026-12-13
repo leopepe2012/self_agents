@@ -25,6 +25,12 @@ def _candidate_errors(root, state):
             reject("Core validation requires default v6 delivery")
         workflow = state["workflow_id"]
         verify_default_policy(root, state)
+        if ((state["execution"].get("advisor_reconciliation") or {}).get("completion_profile") == "advisor-completion/v1"
+                and state["current_state"] == "COMPLETED"):
+            from advisor_reconciliation_runtime import terminal_errors
+            advisor_issues = terminal_errors(root, state)
+            if advisor_issues:
+                reject("; ".join(advisor_issues))
         from knowledge_native import journal
         journal(root,state)
         k = state["execution"]["project_knowledge"]

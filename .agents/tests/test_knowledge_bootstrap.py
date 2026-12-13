@@ -77,6 +77,23 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(saved["execution"]["advisor_reconciliation"],self.state["execution"]["advisor_reconciliation"])
         self.assertFalse((self.root/self.state["execution"]["advisor_reconciliation"]["ledger_ref"]).exists())
 
+    def test_fresh_advisor_completion_profile_is_pinned_on_bootstrap(self):
+        self.state["execution"]["advisor_reconciliation"] = {
+            "mode": "checkpoint",
+            "ledger_ref": ".agents/orchestration/runtime/fixture-evidence/advisor-concerns.json",
+            "completion_profile": "advisor-completion/v1",
+        }
+        self.persist()
+        try:
+            result = publish(self.root, self.ref, self.digest())
+        except CheckError as exc:
+            self.fail("fresh advisor-completion/v1 enrollment was refused: " + str(exc))
+        self.assertEqual(result["outcome"], "ready")
+        saved = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["execution"]["advisor_reconciliation"]["completion_profile"],
+                         "advisor-completion/v1")
+        self.assertTrue((self.root / saved["execution"]["advisor_reconciliation"]["ledger_ref"]).exists())
+
     def test_pinned_profile_fresh_bootstrap_and_no_downgrade(self):
         from unittest.mock import patch
         from workflow_definition import B1_CONTRACT_PROFILE

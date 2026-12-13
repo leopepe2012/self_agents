@@ -9,6 +9,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { createCoreTaskGuard, coreNestedReason, reserveCoreWriter, releaseCoreWriter } from '../scripts/knowledge-core-task-guard.mjs';
+import { publishSelection, selectionHead, sessionIdentity } from '../scripts/advisor-session.mjs';
 
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const LEGACY_LEASE = '.agents/orchestration/runtime/.knowledge-core-worktree-lease.json';
@@ -650,7 +651,7 @@ test('missing arm and marker cannot bypass bound candidate; wrong marker digest 
   assert.equal(guard.before(f.event,f.ctx).block,true);
 });
 
-test('unrelated unmarked task is admitted while another workflow binding, lease and non-terminal runtime exist', t => {
+test('legacy binding reconstructs selection while an unrelated session remains unselected', t => {
   const f = fixture(t);
   f.put(LEGACY_LEASE,{contract:'knowledge-core-worktree-lease/v1',workflow_id:f.workflow,boundary:f.boundary});
   const other=path.join(f.root,'other.jsonl');
@@ -659,7 +660,114 @@ test('unrelated unmarked task is admitted while another workflow binding, lease 
   const guard=createCoreTaskGuard(()=>assert.fail('must not claim'));
   const ordinary={...f.event,input:{agent:'implementer',task:'ordinary task'}};
   assert.equal(guard.before(ordinary,otherCtx),undefined);
-  assert.equal(guard.before(ordinary,f.ctx),undefined);
+  assert.equal(guard.before(ordinary,f.ctx)?.block,true);
+  const reopened=createCoreTaskGuard(()=>assert.fail('must not claim'));
+  assert.equal(reopened.before(ordinary,f.ctx)?.block,true);
+  assert.throws(()=>reopened.bind('wf-other',f.ctx),/session_bound_to_other_workflow/);
+  const moduleUrl=new URL('../scripts/knowledge-core-task-guard.mjs',import.meta.url).href;
+  const script=`import {createCoreTaskGuard} from ${JSON.stringify(moduleUrl)};
+    const [root,session]=process.argv.slice(1);
+    const ctx={cwd:root,agent:{kind:'main'},sessionManager:{getSessionFile:()=>session}};
+    const result=createCoreTaskGuard().before({toolName:'task',toolCallId:'restart',
+      input:{agent:'implementer',task:'ordinary'}},ctx);
+    console.log(JSON.stringify({blocked:result?.block===true}));`;
+  const result=execFileSync(process.execPath,['--input-type=module','-e',script,f.root,f.sessionFile],{encoding:'utf8'});
+  assert.equal(JSON.parse(result).blocked,true);
+});
+
+test('durable detach head clears reconstructed selection without removing binding', t => {
+  const f=fixture(t);
+  const guard=createCoreTaskGuard(()=>assert.fail('must not claim'));
+  const ordinary={...f.event,input:{agent:'implementer',task:'ordinary'}};
+  assert.equal(guard.before(ordinary,f.ctx)?.block,true);
+  const proof=guard.detachProof(f.workflow,f.ctx);
+  const session=sessionIdentity(f.root,f.sessionFile);
+  publishSelection(f.root,f.sessionFile,f.workflow,'detach',[proof],null);
+  assert.equal(selectionHead(f.root,session.session_sha256).value.action,'detach');
+  const reopened=createCoreTaskGuard(()=>assert.fail('must not claim'));
+  assert.match(reopened.before(ordinary,f.ctx)?.reason,/detached unresolved worktree/);
+  assert.equal(fs.existsSync(path.join(f.root,f.bindingRef)),true);
+});
+
+test('ambiguous legacy bindings refuse selection instead of guessing', t => {
+  const f=fixture(t);
+  const dir='.agents/orchestration/runtime/';
+  const other='wf-other';
+  f.put(dir+other+'.json',{...f.state,workflow_id:other});
+  const binding=JSON.parse(fs.readFileSync(path.join(f.root,f.bindingRef),'utf8'));
+  f.put(dir+other+'-evidence/core-session-binding.json',
+    {...binding,workflow_id:other,state_ref:dir+other+'.json'});
+  const guard=createCoreTaskGuard(()=>assert.fail('must not claim'));
+  assert.throws(()=>guard.bind(f.workflow,f.ctx),/ambiguous legacy core association/);
+});
+
+test('fresh process refuses uncertain binding provenance and ambiguous live terminal matches', t => {
+  const f=fixture(t);
+  const binding=JSON.parse(fs.readFileSync(path.join(f.root,f.bindingRef),'utf8'));
+  const moduleUrl=new URL('../scripts/knowledge-core-task-guard.mjs',import.meta.url).href;
+  const script=`import {createCoreTaskGuard} from ${JSON.stringify(moduleUrl)};
+    const [root,session]=process.argv.slice(1);
+    const ctx={cwd:root,agent:{kind:'main'},sessionManager:{getSessionFile:()=>session}};
+    try { const r=createCoreTaskGuard().before({toolName:'task',toolCallId:'restart',
+      input:{agent:'implementer',task:'ordinary'}},ctx);
+      console.log(JSON.stringify({blocked:r?.block===true,reason:r?.reason??null}));
+    } catch(e) { console.log(JSON.stringify({blocked:true,reason:e.message})); }`;
+  const check=()=>JSON.parse(execFileSync(process.execPath,['--input-type=module','-e',script,f.root,f.sessionFile],{encoding:'utf8'}));
+  const foreign='f'.repeat(64);
+  for(const [name,owner,lineage,blocked] of [
+    ['missing',undefined,{},true],['malformed','bad',{},true],
+    ['own invalid',binding.session_sha256,{},true],
+    ['foreign transfers',foreign,{owner_transfers:[{}]},true],
+    ['foreign recovery',foreign,{recovery_authority:{}},true],
+    ['foreign no lineage',foreign,{},false]
+  ]) {
+    const altered={...binding,contract:'invalid',session_sha256:owner};
+    if(owner===undefined) delete altered.session_sha256;
+    f.put(f.bindingRef,altered);
+    f.put(f.stateRef,{...f.state,execution:{project_knowledge:{...f.state.execution.project_knowledge,...lineage}}});
+    assert.equal(check().blocked,blocked,name);
+  }
+  f.put(f.bindingRef,binding);
+  f.put(f.stateRef,f.state);
+  const other='wf-terminal', dir='.agents/orchestration/runtime/';
+  f.put(dir+other+'.json',{...f.state,workflow_id:other,current_state:'COMPLETED'});
+  f.put(dir+other+'-evidence/core-session-binding.json',{...binding,workflow_id:other,state_ref:dir+other+'.json'});
+  const ambiguous=check();
+  assert.equal(ambiguous.blocked,true);
+  assert.match(ambiguous.reason,/ambiguous/i);
+});
+
+test('invalid unrelated binding cannot reconstruct a selection for this session', t => {
+  const f=fixture(t);
+  const other=path.join(f.root,'other.jsonl');
+  fs.writeFileSync(other,'{}\n');
+  const binding=JSON.parse(fs.readFileSync(path.join(f.root,f.bindingRef),'utf8'));
+  f.put(f.bindingRef,{...binding,session_sha256:hash(Buffer.from(fs.realpathSync(other))),contract:'invalid'});
+  const guard=createCoreTaskGuard(()=>assert.fail('must not claim'));
+  assert.equal(guard.before({...f.event,input:{agent:'implementer',task:'ordinary'}},f.ctx),undefined);
+});
+
+test('missing binding retains durable selection until terminal release is proven', async t => {
+  for (const condition of ['lease','occupant','failed history','verified release']) {
+    await t.test(condition, t => {
+      const f=fixture(t);
+      gitIgnoreRuntime(f);
+      const audit=()=>{if(condition==='failed history') throw Error('invalid history');};
+      const guard=createCoreTaskGuard(()=>assert.fail('must not claim'),undefined,undefined,audit);
+      guard.bind(f.workflow,f.ctx);
+      f.state.current_state='CANCELLED'; f.state.status='cancelled';
+      delete f.state.execution.project_knowledge.outstanding_boundary;
+      f.put(f.stateRef,f.state);
+      fs.unlinkSync(path.join(f.root,f.bindingRef));
+      if(condition==='lease') f.put(LEGACY_LEASE,{workflow_id:f.workflow});
+      if(condition==='occupant') f.put('.agents/orchestration/runtime/.knowledge-core-worktree-occupant.json',{workflow_id:f.workflow});
+      const reopened=createCoreTaskGuard(()=>assert.fail('must not claim'),undefined,undefined,audit);
+      const ordinary={...f.event,input:{agent:'implementer',task:'ordinary'}};
+      const result=reopened.before(ordinary,f.ctx);
+      if(condition==='verified release') assert.equal(result,undefined);
+      else assert.equal(result?.block,true);
+    });
+  }
 });
 
 test('explicit boundary marker resolves only its own workflow despite another non-terminal runtime', t => {
@@ -1185,7 +1293,22 @@ test('VP-011 owner transfer admits the effective owner and refuses the retired s
   assert.equal(retired.reason, EXACT_FOREIGN);
 });
 
-test('VP-008 one task event verifies worktree and owner once', t => {
+test('one unselected event reconstructs the effective transferred owner', t => {
+  const f=enrolledFixture(t);
+  const transfer=runFixture('transfer',{root:f.root,workflow:f.workflow,nextSession:f.nextSession});
+  assert.equal(transfer.rc,0);
+  const guard=createCoreTaskGuard();
+  const event={toolName:'task',toolCallId:'reconstruct',input:{agent:'req_analyzer',task:'ordinary'}};
+  const write=guard.guardWrite(event,f.next);
+  const dry=guard.before(event,f.next,{commit:false});
+  const commit=guard.before(event,f.next);
+  const observed={write,dry,commit};
+  assert.equal(observed.write,undefined);
+  assert.equal(observed.dry?.block,true);
+  assert.equal(observed.commit?.block,true);
+});
+
+test('VP-008 one task event admits the effective owner and verifies worktree once', t => {
   const plain = occupiedLinkedFixture(t);
   const plainRunner = claimRunnerFor(plain.f);
   const plainGuard = createCoreTaskGuard(plainRunner);
@@ -1221,8 +1344,133 @@ test('VP-008 one task event verifies worktree and owner once', t => {
   assert.equal(counts.dry, undefined);
   assert.equal(counts.commit, undefined);
   assert.equal(counts.counts.git, 3);
-  assert.equal(counts.counts.python, 1);
   assert.equal(runner.count(), 1);
+});
+
+test('malformed lineage fails closed with valid binding in a fresh process', async t => {
+  const moduleUrl=new URL('../scripts/knowledge-core-task-guard.mjs',import.meta.url).href;
+  const script=`import {createCoreTaskGuard} from ${JSON.stringify(moduleUrl)};
+    const [root,session,marker]=process.argv.slice(1);
+    const ctx={cwd:root,agent:{kind:'main'},sessionManager:{getSessionFile:()=>session}};
+    const guard=createCoreTaskGuard();
+    const attempt=fn=>{try {const result=fn();return {blocked:result?.block===true,reason:result?.reason??null};}
+      catch(e){return {blocked:true,reason:e.message};}};
+    const reconstruction=attempt(()=>guard.bind('wf-other',ctx));
+    const task=attempt(()=>guard.before({toolName:'task',toolCallId:'fresh',
+      input:{tasks:[{agent:'implementer',task:marker}]}},ctx,{commit:false}));
+    const write=attempt(()=>guard.guardWrite({toolName:'write',input:{path:'src/a.py'}},ctx));
+    console.log(JSON.stringify({reconstruction,task,write}));`;
+  const variants=[
+    ['transfers object',{owner_transfers:{}}],
+    ['transfers null',{owner_transfers:null}],
+    ['transfers string',{owner_transfers:'x'}],
+    ['transfers malformed pointer',{owner_transfers:[{}]}],
+    ['transfers outside',{owner_transfers:[{ref:'outside/x',sha256:'a'.repeat(64)}]}],
+    ['authority null',{recovery_authority:null}],
+    ['authority object',{recovery_authority:{}}],
+    ['authority malformed pointer',{recovery_authority:{ref:'x',sha256:'bad'}}]
+  ];
+  for(const [name,lineage] of variants) await t.test(name, t=>{
+    const f=fixture(t);
+    gitIgnoreRuntime(f);
+    Object.assign(f.state.execution.project_knowledge,lineage);
+    f.put(f.stateRef,f.state);
+    const marker=f.event.input.tasks[0].task;
+    const result=JSON.parse(execFileSync(process.execPath,
+      ['--input-type=module','-e',script,f.root,f.sessionFile,marker],{encoding:'utf8'}));
+    for(const surface of ['reconstruction','task','write']) {
+      assert.equal(result[surface].blocked,true,`${name} ${surface}: ${JSON.stringify(result[surface])}`);
+      assert.match(result[surface].reason,/invalid (owner transfer|recovery authority) lineage/,`${name} ${surface}`);
+    }
+  });
+});
+
+test('foreign binding reconstruction preserves malformed lineage errors', async t => {
+  const moduleUrl=new URL('../scripts/knowledge-core-task-guard.mjs',import.meta.url).href;
+  const script=`import {createCoreTaskGuard} from ${JSON.stringify(moduleUrl)};
+    const [root,session]=process.argv.slice(1);
+    const ctx={cwd:root,agent:{kind:'main'},sessionManager:{getSessionFile:()=>session}};
+    try {
+      const r=createCoreTaskGuard().before({toolName:'task',toolCallId:'foreign',
+        input:{agent:'implementer',task:'ordinary'}},ctx);
+      console.log(JSON.stringify({blocked:r?.block===true,reason:r?.reason??null}));
+    } catch(e) { console.log(JSON.stringify({blocked:true,reason:e.message})); }`;
+  const prefix='.agents/orchestration/runtime/wf-test-evidence/';
+  const pointer={ref:prefix+'authority.json',sha256:'a'.repeat(64)};
+  const cases=[
+    ['authority null',{recovery_authority:null},'invalid recovery authority lineage'],
+    ['authority zero',{recovery_authority:0},'invalid recovery authority lineage'],
+    ['authority empty',{recovery_authority:''},'invalid recovery authority lineage'],
+    ['authority false',{recovery_authority:false},'invalid recovery authority lineage'],
+    ['transfers null',{owner_transfers:null},'invalid owner transfer lineage'],
+    ['transfers zero',{owner_transfers:0},'invalid owner transfer lineage'],
+    ['transfer null',{owner_transfers:[null]},'invalid owner transfer lineage'],
+    ['transfer outside',{owner_transfers:[{ref:'outside/file',sha256:'a'.repeat(64)}]},'invalid owner transfer lineage'],
+    ['transfer bad digest',{owner_transfers:[{ref:prefix+'transfer.json',sha256:'bad'}]},'invalid owner transfer lineage'],
+    ['knowledge empty','', 'invalid project knowledge'],
+    ['knowledge zero',0, 'invalid project knowledge'],
+    ['empty lineage',{owner_transfers:[]},null],
+    ['valid authority',{recovery_authority:pointer},'advisor_fresh_enrollment_unverified'],
+    ['valid transfer',{owner_transfers:[pointer]},'advisor_fresh_enrollment_unverified']
+  ];
+  for(const [name,lineage,reason] of cases) await t.test(name, t => {
+    const f=fixture(t);
+    const binding=JSON.parse(fs.readFileSync(path.join(f.root,f.bindingRef),'utf8'));
+    f.put(f.bindingRef,{...binding,session_sha256:'f'.repeat(64)});
+    f.state.execution.project_knowledge=typeof lineage==='object' && lineage!==null
+      ? {...f.state.execution.project_knowledge,...lineage} : lineage;
+    f.state.execution.advisor_reconciliation={completion_profile:'advisor-completion/v1'};
+    f.put(f.stateRef,f.state);
+    const result=JSON.parse(execFileSync(process.execPath,
+      ['--input-type=module','-e',script,f.root,f.sessionFile],{encoding:'utf8'}));
+    assert.equal(result.blocked,reason!==null,JSON.stringify(result));
+    if(reason!==null) assert.match(result.reason,new RegExp(reason));
+    else assert.equal(result.reason,null);
+  });
+});
+
+test('same event revalidates each retained owner evidence dependency', async t=>{
+  for(const piece of ['authority','trust-choice','retirement','state snapshot','transfer']) await t.test(piece,t=>{
+    const f=enrolledFixture(t);
+    const transfer=runFixture('transfer',{root:f.root,workflow:f.workflow,nextSession:f.nextSession});
+    assert.equal(transfer.rc,0);
+    const state=f.readState(), k=state.execution.project_knowledge;
+    const authority=JSON.parse(fs.readFileSync(path.join(f.root,k.recovery_authority.ref),'utf8'));
+    const transferRecord=JSON.parse(fs.readFileSync(path.join(f.root,k.owner_transfers[0].ref),'utf8'));
+    const retirement=JSON.parse(fs.readFileSync(path.join(f.root,transferRecord.declaration.ref),'utf8'));
+    const refs={
+      authority:k.recovery_authority.ref,
+      'trust-choice':authority.trust_choice.ref,
+      retirement:transferRecord.declaration.ref,
+      transfer:k.owner_transfers[0].ref,
+      'state snapshot':'.agents/orchestration/runtime/'+f.workflow+'-evidence/core-owner-state-'+retirement.state_sha256+'.bin'
+    };
+    const guard=createCoreTaskGuard();
+    guard.bind(f.workflow,f.next);
+    const event={toolName:'bash',input:{command:'true'}};
+    assert.equal(guard.guardWrite(event,f.next),undefined);
+    fs.unlinkSync(path.join(f.root,refs[piece]));
+    const verdict=guard.guardWrite(event,f.next);
+    assert.equal(verdict?.block,true,`${piece}: ${JSON.stringify(verdict)}`);
+  });
+});
+
+test('terminal release audit is repeated after history evidence changes', t=>{
+  const f=fixture(t);
+  gitIgnoreRuntime(f);
+  const historyPath=path.join(f.root,f.state.history[0].ordinary_decision.ref);
+  const expected=fs.readFileSync(historyPath);
+  const audit=()=>assert.deepEqual(fs.readFileSync(historyPath),expected);
+  const guard=createCoreTaskGuard(()=>assert.fail('must not claim'),undefined,undefined,audit);
+  guard.bind(f.workflow,f.ctx);
+  f.state.current_state='CANCELLED'; f.state.status='cancelled';
+  delete f.state.execution.project_knowledge.outstanding_boundary;
+  f.put(f.stateRef,f.state);
+  fs.unlinkSync(path.join(f.root,f.bindingRef));
+  const ordinary={...f.event,input:{agent:'implementer',task:'ordinary'}};
+  assert.equal(guard.before(ordinary,f.ctx),undefined);
+  fs.writeFileSync(historyPath,'{}');
+  assert.equal(guard.before(ordinary,f.ctx)?.block,true);
 });
 
 test('VP-009 the memo does not cross events, ignores changed bytes and never caches failures', t => {

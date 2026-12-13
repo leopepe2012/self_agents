@@ -158,7 +158,7 @@ def final_test(root, state):
 def verify_advisor_after_review(root,state,*,allow_outstanding):
     # Reuse the existing read-only CLI: never collect, decide or synthesize
     # an acknowledgement here. The current CODE_REVIEW state is persisted.
-    mode=state["execution"].get("advisor_reconciliation",{}).get("mode")
+    mode=(state["execution"].get("advisor_reconciliation") or {}).get("mode")
     if mode not in ("checkpoint","enforce"):
         return
     import subprocess
@@ -217,9 +217,11 @@ def build_decision(root,state,event,target,fields):
     require_profile_writer(state["execution"]["project_knowledge"])
     _,guard=transition_edge(root,state,event,target)
     allowed={"rationale","evidence","plan_check","approval_ref","advisor_check",
-             "advisor_concern_ids","recovery_resolution","admission_refusal","entry_sequence","cancel_confirmation","operational_blocker"}
+             "advisor_concern_ids","advisor_decision","recovery_resolution","admission_refusal","entry_sequence","cancel_confirmation","operational_blocker"}
     if not isinstance(fields,dict) or set(fields)-allowed:
         reject("Decision draft requires explicit ordinary fields, not identity or completion overrides")
+    if "advisor_decision" in fields and (state["execution"].get("advisor_reconciliation") or {}).get("completion_profile")!="advisor-completion/v1":
+        reject("Advisor completion decision requires fresh creation-pinned A enrollment")
     decision={**copy.deepcopy(fields),"contract":"orchestrator-transition-decision/v1",
               "workflow_id":state["workflow_id"],"from_state":state["current_state"],
               "event":event,"to_state":target,"guard":guard}
@@ -287,6 +289,10 @@ def proposal(root, state, request, *, audit=None):
     from workflow_definition import require_profile_writer
     require_profile_writer(k)
     workflow = state["workflow_id"]
+    from advisor_reconciliation_runtime import enrollment_errors
+    advisor_issues = enrollment_errors(root, state)
+    if advisor_issues:
+        reject("; ".join(advisor_issues))
     if any(k.get(key) for key in ("outstanding_boundary", "expected_review", "dispatch_claim")):
         reject("Resolve outstanding core work before transition")
     if k.get("plan_control_window"):
@@ -310,6 +316,8 @@ def proposal(root, state, request, *, audit=None):
     validate_decision(decision,workflow,
                       {"from_state":source,"event":event,"to_state":target,"guard":guard},
                       strict=default_live_enabled(),new_write=True)
+    if "advisor_decision" in decision and (state["execution"].get("advisor_reconciliation") or {}).get("completion_profile")!="advisor-completion/v1":
+        reject("Advisor completion decision cannot grant new legacy authority")
     for ref in decision["evidence"]:
         pointer(root, workflow, ref, json=False)
     if default_live_enabled() and target=="PLAN_REVIEW":
@@ -453,8 +461,10 @@ def proposal(root, state, request, *, audit=None):
             receipt=pointer(root,workflow,resolution["receipt"])
             if receipt.get("stage_dependencies")!=dependencies:
                 reject("Preparation dependencies changed since resolution")
+        advisor_profile=(state["execution"].get("advisor_reconciliation") or {}).get("completion_profile")
         if source=="CODE_REVIEW" and event in ("review_accepted","findings_found") and not advisor_route:
-            audit["advisor"]=verify_advisor_after_review(root,state,allow_outstanding=event=="findings_found")
+            if not (advisor_profile=="advisor-completion/v1" and event=="review_accepted" and target=="COMPLETED"):
+                audit["advisor"]=verify_advisor_after_review(root,state,allow_outstanding=event=="findings_found")
         if source=="CODE_REVIEW" and event=="blocked" and "completed_review_cycle" in resolution:
             audit["advisor"]=verify_advisor_after_review(root,state,allow_outstanding=True)
         if payload is not None and source in ("PRE_IMPLEMENT_TESTING","TESTING"):
@@ -486,6 +496,13 @@ def proposal(root, state, request, *, audit=None):
         if not same_reconciliation(receipt, pointer(root,workflow,request["completion"])) or receipt.get("outcome") not in PASS:
             reject("Current completion evidence differs or is not successful")
         result["execution"]["project_knowledge"]["completion"] = request["completion"]
+        if (state["execution"].get("advisor_reconciliation") or {}).get("completion_profile")=="advisor-completion/v1":
+            from advisor_reconciliation_runtime import prepare_completion
+            projection, observed = prepare_completion(root,state,decision)
+            result["execution"]["advisor_reconciliation"].update(projection)
+            audit["advisor"] = observed["raw_verdict"]
+            audit["advisor_completion"] = projection["terminal_assessment"]
+            audit["advisor_assessment"] = observed
     elif "completion" in request:
         reject("Completion evidence applies only to terminal completion")
     agent, approval_required, terminal = states[target]
@@ -688,7 +705,8 @@ def _publish(root, ref, expected, request, *, update=False):
         ignored_runtime_ref(root,workflow,ref)
         target = root / ref
         boundary="lock"
-        with state_lock(target,expected,operation="ordinary-publish" if update else "transition-publish") as guard:
+        from advisor_reconciliation_runtime import completion_fence
+        with state_lock(target,expected,operation="ordinary-publish" if update else "transition-publish") as guard, completion_fence(root,state,request,update=update):
             boundary="validation"
             validate(root,state,target)
             from runtime_state_publication import lock_path
@@ -712,6 +730,9 @@ def _publish(root, ref, expected, request, *, update=False):
                     worktree.require_parent_idle(root,workflow)
                     if implementation_exit_aggregate(root,state)!=aggregate_proof:
                         reject("Implementation exit aggregate changed before CAS")
+                if audit.get("advisor_completion"):
+                    from advisor_reconciliation_runtime import verify_live_completion
+                    verify_live_completion(root,state,updated["execution"]["advisor_reconciliation"],audit["advisor_assessment"])
                 boundary="replace"
                 replace_locked(staged,target,expected)
                 boundary="cleanup"

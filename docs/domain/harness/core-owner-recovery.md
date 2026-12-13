@@ -18,6 +18,10 @@ Recover an explicitly enrolled workflow owner without rebinding silently or rewr
 - If publication outcome is ambiguous, `reconcile_retirement` verifies the exact state-published pointer against the retained chain and closed records. An absent pointer is not published; a committed pointer is not replayable. Cleanup eligibility is separate from publication status. The operator command may report committed with unknown cleanup state; if the workflow advanced, do not clean its current controls or roll back.
 - Historical owner audit verifies the actual authority and transfer bytes once per audit, checks each retained ordinary history prefix and boundary ordinal/epoch/owner, and never reuses this proof for live mutation. Native admission verifies the effective owner against the retained binding; a foreign/retired owner cannot reuse stale session selection. Worktree identity, current boundary owner/epoch, and unresolved correction/claim state are checked before transfer. Mutation recovery uses trusted controls at the original baseline frontier; review recovery requires equivalent retained reconciliation. See [core admission](./core-admission.md) for the shared guards.
 
+- `workflow_session_detach` changes session selection only. Original durable binding, effective owner/epoch, owner-transfer chain, claims, leases, partial recovery, pending reviewer and callback provenance remain authoritative. It never calls terminal release or signed/local recovery.
+- A committed external selection head prevents automatic resurrection after runtime writes/reopen; only an explicitly validated reselect can restore the original association. A corrupt advisor source proves no side. Unresolved detached work remains writer-excluded in this checkout, including old profiles without an occupant.
+- Original admitted core/native lifecycle may finish against its exact call and authority after detach; late advisor association must not target a successor or replace pending review. Leaving a session does not prove cessation, authorize an attempt, repair history or grant a new owner.
+
 ## Reasons and decisions
 
 The user explicitly accepted local cooperative trust rather than requiring key provisioning. It does not protect against a same-OS agent or process deliberately forging declarations, driving the console or bypassing guards. It is not independent attestation, process fencing or a sandbox. The distinct local authority contract makes older readers reject the entire enrolled instance rather than admit its retired owner.
@@ -47,5 +51,7 @@ Installed operator-console acceptance, independent supervisor provisioning, othe
 Source-delta review at [`3d12569`](https://github.com/chiendao1808/self_agents/blob/3d12569c9918861fec68c4692475c36cda099a18/docs/domain/index.md): static review of changes to the indexed sources since the previous substantive document commit; no installed acceptance, test pass or release approval is inferred.
 
 ## Change history
+
+- Separated session escape from retained ownership/recovery authority: [approved slice-2 plan](../../../.agents/plans/2026-12-12-flexible-guards/slice-2/implementation-plan.md).
 
 - Added local cooperative recovery and signed isolation: [approved remediation plan](https://github.com/chiendao1808/self_agents/blob/6ad38713aa0227d74fcfd3bbcfd22d4c380c5841/.agents/plans/2026-11-29-local-owner-recovery-r3/implementation-plan.md).

@@ -151,15 +151,11 @@ test('DIRECT session without workflow state never gets a checkpoint obligation',
   assert.equal(fs.existsSync(f.ledgerFile),false);
 });
 
-test('pending successful reviewer blocks downstream dispatch and mixed reviewer batches',t=>{
+test('pending successful reviewer does not veto otherwise allowed dispatch or replace its evidence',t=>{
   const f=fixture(t);nativeReview(f);
-  let blocked=f.taskEvent({agent:'implementer'},'implement-before-reconcile');
-  assert.equal(blocked?.block,true);
-  assert.match(blocked.reason,/pending|not_acknowledged/);
-  blocked=f.taskEvent({context:'mixed',tasks:[{agent:'code_reviewer'},{agent:'tester'}]},'mixed');
-  assert.equal(blocked?.block,true);
-  blocked=f.reviewer('second-reviewer');
-  assert.equal(blocked?.block,true,'cannot silently overlap an unacknowledged completed review');
+  assert.equal(f.taskEvent({agent:'implementer'},'implement-before-reconcile'),undefined);
+  assert.equal(f.taskEvent({context:'mixed',tasks:[{agent:'code_reviewer'},{agent:'tester'}]},'mixed'),undefined);
+  assert.equal(f.reviewer('second-reviewer'),undefined);
   assert.equal(loadLedger(f.root,f.workflowId).pending_review.state,'pending');
 });
 
@@ -172,7 +168,7 @@ test('accepted reviewer reconciles once; non-review dispatch after clean receipt
   assert.deepEqual(fs.readFileSync(f.ledgerFile),before);
 });
 
-test('material unresolved concern blocks normal dispatch but allows established remediation route',t=>{
+test('material unresolved concern does not veto dispatch or established remediation route',t=>{
   const f=fixture(t);
   // Insert a known advisor note before one-shot review reconciliation.
   fs.appendFileSync(path.join(f.advisorDir,'__advisor.jsonl'),JSON.stringify({
@@ -184,9 +180,7 @@ test('material unresolved concern blocks normal dispatch but allows established 
   nativeReview(f); f.finishReview();
   const ledger=loadLedger(f.root,f.workflowId);
   assert.equal(ledger.concerns.length,1);
-  const blocked=f.taskEvent({agent:'implementer'},'early-implement');
-  assert.equal(blocked?.block,true);
-  assert.match(blocked.reason,/untriaged_material/);
+  assert.equal(f.taskEvent({agent:'implementer'},'early-implement'),undefined);
   f.runtime.current_state='REMEDIATION';f.saveRuntime();
   assert.equal(f.taskEvent({agent:'implementer'},'remediation-implement'),undefined,
     'existing workflow remediation guards retain mutation/approval authority');
@@ -200,22 +194,33 @@ test('failed reviewer may be redispatched in the same active review state',t=>{
   assert.equal(loadLedger(f.root,f.workflowId).pending_review.state,'pending');
 });
 
-test('report replaced after reconciliation denies next downstream task without rescanning',t=>{
+test('report replaced after reconciliation does not veto dispatch or rewrite evidence',t=>{
   const f=fixture(t);nativeReview(f);f.finishReview();
   fs.writeFileSync(f.reportFile,'{"accepted":false}\n');
   const original=fs.readFileSync(f.ledgerFile);
-  const blocked=f.taskEvent({agent:'tester'},'stale');
-  assert.equal(blocked?.block,true);
-  assert.match(blocked.reason,/review_report_stale/);
+  assert.equal(f.taskEvent({agent:'tester'},'stale'),undefined);
   assert.deepEqual(fs.readFileSync(f.ledgerFile),original);
 });
 
-test('terminal checkpoint guard is read-only; missing receipt blocks and clean receipt passes',async t=>{
+test('completion assessment requests a decision for an unresolved review receipt',t=>{
+  const f=fixture(t);nativeReview(f);
+  const before=fs.readFileSync(f.ledgerFile);
+  let assessment, diagnostic;
+  try {
+    assessment=run(['completion-assessment','--root',f.root,'--workflow-id',f.workflowId]);
+  } catch (error) {
+    diagnostic=error.message;
+  }
+  assert.ok(assessment, `completion-assessment must be available: ${diagnostic}`);
+  assert.equal(assessment.decision_required,true);
+  assert.deepEqual(fs.readFileSync(f.ledgerFile),before);
+});
+
+test('terminal checkpoint stop is read-only and does not veto a missing receipt',async t=>{
   const f=fixture(t);nativeReview(f);
   f.runtime.current_state='COMPLETED';f.runtime.status='completed';f.saveRuntime();
   const ledgerBefore=fs.readFileSync(f.ledgerFile);
-  const blocked=await f.handles.get('session_stop')({},f.ctx);
-  assert.equal(blocked?.decision,'block');
+  assert.equal(await f.handles.get('session_stop')({},f.ctx),undefined);
   assert.deepEqual(fs.readFileSync(f.ledgerFile),ledgerBefore);
   // Restore the review state to generate the normal accepted receipt.
   f.runtime.current_state='CODE_REVIEW';f.runtime.status='running';f.saveRuntime();
@@ -226,13 +231,12 @@ test('terminal checkpoint guard is read-only; missing receipt blocks and clean r
   assert.deepEqual(fs.readFileSync(f.ledgerFile),verified);
 });
 
-test('review obligation persists through extension re-initialization; guard does not need event memory',t=>{
+test('review obligation survives extension re-initialization without vetoing dispatch',t=>{
   const f=fixture(t);nativeReview(f);
   const fresh=f.setupHook();
-  const blocked=fresh.handles.get('tool_call')({toolName:'task',toolCallId:'new-dispatch',
-    input:{agent:'tester'}},f.ctx);
-  assert.equal(blocked?.block,true);
-  assert.match(blocked.reason,/pending|not_acknowledged/);
+  assert.equal(fresh.handles.get('tool_call')({toolName:'task',toolCallId:'new-dispatch',
+    input:{agent:'tester'}},f.ctx),undefined);
+  assert.equal(loadLedger(f.root,f.workflowId).pending_review.state,'pending');
 });
 
 test('one main session cannot silently bind to two checkpoint workflows',t=>{

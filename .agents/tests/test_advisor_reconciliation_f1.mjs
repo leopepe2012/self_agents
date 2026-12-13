@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import { test } from 'node:test';
 import advisorReconciliationGate from '../../.omp/extensions/advisor-reconciliation-gate.mjs';
 import { findBoundLedger, loadLedger } from '../scripts/advisor-reconciliation-core.mjs';
+import { sessionIdentity, sessionInventory } from '../scripts/advisor-session.mjs';
 
 function setup(t, { mode = 'checkpoint', workflowId = 'F1_WF', withAdvisor = true } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'advisor-f1-'));
@@ -49,12 +50,53 @@ function setup(t, { mode = 'checkpoint', workflowId = 'F1_WF', withAdvisor = tru
     registered, handlers, bus, context, bind, ledgerFile };
 }
 
+test('held checkpoint session can be detached without deleting its evidence', async t => {
+  const f = setup(t);
+  assert.equal((await f.bind()).details.status, 'bound');
+  const before = fs.readFileSync(f.ledgerFile);
+  const detach = f.registered.find(tool => tool.name === 'workflow_session_detach');
+  assert.ok(detach, 'workflow_session_detach must be registered');
+  const result = await detach.execute('detach-call', {workflow_id: f.workflowId}, undefined, () => {}, f.context);
+  assert.notEqual(result.isError, true);
+  assert.deepEqual(fs.readFileSync(f.ledgerFile), before);
+});
+
+test('Windows case alias preserves advisor detach selection across reopen', async t => {
+  if (process.platform !== 'win32') return t.skip('Windows case-insensitive path required');
+  const f = setup(t);
+  const alias = { ...f.context, cwd: f.root.toUpperCase(),
+    sessionManager: { getSessionFile: () => f.mainFile.toUpperCase() } };
+  assert.equal((await f.bind()).details.status, 'bound');
+  assert.equal(findBoundLedger(alias.cwd, alias.sessionManager.getSessionFile(), {active:true}).workflow_id, f.workflowId);
+  const identity = sessionIdentity(f.root, f.mainFile);
+  assert.equal(sessionInventory(alias.cwd, {session_sha256:identity.session_sha256}).selection.workflow_id, f.workflowId);
+  const detach = f.registered.find(tool => tool.name === 'workflow_session_detach');
+  const result = await detach.execute('detach-alias', {workflow_id: f.workflowId}, undefined, () => {}, alias);
+  assert.notEqual(result.isError, true, JSON.stringify(result));
+  assert.equal(findBoundLedger(f.root, f.mainFile, {active:true}), null);
+  assert.equal(findBoundLedger(f.root, f.mainFile).workflow_id, f.workflowId);
+  const handlers = new Map(), bus = new Map(), tools = [];
+  const zod = {object: shape => ({shape}), string: () => ({regex: pattern => ({pattern})})};
+  advisorReconciliationGate({zod, on:(name, fn)=>handlers.set(name, fn),
+    events:{on:(name, fn)=>bus.set(name, fn)}, registerTool: tool=>tools.push(tool)});
+  const bind = tools.find(tool=>tool.name==='advisor_checkpoint_bind');
+  const rebound = await bind.execute('rebind', {workflow_id:f.workflowId}, undefined, ()=>{}, alias);
+  assert.equal(rebound.details?.status, 'bound', JSON.stringify(rebound));
+  const child = path.join(f.sessions, 'reviewer.jsonl');
+  fs.writeFileSync(child, '{}\n');
+  assert.equal(handlers.get('tool_call')({toolName:'task', toolCallId:'reopened-review',
+    input:{agent:'code_reviewer', task:'review'}}, alias), undefined);
+  bus.get('task:subagent:lifecycle')({agent:'code_reviewer', status:'completed', id:'reopened-child',
+    parentToolCallId:'reopened-review', index:0, sessionFile:child});
+  assert.equal(loadLedger(f.root, f.workflowId).pending_review.state, 'pending');
+});
+
 test('F1 preserves its essential role-bound bootstrap alongside native and core knowledge tools', t => {
   const f = setup(t);
   const tools = new Map(f.registered.map(tool => [tool.name, tool]));
-  assert.equal(f.registered.length, 4);
+  assert.equal(f.registered.length, 5);
   assert.deepEqual([...tools.keys()].sort(), [
-    'advisor_checkpoint_bind', 'knowledge_core_bind', 'knowledge_core_release', 'knowledge_dispatch_arm'
+    'advisor_checkpoint_bind', 'knowledge_core_bind', 'knowledge_core_release', 'knowledge_dispatch_arm', 'workflow_session_detach'
   ]);
   const native = tools.get('knowledge_dispatch_arm');
   assert.deepEqual(Object.keys(native.parameters.shape), ['workflow_id', 'dispatch_id', 'role']);
@@ -233,7 +275,7 @@ test('F1 DIRECT session does not register workflow until explicitly called', asy
   assert.equal(fs.existsSync(f.ledgerFile), false);
 });
 
-test('advisor rejects pending reviewer before consuming armed core dispatch claim', async t=>{
+test('advisor warning does not bypass independent core claim admission', async t=>{
   const f=setup(t);
   assert.equal((await f.bind()).details.status,'bound');
   const call=f.handlers.get('tool_call');
@@ -264,11 +306,17 @@ test('advisor rejects pending reviewer before consuming armed core dispatch clai
     workflow_id:f.workflowId,state_ref:root+f.workflowId+'.json',workspace:fs.realpathSync(f.root),
     session_sha256:hash(Buffer.from(fs.realpathSync(f.mainFile)))});
   put(root+'.knowledge-core-worktree-lease.json',{contract:'knowledge-core-worktree-lease/v1',workflow_id:f.workflowId,boundary});
-  const before=fs.readFileSync(f.runtimeFile), beforeFiles=fs.readdirSync(path.join(f.root,prefix)).sort();
+  const before=fs.readFileSync(f.runtimeFile);
+  const evidenceDir=path.join(f.root,prefix);
+  const beforeFiles=new Map(fs.readdirSync(evidenceDir).map(name=>[name,fs.readFileSync(path.join(evidenceDir,name))]));
   const verdict=call({toolName:'task',toolCallId:'next-review-tool',input:{agent:'code_reviewer',
     task:'Review\nKNOWLEDGE_CORE_BOUNDARY next-review '+boundary.sha256}},f.context);
-  assert.equal(verdict.block,true);
-  assert.match(verdict.reason,/previous reviewer completion is still pending/);
+  assert.equal(verdict?.block, true, 'synthetic core policy must refuse admission');
+  assert.match(verdict.reason, /^Knowledge core candidate:/);
+  assert.doesNotMatch(verdict.reason, /previous reviewer completion is still pending/);
   assert.deepEqual(fs.readFileSync(f.runtimeFile),before);
-  assert.deepEqual(fs.readdirSync(path.join(f.root,prefix)).sort(),beforeFiles);
+  for (const [name, bytes] of beforeFiles) {
+    assert.deepEqual(fs.readFileSync(path.join(evidenceDir,name)),bytes);
+  }
+  assert.equal(loadLedger(f.root,f.workflowId).pending_review.state,'pending');
 });

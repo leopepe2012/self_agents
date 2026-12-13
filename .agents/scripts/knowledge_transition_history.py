@@ -22,8 +22,10 @@ def provenance_value(state,result,request,audit):
            "plan_check":k.get("plan_check"),"blocker":copy.deepcopy(state["execution"].get("blocker")),
            "testing_source":state["testing"].get("source_state"),
            "resolution":audit.get("resolution"),"advisor":audit.get("advisor"),
-           "advisor_mode":state["execution"].get("advisor_reconciliation",{}).get("mode"),
+           "advisor_mode":(state["execution"].get("advisor_reconciliation") or {}).get("mode"),
            "completion":request.get("completion")}
+    if audit.get("advisor_completion") is not None:
+        value["advisor_completion"] = audit["advisor_completion"]
     if "contract_profile" in k:
         value["contract_profile"]=k["contract_profile"]
     if audit.get("admission_refusal") is not None:
@@ -70,6 +72,13 @@ def validate_decision(d, workflow, entry, *, strict, new_write=False):
                 or not d["operational_blocker"] or d["operational_blocker"] not in d["evidence"]
                 or any(d.get(key) is not None for key in ("admission_refusal","recovery_resolution","advisor_check","advisor_concern_ids","cancel_confirmation"))):
             reject("Operational blocker requires original resumable BLOCKED route and exclusive diagnostic evidence")
+    if "advisor_decision" in d:
+        if (entry["from_state"] != "CODE_REVIEW" or entry["event"] != "review_accepted"
+                or entry["to_state"] != "COMPLETED" or not d["advisor_decision"]
+                or d["advisor_decision"] not in d["evidence"]
+                or any(d.get(k) is not None for k in ("cancel_confirmation", "operational_blocker",
+                    "admission_refusal", "recovery_resolution", "advisor_check", "advisor_concern_ids"))):
+            reject("Advisor completion decision is exclusive to review_accepted completion")
     if new_write and "completion" in d:
         reject("completion belongs to the transition request, not the ordinary decision")
     if entry["to_state"]!="PLAN_REVIEW":
@@ -143,6 +152,14 @@ def verify_entry(root,state,i,ref,*,strict,historical,new_write=False,retained=N
     for p in d["evidence"]:
         pointer(root,workflow,retained_evidence_pointer(p,retained or {}),json=False,historical=historical)
     source,event,target=h["from_state"],h["event"],h["to_state"]
+    if d.get("advisor_decision") is not None and v.get("advisor_completion") is None:
+        reject("Historical advisor debt requires pinned A terminal provenance")
+    completion_profile=(state["execution"].get("advisor_reconciliation") or {}).get("completion_profile")
+    if v.get("advisor_completion") is not None and (
+            completion_profile!="advisor-completion/v1" or (source,event,target)!=("CODE_REVIEW","review_accepted","COMPLETED")):
+        reject("Advisor terminal provenance is exclusive to A completion")
+    if completion_profile=="advisor-completion/v1" and target=="COMPLETED" and not v.get("advisor_completion"):
+        reject("Historical A completion requires its retained assessment")
     approval=v["approval"]
     if strict and target=="PLAN_REVIEW" and (not v.get("review_plan_check") or not d.get("plan_check")):
         reject("Historical plan review lacks mandatory preapproval plan check")
@@ -310,7 +327,17 @@ def verify(root,state,intents,records):
                 reject("Historical core transition differs from ordinary return")
             advisor=v.get("advisor")
             needs_advisor=source=="CODE_REVIEW" and (event in ("review_accepted","findings_found") or (event=="blocked" and "completed_review_cycle" in e)) and v.get("advisor_mode") in ("checkpoint","enforce")
-            if needs_advisor:
+            if needs_advisor and v.get("advisor_completion") is not None:
+                block=(state["execution"].get("advisor_reconciliation") or {})
+                if (block.get("completion_profile")!="advisor-completion/v1" or target!="COMPLETED"
+                        or event!="review_accepted" or v["advisor_completion"]!=block.get("terminal_assessment")
+                        or d.get("advisor_decision")!=block.get("completion_decision")):
+                    reject("Historical advisor completion identity differs")
+                from advisor_reconciliation_runtime import terminal_errors
+                issues=terminal_errors(root,state)
+                if issues:
+                    reject("; ".join(issues))
+            elif needs_advisor:
                 allowed={"pass"} if event=="review_accepted" else {"pass","needs_resolution"}
                 if not isinstance(advisor,dict) or advisor.get("workflow_id")!=workflow or advisor.get("status") not in allowed or advisor.get("problems")!=[]:
                     reject("Historical advisor check differs from review route")

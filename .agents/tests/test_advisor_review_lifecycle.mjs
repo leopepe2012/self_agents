@@ -80,7 +80,7 @@ test('unbound/direct sessions do not create ledger or false positive', t => {
   try { f.dispatch(); f.lifecycle(); }
   finally { console.warn = beforeWarn; }
   assert.equal(fs.existsSync(f.ledgerFile), false);
-  assert.match(seen.join(' '), /binding_unknown|unmatched_parent_call/);
+  assert.deepEqual(seen, [], 'ordinary direct sessions should not emit false diagnostics');
 });
 
 test('child and unrelated task calls cannot establish reviewer workflow binding', t => {
@@ -111,6 +111,33 @@ test('reviewer event is tied to its original verified review state', t => {
   f.dispatch('tool-1', { agent: 'code_reviewer', task: 'review' });
   f.lifecycle();
   assert.equal(f.getLedger().pending_review.review_state, 'DIFF_REVIEW');
+});
+
+test('damaged advisor ledger does not veto main or child task dispatch', t => {
+  const f = fixture(t);
+  const corrupted = Buffer.from('{"invalid":');
+  fs.writeFileSync(f.ledgerFile, corrupted);
+  const main = f.dispatch('damaged-main', {agent:'tester'});
+  const child = f.dispatch('damaged-child', {agent:'tester'}, {...f.ctx, agent:{kind:'sub'}});
+  assert.equal(main, undefined);
+  assert.equal(child, undefined);
+  assert.deepEqual(fs.readFileSync(f.ledgerFile), corrupted);
+  const store = path.join(f.root, '.agents', 'orchestration', 'runtime', '.advisor-sessions');
+  assert.ok(fs.existsSync(store), 'damaged-ledger diagnostics must survive outside the ledger');
+  const documents = [];
+  const visit = dir => {
+    for (const entry of fs.readdirSync(dir, {withFileTypes:true})) {
+      const file = path.join(dir, entry.name);
+      if (entry.isDirectory()) visit(file);
+      else {
+        try { documents.push(JSON.parse(fs.readFileSync(file, 'utf8'))); } catch {}
+      }
+    }
+  };
+  visit(store);
+  const warnings = documents.filter(value => value.contract === 'advisor-warning/v1');
+  assert.ok(warnings.length >= 2, 'main and child dispatches each need a durable warning');
+  for (const warning of warnings) assert.equal(warning.workflow_id, undefined);
 });
 
 test('two ledger bindings to one main session are refused rather than guessing', t => {

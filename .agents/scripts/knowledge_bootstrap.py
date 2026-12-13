@@ -88,8 +88,8 @@ def verify_initial(root, ref, state):
     advisor = execution.get("advisor_reconciliation")
     if advisor is not None and "advisor_reconciliation" not in expected:
         from advisor_reconciliation_runtime import advisor_reconciliation_errors
-        issues = advisor_reconciliation_errors(root, state)
-        if issues or set(advisor) - {"mode", "ledger_ref", "approval_ref"}:
+        issues = advisor_reconciliation_errors(root, state, allow_pristine=True)
+        if issues or set(advisor) - {"mode", "ledger_ref", "approval_ref", "completion_profile", "completion_policy"}:
             reject("Invalid initial independent advisor enrollment")
         expected["advisor_reconciliation"] = advisor
     if {k: v for k, v in execution.items() if k != "project_knowledge"} != expected:
@@ -130,6 +130,10 @@ def verify_default_policy(root, state):
     snapshot = validate_policy_snapshot(strict_json(raw, pointer["ref"], "policy_snapshot_invalid"), pointer["ref"])
     if raw != canonical_bytes(snapshot):
         reject("Policy snapshot bytes are not canonical")
+    from advisor_reconciliation_runtime import enrollment_errors
+    advisor_issues = enrollment_errors(root, state)
+    if advisor_issues:
+        reject("; ".join(advisor_issues))
     from workflow_definition import b3_profile
     if b3_profile(k):
         from knowledge_retry_policy import pinned_policy
@@ -202,11 +206,14 @@ def propose(root, ref, state):
         if identity is not None and identity != current_identity:
             raise CheckError("worktree_identity_mismatch", "Bootstrap worktree identity changed")
         identity = current_identity
+    from advisor_reconciliation_runtime import bootstrap_enrollment
+    advisor_publications = bootstrap_enrollment(root, state)
     # Native journal is never created or accepted by the core bootstrap.
     if read_optional_bytes(root, f"{RUNTIME}/{workflow}-evidence/knowledge-native.json") is not None:
         reject("Unexpected native journal")
     return {"outcome": outcome, "policy_snapshot": snapshot, "policy_bytes": raw.decode("utf-8"),
-            "project_knowledge": fragment(pointer,profile=profile,retry_policy=retry_policy,retry_ref=retry_ref,worktree_identity=identity), "transition_authorized": False}
+            "project_knowledge": fragment(pointer,profile=profile,retry_policy=retry_policy,retry_ref=retry_ref,worktree_identity=identity),
+            "advisor_publications": advisor_publications, "transition_authorized": False}
 
 
 def _sync_dir(path):
@@ -290,6 +297,28 @@ def publish(root, ref, expected_state_sha256):
                 finally:
                     retry_temp.unlink(missing_ok=True)
             evidence_bytes(root,retry_ref["ref"],retry_ref["sha256"])
+        # Advisor opt-in has its own immutable identity; it never changes the
+        # core profile or enrolls an initialized workflow.
+        for item in proposal["advisor_publications"].get("files", []):
+            advisor_target = root / item["ref"]
+            advisor_target.parent.mkdir(exist_ok=True)
+            existing_advisor = read_optional_bytes(root, item["ref"])
+            advisor_raw = item["bytes"].encode("utf-8")
+            if existing_advisor is not None and existing_advisor != advisor_raw:
+                reject("Divergent partial advisor bootstrap")
+            if existing_advisor is None:
+                advisor_temp = _temporary(advisor_target.parent, advisor_raw)
+                try:
+                    try:
+                        os.link(advisor_temp, advisor_target)
+                    except FileExistsError:
+                        pass
+                    _sync_dir(advisor_target.parent)
+                finally:
+                    advisor_temp.unlink(missing_ok=True)
+            evidence_bytes(root, item["ref"], digest_bytes(advisor_raw))
+        if proposal["advisor_publications"].get("policy"):
+            state["execution"]["advisor_reconciliation"]["completion_policy"] = proposal["advisor_publications"]["policy"]
         state["execution"]["project_knowledge"] = proposal["project_knowledge"]
         temp = _temporary(parent, canonical_bytes(state))
         try:

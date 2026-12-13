@@ -571,6 +571,8 @@ def _validate_semantics(
 
         validate_agent_output_entries(state, source_path)
         if not model_only:
+            # Advisor A replays its immutable terminal projection; legacy
+            # checkpoint/enforce still use their original raw-verdict reader.
             for issue in advisor_reconciliation_errors(ROOT, state):
                 fail(source_path, f"$.execution.advisor_reconciliation: {issue}")
             if candidate_v6:
