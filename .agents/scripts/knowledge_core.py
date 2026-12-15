@@ -12,7 +12,7 @@ import re
 from check_knowledge_targets import (
     CheckError, canonical_digest, capture_v2_baseline, changed_paths_v2,
     digest_bytes, evidence_bytes, evidence_json, evidence_membership_pass, ignored_runtime_ref, load_intent,
-    reconcile_intent, scope_matches_intent, strict_v6_git_boundary, strict_json,
+    live_observation, no_classification, reconcile_intent, scope_matches_intent, strict_v6_git_boundary, strict_json,
 )
 from knowledge_bootstrap import verify_default_policy
 import knowledge_worktree as worktree
@@ -106,7 +106,7 @@ def context(root, state):
             or state["artifacts"].get("implementation_plan") != intent["plan_ref"]):
         reject("Checked plan, approval, scope and intent disagree")
     from knowledge_execution_units import verify_retained, verify_staging_plan, verify_live_unit_revision
-    verify_retained(root, plan, approval)
+    verify_retained(root, plan, approval, chain=s_profile(k))
     verify_live_unit_revision(root,state,plan,intent,checked)
     if plan.get("unit_staging_candidate"):
         verify_staging_plan(plan, checked, evidence_bytes(root,plan["plan_ref"],plan["plan_digest"]))
@@ -503,10 +503,34 @@ def same_reconciliation(current, retained):
             == {key: value for key, value in retained.items() if key != "policy_drift"})
 
 
-def require_pending_reservation(k,schedule,preflight,did,stage,*,boundary=None):
+def observation_stop(k,schedule,boundary,records,exc,phase,**refs):
+    """S earlier unit after the accepted writer: the refusal that replaces a failed reconciliation, else None.
+
+    Only a failure tagged with an `observation` qualifies. Two origins tag it: `reconcile` when the engine
+    returned findings, and the checker's live-observation classifier for a failed live workspace read (candidate
+    delta, registry, accuracy/target docs, snapshot) of a verified S preflight/result. A live failure carries the
+    findings/pending rows collected before it; the first-read failure carries none. Authority, evidence-admission
+    and request errors stay untagged.
+    """
+    from knowledge_staging_schedule import failed_observation, post_writer_stop
+    observation=failed_observation(exc,phase)
+    if observation is None:
+        return None
+    return post_writer_stop(schedule,boundary,records,observation,s=s_profile(k),**refs)
+
+
+def require_pending_reservation(k,schedule,preflight,did,stage,*,boundary=None,records=(),**refs):
     # A ready gate can still carry pending capture obligations. The stage
     # policy is independent of profile enrollment, matching result deferral.
-    from knowledge_staging_schedule import pending_reservation_issue
+    from knowledge_staging_schedule import pending_reservation_issue, post_writer_stop
+    if boundary is not None and preflight.get("pending"):
+        # S earlier unit (or its POST repair) after an accepted writer: stop and ask before any
+        # allocation or spawn. Verified S only; other profiles keep the ordinary guard below.
+        stop=post_writer_stop(schedule,boundary,records,
+                              {"phase":"preflight","status":"pending","pending":preflight["pending"],
+                               "findings":[],"error":None},s=s_profile(k),**refs)
+        if stop:
+            raise stop
     issue=pending_reservation_issue(schedule,preflight,did,stage,boundary=boundary)
     if issue:
         raise CheckError("pending_schedule_missing",issue)
@@ -578,6 +602,8 @@ def reconcile(root, workflow, k, intent, phase, *, boundary=None, pending=False,
         from knowledge_staging_schedule import logical_migration
         logical_context = (boundary, ordinary_success, logical_migration(pointer(root,workflow,k["plan_check"])))
     strict_v6_git_boundary(root,trusted_controls(root,intent))
+    # Only verified S logical preflight/result opts in: the checker then tags a failed live read at the operation
+    # itself (never from the error's code, text or traceback), so request, authority and evidence errors stay plain.
     reconcile_intent(root, argparse.Namespace(
         workflow_id=workflow, intent=k["intent"]["ref"], intent_sha256=k["intent"]["sha256"],
         verified_schedule=(schedule,head),
@@ -586,9 +612,15 @@ def reconcile(root, workflow, k, intent, phase, *, boundary=None, pending=False,
         dispatch_id=boundary["dispatch_id"] if boundary else None,
         previous_result=(last or {}).get("ref"), previous_result_sha256=(last or {}).get("sha256"),
         review_receipt=(review or {}).get("ref"), review_receipt_sha256=(review or {}).get("sha256")), output,
-        observe_policy_drift=False, logical_context=logical_context)
+        observe_policy_drift=False, logical_context=logical_context,
+        observe_live=logical_context is not None and s_profile(k) and phase in ("preflight", "result"))
     if output["findings"] or output["outcome"] not in PASS | {"ready", "pending"}:
-        reject("Knowledge reconciliation failed: " + str(output["findings"]))
+        try:
+            reject("Knowledge reconciliation failed: " + str(output["findings"]))
+        except CheckError as exc:
+            # Engine-returned facts: tag here so S stop surfaces keep the original observation.
+            exc.observation={"findings":list(output["findings"]),"pending":list(output.get("pending",[]))}
+            raise
     if state is not None and k.get("plan_check"):
         from knowledge_execution_units import current_projection, verify_writable_paths
         verify_writable_paths(current_projection(root,state), output.get("changed_paths"))
@@ -791,9 +823,25 @@ def check_dispatch_schedule(k, schedule, boundary, records, prior, *, historical
     from knowledge_staging_schedule import unit_schedule, check_unit_frontier, logical_migration
     if unit_schedule(schedule):
         from knowledge_execution_units import staged_repair_enabled
-        if boundary.get("unit_post_repair") is not None and not staged_repair_enabled(plan or {}):
+        if boundary.get("unit_post_repair") is not None and not staged_repair_enabled(plan or {}, s=s_profile(k)):
             reject("Logical POST repair requires checked opt-in projection")
-        check_unit_frontier(schedule, boundary, records,migration=logical_migration(plan))
+        check_unit_frontier(schedule, boundary, records,migration=logical_migration(plan),s=s_profile(k))
+        if (s_profile(k) and boundary["role"] == "tester" and boundary["state"] == "TESTING"
+                and boundary["attempt"] > 1):
+            # S same-entry tester retry: the logical writer's physical dispatch is derived from the
+            # verified prefix, so the legacy qualified-POST and authority checks apply unchanged.
+            writer = next((b["dispatch_id"] for b, e in records
+                           if e["outcome"] == "accepted" and b["intent_digest"] == boundary["intent_digest"]
+                           and b["state"] == "IMPLEMENTATION"
+                           and b.get("execution_unit_id") == schedule["writer_unit_id"]), None)
+            if writer is None or not s_post_retry_eligible(
+                    k, boundary["attempt"], boundary["role"], boundary["state"], boundary["intent_digest"],
+                    writer, records, prior):
+                raise CheckError("retry_not_eligible", "Historical retry lacks qualified POST predecessor" if historical
+                                 else "Tester retry requires a genuine failed return after the accepted writer")
+            if root is None or workflow is None:
+                reject("S POST retry requires verified retained authority context")
+            flex_retry_authority(root, workflow, k, boundary, records, prior, writer, historical=historical)
         return
     writer, earlier = schedule["writer_dispatch_id"], schedule["before_writer_dispatch_ids"]
     did, role = boundary["dispatch_id"], boundary["role"]
@@ -902,8 +950,15 @@ def prepare(root, state, request, *, review=False):
         provenance,owner=check_live(root,state,intent)
         allocation.update(intent_provenance=provenance,approval_snapshot=copy.deepcopy(state["approval"]))
     if not review:
-        preflight=reconcile(root,workflow,k,intent,"preflight",state=state)
-        require_pending_reservation(k,schedule,preflight,did,state["current_state"],boundary=allocation)
+        try:
+            preflight=reconcile(root,workflow,k,intent,"preflight",state=state)
+        except CheckError as exc:
+            stop=observation_stop(k,schedule,allocation,records,exc,"preflight")
+            if stop:
+                raise stop from exc
+            raise
+        require_pending_reservation(k,schedule,preflight,did,state["current_state"],boundary=allocation,
+                                    records=records)
     check_retry_predecessor(k, allocation, prior)
     check_dispatch_schedule(k, schedule, allocation, records, prior,plan=plan,root=root,workflow=workflow)
     require_writer_frontier(root, state, plan, schedule, allocation, records)
@@ -988,8 +1043,9 @@ def prepare(root, state, request, *, review=False):
     migration=logical_migration(plan)
     if migration and preflight.get("latest_result_sha256") is None:
         verify_migration_baseline(validate_migration(intent,schedule,migration),preflight,baseline,intent)
-    from knowledge_execution_units import verify_handover_baseline
+    from knowledge_execution_units import verify_handover_baseline, verify_unit_before_baseline
     verify_handover_baseline(plan,common,baseline)
+    verify_unit_before_baseline(root,common,baseline)
     return {"boundary": {**common, "contract": MUTATION, "ownership": ownership,
                          "approval_ref": intent["approval_ref"], "scope_digest": canonical_digest(sorted(intent["planned_paths"])),
                          "allowed_paths": sorted(scope), "staging_slot": staging_slot(schedule, allocation)},
@@ -1073,8 +1129,16 @@ def claim_dispatch(root, state, request):
     from knowledge_staging_schedule import effective_schedule, staging_slot, require_writer_frontier
     schedule,_ = effective_schedule(root,state,intent)
     if key=="outstanding_boundary":
-        preflight=reconcile(root,workflow,k,intent,"preflight",state=state)
-        require_pending_reservation(k,schedule,preflight,boundary["dispatch_id"],state["current_state"],boundary=boundary)
+        refs={"boundary_ref":ref,"preflight_ref":boundary["preflight"]}
+        try:
+            preflight=reconcile(root,workflow,k,intent,"preflight",state=state)
+        except CheckError as exc:
+            stop=observation_stop(k,schedule,boundary,records,exc,"preflight",**refs)
+            if stop:
+                raise stop from exc
+            raise
+        require_pending_reservation(k,schedule,preflight,boundary["dispatch_id"],state["current_state"],boundary=boundary,
+                                    records=records,**refs)
         require_writer_scope(schedule,preflight,boundary["dispatch_id"],state["current_state"],boundary["allowed_paths"],boundary=boundary)
     check_retry_predecessor(k, boundary, prior)
     check_dispatch_schedule(k, schedule, boundary, records, prior,plan=plan,root=root,workflow=workflow)
@@ -1467,12 +1531,27 @@ def _resolve(root, state, request, *, review=False, normalize=False):
         reject("Ordinary baseline differs from pinned core boundary")
     controls=trusted_controls(root,intent)
     strict_v6_git_boundary(root,controls)
-    actual = changed_paths_v2(root, boundary["baseline"]["ref"],controls=controls)
-    if actual - set(boundary["allowed_paths"]) or set(ordinary.get("actual_changed_paths", [])) != actual:
-        reject("Actual dispatch delta differs from ordinary evidence or role scope: " + ", ".join(sorted(actual - set(boundary["allowed_paths"]) | actual.symmetric_difference(set(ordinary.get("actual_changed_paths", []))))))
     from knowledge_staging_schedule import (effective_schedule, deferral_allowed, unit_schedule,
                                            require_writer_frontier, unit_debt_checkpoint)
-    schedule,_ = effective_schedule(root,state,intent)
+    # Verified S implementation-unit settlement reads the live candidates before any reconciliation: a failed read
+    # there is an unavailable result observation, so classify it and route it through the same stop as a later one.
+    schedule = None
+    if s_profile(k) and "execution_unit_id" in boundary:
+        schedule,_ = effective_schedule(root,state,intent)
+    live = live_observation() if schedule is not None and unit_schedule(schedule) else None
+    try:
+        actual = changed_paths_v2(root, boundary["baseline"]["ref"],controls=controls,
+                                  live=live or no_classification)
+    except CheckError as exc:
+        stop = observation_stop(k, schedule, boundary, records, exc, "result", boundary_ref=active,
+                                preflight_ref=boundary["preflight"]) if live else None
+        if stop:
+            raise stop from exc
+        raise
+    if actual - set(boundary["allowed_paths"]) or set(ordinary.get("actual_changed_paths", [])) != actual:
+        reject("Actual dispatch delta differs from ordinary evidence or role scope: " + ", ".join(sorted(actual - set(boundary["allowed_paths"]) | actual.symmetric_difference(set(ordinary.get("actual_changed_paths", []))))))
+    if schedule is None:
+        schedule,_ = effective_schedule(root,state,intent)
     if unit_schedule(schedule):
         require_writer_frontier(root, state, plan, schedule, boundary, records, settling=True)
     pending = deferral_allowed(schedule, boundary)
@@ -1480,8 +1559,15 @@ def _resolve(root, state, request, *, review=False, normalize=False):
         from knowledge_staging_schedule import dispatch_authority
         pending = pending or (dispatch_authority(schedule,boundary)[0] == "writer" and not success)
     logical_result = {"ordinary_success": success} if unit_schedule(schedule) else {}
-    receipt = reconcile(root, workflow, k, intent, "result", boundary=boundary, pending=pending,state=state,
-                        **logical_result)
+    try:
+        receipt = reconcile(root, workflow, k, intent, "result", boundary=boundary, pending=pending,state=state,
+                            **logical_result)
+    except CheckError as exc:
+        stop = observation_stop(k, schedule, boundary, records, exc, "result", boundary_ref=active,
+                                preflight_ref=boundary["preflight"])
+        if stop:
+            raise stop from exc
+        raise
     receipt.update(boundary=active, ordinary_return=request["return"], ordinary_evidence=request["ordinary_evidence"],
                    ordinary_acceptance=request["acceptance"], ordinary_success=success, dispatch_claim=claim)
     if unit_schedule(schedule):
@@ -1489,7 +1575,13 @@ def _resolve(root, state, request, *, review=False, normalize=False):
         from knowledge_staging_schedule import logical_migration
         receipt["unit_debt"] = unit_debt_checkpoint(
             intent, schedule, boundary, pointer(root, workflow, boundary["preflight"]),
-            receipt, previous_ref, previous, ordinary_success=success,migration=logical_migration(plan))
+            receipt, previous_ref, previous, ordinary_success=success,migration=logical_migration(plan),
+            prior_records=records, s=s_profile(k), boundary_ref=active)
+    from knowledge_execution_units import unit_edits, verify_unit_edits
+    edits = unit_edits(root, state, boundary, actual, records)
+    if edits is not None:
+        receipt["unit_edits"] = edits
+        verify_unit_edits(root, state, boundary, receipt, actual, records, historical=False)
     if success and "execution_unit_id" in boundary:
         from knowledge_execution_units import make_completion, verify_completion
         receipt["execution_unit_completion"] = make_completion(root, boundary, actual,

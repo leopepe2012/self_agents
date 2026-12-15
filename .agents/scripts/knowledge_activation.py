@@ -13,7 +13,7 @@ from check_knowledge_targets import (
 )
 from knowledge_bootstrap import canonical_bytes, verify_default_policy, _temporary, _sync_dir
 from knowledge_core import arm, commit_resolution, context, latest, pointer, closed, approved_scope, claim_dispatch, complete, same_reconciliation
-from workflow_definition import requires_default, TERMINAL, default_live_enabled
+from workflow_definition import requires_default, TERMINAL, default_live_enabled, s_profile
 import knowledge_worktree as worktree
 from runtime_state_publication import state_lock, replace_locked, read_expected_state, observe_state_commit
 from knowledge_recovery import commit_no_start, committed_owner, commit_interrupted, recover_parent, recover_writer, commit_partial
@@ -150,7 +150,7 @@ def plan_check(root, state, request, *, retained_receipt=None):
                     raise CheckError("unit_staging_not_enabled","Logical revision requires checked PRE reapproval")
                 from knowledge_execution_units import projection_receipt, pre_unit_revision, require_supported_execution
                 from check_knowledge_targets import parse_v2_declaration
-                projected=projection_receipt(raw,checked["planned_paths"],workflow)
+                projected=projection_receipt(raw,checked["planned_paths"],workflow,chain=s_profile(k))
                 _, targets, changes, _ = parse_v2_declaration(raw.decode("utf-8-sig"),checked["plan_ref"])
                 logical_revision_plan={"workflow_id":workflow,"outcome":"passed","plan_ref":checked["plan_ref"],
                     "plan_digest":checked["plan_digest"],"planned_paths":checked["planned_paths"],
@@ -206,7 +206,7 @@ def plan_check(root, state, request, *, retained_receipt=None):
     unit_projection=None
     try:
         unit_projection=projection_receipt(evidence_bytes(root,checked["plan_ref"],checked["plan_digest"]),
-                                           checked["planned_paths"], workflow)
+                                           checked["planned_paths"], workflow, chain=s_profile(k))
     except CheckError as exc:
         output["findings"].append({"code":exc.code,"detail":str(exc),"path":checked["plan_ref"]})
         output["outcome"]="failed"
@@ -473,7 +473,7 @@ def bind_checked(root, state, request):
                 previous_intent=(previous or {}).get("ref"), previous_intent_sha256=(previous or {}).get("sha256"),
                 previous_result=(last or {}).get("ref"), previous_result_sha256=(last or {}).get("sha256"),
                 supersede_rationale=plan["superseded_rationales"]), output, direct_revision=direct_revision,
-                logical_plan=plan if "unit_staging_candidate" in plan else None)
+                logical_plan=plan if "unit_staging_candidate" in plan else None, unit_chain=s_profile(k))
     if previous and output.get("knowledge_intent") and not output["findings"]:
         from knowledge_execution_units import POST_UNIT_REVISION_CONTRACT, verify_post_unit_intent
         if plan.get("unit_revision",{}).get("contract")==POST_UNIT_REVISION_CONTRACT:
@@ -502,7 +502,7 @@ def bind_fragment(root, state, request):
     plan_snapshot=None
     plan=pointer(root,workflow,request["plan_check"])
     from knowledge_execution_units import retain_source
-    retain_source(root, plan, state["approval"])
+    retain_source(root, plan, state["approval"], chain=s_profile(k))
     from knowledge_plan_trace import verify_retained as verify_planning_trace
     verify_planning_trace(root,plan,state=state,retain=True)
     if plan.get("verification_revision_identity"):

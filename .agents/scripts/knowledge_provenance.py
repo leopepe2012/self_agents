@@ -191,7 +191,8 @@ def verify(root,state,intents,intent_refs,ordered,records,*,effective=None):
         verify_plan_contract(k,plan,scope)
         from knowledge_execution_units import verify_retained, verify_staging_plan, require_supported_execution
         from knowledge_staging_schedule import unit_schedule
-        verify_retained(root, plan, approval, historical=True)
+        from workflow_definition import s_profile
+        verify_retained(root, plan, approval, historical=True, chain=s_profile(k))
         require_supported_execution(k,plan,scope)
         if unit_schedule(scope.get("staging_schedule")):
             raw=pointer(root,workflow,plan["execution_unit_projection"]["source_snapshot"],json=False,historical=True)

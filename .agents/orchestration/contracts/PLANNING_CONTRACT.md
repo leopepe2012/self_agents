@@ -314,7 +314,7 @@ An optional, dedicated fenced YAML `execution_units` list in the checked impleme
 plan declares the executable mapping from stable task IDs to exact delivery paths and CHG IDs.
 Each entry uses `unit_id`, `state`, `role`, `required`, `dependencies`, `change_ids` and `paths`.
 The current supported lanes are fresh or explicitly reapproved PRE-stage
-unprofiled IMPLEMENTATION / implementer plans with nonempty exact checked paths. Dependencies refer to declared units and are acyclic.
+unprofiled IMPLEMENTATION / implementer plans, and fresh S plans, with nonempty exact checked paths. Dependencies refer to declared units and are acyclic.
 The core derives and retains a normalized, digest-pinned projection from approved plan bytes.
 Task checklists and natural-language inference cannot authorize mutation.
 
@@ -332,7 +332,10 @@ the prior receipt/dependency proof in historical validation; first attempts, mis
 baseline entries, changed files, and shared/staged revalidation are not eligible.
 All mandatory units and their dependency closure must be satisfied before stage exit.
 Legacy plans without the declaration retain existing behavior. Unsupported explicit intent
-revisions, unapproved shared paths, and profiled execution fail closed.
+revisions, unapproved shared paths, and profiled execution fail closed. The one exception is
+a fresh checked plan on the S profile (`knowledge-core/flex-v2`, held; isolated fixtures only),
+whose unit, ordering, writer, debt and POST rules are the S unit decision table in
+[RUNTIME_CONTRACT](RUNTIME_CONTRACT.md#s-flexible-guard-profile-creation-disabled).
 
 ### Logical knowledge staging v2
 
@@ -352,7 +355,9 @@ a versioned JSON schedule through the workflow-owned staging evidence reference.
 The format has one mandatory implementation writer for the existing aggregate
 knowledge gate. Earlier checkpoints must match the required PRE route (including
 PREPARE_CODEBASE if declared). All writer dependencies must be approved before the
-writer; earlier units cannot depend on it or on unapproved earlier units. Its exact
+writer; earlier units cannot depend on it or on unapproved earlier units (on S the writer
+waits only for its declared dependencies and earlier units remain eligible after it,
+see the S table). Its exact
 scope must cover every declared knowledge document and registry obligation.
 Feasibility is a non-authorizing plan diagnostic; binding and live/historical
 readers rederive it from original checked plan bytes. The standalone checker
@@ -393,8 +398,11 @@ declarations without this field retain their original receipt shape.
 Two mandatory IMPLEMENTATION units may share an exact writable path only when
 the successor explicitly declares `handover_paths: [exact/path]` and directly
 depends on the first owner. Other overlap, case aliases, third owners and
-implicit transfer are refused. The initial shared lane is unprofiled and
-non-staged (no knowledge staging); shared paths are restricted to their
+implicit transfer are refused. The unprofiled shared lane is two owners and
+non-staged (no knowledge staging); on S only, any number of mandatory owners
+form one dependency-ordered chain with an explicit `handover_paths` entry and a
+direct dependency on the immediate predecessor at every hop. Knowledge documents
+and the registry never transfer. Shared paths are restricted to their
 approved implementation owners. Transfer requires regular file identities
 before and after each attempt; deleting the shared file is unsupported.
 
@@ -443,8 +451,15 @@ dependency receipt, requiring a new eligible delivery. Attempt accounting
 remains per approved stage entry and unit; no failed current attempt can be
 hidden by falling back to old success. The normal current-entry stage guard
 still needs an actual successful return before aggregate advancement.
-Shared and logical-staged re-entry inheritance remains fail-closed; their
-ownership/debt carry-forward requires a dedicated lineage policy.
+Shared and logical-staged re-entry inheritance remains fail-closed outside S; their
+ownership/debt carry-forward requires a dedicated lineage policy. On S a shared
+predecessor completion may carry across a proven POST re-entry, staged or not,
+only when every shared successor declares `allow_dependency_revalidation`
+(S table); an S plan without it still admits fresh work but never carries.
+Edit `repair` attribution follows the verified originating re-entry, independent
+of staging.
 Shared successors also require all transferred paths to have regular-file
 identities in the pinned sparse dispatch baseline before arm (rather than
-discovering a missing file identity after mutation).
+discovering a missing file identity after mutation). Every S unit boundary also
+pins a tagged `unit_before` identity (regular file or verified absence) for each
+writable unit path; a sparse baseline omission is never read as absence.

@@ -1,5 +1,6 @@
 """Exact-approved append-only PRE reservations, independent of retry budgets."""
 from copy import deepcopy
+import json
 import re
 
 from check_knowledge_targets import (CheckError, canonical_digest,
@@ -329,9 +330,11 @@ def split_migration_prefix(migration, records, digest):
     return records[:count],records[count:]
 
 
-def check_unit_frontier(schedule, boundary, records, *, migration=None):
+def check_unit_frontier(schedule, boundary, records, *, migration=None, s=False):
     """Fresh-intent v2 order; a failed writer closes the earlier frontier.
 
+    On S only, an earlier implementation unit stays eligible after the writer: it may
+    carry no debt then (`post_writer_assessment` / `post_writer_stop`). Checkpoints keep their deadline.
     Retry limits and predecessor checks remain in the existing slot guard.
     Writer retries never have deferral authority. Records must be committed.
     """
@@ -354,7 +357,7 @@ def check_unit_frontier(schedule, boundary, records, *, migration=None):
                            for b,e in records)):
             unit_schedule_error("Logical POST repair lacks accepted writer and exact failed test frontier")
         return
-    if kind == "earlier" and writer_seen:
+    if kind == "earlier" and writer_seen and not (s and identity.startswith("unit:")):
         raise CheckError("earlier_after_writer_deadline", "Earlier logical checkpoint after writer attempt")
     if kind == "earlier" and identity.startswith("checkpoint:"):
         stage = boundary["state"]
@@ -397,9 +400,16 @@ def require_writer_frontier(root, state, plan, schedule, boundary, records, *, h
     kind,_=dispatch_authority(schedule,boundary)
     if kind not in ("writer","repair"):
         return
-    from knowledge_execution_units import satisfied_receipts
+    from knowledge_execution_units import satisfied_receipts, _s
     uid=boundary.get("execution_unit_id")
     required = required_earlier_units(plan, schedule)
+    if kind=="writer" and _s(state):
+        # S: the writer waits for its own dependencies; the aggregate still requires every mandatory unit.
+        from knowledge_execution_units import by_id, dependency_closure
+        units=by_id(plan)
+        required=sorted(dependency_closure(units,units[uid]["dependencies"]))
+        if not required:
+            return
     if kind=="repair":
         if uid in schedule["allowed_before_writer_units"]:
             return
@@ -434,8 +444,88 @@ def _debt_keys(value, paths):
     return keys
 
 
+POST_WRITER_DEBT = "post_writer_knowledge_debt"
+
+
+def post_writer_unit(schedule, boundary, records, *, s):
+    """S only: an approved earlier IMPLEMENTATION unit, or its verified POST repair, after the intent's accepted writer.
+
+    Membership comes from the approved schedule and the verified unit ID, never from ordinals or a claimed repair.
+    """
+    if not s or not unit_schedule(schedule) or boundary.get("state") != "IMPLEMENTATION":
+        return False
+    kind, _ = dispatch_authority(schedule, boundary)
+    return (kind in ("earlier", "repair")
+            and boundary.get("execution_unit_id") in schedule["allowed_before_writer_units"]
+            and writer_accepted(schedule, records, boundary.get("intent_digest")))
+
+
+def failed_observation(exc, phase):
+    """The original failure as an assessment observation, or None for an error without an `observation` tag.
+
+    Two origins tag it (never inferred from code, text or traceback): the engine returned findings, or a live S
+    read failed. A live failure keeps the findings/pending rows collected before it, so status is `failed` for
+    findings beyond pending, else `pending`, else `unavailable` (first read), never `clean`; `error` is the
+    original code and detail. No row is synthesized for a check the failure prevented.
+    """
+    seen = getattr(exc, "observation", None)
+    if seen is None:
+        return None
+    findings, pending = seen["findings"], seen["pending"]
+    # Pending rows promoted to findings by a no-pending phase are not a failure of their own.
+    extra = [item for item in findings if item not in pending]
+    return {"phase": phase, "status": "failed" if extra else "pending" if pending else "unavailable",
+            "pending": pending, "findings": findings, "error": {"code": exc.code, "detail": str(exc)}}
+
+
+def post_writer_assessment(schedule, boundary, records, observation, *, boundary_ref=None, preflight_ref=None,
+                           preflight_pending=()):
+    """S G-1 stop for an earlier unit after the accepted writer: read-only, never BLOCKED, a grant or an unlock.
+
+    `observation` is {phase, status: clean|pending|failed|unavailable, pending, findings, error}. Returns None
+    when the unit is not applicable or nothing is outstanding; an unavailable observation is never clean.
+    """
+    if not post_writer_unit(schedule, boundary, records, s=True):
+        return None
+    obligations = []
+    for item in [*observation["findings"], *preflight_pending, *observation["pending"]]:
+        if item not in obligations:
+            obligations.append(item)
+    if not obligations and observation["status"] not in ("failed", "unavailable"):
+        return None
+    digest = boundary.get("intent_digest")
+    writer = next(((old, result) for old, result in records if old.get("intent_digest") == digest
+                   and dispatch_authority(schedule, old)[0] == "writer" and result.get("outcome") == "accepted"), None)
+    named = ", ".join(sorted(f"{item['code']}:{item['path']}" for item in obligations)) or (
+        "observation " + observation["status"] + (": " + observation["error"]["code"] if observation["error"] else ""))
+    return {"code": POST_WRITER_DEBT, "unit": boundary.get("execution_unit_id"),
+            "obligations": obligations,
+            "evidence": {"writer": {"dispatch": writer[0]["dispatch_id"], "dispatch_ref": writer[0].get("dispatch"),
+                                    "result_receipt": writer[1].get("receipt")},
+                         "boundary": boundary_ref, "preflight": preflight_ref,
+                         # A preflight-phase observation is the preflight itself (failed/unavailable never clean).
+                         "preflight_status": ("pending" if preflight_pending else
+                                              observation["status"] if observation["phase"] == "preflight" else "clean"),
+                         "observation": observation},
+            "safe_options": ["grant", "redirect", "replan", "cancel"],
+            "diagnostic": (f"Unit {boundary.get('execution_unit_id')} leaves knowledge debt after the accepted writer ({named}). "
+                           "Stop and ask: offer an applicable grant, redirect, replan or cancellation; none waives evidence, "
+                           "reopens the accepted writer slot or authorizes a second writer. Owner recovery reconciles the boundary."),
+            "blocked": False, "automatic_grant": False, "accepted_slot_unlocked": False}
+
+
+def post_writer_stop(schedule, boundary, records, observation, *, s, **refs):
+    """The refusal for `post_writer_assessment`, or None. The JSON assessment rides in the detail for string-only readers."""
+    assessment = post_writer_assessment(schedule, boundary, records, observation, **refs) if s else None
+    if assessment is None:
+        return None
+    exc = CheckError(POST_WRITER_DEBT, assessment["diagnostic"] + " Assessment: " + json.dumps(assessment, sort_keys=True))
+    exc.assessment = assessment
+    return exc
+
+
 def unit_debt_checkpoint(intent, schedule, boundary, preflight, receipt, previous_ref, previous, *, ordinary_success,
-                         migration=None):
+                         migration=None, prior_records=(), s=False, boundary_ref=None):
     """Derive receipt-owned debt lineage from actual checked reconciliation.
 
     The existing reconciliation engine remains the source of obligation
@@ -471,6 +561,14 @@ def unit_debt_checkpoint(intent, schedule, boundary, preflight, receipt, previou
         return keys
     before = checkpoint(preflight, "preflight")
     after = checkpoint(receipt, "result")
+    if before or after:
+        stop = post_writer_stop(schedule, boundary, prior_records,
+                                {"phase": "result", "status": "pending", "pending": receipt.get("pending") or [],
+                                 "findings": [], "error": None},
+                                s=s, boundary_ref=boundary_ref, preflight_ref=boundary.get("preflight"),
+                                preflight_pending=preflight.get("pending") or [])
+        if stop:
+            raise stop
     if receipt.get("dispatch_id") != boundary["dispatch_id"] or preflight.get("dispatch_id") is not None:
         unit_schedule_error("Logical debt checkpoint dispatch differs")
     if (previous_ref is None) != (previous is None):

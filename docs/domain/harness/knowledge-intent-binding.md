@@ -19,6 +19,7 @@ Bind approved capability obligations to the registry snapshot actually pinned at
 - Successful executed or legitimate successfully reused case evidence in an indexed, resolved, accepted-lineage report protects its full case and associated mapping projection, including individual successes in mixed reports. Failed/expected-red PRE, not-executed, provisional or unresolved evidence does not. Later failures never erase protection. Any protected-case semantic edit/removal, including strengthening, refuses by VP ID; add a new case. Unresolvable accepted-success mappings fail closed.
 - Failed/malformed/draft plan receipts refuse before required-field lookup in PLAN_REVIEW, remediation and bind. Successful receipts still recompute exactly. Unreconciled paths are sorted; opaque snapshots disclose unavailable detail rather than guessed paths.
 
+- S unit plans: activation's `plan_check`, `bind_checked`/`retain_source`, binding (`bind_intent(unit_chain=)`), live `context` and historical provenance pass the verified S profile into `projection(chain=)`, so a fresh S plan with handover chains is admitted and retained. The projection shape is unchanged; retained bytes are recomputed from the original profile, never from today's switch or a caller flag. Revision, migration, standalone reader/bind/reconcile and partial-frontier observation remain closed for S (H-1).
 - S effective authority is rederived, never inherited from legacy publication. Every S receipt (decision, grant, replacement, correction request) states the current frontier frame: prior head, settled prefix digest, stage entry, intent, slot, roots and stops; a mismatch is `correction_frontier_stale`. Boundaries, claims and transition provenance bind `correction_head`, so a decision published against an older head cannot authorize later work. All routes leave `transition_authorized=false`.
 
 ## Reasons and decisions
@@ -39,6 +40,7 @@ Content-stable stage/unstage is not a scope change, but a control byte/mode edit
 - `.agents/tests/test_check_knowledge_targets.py`: initial-bind conflict assertions.
 - `.agents/scripts/knowledge_plan_controls.py`: content identity, declarations, supplied no-write registration and retained snapshots.
 - `.agents/scripts/knowledge_plan_contract.py`: successful receipt validation, retained verification identity, approved diff and evidence-bearing projection protection.
+- S units: `knowledge_execution_units.projection_receipt`, `verify_source`, `retain_source`, `require_supported_execution`; `PLANNING_CONTRACT.md` ("Sequential execution unit projection") states the planning rules.
 - S: `knowledge_activation.py` routes `record-correction-decision`, `extend-retry-budget` and `replace-decision`; `knowledge_return_correction.py` binds the head into correction boundaries.
 
 ## Not yet surveyed
@@ -46,6 +48,8 @@ Content-stable stage/unstage is not a scope change, but a control byte/mode edit
 Unrelated registry revisions, capability migrations and general knowledge capture semantics are not changed here. Harness schedule enforcement is staged while enrollment is off.
 
 ## Change history
+
+- Added profile-aware unit projection and binding for fresh S plans: [slice-3b plan](../../../.agents/plans/2026-12-12-flexible-guards/slice-3b/implementation-plan.md).
 
 - Added S frontier-bound publication authority: [approved slice-3 plan](../../../.agents/plans/2026-12-12-flexible-guards/slice-3/implementation-plan.md).
 

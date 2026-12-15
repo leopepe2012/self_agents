@@ -354,10 +354,10 @@ def redeliver(root,state,request):
             "dispatch_return":block,"agent_outputs":outputs,"delivery_revision":new}
 
 
-def correction_limit(root, k, boundary):
+def correction_limit(root, k, boundary, *, historical=False):
     if b3_profile(k):
         from knowledge_retry_policy import pinned_policy, limits
         from knowledge_retry_extension import read_extensions,effective_policy
         policy=pinned_policy(root,k,boundary["workflow_id"])
-        return limits(effective_policy(policy,boundary,read_extensions(root,boundary["workflow_id"],k)),boundary["role"])["max_delivery_corrections"]
+        return limits(effective_policy(policy,boundary,read_extensions(root,boundary["workflow_id"],k,historical=historical)),boundary["role"])["max_delivery_corrections"]
     return CORRECTION_LIMIT

@@ -500,6 +500,37 @@ def strict_candidates(root: Path, head: str) -> set[str]:
     candidates.update(git_paths(git(root, "ls-files", "--others", "--exclude-standard", "-z").stdout))
     return candidates
 
+def no_classification(path: str | None = None):
+    """Inactive classifier: every error keeps its raw type and identity."""
+    return contextlib.nullcontext()
+
+def live_observation(output: dict | None = None):
+    """Classifier for the live workspace reads of a verified S observation (core opt-in only).
+
+    Wrap only an operation that reads the live workspace. A checker error keeps its code, detail, path, exit
+    code and cause; a raw `OSError`/`UnicodeDecodeError` becomes `input_unreadable` with the original detail and
+    cause. Either way `observation` copies the findings/pending rows collected so far from `output` (empty
+    before any), unless an inner classification already set it. Origin comes from this call site, never from
+    the error's code, text or traceback; request, authority and evidence-admission reads stay outside it.
+    """
+    def attach(error: CheckError) -> None:
+        if getattr(error, "observation", None) is None:
+            facts = output or {}
+            error.observation = {"findings": list(facts.get("findings", ())), "pending": list(facts.get("pending", ()))}
+
+    @contextlib.contextmanager
+    def classify(path: str | None = None):
+        try:
+            yield
+        except CheckError as exc:
+            attach(exc)
+            raise
+        except (OSError, UnicodeDecodeError) as exc:
+            error = CheckError("input_unreadable", str(exc), path)
+            attach(error)
+            raise error from exc
+
+    return classify
 
 def baseline_entry(root: Path, path: str) -> dict | None:
     # Nonregular entries (including symlinks, gitlinks/nested worktrees and
@@ -557,7 +588,8 @@ def baseline_matches(root: Path, baseline: dict, controls: dict | None = None) -
     return current==baseline
 
 
-def changed_paths_v2(root: Path, ref: str, *, controls: dict | None = None) -> set[str]:
+def changed_paths_v2(root: Path, ref: str, *, controls: dict | None = None, live=no_classification) -> set[str]:
+    """Paths whose live bytes/mode differ from the v2 baseline; `live` classifies only the non-control candidate reads."""
     raw = evidence_bytes(root, ref)
     data = strict_json(raw, ref, "baseline_unusable")
     if (not isinstance(data, dict) or set(data) != {"contract", "head", "entries"}
@@ -580,7 +612,9 @@ def changed_paths_v2(root: Path, ref: str, *, controls: dict | None = None) -> s
     candidates = strict_candidates(root, head)
     changed = set()
     for path in candidates | entries.keys():
-        actual = baseline_entry(root, path)
+        # Verified controls are admission evidence, not a live candidate observation.
+        with (no_classification if controls and path in controls else live)(path):
+            actual = baseline_entry(root, path)
         if path not in entries or actual != entries[path]:
             if (controls and path in controls and path not in entries
                     and actual == controls[path].get("entry")):
@@ -1928,7 +1962,7 @@ def direct_plan_content_only(old_check, scope_check):
 
 
 def bind_intent(root: Path, args: argparse.Namespace, output: dict, *, direct_revision=False, logical_plan=None,
-                logical_preview=False) -> None:
+                logical_preview=False, unit_chain=False) -> None:
     valid_workflow_id(args.workflow_id)
     paths = checked_paths(root, args.planned_path)
     plan_bytes = evidence_bytes(root, args.implementation_plan, args.approved_plan_sha256)
@@ -2105,7 +2139,8 @@ def bind_intent(root: Path, args: argparse.Namespace, output: dict, *, direct_re
                     or (logical_preview and migration is None)):
                 raise CheckError("unit_staging_not_enabled", "Logical staging requires checked fresh or migrated core binding")
             from knowledge_execution_units import verify_source, verify_staging_plan
-            verify_source(logical_plan, plan_bytes)
+            # `unit_chain` comes only from the checked core binding's verified S profile.
+            verify_source(logical_plan, plan_bytes, chain=unit_chain)
             verify_staging_plan(logical_plan, scope_check, plan_bytes)
     receipt = {"contract": INTENT_CONTRACT, "workflow_id": args.workflow_id,
                "approval_ref": args.approval_ref, "plan_ref": args.implementation_plan,
@@ -2131,15 +2166,17 @@ def bind_intent(root: Path, args: argparse.Namespace, output: dict, *, direct_re
     output.update(knowledge_intent=receipt, enabled=enabled, outcome="passed" if enabled else "not_enabled")
 
 
-def review_snapshot(root: Path, changed: set[str], raw_registry: str | None, accuracy: dict, *, overrides=None) -> str:
+def review_snapshot(root: Path, changed: set[str], raw_registry: str | None, accuracy: dict, *, overrides=None,
+                    live=no_classification) -> str:
     files = {}
     for path in sorted(changed):
         if overrides and path in overrides:
             files[path]=overrides[path]
             continue
-        data = read_optional_bytes(root, path)
-        files[path] = None if data is None else {
-            "sha256": digest_bytes(data), "mode": stat.S_IMODE((root / path).lstat().st_mode)}
+        with live(path):
+            data = read_optional_bytes(root, path)
+            files[path] = None if data is None else {
+                "sha256": digest_bytes(data), "mode": stat.S_IMODE((root / path).lstat().st_mode)}
     return canonical_digest({"files": files, "registry": raw_registry, "accuracy_docs": accuracy})
 
 
@@ -2175,7 +2212,9 @@ def compare_previous_result(root: Path, args: argparse.Namespace, output: dict) 
 
 
 def reconcile_intent(root: Path, args: argparse.Namespace, output: dict, *, observe_policy_drift: bool = True,
-                     logical_context=None) -> None:
+                     logical_context=None, observe_live: bool = False) -> None:
+    # observe_live is supplied only by core for verified S logical preflight/result: it classifies the live reads
+    # (candidate delta, registry, accuracy/target docs, final snapshot) as observation failures. No CLI field sets it.
     valid_workflow_id(args.workflow_id)
     receipt = getattr(args, "loaded_intent", None) or load_intent(root, args.intent, args.intent_sha256, args.workflow_id)
     schedule,amendment_head=getattr(args,"verified_schedule",(receipt["staging_schedule"],None))
@@ -2231,6 +2270,7 @@ def reconcile_intent(root: Path, args: argparse.Namespace, output: dict, *, obse
                   dispatch_id=getattr(args, "dispatch_id", None), staging_schedule=schedule)
     if amendment_head is not None:
         output["staging_amendment"]=amendment_head
+    live = live_observation(output) if observe_live else no_classification
     plan = receipt["plan_ref"]
     plan_data = evidence_bytes(root, plan, receipt["plan_digest"])
     evidence_bytes(root, receipt["baseline_ref"], receipt["baseline_digest"])
@@ -2275,9 +2315,9 @@ def reconcile_intent(root: Path, args: argparse.Namespace, output: dict, *, obse
     if controls != set(receipt["control_paths"]):
         raise CheckError("evidence_unusable", "Control artifact scope differs from approved intent")
     trusted=checked["controls"] if checked else None
-    aggregate = changed_paths_v2(root, receipt["baseline_ref"],controls=trusted) - controls
+    aggregate = changed_paths_v2(root, receipt["baseline_ref"],controls=trusted,live=live) - controls
     dispatch = (aggregate if args.dispatch_baseline == receipt["baseline_ref"] else
-                changed_paths_v2(root, args.dispatch_baseline,controls=trusted) - controls) if args.phase == "result" else set()
+                changed_paths_v2(root, args.dispatch_baseline,controls=trusted,live=live) - controls) if args.phase == "result" else set()
     delta = aggregate | dispatch
     output["changed_paths"] = sorted(delta)
     for path in sorted(delta - paths):
@@ -2297,7 +2337,8 @@ def reconcile_intent(root: Path, args: argparse.Namespace, output: dict, *, obse
         raise CheckError("evidence_unusable", "Normalized declaration differs from approved intent", plan)
     before = registry_from_data(root, receipt["baseline_registry"])
     after = registry_from_data(root, receipt["prospective_registry"])
-    current, raw_digest = current_registry(root)
+    with live(INDEX):
+        current, raw_digest = current_registry(root)
     transition, transition_digest = transition_for(root, receipt)
     conflicts, pending = registry_reconciliation(transition, after, current, transition_digest, raw_digest)
     if receipt["initial_registry_digest"] is not None and raw_digest is None:
@@ -2326,7 +2367,8 @@ def reconcile_intent(root: Path, args: argparse.Namespace, output: dict, *, obse
                 output["findings"].append(finding("actual_capability_uncovered", "Actual path lacks an approved decision", cap, path))
 
     for doc, digest in receipt["accuracy_docs"].items():
-        data = read_optional_bytes(root, doc)
+        with live(doc):
+            data = read_optional_bytes(root, doc)
         if data is None or digest_bytes(data) != digest:
             output["findings"].append(finding("accuracy_doc_changed", "Verified register-only/accuracy doc changed", path=doc))
     # Reuse history and aggregate-delta semantics from v1. Only not-yet-written
@@ -2334,7 +2376,8 @@ def reconcile_intent(root: Path, args: argparse.Namespace, output: dict, *, obse
     plan_path = workspace_path(root, plan, "Implementation plan")
     for cap, target in targets.items():
         doc = target["doc"]
-        data = read_optional_bytes(root, doc)
+        with live(doc):
+            data = read_optional_bytes(root, doc)
         if doc not in aggregate:
             if doc in receipt["fulfilled_docs"]:
                 output["findings"].append(finding("completed_obligation_rolled_back", "Previously fulfilled doc reverted across revision", cap, doc))
@@ -2347,7 +2390,8 @@ def reconcile_intent(root: Path, args: argparse.Namespace, output: dict, *, obse
                                                "Changed target requires nonempty content", cap, doc))
             continue
         ignored = git(root, "check-ignore", "-q", "--", plan, allowed=(0, 1)).returncode == 0
-        text = data.decode("utf-8-sig")
+        with live(doc):
+            text = data.decode("utf-8-sig")
         history_ok = (re.search(rf"(?<![\w-]){re.escape(args.workflow_id)}(?![\w-])", text)
                       if ignored else history_link(text, root / doc, plan_path.parent))
         if not history_ok:
@@ -2366,7 +2410,7 @@ def reconcile_intent(root: Path, args: argparse.Namespace, output: dict, *, obse
                 snapshot=review_snapshot(root,aggregate,raw_digest,receipt["accuracy_docs"]))
         output["outcome"] = "ready"
         return
-    output["snapshot_digest"] = review_snapshot(root, aggregate, raw_digest, receipt["accuracy_docs"])
+    output["snapshot_digest"] = review_snapshot(root, aggregate, raw_digest, receipt["accuracy_docs"], live=live)
     if output["pending"]:
         output["outcome"] = "pending"
         return

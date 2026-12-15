@@ -703,6 +703,40 @@ and manifest; `tests_passed` as an effective edge needs a current real POST run;
 completion and retained completion replay accept a raw failed gate only when its exact verified defer
 decisions cover it (`knowledge_core.s_deferred_gate`).
 
+**S sequential units** (S only; unprofiled, F, Harness and B1–B4 keep their pair-only, deadline-bound
+unit rules). A fresh checked S plan may declare IMPLEMENTATION/implementer units, unstaged (no-capture
+knowledge) or with logical staging v2; revisions, migrations and post-allocation reapproval stay closed.
+The verified profile, never a caller flag, selects the rules at plan check, binding, retention and
+historical replay (`projection(..., chain=)`). Order grants no authority: dispatch scope still equals the
+approved unit paths, one writer runs per checkout, and the parent and delegated-writer locks, boundary,
+claim and review exclusions are unchanged. Each unit slot is its own derived slot (attempt 1, `initial`,
+no correction, root or workflow spend at first assignment); root spend, checkpoint, no-progress window and
+the workflow total survive unit changes, and retained replay rederives every unit slot from its own
+boundary. A shared path is one dependency-ordered chain of mandatory owners; each hop needs an explicit
+`handover_paths` entry and a direct dependency, and branching, missing edges, case aliases, reuse-only
+overlap and knowledge or registry transfers are refused. Every S unit boundary pins `unit_before`: for each
+approved writable unit path exactly `{"kind":"file","sha256":…,"mode":…}` (the regular file) or
+`{"kind":"absent"}` (verified absence), captured live at prepare and never inferred from a sparse baseline,
+whose omission proves neither. Arm recomputes the candidate and compares the whole boundary; claim recomputes
+the live identities against the armed map; settlement and Git-free replay verify the retained map, its
+explicit baseline entries and the prior editor, never today's already edited file. Each settled S unit
+receipt carries `unit_edits` (`knowledge-unit-edits/v2`; earlier S edit histories are not upgraded):
+verified edits, each once, with the pinned tagged `before`, bound to the previous history digest
+(failed reconciled attempts, private paths and repairs included, a no-op transfer adds none). An edit's
+`repair` is the originating POST re-entry sequence derived from verified history at the boundary's entry,
+with or without logical staging (a staged proof must agree), otherwise null. The aggregate
+derives `unit_editors`: per path `original_unit`, `latest_edit_unit` and the ordered edits, so A edits P,
+B edits and repairs P after POST gives A → B → B (repair), original A, latest B, also after reopen; a
+truncated, reordered or altered history is refused. The same view drives authority: `unit_editors.coverage`
+is the attributed union of verified edits; prepare, claim, settlement and replay refuse a unit earlier in a
+path's chain than its latest verified editor (`unit_edit_stale_owner`) and a unit path whose scoped identity
+(live at prepare and claim, the pin at settlement and replay) differs from that editor's latest verified edit,
+including a restoration to clean HEAD (`unit_edit_stale_bytes`), before anything is overwritten; exit
+refuses live bytes that differ from the latest verified edit (`unit_edit_stale_bytes`); and recovery status
+shows `unit_editor_attribution` for unreconciled paths. Exit still needs every mandatory unit, an accepted
+writer and debt-free writer and latest receipts; the writer itself waits only for its declared
+dependencies and the single designated writer covers every knowledge document and registry path.
+
 **S operating table** (S only; other profiles keep their existing path):
 
 | Stage / evidence | Allowed action | Charge | Replay / recovery |
@@ -719,8 +753,16 @@ decisions cover it (`knowledge_core.s_deferred_gate`).
 | PRE, POST, implementation or remediation, completed parent, in-scope delta, unsealed format defect | Original-role correction (retained preseal evidence) | C + D/E | Same parent claim and token; settle child once |
 | Indexed or sealed delivery, provable drift of intact index/seal, equivalent successor | Immutable successor through correction | C once; no second charge on publication | Successor chain matches; divergent bytes refused |
 | CODE_REVIEW, completed read-only parent, pinned findings, malformed return | Reviewer return-only correction | C + D/E; no cycle increment | One review commit; duplicate inert |
+| Unit plan: fresh checked S, with or without logical staging | Admit units; any unit order the dependencies allow | None | Recompute from retained bytes and original profile; revision or migration refused |
+| First dispatch of an untargeted later unit after accepted A | Own slot, attempt 1, `initial` | D/E only; no C, root or workflow total | Slot rederived from the unit boundary |
+| Correction of B (targeted root, or a correction child) | Own slot C; the child inherits B's slot | C once in B's slot; shared budgets unchanged | Never debit the publication again; root spend, checkpoint, window and total persist across units |
+| Earlier unit after the writer, failed or accepted | Allowed with dependencies, exact scope and locks; before acceptance only recognized monotone debt | As any unit | Later unit still needs an accepted debt-free writer |
+| Unit leaves or reopens knowledge debt after the accepted writer (pending, rollback or failed reconciliation of an approved earlier unit, including its POST repair; a failed live read of a verified S preflight/result (candidate delta, registry, accuracy or target document, snapshot, including settlement's first candidate read) is an observation: checker errors keep their code, a raw decode or I/O failure becomes `input_unreadable` with the original detail, and the findings and pending rows collected before it are kept, else it is `unavailable`, never `clean`; request, authority, control, Git and immutable-evidence admission errors stay plain refusals; verified S only, never an unprofiled dispatch) | Stop and ask (`post_writer_knowledge_debt`, never BLOCKED): prepare/arm refusal (nothing allocated or saved), claim and settlement refusal, each carrying the JSON assessment in its detail (unit, original findings and pending rows, writer/boundary/preflight evidence, observation phase and status `clean`/`pending`/`failed`/`unavailable`, `safe_options` grant, redirect, replan, cancel); an outstanding boundary shows the same facts under `recovery_status.post_writer_knowledge_debt` and `stop_recovery_assessment`, observed with settlement's pending authority from the verified schedule and boundary (a POST repair or unstaged unit may leave none), while an authority or evidence-admission error stays a plain `current_result_observation_issue` and the assessment reports the actual preflight status; a standalone query with no boundary cannot rebuild it | None new | Boundary, edits, claim and reservations kept until owner recovery; no second writer, waiver, automatic grant or unlock of the accepted slot; replay uses retained facts only |
+| TESTING retry after the accepted writer (same entry), genuine failed tester | Qualified POST retry; writer dispatch derived from the verified prefix | T or C | Same predecessor and authority checks at prepare, claim and replay; rejected, abandoned or recovery-only predecessor refused |
+| Real `production_failure` re-entry | New IMPLEMENTATION entry; a still-current shared predecessor completion carries only when every shared successor opted in (`allow_dependency_revalidation`), staged or not, and the re-entry is proven (aggregate, failed tester and transition pointers; an unstaged plan adds no writer or debt proof); without opt-in a shared owner reruns fresh and nothing carries, but once a successor has edited the shared path that owner can neither rerun nor reclaim it (no backward transfer), so recovery needs an authorized alternative | C + D/E in the new entry slot | Debt-free aggregate and writer pinned when staged; repair that supersedes an allocated dependent or later frontier refused; edit `repair` follows the verified entry, not the carry |
 | Crash before arm / armed without settlement / prepared journal / after CAS | Reprepare / recover exact reservation and lifecycle / journal only / return committed result | None new | Never redispatch on uncertainty |
 | Concurrent edit, duplicate or changed lease, pin, seal or approval | Stop; reload and reconcile | Keep reservation | Same ID and digest replays; conflict refuses |
+| Concurrent unit edit, duplicate request or changed request | Stop; an unrelated edit or uncertain recovery never overwritten | Keep reservation | Committed duplicate inert; changed request or history refuses |
 | Unknown lifecycle, unprovable provenance or irreplayable replacement | No correction, defer or advancement; safe recovery, cancel when settled, detach/isolate | No refund | Preserve bytes and owner |
 
 C = one workflow dispatch, one slot correction and one round per targeted root; D/E = dispatch

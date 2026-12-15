@@ -10,7 +10,7 @@ from knowledge_core import (pointer, closed, context, reconcile, same_reconcilia
                             RESOLUTION, PASS, ROLES)
 from check_knowledge_targets import canonical_digest, RECONCILE_CONTRACT
 from knowledge_bootstrap import verify_default_policy
-from workflow_definition import requires_default, TERMINAL, harness_profile
+from workflow_definition import requires_default, TERMINAL, harness_profile, s_profile
 import knowledge_worktree as worktree
 
 
@@ -411,8 +411,66 @@ def recovery_status(root,state):
             result["unreconciled_paths"]=None
             result["delta_error"]=str(exc)
         result["partial_recovery"]=k.get("partial_recovery")
+    from workflow_definition import s_profile
+    if s_profile(k) and "execution_unit_id" in b:
+        records=closed(root,workflow,k)
+        observation=None
+        issue=None
+        if k.get("intent"):
+            # Debt reopened after a clean preflight is only visible in the current result observation.
+            from knowledge_staging_schedule import deferral_allowed,effective_schedule,failed_observation
+            intent=pointer(root,workflow,k["intent"])
+            try:
+                # Same pending authority as settlement (ordinary success): a repair or unstaged unit may not leave debt.
+                schedule,_=effective_schedule(root,state,intent)
+                current=reconcile(root,workflow,k,intent,"result",boundary=b,
+                                  pending=deferral_allowed(schedule,b),state=state,
+                                  ordinary_success=True).get("pending") or []
+                observation={"phase":"result","status":"pending" if current else "clean","pending":current,
+                             "findings":[],"error":None}
+            except CheckError as exc:
+                issue={"code":exc.code,"detail":str(exc)}
+                # Only a tagged observation (engine facts or a failed live S read, possibly with partial facts) is
+                # assessed; an authority, evidence-admission or pointer failure stays an issue.
+                observation=failed_observation(exc,"result")
+        stop=post_writer_debt_stop(root,workflow,b,active,records,observation)
+        if issue is not None:
+            result["current_result_observation_issue"]=issue
+        if stop is not None:
+            result["post_writer_knowledge_debt"]=stop
+        if isinstance(result.get("unreconciled_paths"),list) and k.get("plan_check"):
+            from knowledge_execution_units import current_projection,editor_attribution
+            try:
+                attribution=editor_attribution(root,state,current_projection(root,state),records,
+                                               b["execution_unit_id"],b["intent_digest"],result["unreconciled_paths"])
+            except CheckError as exc:
+                result["unit_editor_attribution_issue"]={"code":exc.code,"detail":str(exc)}
+            else:
+                if attribution is not None:
+                    result["unit_editor_attribution"]=attribution
     result["stop_recovery_assessment"]=stop_recovery_assessment(result)
     return result
+
+
+def post_writer_debt_stop(root,workflow,boundary,active,records,observation=None):
+    """Read-only G-1 stop for an earlier S unit (or its POST repair) with knowledge debt after the accepted writer.
+
+    `observation` is the live result observation, possibly a failed one with partial facts or only the original
+    error (None when it failed for a non-observation reason, so only the retained preflight debt can be
+    reported). The same
+    assessment is refused at prepare, claim and settlement; recovery never blocks, grants or unlocks the
+    accepted writer slot, and the existing owner recovery still reconciles the boundary.
+    """
+    if boundary.get("state")!="IMPLEMENTATION" or not boundary.get("preflight"):
+        return None
+    from knowledge_staging_schedule import post_writer_assessment
+    preflight=pointer(root,workflow,boundary["preflight"])
+    if not preflight.get("staging_schedule"):
+        return None
+    observation=observation or {"phase":"preflight","status":"clean","pending":[],"findings":[],"error":None}
+    return post_writer_assessment(preflight["staging_schedule"],boundary,records,observation,
+                                  boundary_ref=active,preflight_ref=boundary["preflight"],
+                                  preflight_pending=preflight.get("pending") or [])
 
 
 def stop_recovery_assessment(status):
@@ -448,7 +506,9 @@ def stop_recovery_assessment(status):
             "retained_markers":status.get("retained_markers",[]),
             "boundary":status.get("boundary"),"claim":status.get("claim"),
             "retry_safe":False,"transition_authorized":False,
-            "release_authorized":False,"successor_authorized":False}
+            "release_authorized":False,"successor_authorized":False,
+            **{key:status[key] for key in ("post_writer_knowledge_debt","unit_editor_attribution",
+                                           "unit_editor_attribution_issue","current_result_observation_issue") if key in status}}
 
 
 def retained_writer(root,state,request):
@@ -965,9 +1025,16 @@ def historical_stage(root,state,intent,boundary,resolution,previous,*,prior_reco
             if pending - _debt_keys(earlier.get("pending"),set(intent["planned_paths"])):
                 reject("Historical logical preflight reopens fulfilled obligation")
         if boundary["contract"] == MUTATION:
+            from knowledge_staging_schedule import post_writer_assessment
             issue = pending_reservation_issue(schedule,readiness,boundary["dispatch_id"],stage,boundary=boundary)
             issue = issue or writer_scope_issue(schedule,readiness,boundary["dispatch_id"],stage,
                                                 boundary["allowed_paths"],boundary=boundary)
+            if not issue and pending and s_profile(k):
+                # Retained facts only: the recorded preflight, never a live reassessment.
+                stop = post_writer_assessment(schedule,boundary,prior_records,
+                                              {"phase":"preflight","status":"pending","pending":readiness["pending"],
+                                               "findings":[],"error":None})
+                issue = stop and stop["diagnostic"]
             if issue:
                 reject("Historical logical preflight violates approved authority: "+issue)
         elif pending:
@@ -1033,7 +1100,8 @@ def historical_stage(root,state,intent,boundary,resolution,previous,*,prior_reco
             proof = unit_debt_checkpoint(intent, schedule, boundary, readiness, receipt, previous,
                                          read(previous) if previous else None,
                                          ordinary_success=resolution["outcome"]=="accepted",
-                                         migration=logical_migration(plan))
+                                         migration=logical_migration(plan),prior_records=prior_records,
+                                         s=s_profile(k))
             if receipt.get("unit_debt") != proof:
                 reject("Historical logical debt receipt differs from retained lineage")
         elif "unit_debt" in receipt:
@@ -1046,8 +1114,9 @@ def historical_stage(root,state,intent,boundary,resolution,previous,*,prior_reco
                               state=stage_state,plan=plan,records=prior_records)
         elif "execution_unit_completion" in receipt:
             reject("Unexpected execution unit completion evidence")
-        from knowledge_execution_units import handover_checkpoint
+        from knowledge_execution_units import handover_checkpoint, verify_unit_edits
         handover_checkpoint(root,plan,boundary,receipt,changed,historical=True)
+        verify_unit_edits(root,stage_state,boundary,receipt,changed,prior_records,historical=True)
         if not set(receipt.get("changed_paths",[]))<=set(intent["planned_paths"]):
             reject("Historical aggregate mutation exceeds intent")
     elif resolution.get("receipt") is not None and resolution["receipt"]!=boundary["readiness"]:
@@ -1179,10 +1248,13 @@ def historical(root, state):
         from workflow_definition import flex_profile
         if b3_profile(k) or harness_profile(k) or flex_profile(k):
             from knowledge_core import logical_slot
+            from knowledge_execution_units import slot_arguments
+            # Unit boundaries derive their slot from the unit identity, like transition history.
             if (not 0<entry<=len(state["history"]) or
                     logical_slot({**state,"current_state":boundary["state"],
-                                  "history":state["history"][:entry]},digest)!=boundary["slot_id"]):
-                profile = "harness" if harness_profile(k) else "B3"
+                                  "history":state["history"][:entry]},digest,
+                                 **slot_arguments(boundary))!=boundary["slot_id"]):
+                profile = "S" if s_profile(k) else "harness" if harness_profile(k) else "B3"
                 reject("Historical " + profile + " allocation differs from derived logical slot")
         from knowledge_staging_schedule import effective_schedule, staging_slot, writer_accepted,unit_schedule
         schedule,_=effective_schedule(root,state,intents[digest],intent_ref=intent_refs[digest],

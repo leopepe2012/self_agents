@@ -1245,7 +1245,7 @@ def verify_lineage(root, workflow, lineage, parent_boundary, *, historical=False
     original_parent = pointer(root, workflow, parent_boundary, historical=historical)
     if s:
         from knowledge_delivery_revision import correction_limit
-        if len(lineage) > correction_limit(root, k, original_parent):
+        if len(lineage) > correction_limit(root, k, original_parent, historical=historical):
             reject("correction_lineage_invalid", "S correction lineage exceeds the slot correction capacity")
     first = None
     for index, row in enumerate(lineage, 1):

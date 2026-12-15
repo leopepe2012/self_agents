@@ -10,6 +10,7 @@ from check_knowledge_targets import (
     CheckError, canonical_digest, digest_bytes, fenced_parts, flow_values,
     parse_fields, relative_posix, scalar, COMMENT,
 )
+from workflow_definition import s_profile
 
 CONTRACT = "knowledge-execution-units/v1"
 DECLARATION = re.compile(r"^\s*execution_units\s*:")
@@ -20,6 +21,31 @@ OPTIONAL_FIELDS = {"reuse_only_paths", "handover_paths", "task_ids", "allow_depe
 
 def reject(message):
     raise CheckError("execution_unit_projection_invalid", message)
+
+
+def _s(state):
+    """Verified S profile of a core state; a fixture without project knowledge is legacy."""
+    k = ((state or {}).get("execution") or {}).get("project_knowledge")
+    return isinstance(k, dict) and s_profile(k)
+
+
+def _chain_order(units, ids, marked, path):
+    """Order one shared path's owners by dependency, never by declaration order or ID.
+
+    Each owner must transitively depend on exactly the owners before it, so the
+    order is unique; branching or missing edges leave it ambiguous.
+    """
+    if len(ids) < 2 or not all(units[uid]["required"] for uid in ids):
+        raise ValueError("Shared path requires mandatory owners: " + path)
+    wanted = set(ids)
+    ranks = {uid: dependency_closure(units, units[uid]["dependencies"]) & wanted for uid in ids}
+    order = sorted(ids, key=lambda uid: len(ranks[uid]))
+    if any(ranks[uid] != set(order[:index]) for index, uid in enumerate(order)):
+        raise ValueError("Shared path owners require one dependency order: " + path)
+    if (set(marked) != set(order[1:])
+            or any(order[index - 1] not in units[order[index]]["dependencies"] for index in range(1, len(order)))):
+        raise ValueError("Every handover requires an explicit successor and direct dependency: " + path)
+    return order
 
 
 def _scalar(value):
@@ -36,12 +62,13 @@ def _ids(value, *, empty=False):
     return sorted(result)
 
 
-def projection(raw, planned_paths):
+def projection(raw, planned_paths, *, chain=False):
     """Derive identity from one explicit fenced declaration, never prose.
 
     No declaration means legacy implicit-unit semantics. This initial slice
     accepts IMPLEMENTATION / implementer mapping with exact paths. Shared
-    paths require explicit ordered two-owner handover.
+    paths require explicit ordered two-owner handover; only a verified S
+    context (`chain`) admits longer dependency-ordered handover chains.
     """
     try:
         blocks = [(lines, closed) for lines, closed in fenced_parts(raw.decode("utf-8-sig"))
@@ -137,13 +164,16 @@ def projection(raw, planned_paths):
         for uid, unit in units.items():
             if uid in unit["dependencies"] or not set(unit["dependencies"]) <= units.keys():
                 raise ValueError("Unknown or self dependency for " + uid)
-        # The first supported shared lane has exactly two required owners.
-        # An explicit successor marks the path and directly depends on its
+        # The unprofiled shared lane has exactly two required owners. An
+        # explicit successor marks the path and directly depends on its
         # predecessor. Neither overlap nor lexical ordering grants authority.
         for key, ids in owners.items():
             path = path_names[key]
             successors = [uid for uid in ids if path in units[uid].get("handover_paths", [])]
             if len(ids) == 1 and not successors:
+                continue
+            if chain:
+                _chain_order(units, ids, successors, path)
                 continue
             if len(ids) != 2 or len(successors) != 1:
                 raise ValueError("Shared path requires exactly two owners and one explicit successor: " + path)
@@ -176,10 +206,10 @@ def require_legacy_execution(plan):
                          "Explicit execution units require integrated W04 dispatch and stage guards")
 
 
-def projection_receipt(raw, planned_paths, workflow):
+def projection_receipt(raw, planned_paths, workflow, *, chain=False):
     """Review-time receipt; the content-addressed snapshot is not written here."""
     from knowledge_delivery_revision import snapshot_ref
-    value = projection(raw, planned_paths)
+    value = projection(raw, planned_paths, chain=chain)
     if value is not None:
         value["source_snapshot"] = snapshot_ref(workflow, value["plan_digest"])
     return value
@@ -213,9 +243,9 @@ def verify_identity(plan, scope):
     return value
 
 
-def verify_source(plan, raw):
+def verify_source(plan, raw, *, chain=False):
     """Recompute the normalized mapping from original bytes, not mutable aliases."""
-    expected = projection_receipt(raw, plan["planned_paths"], plan["workflow_id"])
+    expected = projection_receipt(raw, plan["planned_paths"], plan["workflow_id"], chain=chain)
     if expected != plan.get("execution_unit_projection"):
         reject("Execution unit projection differs from original plan bytes")
     return expected
@@ -233,20 +263,20 @@ def verify_approved_scope(value, approval):
             reject("Unit path exceeds recorded implementation approval: " + unit["unit_id"])
 
 
-def retain_source(root, plan, approval):
+def retain_source(root, plan, approval, *, chain=False):
     """Use the existing immutable artifact store; caller owns the state CAS."""
     if "execution_unit_projection" not in plan:
         return
     from check_knowledge_targets import evidence_bytes
     from knowledge_artifact_history import retain_bytes
-    value = verify_source(plan, evidence_bytes(root, plan["plan_ref"], plan["plan_digest"]))
+    value = verify_source(plan, evidence_bytes(root, plan["plan_ref"], plan["plan_digest"]), chain=chain)
     verify_approved_scope(value, approval)
     raw = evidence_bytes(root, plan["plan_ref"], plan["plan_digest"])
     if retain_bytes(root, plan["workflow_id"], raw) != value["source_snapshot"]:
         reject("Execution unit source snapshot differs from reviewed bytes")
 
 
-def verify_retained(root, plan, approval, *, historical=False):
+def verify_retained(root, plan, approval, *, historical=False, chain=False):
     """Validate retained evidence without reconstructing original plan hashes."""
     if "execution_unit_projection" not in plan:
         return None
@@ -254,7 +284,7 @@ def verify_retained(root, plan, approval, *, historical=False):
     raw = pointer(root, plan["workflow_id"],
                   plan["execution_unit_projection"]["source_snapshot"],
                   json=False, historical=historical)
-    value = verify_source(plan, raw)
+    value = verify_source(plan, raw, chain=chain)
     verify_approved_scope(value, approval)
     return value
 
@@ -651,12 +681,19 @@ def verify_live_unit_revision(root,state,plan,intent,scope):
 def require_supported_execution(knowledge, plan, scope):
     """Fresh sequential units and narrow checked PRE/remediation reapproval; other lanes fail closed."""
     from knowledge_staging_schedule import unit_schedule
+    from check_knowledge_targets import INDEX, is_domain_doc
     schedule = scope.get("staging_schedule")
+    s = s_profile(knowledge)
+    hops = handover_hops(plan)
+    if not s and any(len(chain) > 2 for chain in handover_chains(plan).values()):
+        raise CheckError("execution_units_not_enabled", "Handover chains require the verified S profile")
+    if s and any(path == INDEX or is_domain_doc(path) for path, _, _ in hops):
+        raise CheckError("execution_units_not_enabled", "Knowledge documents and registry never transfer between units")
     revalidation = any(unit.get("allow_dependency_revalidation") for unit in by_id(plan).values())
-    if revalidation and ((schedule is not None and not staged_repair_enabled(plan))
-                         or (handover_owners(plan) and not shared_repair_enabled(plan))):
+    if revalidation and ((schedule is not None and not staged_repair_enabled(plan, s=s))
+                         or (hops and not shared_repair_enabled(plan, s=s))):
         raise CheckError("execution_unit_revalidation_unsupported",
-                         "Dependency revalidation requires a supported disjoint or ordered two-owner POST repair plan")
+                         "Dependency revalidation requires a supported disjoint or ordered shared POST repair plan")
     if unit_schedule(schedule):
         from knowledge_staging_schedule import logical_migration, LOGICAL_MIGRATION_CONTRACT
         proof = plan.get("unit_staging_candidate")
@@ -668,13 +705,15 @@ def require_supported_execution(knowledge, plan, scope):
                   and revision.get("previous_intent",{}).get("sha256")==previous
                   and revision.get("logical_debt_migration",{}).get("contract")==LOGICAL_MIGRATION_CONTRACT
                   and revision.get("logical_debt_migration",{}).get("schedule_digest")==canonical_digest(schedule))
-        if ("contract_profile" in knowledge or (previous is not None and not migrated)
+        # S admits only a fresh checked plan: no earlier intent, migration or revision proof (H-1).
+        if (("contract_profile" in knowledge and not s) or (s and (previous is not None or revision is not None))
+                or (previous is not None and not migrated)
                 or (previous is None and revision is not None)
                 or plan.get("outcome") != "passed" or not isinstance(projection, dict)
                 or not isinstance(proof, dict) or proof.get("schedule_digest") != canonical_digest(schedule)
                 or proof.get("projection_digest") != projection.get("units_digest")):
             raise CheckError("unit_staging_not_enabled",
-                             "Logical staging requires fresh unprofiled checked enabled unit plan")
+                             "Logical staging requires a fresh checked enabled unit plan on the unprofiled or S lane")
         # A shared production path may transfer forward (or on the same
         # side) in the checked stage frontier. A direct earlier-to-later
         # handover does not bypass the writer: check_unit_frontier and
@@ -682,12 +721,11 @@ def require_supported_execution(knowledge, plan, scope):
         # the later unit, even if the writer is not a declared dependency.
         # Projection independently requires a mandatory direct dependency.
         # Knowledge obligation paths never transfer.
-        from check_knowledge_targets import INDEX, is_domain_doc
         earlier = set(schedule["allowed_before_writer_units"])
         writer = schedule["writer_unit_id"]
         def frontier(uid):
             return 0 if uid in earlier else 1 if uid==writer else 2
-        for path, (first, successor) in handover_owners(plan).items():
+        for path, first, successor in hops:
             if (frontier(successor) < frontier(first)
                     or path == INDEX or is_domain_doc(path)
                     or path in proof["required_writer_paths"]):
@@ -710,12 +748,13 @@ def require_supported_execution(knowledge, plan, scope):
                      and isinstance(proof.get("settled_capture"),dict)
                      and proof["settled_capture"].get("contract")==SETTLED_CAPTURE_REVISION_CONTRACT
                      and plan.get("outcome")=="passed")
-    if ("contract_profile" in knowledge
+    if (("contract_profile" in knowledge and not s)
+            or (s and (previous is not None or proof is not None))
             or (plan.get("outcome") not in ("not_enabled","enabled_no_capture_required") and not settled_capture)
             or (previous is not None and not revision_ok) or (previous is None and proof is not None)
             or schedule is not None or plan.get("opt_in_proposal")):
         raise CheckError("execution_units_not_enabled",
-                         "Explicit units require fresh or checked PRE/remediation reapproval without staging debt or unverified profile")
+                         "Explicit units require fresh or checked PRE/remediation reapproval without staging debt, or a fresh S plan")
 
 
 def verify_staging_plan(plan, scope, raw):
@@ -735,7 +774,7 @@ def verify_staging_plan(plan, scope, raw):
 
 
 BOUNDARY_FIELDS = {"execution_unit_id", "slot_version", "execution_unit_projection_digest",
-                   "execution_unit_scope_digest", "unit_dependency_receipts", "unit_post_repair"}
+                   "execution_unit_scope_digest", "unit_dependency_receipts", "unit_post_repair", "unit_before"}
 
 
 def slot_arguments(boundary):
@@ -776,17 +815,64 @@ def verify_writable_paths(plan, paths):
                          "Approved reuse-only paths cannot be mutated: " + ", ".join(forbidden))
 
 
-def handover_owners(plan):
+def handover_chains(plan):
+    """{shared path: owners in dependency order}; rank is the count of owners it depends on."""
     units = by_id(plan)
-    return {path: (next(other for other, row in units.items()
-                        if other != uid and path in row["paths"]), uid)
-            for uid, unit in units.items() for path in unit.get("handover_paths", [])}
+    marked = {path for row in units.values() for path in row.get("handover_paths", [])}
+    result = {}
+    for path in sorted(marked):
+        ids = [uid for uid, row in units.items() if path in row["paths"]]
+        ranks = {uid: len(dependency_closure(units, units[uid]["dependencies"]) & set(ids)) for uid in ids}
+        result[path] = sorted(ids, key=lambda uid: ranks[uid])
+    return result
+
+
+def handover_hops(plan):
+    """Every direct transfer as (path, predecessor, successor)."""
+    return sorted((path, chain[index - 1], chain[index])
+                  for path, chain in handover_chains(plan).items() for index in range(1, len(chain)))
+
+
+def handover_owners(plan):
+    """Two-owner view for the unprofiled lane; S chains are read through `handover_hops`."""
+    return {path: (chain[0], chain[1]) for path, chain in handover_chains(plan).items() if len(chain) == 2}
 
 
 def _file_identity(entry):
     return (isinstance(entry, dict) and set(entry) == {"sha256", "mode"}
             and isinstance(entry["sha256"], str) and re.fullmatch(r"[0-9a-f]{64}", entry["sha256"])
             and type(entry["mode"]) is int and 0 <= entry["mode"] <= 0o7777)
+
+
+def _tag(entry):
+    """Tagged scoped identity of a `baseline_entry` value: a regular file, or verified absence."""
+    return {"kind": "absent"} if entry is None else {"kind": "file", **entry}
+
+
+def _tagged_identity(value):
+    return value == {"kind": "absent"} or bool(
+        isinstance(value, dict) and set(value) == {"kind", "sha256", "mode"} and value["kind"] == "file"
+        and _file_identity({"sha256": value["sha256"], "mode": value["mode"]}))
+
+
+def scoped_identity(root, paths):
+    """S pre-mutation identity of each writable unit path: exact regular file or verified absence.
+
+    A sparse baseline omission proves neither, so this is the single preimage authority (`unit_before`).
+    """
+    return {path: _tag(entry) for path, entry in unit_snapshot(root, paths).items()}
+
+
+def verify_unit_before_baseline(root, boundary, baseline):
+    """Prepare-time drift guard: the capture must still match live bytes and every explicit baseline entry.
+
+    An omitted baseline entry says nothing, so it is never read as absence and nothing is recaptured over drift.
+    """
+    before = boundary.get("unit_before")
+    if before is not None and (scoped_identity(root, list(before)) != before
+            or any(path in baseline["entries"] and _tag(baseline["entries"][path]) != value
+                   for path, value in before.items())):
+        raise CheckError("unit_edit_stale_bytes", "Scoped unit bytes changed between capture and dispatch baseline")
 
 
 def verify_handover_baseline(plan, boundary, baseline):
@@ -801,18 +887,18 @@ def handover_checkpoint(root, plan, boundary, receipt, actual, *, historical=Fal
 
     The predecessor remains satisfied only at a verified ordered ownership
     frontier. Failed successors retain their actual file identity, not success.
-    Deletion/recreation and more than two owners are outside this lane.
+    Deletion/recreation is outside this lane; each hop is checked on its own.
     """
     from knowledge_core import pointer
-    paths = sorted(path for path, (_, successor) in handover_owners(plan).items()
-                   if successor == boundary.get("execution_unit_id"))
+    direct = {path: first for path, first, successor in handover_hops(plan)
+              if successor == boundary.get("execution_unit_id")}
+    paths = sorted(direct)
     if not paths:
         if "unit_handover" in receipt:
             reject("Unexpected shared ownership receipt")
         return None
     workflow = boundary["workflow_id"]
-    predecessors = {path: boundary["unit_dependency_receipts"][handover_owners(plan)[path][0]]
-                    for path in paths}
+    predecessors = {path: boundary["unit_dependency_receipts"][direct[path]] for path in paths}
     baseline = pointer(root,workflow,boundary["baseline"],historical=historical)
     verify_handover_baseline(plan,boundary,baseline)
     before = {path: baseline["entries"][path] for path in paths}
@@ -844,9 +930,10 @@ def _handover_frontier(root,state,plan,records,boundary,resolution,snapshot,*,hi
     result = dict(snapshot)
     workflow = state["workflow_id"]
     uid = boundary["execution_unit_id"]
-    pairs = handover_owners(plan)
-    paths = {path for path,(first,_) in pairs.items() if first==uid}
-    if not paths:
+    # Every later owner on a chain hands this unit's bytes on, one hop at a time.
+    onward = {path: chain[chain.index(uid) + 1:] for path, chain in handover_chains(plan).items()
+              if uid in chain[:-1]}
+    if not onward:
         return result
     schedule = None
     if plan.get("unit_staging_candidate"):
@@ -854,11 +941,17 @@ def _handover_frontier(root,state,plan,records,boundary,resolution,snapshot,*,hi
     start = next(i for i,(b,e) in enumerate(records) if b==boundary and e==resolution)
     for position,(later,closed) in enumerate(records[start+1:],start+1):
         successor = later.get("execution_unit_id")
-        transferred = sorted(path for path in paths if pairs[path][1]==successor)
+        transferred = sorted(path for path, owners in onward.items() if successor in owners)
         if not transferred:
             continue
+        # A successor from an earlier stage entry (carried across a POST repair) derives its slot
+        # from its own history prefix, like `completion_record`, not from today's entry.
+        later_entry=later.get("entry_sequence")
+        if type(later_entry) is not int or not 1<=later_entry<=len(state["history"]):
+            reject("Shared successor lacks its exact stage entry")
+        later_state={**state,"history":state["history"][:later_entry],"current_state":"IMPLEMENTATION"}
         if (later.get("intent_digest")!=boundary["intent_digest"]
-                or later.get("slot_id")!=logical_slot(state,boundary["intent_digest"],
+                or later.get("slot_id")!=logical_slot(later_state,boundary["intent_digest"],
                     execution_unit_id=successor,role="implementer")
                 or later.get("execution_unit_projection_digest")!=boundary["execution_unit_projection_digest"]
                 or later.get("allowed_paths")!=by_id(plan)[successor]["paths"]
@@ -878,7 +971,7 @@ def _handover_frontier(root,state,plan,records,boundary,resolution,snapshot,*,hi
         if schedule is not None:
             if receipt.get("staging_schedule")!=schedule:
                 reject("Shared successor differs from approved staging schedule")
-            debt=verify_retained_unit_debt(root,workflow,records,position,receipt,schedule,
+            debt=verify_retained_unit_debt(root,workflow,records,position,receipt,schedule,s=_s(state),
                                            historical=historical)
             # A pre-writer successor may retain explicitly approved debt.
             # Re-derivation above validates its exact slot, predecessor,
@@ -915,6 +1008,19 @@ def post_repair_entry(state):
     return None
 
 
+def edit_repair(state, boundary):
+    """Repair attribution: the POST repair entry this boundary was allocated in, derived from verified history.
+
+    Independent of staging; a staged proof, when present, must agree. Edits of earlier entries stay unmarked.
+    """
+    entry = post_repair_entry({**state, "history": state["history"][:boundary["entry_sequence"]]})
+    sequence = entry["sequence"] if entry else None
+    staged = boundary.get("unit_post_repair")
+    if staged is not None and staged.get("entry_sequence") != sequence:
+        reject("Logical POST repair proof differs from the verified re-entry")
+    return sequence
+
+
 def repair_intent_eligible(plan):
     """Admit fresh plans or the checked PRE-only logical migration lane.
 
@@ -945,18 +1051,22 @@ def repair_intent_eligible(plan):
             and anchor.get("schedule_digest")==candidate.get("schedule_digest"))
 
 
-def staged_repair_enabled(plan):
-    """Checked logical staging with opt-in; shared repair must be the bounded pair."""
+def staged_repair_enabled(plan, *, s=False):
+    """Checked logical staging with opt-in; shared repair must be the bounded pair (any chain on S)."""
     return (bool(plan.get("unit_staging_candidate"))
             and repair_intent_eligible(plan)
-            and (not handover_owners(plan) or shared_repair_enabled(plan))
+            and (not handover_hops(plan) or shared_repair_enabled(plan, s=s))
             and any(unit.get("allow_dependency_revalidation") for unit in by_id(plan).values()))
 
 
-def shared_repair_enabled(plan):
-    """Bound shared repair to one ordered two-owner pair."""
-    pairs=set(handover_owners(plan).values())
+def shared_repair_enabled(plan, *, s=False):
+    """Bound shared repair to one ordered two-owner pair; S lifts the pair bound, not the opt-in."""
+    hops=handover_hops(plan)
     units=by_id(plan)
+    if s:
+        return (repair_intent_eligible(plan) and bool(hops)
+                and all(units[successor].get("allow_dependency_revalidation") for _,_,successor in hops))
+    pairs=set(handover_owners(plan).values())
     return (repair_intent_eligible(plan) and len(units)==2 and len(pairs)==1
             and all(unit["required"] for unit in units.values())
             and all(units[successor].get("allow_dependency_revalidation") for _,successor in pairs))
@@ -969,9 +1079,24 @@ def staged_repair_proof(root,state,plan,records,intent_digest,*,historical=False
     deadline. Both transition provenance and aggregate are recomputed from the
     exact earlier prefix; a caller-supplied repair flag is not authority.
     """
-    entry=post_repair_entry(state)
-    if not staged_repair_enabled(plan) or not entry:
+    if not staged_repair_enabled(plan,s=_s(state)) or not post_repair_entry(state):
         return None
+    return _repair_proof(root,state,plan,records,intent_digest,historical=historical,staged=True)
+
+
+def unstaged_repair_proof(root,state,plan,records,intent_digest,*,historical=False):
+    """The common POST re-entry checks for S shared carry without logical staging.
+
+    Same transition pointers, original exit aggregate and latest reconciled failed tester as the staged
+    proof, but no staged writer or debt proof is fabricated. It permits carry; it never marks edits.
+    """
+    if not post_repair_entry(state):
+        reject("Shared carry requires an actual POST production-failure re-entry")
+    return _repair_proof(root,state,plan,records,intent_digest,historical=historical,staged=False)
+
+
+def _repair_proof(root,state,plan,records,intent_digest,*,historical,staged):
+    entry=post_repair_entry(state)
     from knowledge_core import pointer
     from knowledge_result_lineage import committed_payload,committed_evidence_map
     from knowledge_transition_history import verify_entry
@@ -1014,19 +1139,27 @@ def staged_repair_proof(root,state,plan,records,intent_digest,*,historical=False
     receipt=pointer(root,workflow,e["receipt"],historical=True)
     if (issues or not isinstance(payload,dict) or payload.get("proposed_event")!="production_failure"
             or receipt.get("pending")!=[] or receipt.get("findings")!=[]
-            or receipt.get("ordinary_success") is not False or receipt.get("outcome")!="passed"):
+            or receipt.get("ordinary_success") is not False
+            or receipt.get("outcome")!=("passed" if staged else plan.get("outcome"))):
+        # Unstaged S plans admit only no-capture outcomes, so their receipts carry the plan's own outcome.
         reject("Logical POST repair requires debt-free reconciled production failure")
-    schedule=pointer(root,workflow,plan["scope_check"],historical=True)["staging_schedule"]
-    debt=verify_retained_unit_debt(root,workflow,prefix,len(prefix)-1,receipt,schedule,historical=True)
-    if debt["disposition"]!="reconciled":
-        reject("Logical POST repair cannot revive knowledge debt")
+    if staged:
+        schedule=pointer(root,workflow,plan["scope_check"],historical=True)["staging_schedule"]
+        debt=verify_retained_unit_debt(root,workflow,prefix,len(prefix)-1,receipt,schedule,historical=True,
+                                       s=_s(state))
+        if debt["disposition"]!="reconciled":
+            reject("Logical POST repair cannot revive knowledge debt")
     original=[(old,res) for old,res in prefix if old["entry_sequence"]<=exit_index]
     if not original or exit_value.get("resolution")!=k["boundary_history"][len(original)-1]:
         reject("Logical POST repair aggregate uses a different resolution frontier")
     prior_state={**state,"history":history[:exit_index],"current_state":"IMPLEMENTATION"}
     proof=aggregate(root,prior_state,plan,original,intent_digest,historical=True)
-    if not proof or proof!=exit_value.get("execution_unit_aggregate") or not proof.get("knowledge_writer_receipt"):
+    if (not proof or proof!=exit_value.get("execution_unit_aggregate")
+            or (staged and not proof.get("knowledge_writer_receipt"))):
         reject("Logical POST repair aggregate differs from retained writer proof")
+    if not staged:
+        return {"contract":"knowledge-unit-post-repair/v1","entry_sequence":entry["sequence"],
+                "aggregate_transition":exit_ref,"failure_transition":failure_ref,"failure_receipt":e["receipt"]}
     from knowledge_staging_schedule import logical_migration
     migration=logical_migration(plan)
     return {"contract":"knowledge-unit-post-repair/v1","entry_sequence":entry["sequence"],
@@ -1046,10 +1179,11 @@ def dependency_revalidation(root, state, plan, records, boundary, snapshot, *, h
     uid = boundary["execution_unit_id"]
     unit = by_id(plan).get(uid, {})
     entry = post_repair_entry(state)
+    s = _s(state)
     if (not entry or not unit.get("allow_dependency_revalidation")
             or (plan.get("unit_staging_candidate") and
-                (not staged_repair_enabled(plan) or not boundary.get("unit_post_repair")))
-            or (handover_owners(plan) and not shared_repair_enabled(plan))
+                (not staged_repair_enabled(plan, s=s) or not boundary.get("unit_post_repair")))
+            or (handover_hops(plan) and not shared_repair_enabled(plan, s=s))
             or boundary["slot_id"] != logical_slot(state, boundary["intent_digest"],
                                                     execution_unit_id=uid, role="implementer")):
         reject("Explicit unit success requires a delivery delta or approved POST dependency revalidation")
@@ -1078,23 +1212,25 @@ def dependency_revalidation(root, state, plan, records, boundary, snapshot, *, h
     completion = prior.get("execution_unit_completion", {})
     baseline = pointer(root, workflow, boundary["baseline"], historical=historical)
     schedule=None
-    if staged_repair_enabled(plan):
+    if staged_repair_enabled(plan, s=s):
         schedule=pointer(root,workflow,plan["scope_check"],historical=historical)["staging_schedule"]
         position=next(i for i,(b,e) in enumerate(records) if b==old and e==resolution)
-        debt=verify_retained_unit_debt(root,workflow,records,position,prior,schedule,historical=historical)
+        debt=verify_retained_unit_debt(root,workflow,records,position,prior,schedule,historical=historical,
+                                       s=s)
         if debt["disposition"] not in ("deferred","reconciled"):
             reject("Dependency revalidation lacks accepted logical debt lineage")
     expected=dict(completion.get("snapshot",{}))
     shared_snapshot={}
-    if shared_repair_enabled(plan):
+    if shared_repair_enabled(plan, s=s):
         # Shared paths now belong to the current predecessor until the
         # successor revalidates. All other old successor bytes must be unchanged.
-        for path,(first,successor) in handover_owners(plan).items():
+        for path,first,successor in handover_hops(plan):
             if successor!=uid:
                 continue
             if deps.get(first)==prior_deps.get(first) or first not in deps:
                 reject("Shared revalidation requires the superseding direct predecessor")
-            owner,accepted=completion_record(state,plan,records,boundary["intent_digest"],first)
+            owner,accepted=completion_record(state,plan,records,boundary["intent_digest"],first,
+                                             root=root,historical=historical)
             if (accepted.get("receipt")!=deps[first] or owner.get("execution_unit_projection_digest")!=
                     boundary["execution_unit_projection_digest"]):
                 reject("Shared revalidation predecessor differs from current approved completion")
@@ -1208,21 +1344,32 @@ def dependency_closure(units, ids):
     return wanted
 
 
-def completion_record(state, plan, records, intent_digest, uid):
+def completion_record(state, plan, records, intent_digest, uid, *, root=None, historical=False):
     """Select current evidence, or a prior completion on an actual POST repair entry.
 
-    Only disjoint units under the same intent and mapping may carry on the
-    existing unstaged or explicitly enabled debt-free staged POST route.
-    Shared owners must rerun. Any new attempt shadows the prior completion,
-    even if unsuccessful. This is evidence reuse, not retry or stage authority.
+    Disjoint units under the same intent and mapping may carry on the unstaged or explicitly
+    enabled debt-free staged POST route. A shared owner carries only on S, where every successor
+    must also have opted in to dependency revalidation (carry is permission; edit attribution is
+    `edit_repair`). Any new attempt shadows the prior completion, even if unsuccessful. This is
+    evidence reuse, not retry or stage authority.
     """
     from knowledge_core import logical_slot
     unit=by_id(plan)[uid]
     slot=logical_slot(state,intent_digest,execution_unit_id=uid,role=unit["role"])
     matches=[(b,e) for b,e in records if b["slot_id"]==slot]
-    if not matches and (not plan.get("unit_staging_candidate") or staged_repair_enabled(plan)) and not handover_owners(plan):
+    # The shared file identity and transfer chain are re-verified by `_handover_frontier` in `satisfied_receipts`.
+    s=_s(state)
+    staged=bool(plan.get("unit_staging_candidate"))
+    shared=bool(handover_hops(plan))
+    if not matches and (not staged or staged_repair_enabled(plan, s=s)) and (
+            not shared or (s and shared_repair_enabled(plan, s=True))):
         entry=post_repair_entry(state)
         if entry:
+            if shared and not staged:
+                # Staged carry is proven by `staged_repair_proof`; unstaged shared carry needs the genuine re-entry.
+                if root is None:
+                    reject("Shared carry requires verified retained transition evidence")
+                unstaged_repair_proof(root,state,plan,records,intent_digest,historical=historical)
             matches=[(b,e) for b,e in records
                      if b.get("execution_unit_id")==uid and b.get("intent_digest")==intent_digest
                      and b.get("state")=="IMPLEMENTATION" and b.get("role")==unit["role"]
@@ -1247,8 +1394,11 @@ def verify_dependency_lineage(units, selected, result):
             reject("Accepted execution unit dependency evidence was superseded: "+uid)
 
 
-def verify_retained_unit_debt(root,workflow,records,position,receipt,schedule,*,historical=False):
-    """Re-derive debt from the exact receipt prefix, including failed writer attempts."""
+def verify_retained_unit_debt(root,workflow,records,position,receipt,schedule,*,historical=False,s=False):
+    """Re-derive debt from the exact receipt prefix, including failed writer attempts.
+
+    `s` is the verified S profile of the caller's state; it, never the receipt, enables the S post-writer guard.
+    """
     from knowledge_core import pointer
     from knowledge_staging_schedule import unit_debt_checkpoint
     b,e=records[position]
@@ -1262,10 +1412,167 @@ def verify_retained_unit_debt(root,workflow,records,position,receipt,schedule,*,
     from knowledge_staging_schedule import logical_migration
     plan=pointer(root,workflow,provenance["plan_check"],historical=historical)
     proof=unit_debt_checkpoint(intent,schedule,b,preflight,receipt,previous_ref,previous,
-                               ordinary_success=e["outcome"]=="accepted",migration=logical_migration(plan))
+                               ordinary_success=e["outcome"]=="accepted",migration=logical_migration(plan),
+                               prior_records=[(old,entry) for old,entry in records[:position]
+                                              if old["intent_digest"]==b["intent_digest"]],s=s)
     if receipt.get("unit_debt")!=proof:
         reject("Unit debt lineage differs from committed checkpoints")
     return proof
+
+
+UNIT_EDITS_CONTRACT = "knowledge-unit-edits/v2"
+EDIT_FIELDS = {"path", "unit_id", "dispatch_id", "slot_id", "attempt", "entry_sequence", "repair",
+               "baseline", "before", "after"}
+
+
+def _edit_head(root, workflow, records, intent_digest, *, historical):
+    """Chain digest of the latest committed unit receipt of this intent; a missing one is a refusal."""
+    from knowledge_core import pointer
+    for b, e in reversed(records):
+        if (b.get("intent_digest") == intent_digest and b.get("state") == "IMPLEMENTATION"
+                and "execution_unit_id" in b and e.get("receipt")):
+            value = pointer(root, workflow, e["receipt"], historical=historical).get("unit_edits")
+            if not isinstance(value, dict) or not isinstance(value.get("chain"), str):
+                reject("Unit receipt lacks retained edit history: " + b["execution_unit_id"])
+            return value["chain"]
+    return None
+
+
+def unit_edits(root, state, boundary, actual, records):
+    """S settlement increment: each verified edit once, bound to the previous history digest.
+
+    Failed reconciled attempts and private paths are included; a no-op transfer adds none.
+    The editor list is derived from the verified delta, never from a declaration.
+    """
+    if not _s(state) or "execution_unit_id" not in boundary:
+        return None
+    after = unit_snapshot(root, actual)
+    repair = edit_repair(state, boundary)
+    # `before` is the pinned tagged identity, never a sparse baseline entry or today's live file.
+    edits = [{"path": path, "unit_id": boundary["execution_unit_id"], "dispatch_id": boundary["dispatch_id"],
+              "slot_id": boundary["slot_id"], "attempt": boundary["attempt"],
+              "entry_sequence": boundary["entry_sequence"], "repair": repair,
+              "baseline": boundary["baseline"], "before": boundary["unit_before"][path], "after": after[path]}
+             for path in sorted(actual)]
+    previous = _edit_head(root, boundary["workflow_id"], records, boundary["intent_digest"], historical=False)
+    return {"contract": UNIT_EDITS_CONTRACT, "previous": previous, "edits": edits,
+            "chain": canonical_digest({"previous": previous, "edits": edits})}
+
+
+def verify_unit_edits(root, state, boundary, receipt, actual, records, *, historical=True):
+    """Recompute the increment's links and bindings; a truncated, reordered or altered history is refused."""
+    value = receipt.get("unit_edits")
+    if not _s(state) or "execution_unit_id" not in boundary:
+        if value is not None:
+            reject("Unexpected unit edit evidence")
+        return
+    previous = _edit_head(root, boundary["workflow_id"], records, boundary["intent_digest"], historical=historical)
+    if (not isinstance(value, dict) or set(value) != {"contract", "previous", "edits", "chain"}
+            or value["contract"] != UNIT_EDITS_CONTRACT or value["previous"] != previous
+            or not isinstance(value["edits"], list)
+            or value["chain"] != canonical_digest({"previous": previous, "edits": value["edits"]})
+            or [edit.get("path") if isinstance(edit, dict) else None for edit in value["edits"]] != sorted(set(actual))):
+        reject("Unit edit history differs from the verified delta")
+    before = boundary.get("unit_before")
+    if not isinstance(before, dict):
+        reject("S unit boundary lacks its scoped before identities")
+    repair = edit_repair(state, boundary)
+    completion = receipt.get("execution_unit_completion")
+    for edit in value["edits"]:
+        if (set(edit) != EDIT_FIELDS or edit["unit_id"] != boundary["execution_unit_id"]
+                or edit["dispatch_id"] != boundary["dispatch_id"] or edit["slot_id"] != boundary["slot_id"]
+                or edit["attempt"] != boundary["attempt"] or edit["entry_sequence"] != boundary["entry_sequence"]
+                or edit["repair"] != repair or edit["baseline"] != boundary["baseline"]
+                or edit["before"] != before.get(edit["path"])
+                or (edit["after"] is not None and not _file_identity(edit["after"]))
+                or (completion is not None and completion["snapshot"].get(edit["path"]) != edit["after"])):
+            reject("Unit edit differs from its dispatch, baseline or completion: " + edit.get("path", "?"))
+
+
+def unit_editors(root, state, plan, records, intent_digest, *, historical=False):
+    """Per-path original and latest editor plus ordered edits, derived from retained increments.
+
+    None while no unit receipt carries increments; a mix of carrying and bare receipts is refused.
+    """
+    from knowledge_core import pointer
+    values = []
+    for b, e in records:
+        if (b.get("intent_digest") == intent_digest and b.get("state") == "IMPLEMENTATION"
+                and "execution_unit_id" in b and e.get("receipt")):
+            values.append(pointer(root, state["workflow_id"], e["receipt"], historical=historical).get("unit_edits"))
+    if all(value is None for value in values):
+        return None
+    previous = None
+    for value in values:
+        if (not isinstance(value, dict) or value.get("contract") != UNIT_EDITS_CONTRACT
+                or value.get("previous") != previous
+                or value.get("chain") != canonical_digest({"previous": previous, "edits": value.get("edits")})):
+            reject("Unit edit history is truncated, reordered or altered")
+        previous = value["chain"]
+    chains = handover_chains(plan)
+    paths = {}
+    for uid, row in by_id(plan).items():
+        for path in row["paths"]:
+            paths.setdefault(path, {"original_unit": chains[path][0] if path in chains else uid,
+                                    "latest_edit_unit": None, "edits": []})
+    for value in values:
+        for edit in value["edits"]:
+            item = paths.get(edit["path"])
+            if item is None:
+                reject("Unit edit outside the approved unit paths: " + edit["path"])
+            item["edits"].append({"unit_id": edit["unit_id"], "dispatch_id": edit["dispatch_id"],
+                                  "repair": edit["repair"] is not None, "after": edit["after"]})
+            item["latest_edit_unit"] = edit["unit_id"]
+    # Coverage is the union of every verified edit, attributed in order, not only the last unit's delta.
+    coverage = {path: [e["unit_id"] for e in item["edits"]] for path, item in paths.items() if item["edits"]}
+    return {"contract": UNIT_EDITS_CONTRACT, "chain": previous, "paths": paths, "coverage": coverage}
+
+
+def _stale_owner(chains, item, uid, path):
+    """A unit earlier in a path's transfer chain than its latest verified editor holds no authority."""
+    chain, owner = chains.get(path, []), item["latest_edit_unit"]
+    return owner is not None and owner in chain and uid in chain and chain.index(uid) < chain.index(owner)
+
+
+def require_editor_authority(root, state, plan, records, uid, intent_digest, *, before=None, historical=False):
+    """S repair/undo authority from verified edits, enforced at prepare, claim, settlement and replay.
+
+    The effective owner of a path is its latest verified editor or a later chain successor. A stale
+    owner is refused before it can overwrite. `before` is the tagged scoped identity of every unit
+    path (live at prepare/claim, the retained pin at settlement/replay, never an edited live file);
+    one that differs from the latest verified edit's bytes, including a restoration to clean HEAD
+    that a sparse baseline omits, is refused rather than overwritten.
+    """
+    if not _s(state):
+        return
+    view = unit_editors(root, state, plan, records, intent_digest, historical=historical)
+    if view is None:
+        return
+    chains = handover_chains(plan)
+    for path in by_id(plan)[uid]["paths"]:
+        item = view["paths"][path]
+        if _stale_owner(chains, item, uid, path):
+            raise CheckError("unit_edit_stale_owner", f"Unit {uid} is not the effective owner of {path}; "
+                             f"latest verified editor is {item['latest_edit_unit']}")
+        if before is not None and item["edits"] and _tag(item["edits"][-1]["after"]) != before[path]:
+            raise CheckError("unit_edit_stale_bytes", f"{path} differs from the latest verified edit by "
+                             f"{item['latest_edit_unit']}; recover or reconcile before overwrite")
+
+
+def editor_attribution(root, state, plan, records, uid, intent_digest, paths):
+    """Read-only per-path attribution of an outstanding unit delta for the recovery assessment."""
+    view = unit_editors(root, state, plan, records, intent_digest, historical=False)
+    if view is None:
+        return None
+    chains = handover_chains(plan)
+    result = {}
+    for path in paths:
+        item = view["paths"].get(path)
+        result[path] = None if item is None else {
+            "original_unit": item["original_unit"], "latest_edit_unit": item["latest_edit_unit"],
+            "edit_units": view["coverage"].get(path, []), "outstanding_unit": uid,
+            "stale_owner": _stale_owner(chains, item, uid, path)}
+    return result
 
 
 def satisfied_receipts(root, state, plan, records, intent_digest, ids, *, historical=False,
@@ -1285,7 +1592,7 @@ def satisfied_receipts(root, state, plan, records, intent_digest, ids, *, histor
     repair_proofs = {}
     for uid in sorted(wanted):
         unit = units[uid]
-        b,e=completion_record(state,plan,records,intent_digest,uid)
+        b,e=completion_record(state,plan,records,intent_digest,uid,root=root,historical=historical)
         selected[uid]=b
         if (b.get("execution_unit_id") != uid or b.get("intent_digest") != intent_digest
                 or b.get("execution_unit_projection_digest") != plan["execution_unit_projection"]["units_digest"]
@@ -1298,20 +1605,21 @@ def satisfied_receipts(root, state, plan, records, intent_digest, ids, *, histor
             reject("Accepted unit reconciliation differs from approved intent or schedule")
         if unit_schedule(schedule):
             position = next(i for i,(old,entry) in enumerate(records) if old == b and entry == e)
-            verify_retained_unit_debt(root,workflow,records,position,receipt,schedule,historical=historical)
+            verify_retained_unit_debt(root,workflow,records,position,receipt,schedule,historical=historical,
+                                      s=_s(state))
         payload, errors = committed_payload(root,workflow,b,e,historical=historical)
         evidence = pointer(root, workflow, committed_pointer(root, workflow, b, e, "diagnostic", historical=historical),
                            historical=historical)
         if errors or not isinstance(payload, dict):
             reject("Accepted unit return evidence cannot be parsed")
-        shared = handover_owners(plan)
+        shared = handover_hops(plan)
         actual = evidence.get("actual_changed_paths", [])
         # Replay the completion against the history and receipt prefix that
         # existed when this boundary was allocated, not today's stage entry.
         position = next(i for i, (old, entry) in enumerate(records) if old == b and entry == e)
         boundary_state = {**state, "history": state["history"][:b["entry_sequence"]],
                           "current_state": "IMPLEMENTATION"}
-        if staged_repair_enabled(plan):
+        if staged_repair_enabled(plan, s=_s(state)):
             entry=post_repair_entry(boundary_state)
             if entry:
                 sequence=entry["sequence"]
@@ -1327,8 +1635,9 @@ def satisfied_receipts(root, state, plan, records, intent_digest, ids, *, histor
         if shared:
             expected = _handover_frontier(root,state,plan,records,b,e,completion["snapshot"],
                                           historical=historical,target_unit=target_unit)
-            protected = {path for path,(first,successor) in shared.items()
-                         if first==uid and successor==target_unit}
+            # The target will edit any path it inherits from this unit, directly or via a chain.
+            protected = {path for path, chain in handover_chains(plan).items()
+                         if uid in chain and target_unit in chain and chain.index(target_unit) > chain.index(uid)}
             if active_boundary is not None and protected:
                 baseline = pointer(root,workflow,active_boundary["baseline"],historical=historical)["entries"]
                 if any(baseline.get(path)!=expected[path] for path in protected):
@@ -1345,7 +1654,7 @@ def satisfied_receipts(root, state, plan, records, intent_digest, ids, *, histor
 
 
 def dispatch_fields(root, state, plan, dispatch, scope, records, intent_digest, *, historical=False,
-                    active_boundary=None):
+                    active_boundary=None, armed_before=None):
     units = by_id(plan)
     if plan.get("unit_revision",{}).get("contract")==POST_UNIT_REVISION_CONTRACT:
         if state["current_state"]=="IMPLEMENTATION":
@@ -1363,7 +1672,7 @@ def dispatch_fields(root, state, plan, dispatch, scope, records, intent_digest, 
         verify_writable_paths(plan, scope)
     if not units or state["current_state"] != "IMPLEMENTATION":
         if isinstance(scope,list) and {p.casefold() for p in scope if isinstance(p,str)} & {
-                p.casefold() for p in handover_owners(plan)}:
+                path.casefold() for path,_,_ in handover_hops(plan)}:
             reject("Shared implementation path requires its approved implementation owner")
         if "execution_unit_id" in dispatch:
             reject("Explicit dispatch unit has no approved implementation mapping")
@@ -1377,6 +1686,23 @@ def dispatch_fields(root, state, plan, dispatch, scope, records, intent_digest, 
             or any(not isinstance(p, str) for p in scope)
             or sorted(scope) != unit["paths"]):
         reject("Dispatch scope must equal the exact approved unit paths")
+    before = None
+    if _s(state):
+        if active_boundary is not None:
+            # Settlement and replay verify the retained pin; today's file may already hold the edit.
+            before = active_boundary.get("unit_before")
+            if (not isinstance(before, dict) or set(before) != set(unit["paths"])
+                    or not all(_tagged_identity(value) for value in before.values())):
+                reject("S unit boundary lacks its exact scoped before identities")
+            from knowledge_core import pointer
+            entries = pointer(root, state["workflow_id"], active_boundary["baseline"], historical=historical)["entries"]
+            if any(path in entries and _tag(entries[path]) != value for path, value in before.items()):
+                reject("Scoped before identity contradicts the pinned dispatch baseline")
+        else:
+            before = scoped_identity(root, unit["paths"])
+    require_editor_authority(root, state, plan, records, uid, intent_digest, before=before, historical=historical)
+    if armed_before is not None and armed_before != before:
+        raise CheckError("unit_edit_stale_bytes", "Scoped unit bytes changed after the boundary was armed")
     repair=staged_repair_proof(root,state,plan,records,intent_digest,historical=historical)
     if repair:
         from knowledge_core import pointer
@@ -1396,13 +1722,16 @@ def dispatch_fields(root, state, plan, dispatch, scope, records, intent_digest, 
     return {"execution_unit_id": uid, "slot_version": 2,
             "execution_unit_projection_digest": plan["execution_unit_projection"]["units_digest"],
             "execution_unit_scope_digest": canonical_digest(unit["paths"]),
-            "unit_dependency_receipts": deps, **({"unit_post_repair":repair} if repair else {})}
+            "unit_dependency_receipts": deps, **({"unit_post_repair":repair} if repair else {}),
+            **({"unit_before": before} if before is not None else {})}
 
 
 def verify_boundary(root, state, plan, dispatch, boundary, records, *, historical=False, settling=False):
+    live = not (settling or historical)
     expected = dispatch_fields(root, state, plan, dispatch, boundary.get("allowed_paths"),
                                records, boundary["intent_digest"], historical=historical,
-                               active_boundary=boundary if settling or historical else None)
+                               active_boundary=None if live else boundary,
+                               armed_before=boundary.get("unit_before") if live else None)
     if {k: boundary[k] for k in BOUNDARY_FIELDS if k in boundary} != expected:
         reject("Boundary differs from approved execution unit identity or dependencies")
 
@@ -1563,4 +1892,16 @@ def aggregate(root, state, plan, records, intent_digest, *, historical=False):
                 reject("Implementation exit has outstanding logical knowledge debt")
         proof["knowledge_writer_receipt"] = writer
         proof["knowledge_latest_result"] = last
+    if _s(state):
+        editors = unit_editors(root, state, plan, records, intent_digest, historical=historical)
+        if editors is not None:
+            if not historical:
+                # Exit freshness: every verified-edited path still holds its latest editor's bytes.
+                edited = sorted(editors["coverage"])
+                live = unit_snapshot(root, edited)
+                stale = [path for path in edited if live[path] != editors["paths"][path]["edits"][-1]["after"]]
+                if stale:
+                    raise CheckError("unit_edit_stale_bytes",
+                                     "Verified edit history no longer matches live files: " + ", ".join(stale))
+            proof["unit_editors"] = editors
     return proof
