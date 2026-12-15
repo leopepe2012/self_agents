@@ -23,7 +23,7 @@ function sample(id='HTML_SAMPLE') {
     collection:{status:'incomplete',sessions_scanned:0,known_gaps:['missing_dispatch:child1']}
   };
   ledger.concerns.push({
-    id:'AC-MALICIOUS',severity:'blocker',fingerprint:'fp',
+    id:'AC-MALICIOUS',severity:'blocker',fingerprint:'f'.repeat(64),
     note:'</script><script>alert("pwned")</script> & \u2028 \u2029',
     target:'<svg onload=alert(1)>',issue:'A | B',impact:'duplicate',
     action:'verify',status:'open',resolution:null,

@@ -171,7 +171,7 @@ class Workspace:
         self.ignore_plans = ignore_plans
         self.base = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         case.addCleanup(self.base.cleanup)
-        self.outside = Path(self.base.name)
+        self.outside = Path(self.base.name).resolve()
         self.root = self.outside / "ws"
         shutil.copytree(_template(index, git_repo, commit_order_doc, ignore_plans), self.root)
 

@@ -376,7 +376,7 @@ class CrossProcessRetirementTests(unittest.TestCase):
     def setUp(self):
         from test_knowledge_candidate_integration import remove_git_dir
         from test_check_knowledge_targets import WORKFLOW_ID
-        self.root = Path(tempfile.mkdtemp(prefix="flex-retirement-race-"))
+        self.root = Path(tempfile.mkdtemp(prefix="flex-retirement-race-")).resolve()
         self.addCleanup(remove_git_dir, self.root)
         shutil.copytree(self.capture, self.root, dirs_exist_ok=True)
         self.workflow = WORKFLOW_ID

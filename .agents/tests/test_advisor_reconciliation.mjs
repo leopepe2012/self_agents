@@ -95,7 +95,8 @@ test('persistent ledger and exact main binding survive restart', t => {
   collect(f.ledger); saveLedger(f.root, f.ledger);
   assert.equal(loadLedger(f.root, 'WF_01').concerns.length, 1);
   assert.equal(findBoundLedger(f.root, f.main)?.workflow_id, 'WF_01');
-  assert.equal(findBoundLedger(f.root, path.join(f.sessions, 'other.jsonl')), null);
+  const other = path.join(f.sessions, 'other.jsonl'); fs.writeFileSync(other, '{"type":"session","id":"other"}\n');
+  assert.equal(findBoundLedger(f.root, other), null);
 });
 test('malformed advise arguments cannot yield clean status', t => {
   const f = fixture(); t.after(() => fs.rmSync(f.root, { recursive: true, force: true }));
