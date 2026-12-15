@@ -43,6 +43,7 @@ class RuntimeIntegrationTests(unittest.TestCase):
             source = Path(__file__).resolve().parents[1] / 'scripts'
             for name in ('advisor-reconcile.mjs', 'advisor-reconciliation-core.mjs',
                          'advisor-reconciliation-enforcement.mjs',
+                         'advisor-session.mjs',
                          'advisor-reconciliation-report.mjs'):
                 shutil.copyfile(source / name, scripts / name)
             problems = advisor_reconciliation_errors(root, state)
