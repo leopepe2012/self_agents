@@ -270,6 +270,26 @@ function parentOwner(root,agent) {
   }
   return null;
 }
+// A tester is never a delegation parent. Discover its workflow from native
+// start evidence, not from the requested path (which could be foreign).
+function testerArtifactOwner(root,ctx) {
+  const dir=path.join(root,ROOT);
+  if(!fs.existsSync(dir)) return null;
+  let owner=null;
+  for(const item of fs.readdirSync(dir,{withFileTypes:true})) {
+    if(!item.isFile() || !/^[A-Za-z0-9_-]{1,80}\.json$/.test(item.name)) continue;
+    let state;
+    try {state=read(root,ROOT+item.name).value;} catch {continue;}
+    const workflow=item.name.slice(0,-5),active=state?.execution?.project_knowledge?.outstanding_boundary;
+    if(!liveCandidate(state) || state.active_agent!=='tester' || !evidencePointer(active)) continue;
+    const start=read(root,lifecycleRef(workflow,active,'started'),true)?.value;
+    if(!start || start.child_id!==ctx.agent.id ||
+       start.session_sha256!==sessionPathDigest(ctx.sessionManager?.getSessionFile?.())) continue;
+    if(owner) throw new Error('ambiguous native tester identity');
+    owner=workflowOwner(root,workflow,evidence(root,workflow,active).native_owner);
+  }
+  return owner;
+}
 function evidencePointer(ptr) {
   return ptr && Object.keys(ptr).sort().join()==='ref,sha256' &&
     typeof ptr.ref==='string' && ptr.ref.trim() && typeof ptr.sha256==='string' && SHA.test(ptr.sha256);
@@ -359,6 +379,68 @@ function safeFile(root, ref, missing = false) {
   return file;
 }
 
+function requireOrdinaryEntry(root,workflow,state) {
+  const last=state.history?.at(-1);
+  if(last?.to_state!==state.current_state || !last.ordinary_decision)
+    throw new Error('core stage must enter through guarded transition publication');
+  const decision=evidence(root,workflow,last.ordinary_decision);
+  if(decision?.contract!=='orchestrator-transition-decision/v1' || decision.workflow_id!==workflow ||
+     decision.to_state!==state.current_state || decision.from_state!==last.from_state ||
+     decision.event!==last.event || decision.guard!==last.guard)
+    throw new Error('ordinary transition decision differs from current stage');
+}
+
+function openTesterCycle(root,workflow,state) {
+  const returned=state.execution?.dispatch_return,token=returned?.cycle_token;
+  const stage=state.execution?.stage_clock;
+  const envelope=read(root,ROOT+workflow+'-evidence/tester-dispatch-envelope.json',true)?.value;
+  if(typeof token!=='string' || !token.trim() || stage?.state!==state.current_state || stage.returned_at!=null ||
+     returned.last_verdict==='delivered' || envelope?.cycle_token!==token ||
+     envelope?.current_state!==state.current_state || envelope?.workflow_id!==workflow || envelope?.agent!=='tester')
+    throw new Error('open the current tester stage before arm and claim');
+  return token;
+}
+
+function liveTester(root,owner,state,claim) {
+  const workflow=owner.workflow_id,k=pinnedPolicy(root,workflow,state);
+  const active=k.outstanding_boundary,boundary=evidence(root,workflow,active);
+  if(!liveCandidate(state) || state.workflow_id!==workflow || k.expected_review || k.correction_boundary ||
+     k.correction_claim || !['PRE_IMPLEMENT_TESTING','TESTING'].includes(state.current_state) ||
+     boundary.contract!=='knowledge-core-boundary/v1' || boundary.workflow_id!==workflow ||
+     boundary.role!=='tester' || typeof boundary.dispatch_id!=='string' || !DISPATCH.test(boundary.dispatch_id) ||
+     !SHA.test(boundary.intent_digest??'') || boundary.intent_digest!==k.intent?.sha256 ||
+     !Array.isArray(state.history) || boundary.entry_sequence!==state.history.length ||
+     (k.recovery_authority && boundary.owner_epoch!==(k.owner_transfers||[]).length) ||
+     !isDeepStrictEqual(claim,{contract:'knowledge-core-dispatch-claim/v1',workflow_id:workflow,
+       boundary:active,dispatch_id:boundary.dispatch_id,intent_digest:boundary.intent_digest}))
+    throw new Error('ordinary tester claim differs from current dispatch');
+  requireOrdinaryEntry(root,workflow,state);
+  if(k.contract_profile===S_PROFILE && (k.tester_open?.entry_sequence!==boundary.entry_sequence ||
+     k.tester_open.native_owner!==boundary.native_owner || !isDeepStrictEqual(k.tester_open.intent,k.intent) ||
+     !isDeepStrictEqual(k.tester_open.intent_provenance,boundary.intent_provenance) ||
+     !isDeepStrictEqual(k.tester_open.approval,state.approval) ||
+     !isDeepStrictEqual(k.correction_head??null,boundary.correction_head)))
+    throw new Error('tester dispatch differs from current S frontier');
+  if(state.execution.dispatch_return?.status!=='waiting' ||
+     openTesterCycle(root,workflow,state)!==boundary.tester_cycle_token ||
+     (boundary.tester_plan && !isDeepStrictEqual(boundary.tester_plan,state.execution.dispatch_return.plan)))
+    throw new Error('tester dispatch differs from open cycle');
+  if(lifecyclePointer(root,workflow,active,'terminal') || lifecyclePointer(root,workflow,active,'vetoed'))
+    throw new Error('tester dispatch already terminal or vetoed');
+  const admission=lifecyclePointer(root,workflow,active,'admitted');
+  const a=evidence(root,workflow,admission);
+  const start=read(root,lifecycleRef(workflow,active,'started')).value;
+  if(typeof a.tool_call_id!=='string' || !a.tool_call_id.trim() ||
+     !isDeepStrictEqual(a,{contract:'knowledge-core-native-admission/v1',workflow_id:workflow,
+       boundary:active,claim:k.dispatch_claim,dispatch_id:boundary.dispatch_id,role:boundary.role,
+       state:boundary.state,owner:owner.session_sha256,tool_call_id:a.tool_call_id,index:0}) ||
+     typeof start.child_id!=='string' || !start.child_id.trim() ||
+     !isDeepStrictEqual(start,{contract:'knowledge-core-native-start/v1',admission,
+       child_id:start.child_id,session_sha256:start.session_sha256}))
+    throw new Error('tester native admission or start differs from current claim');
+  return {boundary,record:{id:start.child_id,role:boundary.role,session_sha256:start.session_sha256}};
+}
+
 function requireDispatchArtifactAllocation(root,owner,ref,ctx) {
   const state=read(root,owner.state_ref).value;
   const workflow=owner.workflow_id, k=state.execution?.project_knowledge;
@@ -367,12 +449,13 @@ function requireDispatchArtifactAllocation(root,owner,ref,ctx) {
     throw new Error('runtime artifact write requires an active claimed dispatch');
   // Native first-level execution identity, not merely the workflow owner or
   // a descendant of the parent ID, grants the dispatch's output allocation.
-  const {record,boundary}=liveParent(root,owner,state);
+  const claim=evidence(root,workflow,k.dispatch_claim);
+  const {record,boundary}=state.active_agent==='tester'
+    ? liveTester(root,owner,state,claim) : liveParent(root,owner,state);
   if(ctx.agent?.kind!=='sub' || ctx.agent.depth!==1 ||
      ctx.agent.id!==record.id || ctx.agent.name!==record.role ||
      sessionPathDigest(ctx.sessionManager?.getSessionFile?.())!==record.session_sha256)
     throw new Error('runtime artifact write requires exact live dispatch actor');
-  const claim=evidence(root,workflow,k.dispatch_claim);
   if(claim.contract!=='knowledge-core-dispatch-claim/v1' ||
      claim.workflow_id!==workflow || !samePointer(claim.boundary,active) ||
      claim.dispatch_id!==boundary.dispatch_id || boundary.state!==state.current_state ||
@@ -381,10 +464,12 @@ function requireDispatchArtifactAllocation(root,owner,ref,ctx) {
   const prefix=ROOT+workflow+'-evidence/';
   const names=STAGE_ARTIFACT_NAMES[boundary.state];
   if(!names) throw new Error('unknown artifact stage');
-  const expected=names.map(name=>prefix+name).sort();
-  const scratch=prefix+'dispatch-'+hash(Buffer.from(boundary.dispatch_id))+'/';
   const a=boundary.artifact_allocation;
-  if(!a || a.contract!=='knowledge-core-dispatch-artifact-allocation/v1' ||
+  // Rebuild only the pinned version: retained tester v1 never gains the sidecar.
+  const sidecar=boundary.role==='tester' && a?.contract==='knowledge-core-dispatch-artifact-allocation/v2';
+  const expected=(sidecar?[...names,'cycle-state.json']:names).map(name=>prefix+name).sort();
+  const scratch=prefix+'dispatch-'+hash(Buffer.from(boundary.dispatch_id))+'/';
+  if(!a || (!sidecar && a.contract!=='knowledge-core-dispatch-artifact-allocation/v1') ||
      a.workflow_id!==workflow || a.dispatch_id!==boundary.dispatch_id ||
      a.state!==boundary.state || a.role!==boundary.role ||
      !Array.isArray(a.exact_paths) || JSON.stringify(a.exact_paths)!==JSON.stringify(expected) ||
@@ -1053,7 +1138,12 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
       }
       const root=fs.realpathSync(ctx.cwd);
       if(event?.toolName==='workflow_session_detach') return undefined;
-      const owner=selectedOwner(root,ctx,event)||parentOwner(root,ctx.agent);
+      const ref=['write','edit'].includes(event?.toolName) && typeof event.input?.path==='string'
+        ? path.relative(root,path.resolve(root,event.input.path)).split(path.sep).join('/') : null;
+      const testerWrite=ctx.agent?.kind==='sub' && ctx.agent.name==='tester' &&
+        ref?.toLowerCase().startsWith(ROOT.toLowerCase());
+      const owner=(testerWrite && ctx.agent.depth===1 && testerArtifactOwner(root,ctx)) ||
+        selectedOwner(root,ctx,event) || parentOwner(root,ctx.agent);
       const holds=detachedHolds(root);
       if(ctx.agent?.kind==='main' && ['knowledge_core_bind','advisor_checkpoint_bind'].includes(event?.toolName) &&
           holds.length===1 && holds[0]===event.input?.workflow_id) return undefined;
@@ -1092,17 +1182,24 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
           verifiedOnce(event,'worktree',root,owner.workflow_id,state,null,()=>verifyWorktree(root,owner.workflow_id,policy));
           const session=ctx.agent?.kind==='main'?sessionIdentity(ctx):owner.session_sha256;
           requireCurrentOwner(root,owner.workflow_id,state,session);
+        } else if(testerWrite && verifiedBindingOwner(root,owner.workflow_id,state)!==owner.session_sha256) {
+          return fail('tester dispatch differs from current binding owner');
         }
       }
-      if(!['write','edit'].includes(event?.toolName) || typeof event.input?.path!=='string')
-        return undefined;
-      const ref=path.relative(root,path.resolve(root,event.input.path)).split(path.sep).join('/');
+      if(ref===null) return undefined;
       if(owner && read(root,stopFenceRef(owner.workflow_id),true) && !ref.startsWith(ROOT+owner.workflow_id+'-evidence/'))
         return fail('durable stop fence prohibits new source mutation');
       const occupant=occupantOwner(root);
       if(occupant && owner?.workflow_id!==occupant.workflow_id)
         return fail('occupied worktree; use a separate linked worktree');
       if(!owner) {
+        if(testerWrite) {
+          // A cleared claim or terminal workflow must not fall back to unbound writes.
+          const target=ref.slice(ROOT.length).match(/^([A-Za-z0-9_-]{1,80})(?:-evidence\/|\.json$)/i);
+          const state=target && read(root,ROOT+target[1]+'.json',true)?.value;
+          if(state?.workflow_definition_version===6 && DELIVERY.has(state.workflow_name))
+            return fail('live tester dispatch identity unavailable; protected runtime write refused');
+        }
         if(ref===OCCUPANT || ref===BINDING || ref===LEASE || (ref.startsWith(ROOT) && rawSelection(root,ctx)))
           return fail('selected session identity unavailable; protected runtime write refused');
         let unavailable=false;
@@ -1225,25 +1322,9 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
           return fail('task role or state mismatch: expected '+boundState.active_agent+' for '+boundState.current_state);
         if (boundKnowledge.dispatch_claim)
           return fail('outstanding claimed tester boundary requires reconciliation before redispatch');
-        const token=boundState.execution?.dispatch_return?.cycle_token;
-        const stage=boundState.execution?.stage_clock;
-        const envelope=read(ctx.cwd,ROOT+owner.workflow_id+'-evidence/tester-dispatch-envelope.json',true)?.value;
-        if(!token || stage?.state!==boundState.current_state || stage.returned_at ||
-           boundState.execution.dispatch_return.last_verdict==='delivered' ||
-           envelope?.cycle_token!==token || envelope?.current_state!==boundState.current_state ||
-           envelope?.workflow_id!==owner.workflow_id || envelope?.agent!=='tester')
-          return fail('open the current tester stage before arm and claim');
+        openTesterCycle(root,owner.workflow_id,boundState);
       }
-      if (CORE.has(boundState.current_state)) {
-        const last=boundState.history?.at(-1);
-        if(last?.to_state!==boundState.current_state || !last.ordinary_decision)
-          return fail('core stage must enter through guarded transition publication');
-        const decision=evidence(ctx.cwd,owner.workflow_id,last.ordinary_decision);
-        if(decision?.contract!=='orchestrator-transition-decision/v1' || decision.workflow_id!==owner.workflow_id ||
-           decision.to_state!==boundState.current_state || decision.from_state!==last.from_state ||
-           decision.event!==last.event || decision.guard!==last.guard)
-          return fail('ordinary transition decision differs from current stage');
-      }
+      if (CORE.has(boundState.current_state)) requireOrdinaryEntry(root,owner.workflow_id,boundState);
       const activeBoundary=boundKnowledge.outstanding_boundary||boundKnowledge.expected_review;
       if (!activeBoundary) {
         if (marked || CORE.has(boundState.current_state) || boundKnowledge.outstanding_boundary ||

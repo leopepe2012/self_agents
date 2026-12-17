@@ -524,15 +524,27 @@ STAGE_ARTIFACT_NAMES={
 }
 
 
-def dispatch_artifact_allocation(workflow,did,stage,role):
-    """Pinned canonical artifacts and isolated dispatch scratch namespace."""
+def dispatch_artifact_allocation(workflow,did,stage,role,*,legacy=False):
+    """Only fresh tester pins grant the sidecar; never upgrade retained v1 paths."""
     prefix=PREFIX+workflow+"-evidence/"
     if stage not in STAGE_ARTIFACT_NAMES:
         reject("Unknown stage artifact allocation")
-    return {"contract":"knowledge-core-dispatch-artifact-allocation/v1",
+    names=STAGE_ARTIFACT_NAMES[stage]
+    version="v1"
+    if not legacy and role=="tester" and ROLES.get(stage)=="tester":
+        names+=("cycle-state.json",)
+        version="v2"
+    return {"contract":"knowledge-core-dispatch-artifact-allocation/"+version,
             "workflow_id":workflow,"dispatch_id":did,"state":stage,"role":role,
-            "exact_paths":sorted(prefix+name for name in STAGE_ARTIFACT_NAMES[stage]),
+            "exact_paths":sorted(prefix+name for name in names),
             "scratch_namespace":prefix+"dispatch-"+digest_bytes(did.encode("utf-8"))+"/"}
+
+
+def matches_artifact_allocation(workflow,boundary):
+    allocation=boundary.get("artifact_allocation")
+    return isinstance(allocation,dict) and allocation==dispatch_artifact_allocation(
+        workflow,boundary["dispatch_id"],boundary["state"],boundary["role"],
+        legacy=allocation.get("contract")=="knowledge-core-dispatch-artifact-allocation/v1")
 
 
 def require_writer_scope(schedule,preflight,did,stage,scope,*,boundary=None):
@@ -770,7 +782,7 @@ def s_retry_authority(root, workflow, k, allocation, records, prior, writer, *, 
                 reject("S retry abandonment authority changed")
 
 
-def require_s_tester(root, state, records):
+def require_open_tester(root, state, records):
     from tester_stage import s_open_frontier, ENVELOPE_NAME, RUNTIME_REL
     from check_knowledge_targets import strict_json
     k = state["execution"]["project_knowledge"]
@@ -780,7 +792,9 @@ def require_s_tester(root, state, records):
     token = returned.get("cycle_token")
     if (not isinstance(token,str) or not token.strip() or returned.get("status") != "waiting"
             or clock.get("state") != state["current_state"] or clock.get("returned_at") is not None
-            or k.get("tester_open") != s_open_frontier(root,state)
+            or returned.get("last_verdict") == "delivered"):
+        reject("Tester requires a live opened phase")
+    if s_profile(k) and (k.get("tester_open") != s_open_frontier(root,state)
             or any(b.get("tester_cycle_token") == token for b, _ in records)
             or any(row["cycle_token"] == token for row in k.get("tester_abandonments", []))):
         reject("S tester requires unique live opened phase and authority")
@@ -788,7 +802,7 @@ def require_s_tester(root, state, records):
     envelope = strict_json(evidence_bytes(root,ref),ref,"core_candidate_invalid")
     if (envelope.get("cycle_token") != token or envelope.get("workflow_id") != state["workflow_id"]
             or envelope.get("current_state") != state["current_state"] or envelope.get("agent") != "tester"):
-        reject("S tester envelope differs from current opened cycle")
+        reject("Tester envelope differs from current opened cycle")
     return token
 
 
@@ -987,11 +1001,11 @@ def prepare(root, state, request, *, review=False):
     if not isinstance(scope, list) or not all(isinstance(p, str) for p in scope) or len(set(scope)) != len(scope) or not set(scope) <= allowed:
         raise CheckError("scope_exceeds_approval", "Dispatch scope exceeds role-specific approved paths")
     require_writer_scope(schedule,preflight,did,state["current_state"],scope,boundary=allocation)
-    if role == "tester" and state["execution"].get("stage_clock"):
+    if role == "tester":
         from knowledge_stage_evidence import tester_plan
+        common["tester_cycle_token"]=require_open_tester(root,state,records)
         common["tester_plan"] = tester_plan(root, state)
     if role == "tester" and s_profile(k):
-        common["tester_cycle_token"]=require_s_tester(root,state,records)
         rows=k.get("tester_abandonments",[])
         common["tester_abandonment_head"]=canonical_digest(rows[-1]) if rows else None
     controls=trusted_controls(root,intent)
@@ -1064,8 +1078,7 @@ def claim_dispatch(root, state, request):
     provenance,owner=check_live(root,state,intent)
     if boundary.get("intent_provenance")!=provenance or boundary.get("native_owner")!=owner:
         reject("Claim differs from bound approval provenance or session")
-    if boundary.get("artifact_allocation")!=dispatch_artifact_allocation(
-            workflow,boundary["dispatch_id"],boundary["state"],boundary["role"]):
+    if not matches_artifact_allocation(workflow,boundary):
         reject("Claim requires original exact per-dispatch artifact allocation")
     dispatch, _, _ = dispatch_identity(root, workflow, state, {"dispatch": boundary["dispatch"]},
                                        review=key == "expected_review")
@@ -1106,9 +1119,9 @@ def claim_dispatch(root, state, request):
             reject("Claim differs from approved staging reservation")
     if s_profile(k) and boundary.get("correction_head") != k.get("correction_head"):
         reject("Claim differs from the correction head the boundary was admitted against")
-    if boundary["role"] == "tester" and s_profile(k):
-        if boundary.get("tester_cycle_token") != require_s_tester(root,state,records):
-            reject("Claim differs from opened S tester token")
+    if boundary["role"] == "tester":
+        if boundary.get("tester_cycle_token") != require_open_tester(root,state,records):
+            reject("Claim differs from opened tester token")
     controls=trusted_controls(root,intent)
     strict_v6_git_boundary(root,controls)
     if key == "outstanding_boundary":

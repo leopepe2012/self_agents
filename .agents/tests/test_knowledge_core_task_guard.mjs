@@ -1063,6 +1063,404 @@ test('F04 bound runtime artifacts require exact claimed dispatch allocation',t=>
   assert.equal(main(prefix+'decision.json'),undefined);
 });
 
+// Ordinary testers have native admission/start records, but are never delegation parents.
+function ordinaryTesterFixture(t, stage, {legacy = false, alterAllocation = a => a} = {}) {
+  const f = fixture(t);
+  gitIgnoreRuntime(f);
+  const prefix = '.agents/orchestration/runtime/' + f.workflow + '-evidence/';
+  const did = 'tester-' + stage, token = 'fixture-cycle-' + stage;
+  const names = stage === 'PRE_IMPLEMENT_TESTING'
+    ? ['base-spec-test-manifest.json', 'pre-test-report.md'] : ['test-report.json'];
+  const allocation = alterAllocation({
+    contract: 'knowledge-core-dispatch-artifact-allocation/' + (legacy ? 'v1' : 'v2'),
+    workflow_id: f.workflow, dispatch_id: did, state: stage, role: 'tester',
+    exact_paths: [...names, ...(legacy ? [] : ['cycle-state.json'])].map(n => prefix + n).sort(),
+    scratch_namespace: prefix + 'dispatch-' + hash(Buffer.from(did)) + '/'
+  });
+  f.state.current_state = stage;
+  f.state.active_agent = 'tester';
+  const decision = f.put(prefix + 'tester-entry.json', {
+    contract: 'orchestrator-transition-decision/v1', workflow_id: f.workflow,
+    from_state: 'IMPLEMENTATION', to_state: stage, event: 'fixture-ready', guard: 'fixture-guard'
+  });
+  f.state.history = [{sequence: 1, from_state: 'IMPLEMENTATION', to_state: stage,
+    event: 'fixture-ready', guard: 'fixture-guard', ordinary_decision: decision}];
+  f.state.execution.dispatch_return = {status: 'waiting', cycle_token: token};
+  f.state.execution.stage_clock = {state: stage, returned_at: null};
+  const envelope = {workflow_id: f.workflow, current_state: stage, agent: 'tester', cycle_token: token};
+  f.put(prefix + 'tester-dispatch-envelope.json', envelope);
+  const original = JSON.parse(fs.readFileSync(path.join(f.root, f.boundary.ref), 'utf8'));
+  const boundary = f.put(f.boundary.ref, {...original, dispatch_id: did, state: stage, role: 'tester',
+    entry_sequence: 1, tester_cycle_token: token, artifact_allocation: allocation,
+    native_owner: hash(Buffer.from(fs.realpathSync.native(f.sessionFile)))});
+  const k = f.state.execution.project_knowledge;
+  k.outstanding_boundary = boundary;
+  f.put(f.stateRef, f.state);
+  const guard = createCoreTaskGuard((root, workflow, expected, request) => {
+    assert.equal(expected, hash(fs.readFileSync(path.join(root, f.stateRef))));
+    k.dispatch_claim = JSON.parse(fs.readFileSync(path.join(root, request.ref), 'utf8')).claim;
+    f.put(f.stateRef, f.state);
+  });
+  const event = {toolName: 'task', toolCallId: 'ordinary-tester-call',
+    input: {tasks: [{agent: 'tester', task: 'KNOWLEDGE_CORE_BOUNDARY ' + did + ' ' + boundary.sha256}]}};
+  assert.equal(guard.before(event, f.ctx), undefined, 'ordinary tester admission');
+  const sessionFile = path.join(f.root, 'ordinary-tester.jsonl');
+  fs.writeFileSync(sessionFile, '{}\n');
+  const native = {parentToolCallId: event.toolCallId, index: 0, agent: 'tester',
+    id: 'ordinary-tester', sessionFile};
+  const child = {...f.ctx, agent: {kind: 'sub', depth: 1, id: native.id, name: 'tester'},
+    sessionManager: {getSessionFile: () => sessionFile}};
+  const lifecycle = phase => prefix + 'core-lifecycle-' + boundary.sha256 + '-' + phase + '.json';
+  const check = (ref, ctx = child, toolName = 'write') => guard.guardWrite({toolName, input: {path: ref}}, ctx);
+  return {...f, k, guard, prefix, boundary, allocation, names, native, child, check, lifecycle, envelope};
+}
+
+for (const stage of ['PRE_IMPLEMENT_TESTING', 'TESTING']) {
+  test(`tester_guard VP-001 ${stage} ordinary native lifecycle grants only its phase allocation`, t => {
+    const f = ordinaryTesterFixture(t, stage);
+    const report = f.prefix + f.names.at(-1);
+    assert.equal(f.check(report)?.block, true, 'no authority before native start');
+    f.guard.lifecycle({...f.native, status: 'started'});
+    assert.ok(fs.existsSync(path.join(f.root, f.lifecycle('started'))));
+    assert.equal(fs.existsSync(path.join(f.root, f.prefix + 'core-parent-live.json')), false,
+      'tester must not acquire delegation-parent authority');
+    for (const name of [...f.names, 'cycle-state.json']) {
+      for (const tool of ['write', 'edit'])
+        assert.equal(f.check(f.prefix + name, f.child, tool), undefined, tool + ' ' + name);
+    }
+    for (const name of ['raw-return.json', 'stdout.log'])
+      assert.equal(f.check(f.allocation.scratch_namespace + name), undefined, 'own scratch ' + name);
+    for (const ref of [
+      f.prefix + 'raw-return.json', f.prefix + 'stdout.log', f.prefix + 'ordinary-evidence.json',
+      f.prefix + (stage === 'TESTING' ? 'pre-test-report.md' : 'test-report.json'),
+      f.prefix + 'dispatch-other/stdout.log', '.agents/orchestration/runtime/wf-other-evidence/test-report.json',
+      '.agents/orchestration/runtime/wf-other-evidence/dispatch-other/stdout.log',
+      f.stateRef, f.bindingRef, LEGACY_BINDING, LEGACY_LEASE,
+      f.prefix + 'core-parent-live.json', f.lifecycle('started'), f.prefix + 'core-transition-forged.json'
+    ]) assert.equal(f.check(ref)?.block, true, 'refuse ' + ref);
+    for (const agent of [
+      {...f.child.agent, id: 'foreign'}, {...f.child.agent, name: 'implementer'},
+      {...f.child.agent, depth: 2}, {...f.child.agent, depth: 0},
+      {...f.child.agent, id: f.child.agent.id + '.nested', parentId: f.child.agent.id, depth: 2}
+    ]) assert.equal(f.check(report, {...f.child, agent})?.block, true, JSON.stringify(agent));
+    assert.equal(f.check(report, {...f.child, sessionManager: f.ctx.sessionManager})?.block, true,
+      'matching child ID cannot substitute another session');
+    const baseline = structuredClone(f.state);
+    for (const [label, alter] of [
+      ['wrong stage', s => {s.current_state = 'IMPLEMENTATION';}],
+      ['wrong active role', s => {s.active_agent = 'implementer';}],
+      ['changed entry', s => {s.history.push({...s.history[0], sequence: 2});}],
+      ['wrong ordinary entry', s => {s.history[0].guard = 'foreign';}],
+      ['stale cycle', s => {s.execution.dispatch_return.cycle_token = 'next-cycle';}],
+      ['ended stage', s => {s.execution.stage_clock.returned_at = '2026-12-17T00:00:00Z';}],
+      ['delivered', s => {s.execution.dispatch_return.last_verdict = 'delivered';}],
+      ['not waiting', s => {s.execution.dispatch_return.status = 'received';}],
+      ['foreign claim', s => {s.execution.project_knowledge.dispatch_claim =
+        f.put(f.prefix + 'foreign-claim.json', {contract: 'knowledge-core-dispatch-claim/v1',
+          workflow_id: f.workflow, boundary: f.boundary, dispatch_id: 'other', intent_digest: 'a'.repeat(64)});}],
+      ['cleared claim', s => {delete s.execution.project_knowledge.dispatch_claim;}],
+      ['cleared boundary', s => {delete s.execution.project_knowledge.outstanding_boundary;}],
+      ['terminal workflow', s => {s.current_state = 'DONE'; s.status = 'completed';}]
+    ]) {
+      const state = structuredClone(baseline);
+      alter(state);
+      f.put(f.stateRef, state);
+      assert.equal(f.check(report)?.block, true, label);
+    }
+    const rolled = structuredClone(baseline);
+    rolled.execution.dispatch_return.cycle_token = 'next-cycle';
+    f.put(f.stateRef, rolled);
+    f.put(f.prefix + 'tester-dispatch-envelope.json', {...f.envelope, cycle_token: 'next-cycle'});
+    assert.equal(f.check(report)?.block, true, 'old started boundary cannot acquire a coherent new cycle');
+    f.put(f.stateRef, baseline);
+    f.put(f.prefix + 'tester-dispatch-envelope.json', {...f.envelope, cycle_token: 'stale-envelope'});
+    assert.equal(f.check(report)?.block, true, 'stale envelope');
+    f.put(f.prefix + 'tester-dispatch-envelope.json', f.envelope);
+    f.put(f.lifecycle('vetoed'), {contract: 'knowledge-core-native-veto/v1'});
+    assert.equal(f.check(report)?.block, true, 'vetoed dispatch');
+    fs.unlinkSync(path.join(f.root, f.lifecycle('vetoed')));
+    assert.equal(f.check(report), undefined, 'restored live fixture remains authorized');
+    f.guard.lifecycle({...f.native, status: 'completed'});
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.root, f.lifecycle('terminal')), 'utf8')).status, 'completed');
+    assert.equal(f.check(report)?.block, true, 'completed child loses allocation');
+    assert.equal(f.check(f.allocation.scratch_namespace + 'stdout.log')?.block, true, 'terminal scratch');
+  });
+
+  test(`tester_guard VP-002 ${stage} retained v1 grants original outputs but never sidecar`, t => {
+    const f = ordinaryTesterFixture(t, stage, {legacy: true});
+    f.guard.lifecycle({...f.native, status: 'started'});
+    for (const name of f.names) assert.equal(f.check(f.prefix + name), undefined, name);
+    assert.equal(f.check(f.allocation.scratch_namespace + 'raw-return.json'), undefined);
+    assert.match(f.check(f.prefix + 'cycle-state.json')?.reason ?? '', /not allocated/);
+  });
+}
+
+test('tester_guard VP-002 rejects repinned malformed and expanded allocations', async t => {
+  for (const [label, alterAllocation] of [
+    ['unknown version', a => ({...a, contract: 'knowledge-core-dispatch-artifact-allocation/v3'})],
+    ['v1 with sidecar', a => ({...a, contract: 'knowledge-core-dispatch-artifact-allocation/v1'})],
+    ['v2 missing sidecar', a => ({...a, exact_paths: a.exact_paths.filter(p => !p.endsWith('/cycle-state.json'))})],
+    ['extra root output', a => ({...a, exact_paths: [...a.exact_paths, '.agents/orchestration/runtime/wf-test-evidence/raw-return.json'].sort()})],
+    ['foreign scratch', a => ({...a, scratch_namespace: '.agents/orchestration/runtime/wf-test-evidence/dispatch-other/'})],
+    ['wrong dispatch', a => ({...a, dispatch_id: 'foreign'})],
+    ['extra key', a => ({...a, authority: true})],
+    ['missing allocation', () => null]
+  ]) await t.test(label, t => {
+    const f = ordinaryTesterFixture(t, 'TESTING', {alterAllocation});
+    f.guard.lifecycle({...f.native, status: 'started'});
+    assert.match(f.check(f.prefix + 'test-report.json')?.reason ?? '', /immutable artifact allocation/);
+  });
+});
+
+test('tester_guard VP-002 Python producer and historical reader replay exact v1 and v2 pins', t => {
+  const f = fixture(t);
+  const script = String.raw`
+import copy, hashlib, json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from knowledge_bootstrap import canonical_bytes
+from check_knowledge_targets import canonical_digest, CheckError
+from knowledge_core import dispatch_artifact_allocation, matches_artifact_allocation, logical_slot
+from knowledge_recovery import historical_stage
+root = Path(sys.argv[2])
+wf = "wf-test"
+prefix = ".agents/orchestration/runtime/" + wf + "-evidence/"
+def put(name, value):
+    raw = canonical_bytes(value)
+    ref = prefix + name
+    target = root / ref
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(raw)
+    return {"ref": ref, "sha256": hashlib.sha256(raw).hexdigest()}
+rows = []
+for stage in ("PRE_IMPLEMENT_TESTING", "TESTING"):
+    for legacy in (True, False):
+        did = "tester-" + stage
+        allocation = dispatch_artifact_allocation(wf, did, stage, "tester", legacy=legacy)
+        approval = {"status": "approved", "knowledge_approval_ref": "fixture-approved",
+                    "approved_verification_scope": ["test.py"]}
+        intent = {"approval_ref": "fixture-approved", "planned_paths": ["test.py"],
+                  "enabled": False, "staging_schedule": None}
+        state = {"workflow_id": wf, "current_state": stage,
+                 "history": [{"sequence": 1, "from_state": "IMPLEMENTATION", "to_state": stage}],
+                 "execution": {"project_knowledge": {}}, "metadata": {"raw_context": {"agent_outputs": []}}}
+        dispatch = put("replay-dispatch.json", {"result_contract": "result-contract/v1",
+            "invocation_kind": "workflow", "workflow_id": wf, "current_state": stage,
+            "agent": "tester", "dispatch_id": did,
+            "mutation_boundary": {"ownership": "test_only", "baseline_required": True, "write_intent": "test_artifacts"}})
+        readiness = put("replay-preflight.json", {"reconcile_contract": "knowledge-reconcile/v2",
+            "runtime_gate": "knowledge-runtime-gate/v1", "phase": "preflight", "workflow_id": wf,
+            "intent_digest": "a"*64, "enabled": False, "findings": [], "staging_schedule": None,
+            "staging_amendment": None, "latest_result_sha256": None, "outcome": "not_enabled",
+            "transition_authorized": False})
+        boundary = {"contract": "knowledge-core-boundary/v1", "workflow_id": wf, "state": stage,
+            "role": "tester", "dispatch_id": did, "dispatch": dispatch, "entry_sequence": 1,
+            "intent_digest": "a"*64, "slot_id": logical_slot(state, "a"*64),
+            "approval_snapshot": approval, "approval_ref": "fixture-approved",
+            "scope_digest": canonical_digest(["test.py"]), "ownership": "test_only",
+            "allowed_paths": ["test.py"], "preflight": readiness, "artifact_allocation": allocation,
+            "intent_provenance": put("replay-provenance.json", {"intent": put("replay-intent.json", intent)})}
+        boundary_ref = put("replay-boundary.json", boundary)
+        resolution = {"boundary": boundary_ref, "outcome": "not_started"}
+        state["execution"]["project_knowledge"]["boundary_history"] = [put("replay-resolution.json", resolution)]
+        historical_stage(root, state, intent, boundary, resolution, None)
+        rejected = []
+        for label, change in (
+            ("unknown_version", lambda a: a.update(contract="knowledge-core-dispatch-artifact-allocation/v9")),
+            ("version_path_mismatch", lambda a: a.update(contract="knowledge-core-dispatch-artifact-allocation/" + ("v2" if legacy else "v1"))),
+            ("expanded", lambda a: a["exact_paths"].append(prefix + "raw-return.json")),
+            ("scratch", lambda a: a.update(scratch_namespace=prefix + "dispatch-other/")),
+            ("extra_key", lambda a: a.update(authority=True)),
+            ("wrong_dispatch", lambda a: a.update(dispatch_id="foreign")),
+            ("malformed", lambda a: a.update(exact_paths="test-report.json")),
+        ):
+            bad = copy.deepcopy(boundary)
+            change(bad["artifact_allocation"])
+            assert not matches_artifact_allocation(wf, bad), label
+            try:
+                historical_stage(root, state, intent, bad, resolution, None)
+            except CheckError as exc:
+                assert "Historical per-dispatch artifact allocation differs" in str(exc), str(exc)
+                rejected.append(label)
+            else:
+                raise AssertionError("historical reader accepted " + label)
+        rows.append({"stage": stage, "legacy": legacy, "allocation": allocation, "rejected": rejected})
+print(json.dumps(rows))
+`;
+  const rows = JSON.parse(execFileSync(process.env.PYTHON || 'python',
+    ['-B', '-c', script, path.join(REPO_ROOT, '.agents/scripts'), f.root], {encoding: 'utf8'}));
+  assert.equal(rows.length, 4);
+  for (const {stage, legacy, allocation, rejected} of rows) {
+    const prefix = '.agents/orchestration/runtime/wf-test-evidence/', did = 'tester-' + stage;
+    const names = stage === 'TESTING' ? ['test-report.json'] : ['base-spec-test-manifest.json', 'pre-test-report.md'];
+    assert.deepEqual(allocation, {
+      contract: 'knowledge-core-dispatch-artifact-allocation/' + (legacy ? 'v1' : 'v2'),
+      workflow_id: 'wf-test', dispatch_id: did, state: stage, role: 'tester',
+      exact_paths: [...names, ...(legacy ? [] : ['cycle-state.json'])].map(n => prefix + n).sort(),
+      scratch_namespace: prefix + 'dispatch-' + hash(Buffer.from(did)) + '/'
+    });
+    assert.deepEqual(rejected, ['unknown_version', 'version_path_mismatch', 'expanded', 'scratch', 'extra_key', 'wrong_dispatch', 'malformed']);
+  }
+});
+
+for (const stage of ['PRE_IMPLEMENT_TESTING', 'TESTING']) {
+test(`tester_guard CR-004 ${stage} tokenless unprofiled v1 tester refuses claim before durable publication`, t => {
+  const f = fixture(t);
+  gitIgnoreRuntime(f);
+  const script = String.raw`
+import hashlib, json, sys
+from contextlib import ExitStack
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+import knowledge_core as core
+from knowledge_activation import publish_update
+from knowledge_bootstrap import canonical_bytes
+from check_knowledge_targets import CheckError
+root = Path(sys.argv[2])
+stage = sys.argv[3]
+wf = "wf-test"
+state_ref = ".agents/orchestration/runtime/" + wf + ".json"
+prefix = ".agents/orchestration/runtime/" + wf + "-evidence/"
+def put(name, value):
+    raw = canonical_bytes(value)
+    ref = prefix + name
+    (root / ref).write_bytes(raw)
+    return {"ref": ref, "sha256": hashlib.sha256(raw).hexdigest()}
+state = json.loads((root / state_ref).read_bytes())
+state.update(current_state=stage, active_agent="tester", approval={"status": "approved"})
+state["history"] = [{"sequence": 1, "from_state": "IMPLEMENTATION", "to_state": stage}]
+token = "cr004-open-current-cycle"
+state["execution"]["dispatch_return"] = {"status": "waiting", "cycle_token": token}
+state["execution"]["stage_clock"] = {"state": stage, "returned_at": None}
+put("tester-dispatch-envelope.json", {"workflow_id": wf, "current_state": stage,
+                                    "agent": "tester", "cycle_token": token})
+k = state["execution"]["project_knowledge"]
+intent = {"enabled": False, "staging_schedule": None}
+k["intent"] = put("cr004-intent.json", intent)
+k["plan_check"] = put("cr004-plan.json", {})
+k["results"] = []
+dispatch = {"dispatch_id": "tester-retained", "agent": "tester"}
+dispatch_ref = put("cr004-dispatch.json", dispatch)
+preflight = {"outcome": "not_enabled", "findings": [], "pending": []}
+provenance = put("cr004-provenance.json", {"intent": k["intent"]})
+allocation = core.dispatch_artifact_allocation(wf, dispatch["dispatch_id"], stage, "tester", legacy=True)
+boundary = {"contract": "knowledge-core-boundary/v1", "workflow_id": wf,
+    "dispatch_id": dispatch["dispatch_id"], "dispatch": dispatch_ref, "state": stage, "role": "tester",
+    "intent_digest": k["intent"]["sha256"], "intent_provenance": provenance, "native_owner": "a"*64,
+    "entry_sequence": 1, "slot_id": core.logical_slot(state, k["intent"]["sha256"]),
+    "approval_snapshot": state["approval"], "attempt": 1, "staging_slot": None,
+    "allowed_paths": ["test.py"], "artifact_allocation": allocation,
+    "baseline": put("cr004-baseline.json", {}), "preflight": put("cr004-preflight.json", preflight)}
+active = put("cr004-boundary.json", boundary)
+k["outstanding_boundary"] = active
+claim = put("cr004-claim.json", {"contract": core.CLAIM, "workflow_id": wf, "boundary": active,
+    "dispatch_id": boundary["dispatch_id"], "intent_digest": boundary["intent_digest"]})
+before = canonical_bytes(state)
+(root / state_ref).write_bytes(before)
+assert "contract_profile" not in k and "tester_cycle_token" not in boundary
+assert core.matches_artifact_allocation(wf, boundary)
+assert core.require_open_tester(root, state, []) == token
+# Only unrelated approval/provenance, dispatch-registry and scope-capture layers are substituted.
+# Claim admission, cycle checks, allocation checks, evidence reads and CAS publication stay real.
+with ExitStack() as stack:
+    substitutes = [
+        ("knowledge_activation.candidate", lambda r, s: (s["execution"]["project_knowledge"], wf)),
+        ("knowledge_core.context", lambda r, s: (s["execution"]["project_knowledge"], intent, wf)),
+        ("knowledge_provenance.check_live", lambda *a: (provenance, "a"*64)),
+        ("knowledge_core.dispatch_identity", lambda *a, **kw: (dispatch, "tester", "test_only")),
+        ("knowledge_core.reconcile", lambda *a, **kw: preflight),
+        ("knowledge_core.trusted_controls", lambda *a: None),
+        ("knowledge_core.strict_v6_git_boundary", lambda *a: None),
+        ("check_knowledge_targets.baseline_matches", lambda *a: True),
+    ]
+    for name, replacement in substitutes:
+        stack.enter_context(patch(name, replacement))
+    refusal = None
+    outcome = None
+    try:
+        outcome = publish_update(root, state_ref, hashlib.sha256(before).hexdigest(),
+                                 "claim", {"boundary": active, "claim": claim})["outcome"]
+    except CheckError as exc:
+        refusal = str(exc)
+after = (root / state_ref).read_bytes()
+persisted = json.loads(after)["execution"]["project_knowledge"]
+assert (root / active["ref"]).read_bytes() == canonical_bytes(boundary)
+print(json.dumps({"refusal": refusal, "outcome": outcome, "state_unchanged": after == before,
+                  "durable_claim": persisted.get("dispatch_claim")}))
+`;
+  const result = JSON.parse(execFileSync(process.env.PYTHON || 'python',
+    ['-B', '-c', script, path.join(REPO_ROOT, '.agents/scripts'), f.root, stage], {encoding: 'utf8'}));
+  assert.ok(result.refusal, 'CR-004 claim wrongly allowed: ' + JSON.stringify(result));
+  assert.match(result.refusal, /token|cycle|opened/i, 'refusal must identify missing cycle authority');
+  assert.equal(result.state_unchanged, true, 'refused claim must preserve runtime state bytes');
+  assert.equal(result.durable_claim, null, 'refused claim must not publish durable dispatch_claim');
+});
+}
+
+test('tester_guard VP-003 correction retains scoped writes and forbids nested execution without a linked worktree', t => {
+  const f = fixture(t);
+  gitIgnoreRuntime(f);
+  const prefix = '.agents/orchestration/runtime/' + f.workflow + '-evidence/';
+  const k = f.state.execution.project_knowledge;
+  // The unprofiled fixture uses only an occupant selector, not Harness enrollment or S.
+  f.put('.agents/orchestration/runtime/.knowledge-core-worktree-occupant.json', {workflow_id: f.workflow});
+  const parentClaim = f.put(prefix + 'parent-claim.json', {contract: 'knowledge-core-dispatch-claim/v1',
+    workflow_id: f.workflow, boundary: f.boundary, dispatch_id: 'd1', intent_digest: 'a'.repeat(64)});
+  k.dispatch_claim = parentClaim;
+  const report = prefix + 'ordinary-return.md';
+  const boundary = f.put(prefix + 'correction-boundary.json', {
+    contract: 'knowledge-core-correction-boundary/v1', workflow_id: f.workflow,
+    parent_boundary: f.boundary, parent_claim: parentClaim, parent_dispatch_id: 'd1',
+    dispatch_id: 'd1-c1', index: 1, role: 'implementer', state: 'IMPLEMENTATION',
+    intent_digest: 'a'.repeat(64), allowed_paths: [report],
+    native_owner: hash(Buffer.from(fs.realpathSync.native(f.sessionFile)))
+  });
+  k.correction_boundary = boundary;
+  f.put(f.stateRef, f.state);
+  const guard = createCoreTaskGuard((root, workflow, expected, request, operation) => {
+    assert.equal(operation, 'correction-claim');
+    k.correction_claim = JSON.parse(fs.readFileSync(path.join(root, request.ref), 'utf8')).claim;
+    f.put(f.stateRef, f.state);
+  });
+  const event = {toolName: 'task', toolCallId: 'correction-call', input: {tasks: [{
+    agent: 'implementer', task: 'KNOWLEDGE_CORE_CORRECTION d1 1 ' + boundary.sha256}]}};
+  assert.equal(guard.before({...event, input: {tasks: [{
+    ...event.input.tasks[0], agent: 'tester'}]}}, f.ctx)?.block, true, 'wrong correction role');
+  assert.equal(guard.before(event, f.ctx, {commit: false}), undefined);
+  assert.equal(guard.before(event, f.ctx), undefined);
+  assert.equal(guard.before(event, f.ctx)?.block, true, 'correction cannot be claimed twice');
+  const sessionFile = path.join(f.root, 'correction.jsonl');
+  fs.writeFileSync(sessionFile, '{}\n');
+  const native = {parentToolCallId: event.toolCallId, index: 0, agent: 'implementer', id: 'correction-child', sessionFile};
+  guard.lifecycle({...native, status: 'started'});
+  const child = {...f.ctx, agent: {kind: 'sub', depth: 1, id: native.id, name: 'implementer'},
+    sessionManager: {getSessionFile: () => sessionFile}};
+  assert.equal(guard.guardWrite({toolName: 'write', input: {path: report}}, child), undefined);
+  assert.equal(guard.guardWrite({toolName: 'edit', input: {path: 'src/a.py'}}, child)?.block, true);
+  assert.equal(guard.guardWrite({toolName: 'bash', input: {command: 'echo forbidden'}}, child)?.block, true);
+  assert.equal(guard.before({toolName: 'task', input: {agent: 'thinker', task: 'nested'}}, child)?.block, true);
+  const terminalFile = path.join(f.root, prefix + 'core-lifecycle-' + boundary.sha256 + '-terminal.json');
+  const warnings = quiet(() => guard.lifecycle({...native, id: 'foreign-child', status: 'completed'}));
+  assert.ok(warnings.some(w => w.includes('terminal child differs')));
+  assert.equal(fs.existsSync(terminalFile), false, 'foreign completion cannot terminate correction');
+  guard.lifecycle({...native, status: 'completed'});
+  const terminal = fs.readFileSync(terminalFile);
+  assert.equal(JSON.parse(terminal).status, 'completed');
+  delete k.correction_boundary;
+  delete k.correction_claim;
+  f.put(f.stateRef, f.state);
+  const restarted = createCoreTaskGuard();
+  restarted.attach(f.ctx);
+  const listing = fs.readdirSync(path.join(f.root, prefix)).sort();
+  restarted.lifecycle({...native, status: 'started'});
+  restarted.lifecycle({...native, status: 'completed'});
+  assert.deepEqual(fs.readdirSync(path.join(f.root, prefix)).sort(), listing, 'settled correction replay adds no evidence');
+  assert.deepEqual(fs.readFileSync(terminalFile), terminal);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(f.root, f.stateRef), 'utf8'))
+    .execution.project_knowledge.dispatch_claim, parentClaim);
+});
+
 test('W01b durable stop fence refuses task claim and protected direct writes', t => {
   const f=fixture(t),guard=createCoreTaskGuard(()=>assert.fail('stop must prevent claim'));
   guard.bind(f.workflow,f.ctx);

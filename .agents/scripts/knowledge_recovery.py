@@ -924,9 +924,8 @@ def historical_stage(root,state,intent,boundary,resolution,previous,*,prior_reco
     if approved_scope({"approval":approval})!=set(intent["planned_paths"]):
         reject("Historical approval scope differs from intent")
     if boundary.get("artifact_allocation") is not None:
-        from knowledge_core import dispatch_artifact_allocation
-        if boundary["artifact_allocation"]!=dispatch_artifact_allocation(
-                workflow,boundary["dispatch_id"],stage,role):
+        from knowledge_core import matches_artifact_allocation
+        if not matches_artifact_allocation(workflow,boundary):
             reject("Historical per-dispatch artifact allocation differs")
     if boundary["contract"]==MUTATION:
         paths=boundary.get("allowed_paths")
