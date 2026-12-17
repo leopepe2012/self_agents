@@ -246,9 +246,38 @@ jobs:
         run: python -m unittest discover -s .agents/tests -p "test_knowledge_smoke_setup.py" -v
       - name: Test Windows shared publication locking
         run: python -m unittest discover -s .agents/tests -p test_runtime_state_publication.py -v
+      # Linux runs both full suites every time; reserve full Windows runs for manual dispatch.
+      - name: Test Windows core worktree lease canaries
+        if: github.event_name != 'workflow_dispatch'
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/worktree-canaries.log"
+          PYTHONPATH=.agents/tests python -m unittest -v \
+            test_knowledge_worktree.HarnessOccupantTests.test_vp038_competing_process_cannot_take_held_occupant_guard \
+            test_knowledge_worktree.SameDirectoryParityTests.test_vp016_matches_js_identity_rule \
+            2>&1 | sed 's/\r$//' | tee "$log"
+          grep -Fxq 'test_vp038_competing_process_cannot_take_held_occupant_guard (test_knowledge_worktree.HarnessOccupantTests.test_vp038_competing_process_cannot_take_held_occupant_guard) ... ok' "$log"
+          grep -Fxq 'test_vp016_matches_js_identity_rule (test_knowledge_worktree.SameDirectoryParityTests.test_vp016_matches_js_identity_rule) ... ok' "$log"
+          grep -Exq 'Ran 2 tests in [0-9]+([.][0-9]+)?s' "$log"
+          grep -Fxq 'OK' "$log"
       - name: Test Windows core worktree lease
+        if: github.event_name == 'workflow_dispatch'
         run: python -m unittest discover -s .agents/tests -p test_knowledge_worktree.py -v
+      - name: Test Windows native publication canary
+        if: github.event_name != 'workflow_dispatch'
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/native-publication-canary.log"
+          node --test --test-reporter=tap --test-name-pattern="^(s_native_publication: held guard refuses native start without fallback; released start, writer receipt and terminal link exactly|VP-024 guard accepts the harness raw profile with verified worktree identity)$" .agents/tests/test_knowledge_core_task_guard.mjs \
+            2>&1 | sed 's/\r$//' | tee "$log"
+          names=$(sed -nE 's/^ok [0-9]+ - //p' "$log")
+          grep -Fxq 's_native_publication: held guard refuses native start without fallback; released start, writer receipt and terminal link exactly' <<< "$names"
+          grep -Fxq 'VP-024 guard accepts the harness raw profile with verified worktree identity' <<< "$names"
+          grep -Fxq '# pass 2' "$log"
+          grep -Fxq '# fail 0' "$log"
+          grep -Fxq '# skipped 0' "$log"
       - name: Test Windows native core lifecycle receipts
+        if: github.event_name == 'workflow_dispatch'
         run: node --test .agents/tests/test_knowledge_core_task_guard.mjs
       - name: Test Windows advisor session case alias
         run: node --test --test-name-pattern="Windows case alias preserves advisor detach selection across reopen" .agents/tests/test_advisor_reconciliation_f1.mjs
