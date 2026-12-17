@@ -26,6 +26,16 @@ Recover an explicitly enrolled workflow owner without rebinding silently or rewr
 - A settled child leaves its completed parent dormant: a scoped correction decision may name that parent while no writer or child is live. Only one correction child is live; the parent keeps its claim, cycle and intent. A prepared journal or armed correction takes precedence on crash: recover the exact reservation/lifecycle, never commit twice.
 - S has no worktree occupant. Correction children are selected by the guard from the started native record of the armed, claimed correction (one workflow, one agent); owner recovery stays on the original binding lineage.
 
+### Emergency snapshot inspection
+
+If normal recovery cannot start, run `python -I -B .agents/scripts/knowledge_emergency_status.py --workflow-id ID` from the trusted checkout root. Supply the exact workflow ID. No original session, Git or runtime imports are needed. The script reads only `.agents/orchestration/runtime/<ID>.json`; it rejects links and reparse points below the root and assumes cooperative local publication, not hostile path replacement.
+
+- Exit 0 (`recorded_snapshot`): `state_sha256` identifies the exact bytes inspected, not the latest state or a publication token. Stage, status and evidence pointers are recorded, not verified. Even `completed` proves no success. No marker, binding or referenced file is checked.
+- `null` means unknown, not idle. Conflicting digests for one ref suppress all affected pointers. `active_boundary` names a safe slot only when its sibling is absent or null. A claim alone proves no matching dispatch; `dispatch_id` stays null.
+- Exit 2 (`refused`): the JSON code distinguishes usage, unsafe ID or path, unavailable state, invalid JSON/object or identity mismatch. No partial observations are returned.
+
+Neither outcome assesses the writer or grants authority. Inspect and reconcile with `core-recovery-status` if available. Involve an operator to establish cessation or isolate; do not dispatch, retry, release, transition or bypass bindings on this evidence.
+
 ## Reasons and decisions
 
 The user explicitly accepted local cooperative trust rather than requiring key provisioning. It does not protect against a same-OS agent or process deliberately forging declarations, driving the console or bypassing guards. It is not independent attestation, process fencing or a sandbox. The distinct local authority contract makes older readers reject the entire enrolled instance rather than admit its retired owner.
@@ -40,6 +50,8 @@ The console command uses `/dev/tty` or `CONIN$`/`CONOUT$`; stdin, argv, environm
 - Restart all OMP sessions and quiesce incompatible writers before local enrollment. Enrollment is never automatic; until separate installed acceptance PASS and release approval, offer it only on explicit user request with NOT RUN disclosed. Retired profiles cannot use these routes. Fixture checks do not certify installed consoles.
 
 ## Entry points
+
+- `.agents/scripts/knowledge_emergency_status.py`: standalone recorded snapshot inspection only.
 
 - `.agents/scripts/knowledge_owner_recovery.py`: lineage_authority, authority, local_declaration, retirement, transfers, effective_owner, owner_for_boundary, owner_status, reconcile_retirement, verify_historical_owner_epochs, enroll, observe, verify_abandoned, publish, cleanup.
 - `.agents/scripts/knowledge_operator_recovery.py`: main, Console, classify; status/recover/commit operator interface.
@@ -56,6 +68,8 @@ Installed operator-console acceptance, independent supervisor provisioning, othe
 Source-delta review at [`3d12569`](https://github.com/chiendao1808/self_agents/blob/3d12569c9918861fec68c4692475c36cda099a18/docs/domain/index.md): static review of changes to the indexed sources since the previous substantive document commit; no installed acceptance, test pass or release approval is inferred.
 
 ## Change history
+
+- [Emergency snapshot inspection](../../../.agents/plans/2026-12-17-core-emergency-status/).
 
 - [Separated S nonexecution from owner retirement and removed planner recovery](../../../.agents/plans/2026-12-16-retire-b-f/).
 
