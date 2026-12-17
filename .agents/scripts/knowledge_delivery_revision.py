@@ -1,4 +1,4 @@
-"""Pinned B2 delivery revisions, using the existing immutable artifact store.
+"""Pinned S delivery revisions, using the existing immutable artifact store.
 
 Only evidence-preserving mechanical corrections are implemented here.
 New execution, semantic changes and broadened recovery budgets are not inferred.
@@ -7,11 +7,10 @@ import copy
 import re
 from check_knowledge_targets import (CheckError, canonical_digest, capture_v2_baseline,
     changed_paths_v2, digest_bytes, evidence_bytes, strict_json, strict_v6_git_boundary)
-from workflow_definition import b2_profile, b3_profile
+from workflow_definition import s_profile
 
 CONTRACT="tester-delivery/v2"
 RETRY_V2="knowledge-core-retry-reservation/v2"
-CORRECTION_LIMIT=2  # D05 same logical slot; derive from immutable lineage
 S_CHAIN_CAP=64  # S slot capacity is policy-derived; replay enforces the actual limit
 
 
@@ -24,8 +23,8 @@ def active_boundary(root,state):
     k=state["execution"]["project_knowledge"]
     workflow=state["workflow_id"]
     active=k.get("outstanding_boundary")
-    if not b2_profile(k) or not active or k.get("partial_recovery"):
-        reject("Delivery revision requires pinned B2 tester boundary")
+    if not s_profile(k) or not active or k.get("partial_recovery"):
+        reject("Delivery revision requires pinned S tester boundary")
     b=pointer(root,workflow,active)
     if (b["role"]!="tester" or b["state"]!=state["current_state"]
             or b["intent_digest"]!=k["intent"]["sha256"]):
@@ -66,12 +65,10 @@ def chain(root,workflow,boundary,ref,*,historical=False):
     from knowledge_core import pointer
     values=[]
     seen=set()
-    cap=CORRECTION_LIMIT+int("retry_reservation" in boundary)
-    s_chain=(boundary.get("retry_reservation") or {}).get("contract")==RETRY_V2
-    if s_chain:
-        cap=S_CHAIN_CAP
+    if (boundary.get("retry_reservation") or {}).get("contract")!=RETRY_V2:
+        reject("Delivery revision requires an S reservation")
     while ref is not None:
-        if not isinstance(ref,dict) or ref.get("sha256") in seen or len(values)>cap:
+        if not isinstance(ref,dict) or ref.get("sha256") in seen or len(values)>S_CHAIN_CAP:
             reject("Cyclic or excessive delivery revision chain")
         seen.add(ref["sha256"])
         v=pointer(root,workflow,ref,historical=historical)
@@ -84,8 +81,8 @@ def chain(root,workflow,boundary,ref,*,historical=False):
                 or v.get("report",{}).get("ref")!=f".agents/orchestration/runtime/{workflow}-evidence/"+(
                     "pre-test-report.md" if boundary["state"]=="PRE_IMPLEMENT_TESTING" else "test-report.json")):
             reject("Delivery revision identity differs from boundary")
-        if "retry_reservation" in boundary and v["cycle_token"]!=boundary.get("tester_cycle_token"):
-            reject("B3 delivery revision differs from pinned tester cycle")
+        if v["cycle_token"]!=boundary.get("tester_cycle_token"):
+            reject("S delivery revision differs from pinned tester cycle")
         if pointer(root,workflow,v["boundary"],historical=historical)!=boundary:
             reject("Delivery revision boundary pointer differs")
         claim=pointer(root,workflow,v["claim"],historical=historical)
@@ -116,16 +113,15 @@ def chain(root,workflow,boundary,ref,*,historical=False):
             if v.get("correction_type") is not None or v.get("prior_candidate") is not None or v.get("correction_reason") is not None:
                 reject("Initial delivery cannot charge correction")
             continue
-        old_ref,old,old_raw=values[i-1]
+        old_ref,old,_=values[i-1]
         if (v["supersedes"]!=old_ref or v.get("correction_type")!="contract_correction"
                 or not isinstance(v.get("correction_reason"),str) or not v["correction_reason"].strip()
                 or any(v.get(key)!=old.get(key) for key in ("boundary","claim","cycle_token","dependencies","workspace_digest"))
                 or v["report"]["sha256"]==old["report"]["sha256"]
                 # An S successor always needs its committed sealed correction, even for equivalent bytes.
-                or (v.get("correction_resolution") is None and (s_chain or not equivalent(v["phase"],old_raw,raw)))):
+                or v.get("correction_resolution") is None):
             reject("Invalid mechanical delivery supersession")
-        if v.get("correction_resolution") is not None:
-            verify_s_successor(root,workflow,boundary,v,historical=historical)
+        verify_s_successor(root,workflow,boundary,v,historical=historical)
         if v.get("prior_candidate"):
             from knowledge_result_lineage import verified_record
             record=verified_record(root,workflow,boundary,v["prior_candidate"],historical=historical,retained_only=True)
@@ -152,15 +148,12 @@ def verify_s_successor(root,workflow,boundary,v,*,historical=False):
 
 
 def s_sealed_correction(root,workflow,k,boundary,prior,report):
-    """Committed S sealed correction that produced this successor; None only for ordinary non-S redelivery.
+    """Committed S sealed correction that produced this successor.
 
     S has no equivalent-bytes path: changed bytes need the committed, corrected sealed child
     of this parent claim and prior seal, whose single reservation already holds the charge.
     """
     from knowledge_core import pointer
-    from workflow_definition import s_profile
-    if not s_profile(k):
-        return None
     rows=k.get("correction_lineage",{}).get(boundary["dispatch_id"],[])
     if not rows or rows[-1].get("resolution") is None:
         reject("S redelivery of changed bytes requires a committed sealed correction")
@@ -179,15 +172,15 @@ def current_revision(root,state,active,boundary,*,historical=False):
     """Identify only this boundary's seal; a prior closed tester cycle may remain in state."""
     from knowledge_core import pointer
     k=state["execution"]["project_knowledge"]
-    if not b2_profile(k) or boundary["role"]!="tester":
+    if not s_profile(k) or boundary["role"]!="tester":
         return None
     block=state["execution"].get("dispatch_return") or {}
-    if b3_profile(k) and block.get("cycle_token")!=boundary.get("tester_cycle_token"):
-        reject("B3 pending tester cycle differs from allocated boundary")
+    if block.get("cycle_token")!=boundary.get("tester_cycle_token"):
+        reject("S pending tester cycle differs from allocated boundary")
     ref=block.get("delivery_revision")
     if ref is None:
         if block.get("delivered_report") is not None:
-            reject("B2 delivered report lacks pinned revision; preserve boundary")
+            reject("S delivered report lacks pinned revision; preserve boundary")
         return None
     value=pointer(root,state["workflow_id"],ref,historical=historical)
     if value.get("boundary")!=active:
@@ -266,32 +259,15 @@ def seal(root,state,report,raw,dependencies):
 
 
 def correction_count(root,workflow,k,boundary,active_revision,*,historical=False):
-    from knowledge_core import pointer
-    if b3_profile(k):
-        from knowledge_core import closed
-        from knowledge_retry_policy import pinned_policy, replay_verified_lineage, empty_counts
-        records=closed(root,workflow,k,historical=historical)
-        pending=None if any(b["dispatch_id"]==boundary["dispatch_id"] for b,_ in records) else boundary
-        from knowledge_retry_extension import read_extensions
-        view=replay_verified_lineage(root,workflow,pinned_policy(root,k,workflow),records,
-                                     pending=pending,pending_revision=active_revision if pending else None,
-                                     historical=historical,extensions=read_extensions(root,workflow,k,historical=historical))
-        return view["slots"].get(boundary["slot_id"],empty_counts())["corrections"]
-    count=len(chain(root,workflow,boundary,active_revision,historical=historical))-1 if active_revision else 0
-    from knowledge_return_rejection import is_rejected
-    previous=None
-    for ref in k.get("boundary_history",[]):
-        resolution=pointer(root,workflow,ref,historical=historical)
-        prior=pointer(root,workflow,resolution["boundary"],historical=historical)
-        if prior["slot_id"]==boundary["slot_id"]:
-            if previous is not None and is_rejected(previous):
-                count+=1
-            if resolution.get("delivery_revision"):
-                count+=len(chain(root,workflow,prior,resolution["delivery_revision"],historical=historical))-1
-            previous=resolution
-    if active_revision and previous is not None and is_rejected(previous):
-        count+=1
-    return count
+    from knowledge_core import closed
+    from knowledge_retry_policy import pinned_policy, replay_verified_lineage
+    from knowledge_retry_extension import read_extensions
+    records=closed(root,workflow,k,historical=historical)
+    pending=None if any(b["dispatch_id"]==boundary["dispatch_id"] for b,_ in records) else boundary
+    view=replay_verified_lineage(root,workflow,pinned_policy(root,k,workflow),records,
+                                 pending=pending,pending_revision=active_revision if pending else None,
+                                 historical=historical,extensions=read_extensions(root,workflow,k,historical=historical))
+    return view["slots"][boundary["slot_id"]]["corrections"]
 
 
 def redeliver(root,state,request):
@@ -310,7 +286,7 @@ def redeliver(root,state,request):
     if prior is None:
         reject("Redelivery requires an existing sealed current delivery; unsealed PRE uses preseal recovery")
     history=chain(root,workflow,b,prior)
-    _,old,old_raw=history[-1]
+    _,old,_=history[-1]
     reason=request.get("correction_reason")
     if not isinstance(reason,str) or not reason.strip():
         reject("Redelivery requires an explicit correction reason")
@@ -336,7 +312,7 @@ def redeliver(root,state,request):
         reject("Logical slot delivery correction budget exhausted")
     # A committed S correction already proved factual equivalence against the selected seal.
     bound=s_sealed_correction(root,workflow,k,b,prior,report)
-    if dependencies!=old["dependencies"] or (bound is None and not equivalent(b["state"],old_raw,raw)):
+    if dependencies!=old["dependencies"]:
         reject("Correction is not mechanically evidence-preserving; fresh execution or reviewed recovery required")
     rows=matches(state,b["dispatch_id"])
     if len(rows)>1:
@@ -355,9 +331,7 @@ def redeliver(root,state,request):
 
 
 def correction_limit(root, k, boundary, *, historical=False):
-    if b3_profile(k):
-        from knowledge_retry_policy import pinned_policy, limits
-        from knowledge_retry_extension import read_extensions,effective_policy
-        policy=pinned_policy(root,k,boundary["workflow_id"])
-        return limits(effective_policy(policy,boundary,read_extensions(root,boundary["workflow_id"],k,historical=historical)),boundary["role"])["max_delivery_corrections"]
-    return CORRECTION_LIMIT
+    from knowledge_retry_policy import pinned_policy, limits
+    from knowledge_retry_extension import read_extensions,effective_policy
+    policy=pinned_policy(root,k,boundary["workflow_id"])
+    return limits(effective_policy(policy,boundary,read_extensions(root,boundary["workflow_id"],k,historical=historical)),boundary["role"])["max_delivery_corrections"]

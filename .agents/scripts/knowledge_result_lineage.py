@@ -1,7 +1,7 @@
-"""B2 provisional index ownership. No result here authorizes a transition."""
+"""S provisional index ownership. No result here authorizes a transition."""
 import copy
 from check_knowledge_targets import CheckError, evidence_bytes
-from workflow_definition import b2_profile
+from workflow_definition import S_CONTRACT_PROFILE, s_profile
 
 CONTRACT="knowledge-result-candidate/v1"
 
@@ -105,7 +105,6 @@ def verify_supersession(root,workflow,boundary,record,*,historical):
 def s_supersession(root,workflow,k,boundary,previous,request):
     """S only: a committed indexed correction may replace the candidate it superseded."""
     from knowledge_core import pointer
-    from workflow_definition import s_profile
     rows=k.get("correction_lineage",{}).get(boundary["dispatch_id"],[]) if s_profile(k) else []
     if len(previous)!=1 or not rows or rows[-1].get("resolution") is None:
         reject("Conflicting eligible result; controlled supersession required")
@@ -181,14 +180,13 @@ def committed_payload(root,workflow,boundary,resolution,*,historical=False):
     """Versioned committed payload; never reinterpret a legacy raw return."""
     from knowledge_core import pointer, normalized_variant
     from check_result_contract import extract_payload
-    from workflow_definition import B2_CONTRACT_PROFILE, B3_CONTRACT_PROFILE, B4_CONTRACT_PROFILE
     if "finalization_journal" in resolution:
         from knowledge_finalization import verify_committed, CONTRACT_V2, CONTRACT_V3, CONTRACT_V4
         journal=verify_committed(root,workflow,boundary,resolution,historical=historical)
         if journal["contract"]==CONTRACT_V4:
             return journal["normalized_return"]["envelope"], []
         if (journal["contract"] in (CONTRACT_V2, CONTRACT_V3)
-                and journal.get("contract_profile") in (B2_CONTRACT_PROFILE,B3_CONTRACT_PROFILE,B4_CONTRACT_PROFILE)
+                and journal.get("contract_profile") == S_CONTRACT_PROFILE
                 and normalized_variant(boundary,journal["normalized_return"]["envelope"])):
             return journal["normalized_return"]["envelope"], []
     raw=pointer(root,workflow,committed_pointer(root,workflow,boundary,resolution,"return",historical=historical),
@@ -246,7 +244,8 @@ def ingest(root,state,request,*,normalize=False):
     from knowledge_artifact_history import retain_bytes
     import knowledge_worktree as worktree
     k,_,workflow=context(root,state)
-    if not b2_profile(k):
+    if not s_profile(k):
+        # Existing clients match this diagnostic; only S can pass the gate.
         reject("Protected indexing requires pinned B2 profile")
     closed(root,workflow,k)
     active=k.get("outstanding_boundary") or k.get("expected_review")

@@ -103,7 +103,7 @@ def classify(root,state,new_owner=None):
         routes=(("Indexed ordinary","indexed_return_requires_ordinary_reconciliation","Original session reconciles, otherwise quarantine-and-successor."),
                 ("indexed_return","indexed_return_requires_ordinary_reconciliation","Original session reconciles, otherwise quarantine-and-successor."),
                 ("no-start","known_no_start","Use core-no-start."),("bootstrap lock","bootstrap_lock","Quarantine-and-successor; do not delete retained bootstrap locks."),
-                ("planner window","planner_window","Use signed planner-window cessation only."),("partial recovery","partial_recovery","Resolve the exact partial recovery first."),
+                ("partial recovery","partial_recovery","Resolve the exact partial recovery first."),
                 ("advisor","advisor_recovery","Resolve advisor checkpoint/enforce separately."),("lock","publication_lock","Use core-recover-lock."),
                 ("parent","parent_marker","Use core-recover-parent."),("writer","writer_marker","Use core-recover-writer."),
                 ("marker","foreign_marker","Preserve foreign controls; no automatic cleanup."))

@@ -62,23 +62,15 @@ def _candidate_errors(root, state):
         if state["current_state"] in TERMINAL:
             historical(root, state)
             return []
-        from workflow_definition import b3_profile, require_profile_writer
-        if b3_profile(k):
+        from workflow_definition import s_profile, require_profile_writer
+        if s_profile(k):
             require_profile_writer(k)
         ignored_runtime_ref(root, workflow, f".agents/orchestration/runtime/{workflow}.json")
         ignored_runtime_ref(root, workflow, k["policy"]["ref"])
-        from workflow_definition import b4_profile
-        if b4_profile(k):
-            from knowledge_plan_controls import registration_history,recovery_observation
-            registration_history(root,state)
-            if k.get("plan_control_window"):
-                if any(k.get(key) for key in ("outstanding_boundary","expected_review","dispatch_claim")):
-                    reject("Planner window overlaps core dispatch")
-                recovery_observation(root,state)
         records = closed(root, workflow, k)
         from tester_stage import validate_abandonments
         validate_abandonments(root,state,records)
-        if b3_profile(k):
+        if s_profile(k):
             from knowledge_retry_policy import verified_state_view
             verified_state_view(root,state,records=records)
         if k.get("plan_check"):
@@ -105,9 +97,8 @@ def _candidate_errors(root, state):
         if active:
             key, ref = active[0]
             b = pointer(root, workflow, ref)
-            if not b3_profile(k) and "retry_reservation" in b:
-                reject("Retry reservation requires pinned B3 profile")
-            from workflow_definition import s_profile
+            if not s_profile(k) and "retry_reservation" in b:
+                reject("Retry reservation requires pinned S profile")
             if s_profile(k) and b.get("correction_head") != k.get("correction_head"):
                 # An older armed head is valid only for the retained claim of a proven dormant parent
                 # whose later heads are an exact contiguous suffix of decisions it owns.

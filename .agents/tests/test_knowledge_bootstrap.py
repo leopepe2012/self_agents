@@ -94,16 +94,57 @@ class BootstrapTests(unittest.TestCase):
                          "advisor-completion/v1")
         self.assertTrue((self.root / saved["execution"]["advisor_reconciliation"]["ledger_ref"]).exists())
 
-    def test_pinned_profile_fresh_bootstrap_and_no_downgrade(self):
+    RETIRED_PROFILES = ("knowledge-core/b1-v1", "knowledge-core/b2-v1", "knowledge-core/b3-v1",
+                        "knowledge-core/b4-v1", "knowledge-core/flex-v1")
+    UNSUPPORTED = "Unsupported explicit core contract profile"
+
+    def retired_profile_rows(self):
+        """Labelled explicit identities: each retired pin and an arbitrary unknown, bare and with its historical fields."""
+        rows = {}
+        for profile in self.RETIRED_PROFILES + ("knowledge-core/unknown",):
+            rows[profile + " bare"] = {"contract_profile": profile}
+        rows["b3 with retry pin"] = {"contract_profile": "knowledge-core/b3-v1", "retry_policy": {}}
+        rows["b4 populated window"] = {"contract_profile": "knowledge-core/b4-v1", "retry_policy": {},
+                                       "plan_control_window": {"ref": "w", "sha256": "a" * 64}}
+        rows["flex-v1 open record"] = {"contract_profile": "knowledge-core/flex-v1",
+                                       "tester_open": {"ref": "o", "sha256": "a" * 64}}
+        return rows
+
+    def test_retired_profile_python_reader_rejects_every_retired_pin_like_an_unknown(self):
+        import workflow_definition as wd
+        for label, extra in self.retired_profile_rows().items():
+            with self.subTest(retired_profile=label):
+                with self.assertRaisesRegex(ValueError, self.UNSUPPORTED):
+                    wd.core_contract_profile({**fragment(None), **extra})
+
+    def test_retired_profile_publication_refuses_every_pin_without_changing_state(self):
         from unittest.mock import patch
-        from workflow_definition import B1_CONTRACT_PROFILE
-        with patch("workflow_definition.B1_PROFILE_WRITER_ENABLED",True):
-            proposal=publish(self.root,self.ref,self.digest())
-        self.assertEqual(proposal["project_knowledge"]["contract_profile"],B1_CONTRACT_PROFILE)
-        original=self.path.read_bytes()
-        again=publish(self.root,self.ref,self.digest())
-        self.assertEqual(again["project_knowledge"]["contract_profile"],B1_CONTRACT_PROFILE)
-        self.assertEqual(self.path.read_bytes(),original)
+        for label, extra in self.retired_profile_rows().items():
+            with self.subTest(retired_profile=label):
+                self.state["execution"]["project_knowledge"] = {**fragment(None), **extra}
+                self.persist()
+                original = self.path.read_bytes()
+                with patch("workflow_definition.S_PROFILE_WRITER_ENABLED", True):
+                    with self.assertRaises((CheckError, ValueError)) as refusal:
+                        publish(self.root, self.ref, self.digest())
+                self.assertRegex(str(refusal.exception), self.UNSUPPORTED)
+                self.assertEqual(self.path.read_bytes(), original)
+
+    def test_retired_profile_schema_permits_only_the_surviving_explicit_pins(self):
+        schema = json.loads((ROOT / ".agents/orchestration/runtime-state.common.schema.json").read_text(encoding="utf-8"))
+        enums = []
+        def walk(node):
+            if isinstance(node, dict):
+                if "contract_profile" in node and isinstance(node["contract_profile"], dict) and "enum" in node["contract_profile"]:
+                    enums.append(node["contract_profile"]["enum"])
+                for value in node.values():
+                    walk(value)
+            elif isinstance(node, list):
+                for value in node:
+                    walk(value)
+        walk(schema)
+        self.assertEqual(len(enums), 1, enums)
+        self.assertEqual(sorted(enums[0]), ["knowledge-core/flex-v2", "knowledge-core/harness-v1"])
 
     def test_slice3_s_profile_has_distinct_readable_identity(self):
         import workflow_definition as wd
@@ -114,7 +155,6 @@ class BootstrapTests(unittest.TestCase):
         except ValueError as exc:
             self.fail("approved flex-v2 profile cannot be read: " + str(exc))
         self.assertEqual(actual, profile)
-        self.assertIsNone(wd.b_family_profile({"contract_profile": profile}))
         self.assertFalse(wd.harness_profile({"contract_profile": profile}))
 
     def test_slice3_isolated_s_bootstrap_pins_and_replays_after_config_drift(self):
@@ -295,8 +335,6 @@ class BootstrapTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unsupported explicit core contract profile"):
             wd.core_contract_profile({"contract_profile": "knowledge-core/flex-v3"})
         self.assertTrue(wd.s_profile({"contract_profile": self.S_PROFILE}))
-        self.assertFalse(wd.s_profile({"contract_profile": "knowledge-core/flex-v1"}))
-        self.assertTrue(wd.flex_profile({"contract_profile": self.S_PROFILE}))
         # Bootstrap one S workflow with the sole valid input, then tamper with its immutable pin.
         self.s_config()
         ref, digest = self.s_state("wf-s-pin")
@@ -305,8 +343,7 @@ class BootstrapTests(unittest.TestCase):
         stored = json.loads((self.root / ref).read_text(encoding="utf-8"))["execution"]["project_knowledge"]
         self.assertEqual(stored, pinned)
         # Reader mismatch: a B3 policy under the S profile identity is refused, not reinterpreted.
-        from knowledge_retry_policy import pin as b3_pin
-        wrong = {**stored, "retry_policy": b3_pin("wf-s-pin", "wf_feature_development", stored["policy"])}
+        wrong = {**stored, "retry_policy": {**stored["retry_policy"], "contract": "retry-policy/v1"}}
         with self.assertRaises(CheckError):
             pinned_policy(self.root, wrong, "wf-s-pin", workflow_name="wf_feature_development")
         snapshot = self.root / stored["retry_policy_ref"]["ref"]
@@ -331,17 +368,16 @@ class BootstrapTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "staged"):
             wd.require_profile_writer(knowledge)
         self.assertFalse(wd.s_fresh_eligible())
-        # S never mixes with another writer switch, even when its own switch is on.
+        # S never mixes with Harness enrollment, even when its own switch is on.
         with patch("workflow_definition.S_PROFILE_WRITER_ENABLED", True), \
-                patch("workflow_definition.B3_PROFILE_WRITER_ENABLED", True):
+                patch("workflow_definition.HARNESS_ENROLLMENT_ENABLED", True):
             with self.assertRaisesRegex(ValueError, "cannot mix"):
                 wd.fresh_core_profile()
             self.assertFalse(wd.s_fresh_eligible())
-        # Every reader agrees on one identity: Python reader, schema enum and the retained F identity.
+        # Every reader agrees on the S identity: Python reader and schema enum.
         schema = json.loads((ROOT / ".agents/orchestration/runtime-state.common.schema.json").read_text(encoding="utf-8"))
         text = json.dumps(schema)
         self.assertIn(self.S_PROFILE, text)
-        self.assertIn("knowledge-core/flex-v1", text)
         self.assertEqual(wd.core_contract_profile({"contract_profile": self.S_PROFILE}), wd.S_CONTRACT_PROFILE)
         # A held creation request on an enabled switch is refused with unchanged bytes for the held lane.
         ref, digest = self.s_state("wf-held")
@@ -349,58 +385,6 @@ class BootstrapTests(unittest.TestCase):
         with self.assertRaises(CheckError):
             publish(self.root, ref, digest)
         self.assertEqual((self.root / ref).read_bytes(), original)
-
-    def test_vp001_flex_profile_creation_and_mixed_identity_refusal(self):
-        """AC-006/008: only the exact null-policy F fragment acquires F; all other lanes keep their readers."""
-        import workflow_definition as wd
-        flex = "knowledge-core/flex-v1"
-        try:
-            exact = fragment(None, profile=flex)
-        except (ValueError, CheckError) as exc:
-            self.fail("approved flex null-policy fragment is refused: " + str(exc))
-        self.assertEqual(exact["contract_profile"], flex)
-        self.assertIsNone(exact["policy"])
-        for absent in ("retry_policy", "retry_policy_ref", "worktree_identity"):
-            self.assertNotIn(absent, exact)
-        self.assertEqual(wd.core_contract_profile(dict(exact)), flex)
-        self.assertIsNone(wd.b_family_profile(dict(exact)))
-        self.assertFalse(wd.harness_profile(dict(exact)))
-        self.assertEqual(wd.plan_check_contract(dict(exact)), "knowledge-plan-check/v2")
-        self.assertTrue(wd.profile_history_required(dict(exact)))
-        # Retained readers keep their behavior for absent, B1 and Harness identities.
-        for profile, b_family in ((None, None), (wd.B1_CONTRACT_PROFILE, wd.B1_CONTRACT_PROFILE),
-                                  (wd.HARNESS_CONTRACT_PROFILE, None)):
-            with self.subTest(profile=profile):
-                knowledge = fragment(None)
-                if profile is not None:
-                    knowledge["contract_profile"] = profile
-                self.assertEqual(wd.core_contract_profile(knowledge), profile)
-                self.assertEqual(wd.b_family_profile(knowledge), b_family)
-        # Mixed identities stay invalid; F never absorbs B retry fields.
-        for mixed in ({**exact, "retry_policy": {}},
-                      {**exact, "retry_policy_ref": {"ref": "x", "sha256": "a" * 64}}):
-            with self.subTest(mixed=sorted(mixed)):
-                with self.assertRaises(ValueError):
-                    wd.core_contract_profile(dict(mixed))
-        with self.assertRaisesRegex(ValueError, "Unsupported explicit core contract profile"):
-            wd.core_contract_profile({"contract_profile": "knowledge-core/unknown"})
-        # Fresh creation accepts the exact pristine F fragment and pins the ordinary policy.
-        self.state["execution"]["project_knowledge"] = dict(exact)
-        self.persist()
-        proposal = propose(self.root, self.ref, self.state)
-        self.assertEqual(proposal["outcome"], "ready")
-        pinned = proposal["project_knowledge"]
-        self.assertEqual(pinned["contract_profile"], flex)
-        self.assertNotIn("retry_policy", pinned)
-        self.assertNotIn("worktree_identity", pinned)
-        self.assertIsInstance(pinned["policy"], dict)
-        result = publish(self.root, self.ref, self.digest())
-        self.assertEqual(result["outcome"], "ready")
-        saved = json.loads(self.path.read_text(encoding="utf-8"))["execution"]["project_knowledge"]
-        self.assertEqual(saved, result["project_knowledge"])
-        replay = publish(self.root, self.ref, self.digest())
-        self.assertEqual(replay["outcome"], "already_initialized")
-        self.assertEqual(replay["project_knowledge"], result["project_knowledge"])
 
     def linked_worktree(self, name):
         if not (self.root / ".git").exists():
@@ -673,7 +657,7 @@ publish(Path(sys.argv[2]), ".agents/orchestration/runtime/w1.json", sys.argv[3])
     def test_vp024_harness_enrollment_with_a_b_switch_is_a_configuration_error(self):
         from unittest.mock import patch
         linked = self.linked_worktree("linked-a")
-        with patch("workflow_definition.B1_PROFILE_WRITER_ENABLED", True):
+        with patch("workflow_definition.S_PROFILE_WRITER_ENABLED", True):
             with self.assertRaisesRegex((CheckError, ValueError), "(?i)configuration"):
                 self.bootstrap_in(linked, "w1")
 
@@ -698,7 +682,7 @@ publish(Path(sys.argv[2]), ".agents/orchestration/runtime/w1.json", sys.argv[3])
                 # Replay cannot consult fresh switches even if future enrollment
                 # has become incompatible. Fresh initialization still refuses.
                 with patch("workflow_definition.HARNESS_ENROLLMENT_ENABLED", True), \
-                     patch("workflow_definition.B3_PROFILE_WRITER_ENABLED", True):
+                     patch("workflow_definition.S_PROFILE_WRITER_ENABLED", True):
                     replay = publish_checked(linked, ref, hashlib.sha256(original).hexdigest())
                     self.assertEqual(replay["outcome"], "already_initialized")
                     self.assertEqual(replay["project_knowledge"], result["project_knowledge"])
@@ -723,32 +707,6 @@ publish(Path(sys.argv[2]), ".agents/orchestration/runtime/w1.json", sys.argv[3])
                 self.assertEqual(policy.read_bytes(), policy_bytes)
                 self.assertEqual(occupant.read_bytes() if occupant.exists() else None, occupant_bytes)
                 self.assertFalse((linked / ".agents/orchestration/runtime/w1-evidence/core-retry-policy.json").exists())
-
-    def test_b3_policy_pin_fresh_bootstrap_and_config_drift(self):
-        from unittest.mock import patch
-        from workflow_definition import B3_CONTRACT_PROFILE, default_live_enabled, require_profile_writer
-        if not default_live_enabled():
-            self.skipTest("B3 writer is not available in staged v5")
-        config=self.root/".agents/orchestration/orchestration.config.json"
-        config.write_text(json.dumps({"retry_policy":{"workflows":{"wf_feature_development":{"limits":{"max_execution_attempts":1}}}}}))
-        with patch("workflow_definition.B3_PROFILE_WRITER_ENABLED",True):
-            first=publish(self.root,self.ref,self.digest())
-        k=first["project_knowledge"]
-        self.assertEqual(k["contract_profile"],B3_CONTRACT_PROFILE)
-        self.assertEqual(k["retry_policy"]["effective"]["max_execution_attempts"],1)
-        config.write_text("{}")
-        self.assertEqual(publish(self.root,self.ref,self.digest())["project_knowledge"],k)
-        snapshot=self.root/k["retry_policy_ref"]["ref"]
-        self.assertTrue(snapshot.is_file())
-        from knowledge_retry_policy import pin
-        forged=json.loads(self.path.read_text(encoding="utf-8"))
-        fk=forged["execution"]["project_knowledge"]
-        fk["retry_policy"]=pin("fixture","wf_feature_development",fk["policy"])
-        self.path.write_bytes(canonical_bytes(forged))
-        with self.assertRaisesRegex(CheckError,"immutable bootstrap snapshot"):
-            publish(self.root,self.ref,self.digest())
-        with self.assertRaisesRegex(ValueError,"staged"):
-            require_profile_writer(k)
 
     def test_publish_retry_and_drift(self):
         initial = self.digest()

@@ -79,17 +79,8 @@ def default_history_required():
 
 
 # Reader-first release switch; applies ONLY to fresh initialization.
-B1_CONTRACT_PROFILE = "knowledge-core/b1-v1"
-B1_PROFILE_WRITER_ENABLED = False
-B2_CONTRACT_PROFILE = "knowledge-core/b2-v1"
-B2_PROFILE_WRITER_ENABLED = False  # reader-first; no automatic migration
-B3_CONTRACT_PROFILE = "knowledge-core/b3-v1"
-B3_PROFILE_WRITER_ENABLED = False  # staged, explicit release/quiescence gate required
-B4_CONTRACT_PROFILE = "knowledge-core/b4-v1"
-B4_PROFILE_WRITER_ENABLED = False  # H6/H11 staged; no release or migration
 HARNESS_CONTRACT_PROFILE = "knowledge-core/harness-v1"
 HARNESS_ENROLLMENT_ENABLED = False
-FLEX_CONTRACT_PROFILE = "knowledge-core/flex-v1"
 S_CONTRACT_PROFILE = "knowledge-core/flex-v2"
 S_PROFILE_WRITER_ENABLED = False  # isolated fixtures only; no release or migration
 S_ONLY_FIELDS = ("correction_head", "deferred_obligations")
@@ -99,85 +90,63 @@ def s_profile(knowledge):
     return core_contract_profile(knowledge) == S_CONTRACT_PROFILE
 
 
-def flex_profile(knowledge):
-    """F tester-open/abandonment and publication-fence capability (F and S).
-
-    The F-only ordinal retry rule keys on `FLEX_CONTRACT_PROFILE` directly.
-    """
-    return core_contract_profile(knowledge) in (FLEX_CONTRACT_PROFILE, S_CONTRACT_PROFILE)
-
-
 def harness_profile(knowledge):
     return core_contract_profile(knowledge) == HARNESS_CONTRACT_PROFILE
 
 
-def b_family_profile(knowledge):
-    profile = core_contract_profile(knowledge)
-    return profile if profile in (B1_CONTRACT_PROFILE, B2_CONTRACT_PROFILE, B3_CONTRACT_PROFILE, B4_CONTRACT_PROFILE) else None
-
-
-def b2_profile(knowledge):
-    return core_contract_profile(knowledge) in (B2_CONTRACT_PROFILE, B3_CONTRACT_PROFILE, B4_CONTRACT_PROFILE, S_CONTRACT_PROFILE)
-
-
-def b3_profile(knowledge):
-    """Typed retry accounting capability (B3, B4 and S)."""
-    return core_contract_profile(knowledge) in (B3_CONTRACT_PROFILE, B4_CONTRACT_PROFILE, S_CONTRACT_PROFILE)
-
-
-def b4_profile(knowledge):
-    return core_contract_profile(knowledge)==B4_CONTRACT_PROFILE
+def _evidence_pointer(value):
+    return (isinstance(value, dict) and set(value) == {"ref", "sha256"}
+            and isinstance(value["ref"], str) and value["ref"].strip()
+            and isinstance(value["sha256"], str) and re.fullmatch(r"[0-9a-f]{64}", value["sha256"]))
 
 
 def core_contract_profile(knowledge):
-    if knowledge.get("contract_profile") not in (FLEX_CONTRACT_PROFILE, S_CONTRACT_PROFILE) and any(key in knowledge for key in ("tester_open", "tester_abandonments")):
-        raise ValueError("Tester retirement evidence requires explicit F profile")
-    if knowledge.get("contract_profile") != S_CONTRACT_PROFILE and any(key in knowledge for key in S_ONLY_FIELDS):
-        raise ValueError("Correction head and deferred obligations require explicit S profile")
-    planning_fields=("plan_control_window","plan_control_registration","plan_control_history","plan_control_snapshots","plan_control_recoveries")
-    if knowledge.get("contract_profile")!=B4_CONTRACT_PROFILE and any(key in knowledge for key in planning_fields):
-        raise ValueError("H6 planning controls require explicit B4 profile")
-    if "contract_profile" not in knowledge:
-        if "retry_policy" in knowledge or "retry_policy_ref" in knowledge or "retry_extensions" in knowledge:
-            raise ValueError("Retry accounting requires explicit B3 profile")
-        return None
-    value=knowledge["contract_profile"]
-    if value not in (B1_CONTRACT_PROFILE,B2_CONTRACT_PROFILE,B3_CONTRACT_PROFILE,B4_CONTRACT_PROFILE,HARNESS_CONTRACT_PROFILE,FLEX_CONTRACT_PROFILE,S_CONTRACT_PROFILE):
+    value = knowledge.get("contract_profile")
+    # Omission selects default. No explicit value, including null, may fall back.
+    if "contract_profile" in knowledge and value not in (HARNESS_CONTRACT_PROFILE, S_CONTRACT_PROFILE):
         raise ValueError("Unsupported explicit core contract profile; compatible reader required")
-    if value in (FLEX_CONTRACT_PROFILE, S_CONTRACT_PROFILE) and any(key in knowledge for key in ("worktree_identity", "native_guard", "native_adoption_ref")):
-        raise ValueError("F profile cannot mix with Harness or native ownership")
-    if value not in (B3_CONTRACT_PROFILE,B4_CONTRACT_PROFILE,S_CONTRACT_PROFILE) and ("retry_policy" in knowledge or "retry_policy_ref" in knowledge or "retry_extensions" in knowledge):
-        raise ValueError("Retry accounting cannot mix with legacy profiles")
-    if value in (B3_CONTRACT_PROFILE,B4_CONTRACT_PROFILE) and not isinstance(knowledge.get("retry_policy"), dict):
-        raise ValueError("B3 profile requires pinned retry policy")
-    if value == S_CONTRACT_PROFILE:
+    planning_fields=("plan_control_window","plan_control_registration","plan_control_history","plan_control_snapshots","plan_control_recoveries")
+    if any(key in knowledge for key in planning_fields):
+        raise ValueError("Unsupported planning control evidence")
+    if value != S_CONTRACT_PROFILE:
+        if any(key in knowledge for key in ("tester_open", "tester_abandonments")):
+            raise ValueError("Tester retirement evidence requires explicit S profile")
+        if any(key in knowledge for key in S_ONLY_FIELDS):
+            raise ValueError("Correction head and deferred obligations require explicit S profile")
+        if any(key in knowledge for key in ("retry_policy", "retry_policy_ref", "retry_extensions")):
+            raise ValueError("Retry accounting requires explicit S profile")
+    else:
+        if any(key in knowledge for key in ("worktree_identity", "native_guard", "native_adoption_ref")):
+            raise ValueError("S profile cannot mix with Harness or native ownership")
         # The bare identity is readable for inspection; pinned evidence is checked
         # by the retry-policy and lineage readers, never inferred from absence.
         if "retry_policy" in knowledge and not isinstance(knowledge["retry_policy"], dict):
             raise ValueError("S profile requires an object retry policy pin")
-        if "deferred_obligations" in knowledge and (
-                "correction_head" not in knowledge or not isinstance(knowledge["deferred_obligations"], list)):
-            raise ValueError("Deferred obligations require a correction head and list projection")
-        head = knowledge.get("correction_head")
-        if "correction_head" in knowledge and not (
-                isinstance(head, dict) and set(head) == {"ref", "sha256"}
-                and isinstance(head["ref"], str) and head["ref"].strip()
-                and isinstance(head["sha256"], str) and re.fullmatch(r"[0-9a-f]{64}", head["sha256"])):
+        if "retry_policy_ref" in knowledge and not _evidence_pointer(knowledge["retry_policy_ref"]):
+            raise ValueError("Retry policy reference must be an evidence pointer")
+        extensions = knowledge.get("retry_extensions", [])
+        if not isinstance(extensions, list) or not all(_evidence_pointer(ref) for ref in extensions):
+            raise ValueError("Retry extensions must be evidence pointers")
+        if "correction_head" in knowledge and not _evidence_pointer(knowledge["correction_head"]):
             raise ValueError("Correction head must be an evidence pointer")
+        if "deferred_obligations" in knowledge:
+            rows = knowledge["deferred_obligations"]
+            if "correction_head" not in knowledge or not isinstance(rows, list):
+                raise ValueError("Deferred obligations require a correction head and list projection")
+            if any(not isinstance(row, dict) or not _evidence_pointer(row.get("boundary"))
+                   or not _evidence_pointer(row.get("proof")) for row in rows):
+                raise ValueError("Deferred obligations require boundary and proof pointers")
     return value
 
 
 def plan_check_contract(knowledge):
-    profile=b_family_profile(knowledge)
-    if profile==B4_CONTRACT_PROFILE:
-        return "knowledge-plan-check/v4"
-    return "knowledge-plan-check/v3" if profile else "knowledge-plan-check/v2"
+    core_contract_profile(knowledge)
+    return "knowledge-plan-check/v2"
 
 
 def profile_history_required(knowledge):
-    # Preserve the unprofiled staged fixture lane; explicit B1 history is
-    # independent of the future-enrollment switch and deployment version.
-    return bool(b_family_profile(knowledge)) or default_history_required()
+    core_contract_profile(knowledge)
+    return default_history_required()
 
 
 def require_profile_writer(knowledge):
@@ -186,41 +155,20 @@ def require_profile_writer(knowledge):
             raise ValueError("S correction writer remains staged; historical read only")
         if not default_live_enabled():
             raise ValueError("Pinned S profile requires a compatible active v6 writer; historical read only")
-        return
-    if b4_profile(knowledge):
-        if not B4_PROFILE_WRITER_ENABLED:
-            raise ValueError("B4 planning writer remains staged; historical read only")
-    elif b3_profile(knowledge) and not B3_PROFILE_WRITER_ENABLED:
-        raise ValueError("B3 retry writer remains staged; historical read only")
-    if b_family_profile(knowledge) and not default_live_enabled():
-        raise ValueError("Pinned B1 profile requires a compatible active v6 writer; historical read only")
 
 
 def s_fresh_eligible():
     """Fresh S needs its own switch alone; it never mixes with another writer."""
-    return (S_PROFILE_WRITER_ENABLED and default_live_enabled()
-            and not any((B1_PROFILE_WRITER_ENABLED, B2_PROFILE_WRITER_ENABLED, B3_PROFILE_WRITER_ENABLED,
-                         B4_PROFILE_WRITER_ENABLED, HARNESS_ENROLLMENT_ENABLED)))
+    return S_PROFILE_WRITER_ENABLED and default_live_enabled() and not HARNESS_ENROLLMENT_ENABLED
 
 
 def fresh_core_profile():
     """Implicit fresh selection; S is only ever selected by its exact explicit fragment."""
-    if S_PROFILE_WRITER_ENABLED and any((B1_PROFILE_WRITER_ENABLED, B2_PROFILE_WRITER_ENABLED, B3_PROFILE_WRITER_ENABLED,
-                                         B4_PROFILE_WRITER_ENABLED, HARNESS_ENROLLMENT_ENABLED)):
+    if S_PROFILE_WRITER_ENABLED and HARNESS_ENROLLMENT_ENABLED:
         raise ValueError("S writer configuration cannot mix with other writer switches")
-    if HARNESS_ENROLLMENT_ENABLED:
-        if any((B1_PROFILE_WRITER_ENABLED, B2_PROFILE_WRITER_ENABLED,
-                B3_PROFILE_WRITER_ENABLED, B4_PROFILE_WRITER_ENABLED)):
-            raise ValueError("Harness enrollment configuration cannot mix with B-family writer switches")
-        if default_live_enabled():
-            return HARNESS_CONTRACT_PROFILE
-    if B4_PROFILE_WRITER_ENABLED and default_live_enabled():
-        return B4_CONTRACT_PROFILE
-    if B3_PROFILE_WRITER_ENABLED and default_live_enabled():
-        return B3_CONTRACT_PROFILE
-    if B2_PROFILE_WRITER_ENABLED and default_live_enabled():
-        return B2_CONTRACT_PROFILE
-    return B1_CONTRACT_PROFILE if B1_PROFILE_WRITER_ENABLED and default_live_enabled() else None
+    if HARNESS_ENROLLMENT_ENABLED and default_live_enabled():
+        return HARNESS_CONTRACT_PROFILE
+    return None
 
 
 def knowledge_markers(state):
@@ -248,6 +196,7 @@ def lifecycle_kind(state, *, bootstrap=False):
             raise ValueError("Missing or incompatible default enrollment")
         if "native_guard" in k or "native_adoption_ref" in k:
             if "contract_profile" in k:
+                core_contract_profile(k)
                 raise ValueError("Core contract profile cannot enroll a native workflow")
             return "native"
         core_contract_profile(k)

@@ -305,7 +305,6 @@ def retain_preseal_failure(root, state, report, raw, expected_state_sha256):
     """
     from knowledge_stage_evidence import tester_plan
     from knowledge_lifecycle import for_resolution
-    from workflow_definition import b2_profile
     from check_knowledge_targets import strict_v6_git_boundary
     import knowledge_worktree as worktree
     k, intent, workflow = context(root, state)
@@ -324,7 +323,7 @@ def retain_preseal_failure(root, state, report, raw, expected_state_sha256):
     claim = require_claim(root, workflow, k, active, boundary)
     if block.get("delivery_revision") or block.get("delivered_report") or block.get("last_verdict") == "delivered":
         # Never snapshot a changed sealed alias as an original preseal report.
-        if b2_profile(k):
+        if s_profile(k):
             from knowledge_delivery_revision import current_revision
             revision = current_revision(root, state, active, boundary)
             if revision is not None:

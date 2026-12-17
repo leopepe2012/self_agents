@@ -11,9 +11,26 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 VALIDATOR = REPO_ROOT / ".agents" / "scripts" / "validate_runtime_state.py"
+ORCHESTRATION_SOURCE = REPO_ROOT / ".agents" / "orchestration"
+
+
+def copy_orchestration_definitions(target: Path, **kwargs) -> None:
+    """Copy orchestration definitions without the local workflow runtime evidence."""
+    shutil.copytree(ORCHESTRATION_SOURCE, target, ignore=shutil.ignore_patterns("runtime"), **kwargs)
+
+
+def make_runtime_sentinel_source(case: unittest.TestCase) -> Path:
+    """Temporary orchestration source: real definitions plus a runtime-only sentinel (never in the live tree)."""
+    source = Path(tempfile.mkdtemp(prefix="orchestration-source-"))
+    case.addCleanup(shutil.rmtree, source, ignore_errors=True)
+    shutil.copytree(ORCHESTRATION_SOURCE, source, dirs_exist_ok=True, ignore=shutil.ignore_patterns("runtime"))
+    (source / "runtime").mkdir()
+    (source / "runtime" / "runtime-source-sentinel.json").write_text("{}", encoding="utf-8")
+    return source
 
 
 def _v6_definition_active() -> bool:
@@ -56,10 +73,9 @@ class RuntimeSchemaFixtureMixin:
         root = Workspace(self, index=False).root
         with (root / ".git/info/exclude").open("a", encoding="utf-8") as handle:
             handle.write("\n.agents/orchestration/runtime/\n")
-        source = REPO_ROOT / ".agents" / "orchestration"
         target = root / ".agents" / "orchestration"
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(source, target)
+        copy_orchestration_definitions(target)
         return root
 
     def run_validator(
@@ -107,6 +123,16 @@ class RuntimeSchemaFixtureMixin:
 
 
 class RuntimeStateSchemaTests(RuntimeSchemaFixtureMixin, unittest.TestCase):
+    def test_make_fixture_runtime_source_sentinel_is_not_copied(self) -> None:
+        source = make_runtime_sentinel_source(self)
+        self.assertTrue((source / "runtime" / "runtime-source-sentinel.json").is_file())
+        with mock.patch.object(sys.modules[__name__], "ORCHESTRATION_SOURCE", source):
+            root = self.make_fixture()
+        target = root / ".agents" / "orchestration"
+        self.assertFalse((target / "runtime").exists())
+        self.assertTrue((target / "ORCHESTRATOR.md").is_file())
+        self.assertTrue((target / "wf_feature_development").is_dir())
+
     def persist_state(self, root: Path, workflow: str, state: dict) -> Path:
         runtime_dir = root / ".agents" / "orchestration" / "runtime"
         runtime_dir.mkdir(parents=True, exist_ok=True)
@@ -853,8 +879,7 @@ class FullValidatorKnowledgeEvidenceTests(RuntimeSchemaFixtureMixin, unittest.Te
         self.root = self.ws.root
         with (self.root / ".git/info/exclude").open("a", encoding="utf-8") as handle:
             handle.write("\n.agents/orchestration/runtime/\n")
-        shutil.copytree(REPO_ROOT / ".agents" / "orchestration", self.root / ".agents" / "orchestration",
-                        dirs_exist_ok=True)
+        copy_orchestration_definitions(self.root / ".agents" / "orchestration", dirs_exist_ok=True)
         from test_check_result_contract import DATA_REL, GATE
         shutil.copytree(REPO_ROOT / DATA_REL, self.root / DATA_REL, dirs_exist_ok=True)
         (self.root / GATE).parent.mkdir(parents=True, exist_ok=True)
@@ -869,6 +894,16 @@ class FullValidatorKnowledgeEvidenceTests(RuntimeSchemaFixtureMixin, unittest.Te
         self.save(BINDING, {"contract": "knowledge-core-session-binding/v1", "workflow_id": self.WORKFLOW_ID,
                             "state_ref": self.state_ref, "workspace": str(self.root.resolve()),
                             "session_sha256": "a" * 64})
+
+    def test_setup_runtime_source_sentinel_is_not_copied(self) -> None:
+        source = make_runtime_sentinel_source(self)
+        with mock.patch.object(sys.modules[__name__], "ORCHESTRATION_SOURCE", source):
+            self.setUp()  # re-run the fixture against the sentinel source
+        target = self.root / ".agents" / "orchestration"
+        self.assertFalse((target / "runtime" / "runtime-source-sentinel.json").exists())
+        self.assertTrue((target / "ORCHESTRATOR.md").is_file())
+        self.assertTrue((self.root / self.state_ref).is_file())
+        self.assertIn(self.PASSED, self.run_validator(self.root).stdout)
 
     def save(self, ref: str, value) -> dict:
         raw = self.canonical_bytes(value)

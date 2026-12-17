@@ -134,23 +134,21 @@ def verify_default_policy(root, state):
     advisor_issues = enrollment_errors(root, state)
     if advisor_issues:
         reject("; ".join(advisor_issues))
-    from workflow_definition import b3_profile
-    if b3_profile(k):
+    from workflow_definition import s_profile
+    if s_profile(k):
         from knowledge_retry_policy import pinned_policy
         pinned_policy(root,k,workflow,workflow_name=state.get("workflow_name"))
     return snapshot
 
 
 def initial_profile(knowledge):
-    """Only the exact pristine opt-in selects F or S; replay never consults rollout.
+    """Only the exact pristine opt-in selects S; replay never consults rollout.
 
     Fresh S additionally needs its own isolated writer switch alone; a bare
     identity is never an initialized profile.
     """
-    from workflow_definition import (FLEX_CONTRACT_PROFILE, S_CONTRACT_PROFILE, core_contract_profile,
+    from workflow_definition import (S_CONTRACT_PROFILE, core_contract_profile,
                                      fresh_core_profile, s_fresh_eligible)
-    if knowledge == fragment(None, profile=FLEX_CONTRACT_PROFILE):
-        return FLEX_CONTRACT_PROFILE
     if knowledge == fragment(None, profile=S_CONTRACT_PROFILE):
         if not s_fresh_eligible():
             reject("S enrollment is disabled or mixed with another writer switch")
@@ -166,12 +164,11 @@ def propose(root, ref, state):
     ref_policy = policy_ref(workflow)
     from workflow_definition import core_contract_profile
     k = state["execution"].get("project_knowledge")
-    from workflow_definition import FLEX_CONTRACT_PROFILE, S_CONTRACT_PROFILE
-    pristine_flex = k == fragment(None, profile=FLEX_CONTRACT_PROFILE)
+    from workflow_definition import S_CONTRACT_PROFILE
     pristine_s = k == fragment(None, profile=S_CONTRACT_PROFILE)
-    if k is not None and k != fragment(None) and not pristine_flex and not pristine_s:
-        snapshot = verify_default_policy(root, state)
+    if k is not None and k != fragment(None) and not pristine_s:
         profile=core_contract_profile(k)
+        snapshot = verify_default_policy(root, state)
         retry_policy=k.get("retry_policy")
         retry_ref=k.get("retry_policy_ref")
         identity = k.get("worktree_identity")
@@ -198,8 +195,7 @@ def propose(root, ref, state):
         profile=initial_profile(k)
         retry_policy=None
         retry_ref=None
-        from workflow_definition import B3_CONTRACT_PROFILE,B4_CONTRACT_PROFILE
-        if profile in (B3_CONTRACT_PROFILE,B4_CONTRACT_PROFILE,S_CONTRACT_PROFILE):
+        if profile == S_CONTRACT_PROFILE:
             from knowledge_retry_policy import pin_from_config
             retry_policy=pin_from_config(root,workflow,state["workflow_name"],pointer,profile=profile)
             retry_raw=canonical_bytes(retry_policy)
@@ -208,7 +204,7 @@ def propose(root, ref, state):
             if existing_retry is not None and existing_retry!=retry_raw:
                 reject("Existing retry policy differs; review partial bootstrap")
         elif read_optional_bytes(root,retry_policy_ref(workflow)) is not None:
-            reject("Retained B3 retry policy prevents fallback enrollment")
+            reject("Retained retry policy prevents fallback enrollment")
     from workflow_definition import HARNESS_CONTRACT_PROFILE
     if profile == HARNESS_CONTRACT_PROFILE:
         import knowledge_worktree
@@ -359,12 +355,12 @@ def _publish_checked(root, ref, expected_state_sha256):
     workflow = verify_initial(root, ref, state)
     ignored_runtime_ref(root, workflow, ref)
     ignored_runtime_ref(root, workflow, policy_ref(workflow))
-    from workflow_definition import B3_CONTRACT_PROFILE, B4_CONTRACT_PROFILE, S_CONTRACT_PROFILE
+    from workflow_definition import S_CONTRACT_PROFILE
     k=state["execution"].get("project_knowledge")
     # Replay uses the already pinned raw identity, never today's fresh-enrollment
     # switches. Only pristine initialization may select a fresh profile.
     profile=initial_profile(k)
-    if profile in (B3_CONTRACT_PROFILE,B4_CONTRACT_PROFILE,S_CONTRACT_PROFILE):
+    if profile == S_CONTRACT_PROFILE:
         ignored_runtime_ref(root,workflow,retry_policy_ref(workflow))
     proposal = publish(root, ref, expected_state_sha256)
     persisted = strict_json(evidence_bytes(root, ref), ref, "knowledge_bootstrap_invalid")

@@ -11,7 +11,7 @@ from check_knowledge_targets import CheckError, digest_bytes, evidence_bytes, ig
 from knowledge_bootstrap import canonical_bytes, _temporary, _sync_dir
 from knowledge_candidate_validation import candidate_errors
 from knowledge_core import context, closed, pointer, logical_slot, ROLES, PASS, complete, same_reconciliation
-from workflow_definition import (requires_default, TERMINAL, default_live_enabled,
+from workflow_definition import (requires_default, TERMINAL, default_live_enabled, s_profile,
                                  state_model_name, state_model_states, state_model_edges)
 from runtime_state_publication import (state_lock, replace_locked, read_expected_state,
                                        StateConflictError, observe_state_commit)
@@ -94,8 +94,7 @@ def delivered_report(root, state, payload):
     raw = pointer(root, state["workflow_id"], ref, json=False)
     from knowledge_stage_evidence import validate_tester_delivery
     dependencies=validate_tester_delivery(root,state,raw,result=result,event=payload["proposed_event"])
-    from workflow_definition import b2_profile
-    if b2_profile(state["execution"]["project_knowledge"]):
+    if s_profile(state["execution"]["project_knowledge"]):
         # The active boundary has been cleared at transition time; the
         # selected revision still binds its exact historical boundary.
         from knowledge_delivery_revision import verify_live
@@ -153,13 +152,12 @@ def final_test(root, state):
         reject("Final execution plan differs from accepted testing resolution")
     verify_final_report(root,state,pointer(root,workflow,plan_ref),data,require_success=gate is None)
     from knowledge_stage_evidence import dependent_evidence,validate_tester_delivery
-    from workflow_definition import b2_profile
-    if b2_profile(k) or "delivery_dependencies" in state["execution"]["dispatch_return"]:
+    if s_profile(k) or "delivery_dependencies" in state["execution"]["dispatch_return"]:
         # Validation view only: the workflow is still in CODE_REVIEW.
         test_state={**state,"current_state":"TESTING"}
         dependencies=validate_tester_delivery(root,test_state,pointer(root,workflow,report,json=False),
                                               result=projected,event=raw_event)
-        if b2_profile(k):
+        if s_profile(k):
             from knowledge_delivery_revision import verify_live
             revision=test.get("delivery_revision")
             if state["execution"]["dispatch_return"].get("delivery_revision")!=revision or not revision:
@@ -275,8 +273,8 @@ def settled_frontier(root,state, *, own_lock=None, guard=None):
         reject("Idle stop requires no retained worktree lease or bootstrap lock")
     worktree.verify_identity(root,state)
     closed(root,workflow,k)
-    from knowledge_recovery import flex_idle_evidence
-    flex_idle_evidence(root,state,own_lock=own_lock,guard=guard)
+    from knowledge_recovery import s_idle_evidence
+    s_idle_evidence(root,state,own_lock=own_lock,guard=guard)
     return digest_bytes(evidence_bytes(root,f".agents/orchestration/runtime/{workflow}.json"))
 
 
@@ -492,8 +490,7 @@ def proposal(root, state, request, *, audit=None):
             if resolution["outcome"]=="accepted" or receipt.get("tester_delivery"):
                 delivered=delivered_report(root,state,payload)
                 from knowledge_stage_evidence import tester_plan,dependent_evidence,validate_tester_delivery
-                from workflow_definition import b2_profile
-                if (resolution["outcome"]=="accepted" and not b2_profile(k)
+                if (resolution["outcome"]=="accepted" and not s_profile(k)
                         and "delivery_dependencies" not in state["execution"]["dispatch_return"]):
                     dependencies=dependent_evidence(root,state,payload)
                 else:
@@ -516,7 +513,6 @@ def proposal(root, state, request, *, audit=None):
         if not same_reconciliation(receipt, pointer(root,workflow,request["completion"])) or receipt.get("outcome") not in PASS:
             reject("Current completion evidence differs or is not successful")
         result["execution"]["project_knowledge"]["completion"] = request["completion"]
-        from workflow_definition import s_profile
         if s_profile(k):
             # Approved debt is shown, not success: every item appears in state order
             # with its literal approval in the final report pinned by this transition.
@@ -605,8 +601,7 @@ def ordinary_update(root,state,request):
         reject("Outstanding planner window blocks ordinary state mutation")
     from workflow_definition import require_profile_writer
     require_profile_writer(k)
-    from workflow_definition import b2_profile
-    if b2_profile(k):
+    if s_profile(k):
         from knowledge_result_lineage import protect_index
         protect_index(root,state,updated)
     active=k.get("outstanding_boundary") or k.get("expected_review")

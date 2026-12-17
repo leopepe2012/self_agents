@@ -252,7 +252,7 @@ test('F2 result-contract hint sync preserves native expected IDs and cannot clai
   assert.equal(ledger.inventory.dispatch_index.exhaustive,false);
 });
 
-test('B2 provisional index does not create accepted advisor hint',t=>{
+test('S provisional protected index does not create accepted advisor hint',t=>{
   const f=setup(t);
   const ledger=loadLedger(f.root,f.workflowId);
   f.runtime.metadata.raw_context.agent_outputs.push({result_contract:'result-contract/v1',

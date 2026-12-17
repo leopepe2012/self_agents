@@ -313,7 +313,7 @@ effective only when every remaining requirement passes after verified individual
 POST run or completed independent review exists and no blocking finding remains. `baseline_ready`
 is never deferrable: it always requires the actual PRE report and recorded manifest.
 No role event or BLOCKED edge is added. Canonical table and rollout hold:
-[RUNTIME_CONTRACT S section](../contracts/RUNTIME_CONTRACT.md#s-flexible-guard-profile-creation-disabled).
+[RUNTIME_CONTRACT S section](../contracts/RUNTIME_APPENDIX_S.md#s-flexible-guard-profile-creation-disabled).
 
 ## Runtime state template
 

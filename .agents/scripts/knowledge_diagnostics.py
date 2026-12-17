@@ -10,15 +10,15 @@ PLAN_CORRECTIONS = {
     "planning_trace_invalid": (
         "correct_planning_trace",
         "Owner declarations, approved coverage, stage/role/path ownership and retained trace must agree.",
-        "Correct the named owner artifact in its authorized planning window, then rebuild scope/plan evidence and obtain required approval."),
+        "Correct the named owner artifact during authorized planning, then rebuild scope/plan evidence and obtain required approval."),
     "execution_unit_projection_invalid": (
         "correct_execution_unit_projection",
         "Exact declared unit/task/change/path ownership and supported dependency/staging policy required.",
         "Review the approved unit declaration and dependency mapping; use the existing plan revision and approval route."),
     "plan_controls_invalid": (
         "correct_planning_controls",
-        "Canonical planning controls must match the authorized registration, revision and scope.",
-        "Inspect the current planning window and control snapshot; correct only through the authorized planning/revision route."),
+        "Canonical planning controls must match the authorized revision and scope.",
+        "Inspect the control path and retained identity; correct only through the authorized planning/revision route."),
     "scope_exceeds_approval": (
         "correct_dispatch_scope",
         "Requested writable paths must be a subset of the applicable role-specific approved scope.",

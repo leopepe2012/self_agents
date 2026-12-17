@@ -483,7 +483,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--state", required=True)
     parser.add_argument("--core-request",help="immutable request/source evidence; use core-request-build and core-request-preflight for non-authorizing previews")
     parser.add_argument("--expected-state-sha256", type=sha_arg,help="exact canonical state preimage; conflict requires reload/reconciliation, not blind retry")
-    parser.add_argument("--publish-operation", choices=("amend-staging-schedule", "correction-arm", "correction-claim", "correction-commit", "uncorrectable", "recover-occupant", "recover-plan-controls", "register-supplied-plan", "declare-plan-controls", "register-plan-controls", "extend-retry-budget", "record-correction-decision", "replace-decision", "index-result", "finalize-return", "record-indexed-hold", "record-finalization-hold", "request-stop", "redeliver", "reject-return", "bind", "arm", "commit", "review-arm", "review-commit", "no-start", "interrupted", "record-partial", "recover-parent", "recover-writer", "recover-lease", "recover-lock", "recover-binding", "recover-orphan-arm", "enroll-recovery-authority", "recover-owner", "recover-owner-cleanup", "claim", "complete"))
+    parser.add_argument("--publish-operation", choices=("amend-staging-schedule", "correction-arm", "correction-claim", "correction-commit", "uncorrectable", "recover-occupant", "extend-retry-budget", "record-correction-decision", "replace-decision", "index-result", "finalize-return", "record-indexed-hold", "record-finalization-hold", "request-stop", "redeliver", "reject-return", "bind", "arm", "commit", "review-arm", "review-commit", "no-start", "interrupted", "record-partial", "recover-parent", "recover-writer", "recover-lease", "recover-lock", "recover-binding", "recover-orphan-arm", "enroll-recovery-authority", "recover-owner", "recover-owner-cleanup", "claim", "complete"))
     parser.add_argument("--phase", choices=("bootstrap", "bootstrap-publish", "scope-plan", "plan", "preflight", "result", "review", "complete", "verify", "native-enrollment-check",
                                          "core-correction-prepare", "core-correction-resolve", "core-uncorrectable", "core-admission-refusal", "core-recover-occupant", "core-prepare", "core-arm", "core-resolve", "core-commit",
                                          "core-review-prepare", "core-review-arm", "core-review-resolve",
@@ -735,12 +735,8 @@ def main(argv: list[str] | None = None) -> int:
                 refuse("Unresolved boundary blocks scope planning")
             if not args.implementation_plan or not args.planned_path:
                 refuse("Scope-plan requires plan and exact proposed paths")
-            from workflow_definition import require_profile_writer
-            from knowledge_plan_controls import current_registration
-            # Legacy v5 scope fixtures retain their staged read-only preview.
-            if k.get("contract_profile")=="knowledge-core/b4-v1":
-                require_profile_writer(k)
-            registration=current_registration(root,state)
+            from workflow_definition import core_contract_profile
+            core_contract_profile(k)
             verification_revision=None
             if args.verification_revision:
                 ignored_runtime_ref(root,workflow,args.verification_revision)
@@ -748,7 +744,7 @@ def main(argv: list[str] | None = None) -> int:
                                        "sha256":digest_bytes(evidence_bytes(root,args.verification_revision))}
             output.update(scope_check=make_scope_check(root, workflow, args.implementation_plan,
                           k["policy"]["sha256"], args.planned_path, obj(state.get("artifacts"), "Artifacts"),
-                          args.control_path, args.staging_ref,registration=registration,
+                          args.control_path, args.staging_ref,
                           verification_revision=verification_revision,revision_state=state), outcome="scope_checked")
         elif args.phase in ("bootstrap", "bootstrap-publish"):
             if any((args.implementation_plan, args.planned_path, args.propose_opt_in_bootstrap,

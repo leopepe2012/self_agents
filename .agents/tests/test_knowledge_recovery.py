@@ -40,7 +40,7 @@ class IndexedReturnRoutingTests(unittest.TestCase):
         active = {"ref": "boundary.json", "sha256": "a"*64}
         ref = {"ref": "candidate.json", "sha256": "b"*64}
         state = {"workflow_id": "w", "execution": {"project_knowledge": {
-                    "contract_profile": "knowledge-core/b2-v1"}},
+                    "contract_profile": "knowledge-core/flex-v2"}},
                  "metadata": {"raw_context": {"agent_outputs": [{**dispatch, "candidate": ref}]}}}
         boundary = {"dispatch_id": "d1", "dispatch": {"ref": "dispatch.json"},
                     "role":"tester","state":"PRE_IMPLEMENT_TESTING","contract":core.MUTATION}

@@ -68,9 +68,11 @@ class DefaultActivationShardTests(ScaffoldAwareCase):
         for s in shards:
             self.assertTrue(s, "empty shard")
         tail = lambda i: i.rsplit(".", 1)[-1]
-        gated = {i for i in ids if tail(i).startswith(("test_b3_", "test_b4_"))}
-        self.assertTrue(gated)
-        self.assertTrue(gated <= set(flat))
+        weighted = {i for i in ids if tail(i) in shard.WEIGHTS}
+        self.assertTrue(weighted)
+        self.assertTrue(weighted <= set(flat))
+        self.assertFalse([i for i in ids if tail(i).startswith(("test_b1_", "test_b3_", "test_b4_"))],
+                         "retired-profile cases must not survive discovery")
 
     def test_vp007_cli_list_outputs_reconcile_with_discovery(self):
         listed = []

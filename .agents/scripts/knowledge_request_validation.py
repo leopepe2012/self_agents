@@ -1,4 +1,4 @@
-"""Mechanical B1 request shape checks; no dispatch/transition authority."""
+"""Mechanical request shape checks; no dispatch/transition authority."""
 import copy
 import re
 from check_knowledge_targets import CheckError, digest_bytes, evidence_bytes
@@ -29,12 +29,6 @@ def validate_request(operation,request):
         "record-correction-decision":{"decision":"EvidencePointer"},
         "replace-decision":{"replacement":"EvidencePointer"},
         "amend-staging-schedule":{"amendment":"EvidencePointer"},
-        "declare-plan-controls":{"dispatch_id":"nonblank string","planned_paths":"path list",
-                                 "control_paths":"path list","baseline":"EvidencePointer"},
-        "register-plan-controls":{"window":"EvidencePointer"},
-        "recover-plan-controls":{"window":"EvidencePointer","reason":"nonblank string"},
-        "register-supplied-plan":{"dispatch_id":"nonblank string","planned_paths":"path list",
-                                  "control_paths":"path list","baseline":"EvidencePointer","review":"EvidencePointer"},
         "redeliver":{"report":"EvidencePointer","supersedes":"EvidencePointer","correction_reason":"nonblank string"},
         "index-result":{"return":"EvidencePointer","acceptance":"EvidencePointer","ordinary_evidence":"EvidencePointer"},
         "finalize-return":{"boundary":"EvidencePointer","return":"EvidencePointer","ordinary_evidence":"EvidencePointer"},
@@ -106,8 +100,6 @@ def validate_request(operation,request):
             reject("request_field_invalid","completion","absent outside COMPLETED","remove_misplaced_completion")
     if operation in ("reject-return","core-reject-return") and "candidate" in request:
         fields={**fields,"candidate":"EvidencePointer"}
-    if operation=="recover-plan-controls" and "cessation" in request:
-        fields={**fields,"cessation":"EvidencePointer"}
     if operation in ("interrupted","core-interrupted") and "infrastructure_evidence" in request:
         fields={**fields,"infrastructure_evidence":"EvidencePointer"}
     if operation in ("interrupted","core-interrupted") and "retained_disposition" in request:

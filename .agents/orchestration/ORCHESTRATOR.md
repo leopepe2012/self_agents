@@ -30,6 +30,10 @@ These are execution requirements. Read the stated contract in full before taking
 |---|---|
 | Clarifying, assessing a supplied plan, selecting a workflow, choosing planning granularity/profile, or persisting planning artifacts | [`PLANNING_CONTRACT.md`](./contracts/PLANNING_CONTRACT.md) |
 | Initializing, resuming, validating, persisting, transitioning, approving, blocking, or completing runtime state | [`RUNTIME_CONTRACT.md`](./contracts/RUNTIME_CONTRACT.md) |
+| Before optional enrollment (even before bind), status/history investigation, interruption, no-start, partial work, unresolved claim, ambiguous publication, parent/lock repair, transfer, abnormal hold, quarantine or exceptional release | [`RUNTIME_APPENDIX_RECOVERY.md`](./contracts/RUNTIME_APPENDIX_RECOVERY.md) with RUNTIME |
+| S pin or explicit fresh S selection before any attempt | [`RUNTIME_APPENDIX_S.md`](./contracts/RUNTIME_APPENDIX_S.md) with RUNTIME |
+| Pinned Harness, proposed admission or occupancy, observation or correction | [`RUNTIME_APPENDIX_HARNESS.md`](./contracts/RUNTIME_APPENDIX_HARNESS.md) with RUNTIME |
+| Historical/v5 validation, pilot, requested preview, enforcement or consumption rehearsal, or pinned native H | [`RUNTIME_APPENDIX_LEGACY.md`](./contracts/RUNTIME_APPENDIX_LEGACY.md) with RUNTIME |
 | Dispatching any child agent or applying child-context and mutation-boundary rules | [`DISPATCH_CONTRACT.md`](./contracts/DISPATCH_CONTRACT.md) |
 | OMP nested planner/reviewer evidence delegation | [`NESTED_DELEGATION_CONTRACT.md`](./contracts/NESTED_DELEGATION_CONTRACT.md) |
 | Entering codebase preparation (`PREPARE_CODEBASE`) or PRE, giving implementer baseline feedback, assessing final `TESTING`, selecting evidence reuse, applying the design budget, or routing testing remediation | [`TESTING_CONTRACT.md`](./contracts/TESTING_CONTRACT.md) (mandatory core) |
@@ -48,23 +52,16 @@ For each orchestrated implementer/tester dispatch **and delegated worker product
 
 ## Operating loop
 
-**F rollout hold:** do not create `knowledge-core/flex-v1` records until compatible readers and
-the native publication fence ship together, incompatible writers are quiesced and OMP is
-restarted at a settled frontier. Only then may a new non-unit v6 delivery insert its exact
-null-policy F fragment before first bind; never relabel an existing workflow. See the
-[runtime procedure](./contracts/RUNTIME_CONTRACT.md#f-reader-first-tester-retirement-creation-remains-disabled-operationally).
-For F only, retire an unused waiting tester token explicitly with `tester_stage.py abandon`
-before reopening. Its locked proof must succeed; missing telemetry/envelope is not proof.
-Reopening grants no attempt or budget reset. Only qualified failed POST attempt 2 receives
-the shared schedule exception. When redispatch remains illegal, use fresh actual explicit
-cancellation at the settled frontier, or the existing independent operational failure route;
-never fabricate a tester result, BLOCKED cause or no-start resolution.
-
-**S hold:** `knowledge-core/flex-v2` (S) is held the same way: `S_PROFILE_WRITER_ENABLED` stays
-false, S exists only in isolated fixtures, and creation needs the same coordinated rollout plus
-separate installed/CI acceptance and release authorization. In an already pinned S workflow, route
-correction decisions, retry grants, replacements and corrections only through the guarded
-operations in the [S section](./contracts/RUNTIME_CONTRACT.md#s-flexible-guard-profile-creation-disabled);
+**S hold:** creation is disabled. `S_PROFILE_WRITER_ENABLED` stays false outside isolated fixtures.
+Deploy compatible readers and the native publication fence together. Quiesce incompatible writers.
+Restart OMP at an authorized settled frontier before native reliance on the changed guard.
+Restart does not authorize creation. Require separate installed and CI acceptance and explicit release approval.
+For pinned S, abandon an unused waiting tester token under the publication guard before reopening.
+Missing metrics or envelopes prove nothing. Abandonment grants no retry credit or budget reset.
+Use fresh confirmed cancellation or an independent operational failure route if redispatch is illegal.
+Never fabricate a tester result, BLOCKED cause or no-start resolution.
+Route correction decisions, retry grants, replacements and corrections only through the guarded
+operations in the [S section](./contracts/RUNTIME_APPENDIX_S.md#s-flexible-guard-profile-creation-disabled);
 a deferral never turns a raw failed or blocked result into success and no BLOCKED exit is required
 when a decision is available.
 

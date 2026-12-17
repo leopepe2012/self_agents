@@ -170,9 +170,8 @@ def no_start(root, state, request):
             or boundary["role"] != state.get("active_agent")
             or boundary["intent_digest"] != k["intent"]["sha256"]):
         reject("Original boundary state or intent changed")
-    from workflow_definition import b2_profile
     from knowledge_delivery_revision import current_revision
-    if b2_profile(k) and current_revision(root,state,active,boundary):
+    if s_profile(k) and current_revision(root,state,active,boundary):
         reject("Sealed tester report contradicts no-start")
     claim=k.get("dispatch_claim")
     chain=inspect_lifecycle(root,workflow,active,boundary,claim,
@@ -221,7 +220,7 @@ def no_start(root, state, request):
                   "receipt": None, "return": None, "acceptance": None}
     if claim:
         resolution.update(claim=claim,native_lifecycle=chain)
-    if b2_profile(k):
+    if s_profile(k):
         from knowledge_return_rejection import RESOLUTION_V2
         resolution.update(contract=RESOLUTION_V2,return_disposition="not_delivered")
     return {"resolution": resolution, "transition_authorized": False}
@@ -243,7 +242,6 @@ def commit_no_start(root, state, request):
 
 def indexed_return_status(root, state, active, boundary):
     """Read-only route selection; never index, retain, delete or accept a return."""
-    from workflow_definition import b2_profile
     rows=state.get("metadata",{}).get("raw_context",{}).get("agent_outputs",[])
     def held(detail):
         return {"action":"hold_or_quarantine_successor","reason":detail,
@@ -262,7 +260,7 @@ def indexed_return_status(root, state, active, boundary):
         dispatch=pointer(root,workflow,boundary["dispatch"])
         if any(row.get(field)!=dispatch.get(field) for field in ("result_contract","agent","variant","dispatch_id")):
             return held("Indexed return identity differs from active dispatch")
-        if b2_profile(k):
+        if s_profile(k):
             from knowledge_result_lineage import verified_record, selected_candidate
             ref=row.get("candidate")
             record=verified_record(root,workflow,boundary,ref)
@@ -296,24 +294,7 @@ def recovery_status(root,state):
     """Read-only classification. Never change ownership or authorize a transition."""
     k=state.get("execution",{}).get("project_knowledge",{})
     if k.get("plan_control_window"):
-        from knowledge_activation import candidate
-        from knowledge_plan_controls import recovery_observation,verify_observed,verify_prewrite
-        k,workflow=candidate(root,state)
-        obs=recovery_observation(root,state)
-        window=pointer(root,workflow,obs["window"])
-        status=verify_observed(root,workflow,obs["window"],window,obs["native_lifecycle"])
-        ready=False
-        issue=None
-        if status=="unknown":
-            try:
-                ready=verify_prewrite(root,state,window)
-            except (CheckError,OSError,ValueError,TypeError,KeyError,AttributeError) as exc:
-                issue=str(exc)
-        return {"outcome":"recovery_status","workflow_id":workflow,"status":"planner_"+status,
-                "planner_admission_ready":ready,"planner_admission_issue":issue,
-                "planner_observation":obs,"external_recovery_available":bool(k.get("recovery_authority")),
-                "recovery_guidance":"Retain window; reconcile native parent markers and restore pre-write workspace/index. Unknown execution requires signed independent cessation. Completed execution requires registration.",
-                "transition_authorized":False}
+        reject("Outstanding planner window blocks recovery")
     k,_,workflow=context(root,state)
     active=k.get("outstanding_boundary") or k.get("expected_review")
     result={"outcome":"recovery_status","workflow_id":workflow,"transition_authorized":False}
@@ -327,8 +308,7 @@ def recovery_status(root,state):
               if ownership["mode"]=="signed" else
               "Resume exact original session; unenrolled loss requires quarantine-and-successor if original session cannot resume. Never retrofit enrollment.")
     result["external_recovery_available"]=ownership["external_recovery_available"] or ownership["local_recovery_available"]
-    from workflow_definition import b3_profile
-    if b3_profile(k):
+    if s_profile(k):
         from knowledge_retry_policy import verified_state_view
         result["retry_accounting"]=verified_state_view(root,state)
         result["retry_classification"]={"infrastructure_exemption_available":bool(k.get("recovery_authority")),
@@ -336,15 +316,11 @@ def recovery_status(root,state):
                                         "unknown_failure":"execution_charge",
                                         "verified_native_veto":"no_start",
                                         "partial_mutation":"reconcile_first"}
-        from workflow_definition import s_profile
-        if s_profile(k):
-            # Verified nonexecution releases E only; the dispatch (D) and the
-            # original purpose stay charged, and an unverified absence is never
-            # an exemption. Stops are the fold's full current blocker set.
-            result["retry_classification"].update(
-                verified_nonexecution_releases="execution_only",
-                unverified_absence="reconcile_actual_return",
-                open_stops=result["retry_accounting"]["correction"]["stop_reasons"])
+        # Verified nonexecution releases E only; D and the original purpose stay charged.
+        result["retry_classification"].update(
+            verified_nonexecution_releases="execution_only",
+            unverified_absence="reconcile_actual_return",
+            open_stops=result["retry_accounting"]["correction"]["stop_reasons"])
     if not active:
         result.update(status="no_outstanding_boundary")
         from knowledge_finalization import committed_status
@@ -411,7 +387,6 @@ def recovery_status(root,state):
             result["unreconciled_paths"]=None
             result["delta_error"]=str(exc)
         result["partial_recovery"]=k.get("partial_recovery")
-    from workflow_definition import s_profile
     if s_profile(k) and "execution_unit_id" in b:
         records=closed(root,workflow,k)
         observation=None
@@ -780,7 +755,6 @@ def interrupted(root,state,request):
     if status["status"] not in ("completed","failed","aborted"):
         reject("Interrupted recovery requires observed native terminal; missing callbacks are not proof")
     b=pointer(root,workflow,active)
-    from workflow_definition import b2_profile
     from knowledge_delivery_revision import current_revision
     revision=current_revision(root,state,active,b)
     if revision:
@@ -854,10 +828,9 @@ def interrupted(root,state,request):
                           restored_baseline=b["baseline"])
     infrastructure=request.get("infrastructure_evidence")
     if "infrastructure_evidence" in request:
-        from workflow_definition import b3_profile
         from knowledge_infrastructure_evidence import verify
-        if not b3_profile(k) or not infrastructure or partial or revision:
-            reject("Infrastructure exemption requires B3 and no partial mutation or delivery")
+        if not s_profile(k) or not infrastructure or partial or revision:
+            reject("Infrastructure exemption requires S and no partial mutation or delivery")
         candidate={"boundary":active,"claim":claim,"dispatch_id":b["dispatch_id"],
                    "outcome":"interrupted","return_disposition":"not_delivered",
                    "native_lifecycle":status["native_lifecycle"],"infrastructure_evidence":infrastructure}
@@ -877,7 +850,7 @@ def interrupted(root,state,request):
         resolution["retained_disposition"]=retained_ref
     if infrastructure:
         resolution["infrastructure_evidence"]=infrastructure
-    if b2_profile(k):
+    if s_profile(k):
         from knowledge_return_rejection import RESOLUTION_V2
         resolution.update(contract=RESOLUTION_V2,return_disposition="not_delivered")
         if revision:
@@ -1134,18 +1107,16 @@ def historical_stage(root,state,intent,boundary,resolution,previous,*,prior_reco
         if stage=="TESTING":
             data=strict_json(raw_report,receipt["tester_delivery"]["ref"],"core_recovery_invalid")
             projected=payload["result"]["test_report"]
-            from workflow_definition import flex_profile
-            if flex_profile(k) and projected.get("cycle_token") != boundary.get("tester_cycle_token"):
-                reject("Historical F tester return differs from allocated cycle")
+            if s_profile(k) and projected.get("cycle_token") != boundary.get("tester_cycle_token"):
+                reject("Historical S tester return differs from allocated cycle")
             if data.get("status")!=projected["status"] or data.get("cycle_token")!=projected["cycle_token"]:
                 reject("Historical final test report differs from accepted return")
         elif stage=="PRE_IMPLEMENT_TESTING":
             from knowledge_stage_evidence import pre_projection
             data=pre_projection(raw_report)
             projected=payload["result"]["pre_test_report"]
-            from workflow_definition import flex_profile
-            if flex_profile(k) and projected.get("cycle_token") != boundary.get("tester_cycle_token"):
-                reject("Historical F PRE return differs from allocated cycle")
+            if s_profile(k) and projected.get("cycle_token") != boundary.get("tester_cycle_token"):
+                reject("Historical S PRE return differs from allocated cycle")
             if data.get("status")!=projected["status"] or data.get("cycle_token")!=projected["cycle_token"] or data.get("manifest_ref")!=projected["manifest_ref"]:
                 reject("Historical PRE report differs from accepted return")
 
@@ -1232,7 +1203,6 @@ def historical(root, state):
     latest_result={}
     seen=[]
     last_entry=0
-    from workflow_definition import b3_profile
     for boundary, resolution in records:
         digest=boundary["intent_digest"]
         if digest not in intents or rank[digest]<last_rank:
@@ -1245,8 +1215,7 @@ def historical(root, state):
         if type(entry) is not int or entry<last_entry:
             reject("Historical stage entry order differs")
         last_entry=entry
-        from workflow_definition import flex_profile
-        if b3_profile(k) or harness_profile(k) or flex_profile(k):
+        if s_profile(k) or harness_profile(k):
             from knowledge_core import logical_slot
             from knowledge_execution_units import slot_arguments
             # Unit boundaries derive their slot from the unit identity, like transition history.
@@ -1254,7 +1223,7 @@ def historical(root, state):
                     logical_slot({**state,"current_state":boundary["state"],
                                   "history":state["history"][:entry]},digest,
                                  **slot_arguments(boundary))!=boundary["slot_id"]):
-                profile = "S" if s_profile(k) else "harness" if harness_profile(k) else "B3"
+                profile = "S" if s_profile(k) else "harness"
                 reject("Historical " + profile + " allocation differs from derived logical slot")
         from knowledge_staging_schedule import effective_schedule, staging_slot, writer_accepted,unit_schedule
         schedule,_=effective_schedule(root,state,intents[digest],intent_ref=intent_refs[digest],
@@ -1379,12 +1348,12 @@ def admission_codes_for_stage(k, stage):
     pre-spawn retry refusal as the staged harness profile. This is a narrow
     stop-only route; it does not enable the profile or authorize another try.
     """
-    from workflow_definition import core_contract_profile, harness_profile, flex_profile
+    from workflow_definition import core_contract_profile
     if stage not in ADMISSION_STAGES:
         return frozenset()
     if harness_profile(k):
         return ADMISSION_CODES
-    if core_contract_profile(k) is None or flex_profile(k):
+    if core_contract_profile(k) is None or s_profile(k):
         if stage == "IMPLEMENTATION":
             return frozenset(("retry_predecessor_invalid", "slot_attempts_exhausted", "pending_writer_scope_incomplete"))
         if stage in ("PREPARE_CODEBASE","PRE_IMPLEMENT_TESTING","TESTING"):
@@ -1392,22 +1361,21 @@ def admission_codes_for_stage(k, stage):
     return frozenset()
 
 
-def flex_idle_evidence(root, state, *, own_lock=None, guard=None):
+def s_idle_evidence(root, state, *, own_lock=None, guard=None):
     """An idle proof admits only exact closed authority, never absence of telemetry."""
     from check_knowledge_targets import ignored_runtime_ref, read_optional_bytes
     from knowledge_finalization import verify_committed, journal_ref, require_unprepared
     from knowledge_lifecycle import current_binding, inspect_lifecycle
     from runtime_state_publication import lock_path
-    from workflow_definition import flex_profile
     k = state["execution"]["project_knowledge"]
-    if not flex_profile(k):
+    if not s_profile(k):
         return
     workflow = state["workflow_id"]
     require_unfenced(root, workflow)
-    require_unprepared(root, state, "F idle proof")
+    require_unprepared(root, state, "S idle proof")
     binding = current_binding(root, workflow)
     if not binding:
-        reject("F idle proof requires original durable binding")
+        reject("S idle proof requires original durable binding")
     records = closed(root, workflow, k)
     known = {}
     claims = {}
@@ -1426,7 +1394,7 @@ def flex_idle_evidence(root, state, *, own_lock=None, guard=None):
         chain = inspect_lifecycle(root, workflow, resolution["boundary"], boundary, claim,
                                   owner=boundary.get("native_owner"))
         if resolution.get("native_lifecycle") is not None and chain != resolution["native_lifecycle"]:
-            reject("Closed native lifecycle differs during F idle proof")
+            reject("Closed native lifecycle differs during S idle proof")
         if chain["status"] not in ("unclaimed", "completed", "failed", "aborted", "vetoed"):
             reject("Unsettled historical native lifecycle")
         for name in ("admission", "started", "terminal", "veto"):
@@ -1435,7 +1403,7 @@ def flex_idle_evidence(root, state, *, own_lock=None, guard=None):
             value = verify_committed(root, workflow, boundary, resolution)
             pin = resolution["finalization_journal"]
             if value.get("contract_profile") != k["contract_profile"] or pin["ref"] != journal_ref(workflow, resolution["boundary"]):
-                reject("Historical journal differs from F profile")
+                reject("Historical journal differs from S profile")
             journals[pin["ref"]] = pin["sha256"]
     prefix = f".agents/orchestration/runtime/{workflow}-evidence/"
     files = {}
@@ -1443,7 +1411,7 @@ def flex_idle_evidence(root, state, *, own_lock=None, guard=None):
     for path in directory.rglob("*"):
         info = path.lstat()
         if path.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400:
-            reject("Unsafe link in F authority evidence")
+            reject("Unsafe link in S authority evidence")
         if path.is_dir():
             continue
         ref = path.relative_to(root).as_posix()
@@ -1454,7 +1422,7 @@ def flex_idle_evidence(root, state, *, own_lock=None, guard=None):
             value = strict_json(raw, ref, "core_admission_uncertain")
         except CheckError:
             if authority_name:
-                reject("Malformed F authority evidence")
+                reject("Malformed S authority evidence")
             continue
         contract = value.get("contract", "") if isinstance(value, dict) else ""
         if not isinstance(contract, str):
@@ -1466,12 +1434,12 @@ def flex_idle_evidence(root, state, *, own_lock=None, guard=None):
         sha = digest_bytes(raw)
         if "finalization-journal" in contract or "/core-finalization-journal-" in ref:
             if journals.get(ref) != sha:
-                reject("Unlinked, duplicate or prepared finalization journal blocks F idle proof")
+                reject("Unlinked, duplicate or prepared finalization journal blocks S idle proof")
         elif (contract in ("knowledge-core-boundary/v1", "knowledge-core-review-boundary/v1")
               and any(name in value for name in ("preflight", "baseline", "readiness"))):
             # Prepare proposals have no embedded pins; even partial arm pins retain authority.
             if boundaries.get(ref) != sha:
-                reject("Orphan or aliased armed boundary blocks F idle proof")
+                reject("Orphan or aliased armed boundary blocks S idle proof")
         elif contract == "knowledge-core-delegated-writer/v1":
             if set(value) != {"contract", "workflow_id", "parent_id", "child_id", "parent_tool_call_id", "claim", "allowed_paths"}:
                 reject("Malformed writer reservation")
@@ -1494,10 +1462,10 @@ def flex_idle_evidence(root, state, *, own_lock=None, guard=None):
             terminals[marker["sha256"]] = value
         elif contract.startswith("knowledge-core-native-") or contract == "knowledge-core-dispatch-claim/v1":
             if known.get(ref) != sha:
-                reject("Orphan or aliased native/claim authority blocks F idle proof")
+                reject("Orphan or aliased native/claim authority blocks S idle proof")
         elif (authority_name or contract in ("knowledge-core-parent/v1", "knowledge-core-claim-rejection/v1",
                                              "knowledge-core-lifecycle-rejection/v1", "knowledge-core-partial/v1")):
-            reject("Unresolved F execution evidence")
+            reject("Unresolved S execution evidence")
     if set(reservations) != set(terminals):
         reject("Unterminated reservation or unmatched writer terminal")
     for sha, (ref, reservation) in reservations.items():
@@ -1512,7 +1480,7 @@ def flex_idle_evidence(root, state, *, own_lock=None, guard=None):
                 or value.get("operation") not in ("tester-stage", "transition-publish")
                 or value.get("state_name") != workflow + ".json"
                 or value.get("expected_state_sha256") != digest_bytes(evidence_bytes(root, f".agents/orchestration/runtime/{workflow}.json"))):
-            reject("Retained publication lock blocks F idle proof")
+            reject("Retained publication lock blocks S idle proof")
 
 
 def admission_observation(root, state, did, *, excluded=(), own_lock=None, guard=None):

@@ -3,7 +3,7 @@
 Local operator assertions are unauthenticated, not independent attestation or
 host fencing. Same-OS processes can forge declarations or bypass cooperating
 guards. Keyless startup needs no enrollment; unenrolled loss is quarantine-only.
-The signed authority accessor remains exclusive to external/B3/B4 consumers.
+The signed authority accessor remains exclusive to external evidence.
 """
 from __future__ import annotations
 import base64
@@ -678,8 +678,8 @@ def publish(root,state_ref,expected,operation,request,*,_operator=None):
                         "boundary":v["boundary"],"outcome":"interrupted","diagnostic":d,
                         "receipt":None,"return":None,"acceptance":None,"claim":v["claim"],
                         "native_lifecycle":v["native_lifecycle"],field:request["retirement"]}
-            from workflow_definition import b2_profile
-            if b2_profile(k):
+            from workflow_definition import s_profile
+            if s_profile(k):
                 from knowledge_return_rejection import RESOLUTION_V2
                 resolution.update(contract=RESOLUTION_V2,return_disposition="not_delivered")
                 if revision:

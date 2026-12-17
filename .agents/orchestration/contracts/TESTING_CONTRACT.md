@@ -1,6 +1,7 @@
 # Workflow Testing Contract
 
-This is a mandatory workflow contract. The orchestrator must read and apply it when the condition in `ORCHESTRATOR.md` requires it. It is canonical active guidance; the backup archive is never a validator input.
+This is a mandatory workflow contract. The orchestrator must read and apply it when the condition in `ORCHESTRATOR.md`
+requires it. It is canonical active guidance; the backup archive is never a validator input.
 
 Conditional appendices sit beside this core; load one only when its loading condition in the `ORCHESTRATOR.md` loading table holds: [`TESTING_APPENDIX_PRE.md`](./TESTING_APPENDIX_PRE.md) (PRE plan, bounded PRE scope handoff, PRE micro form) and [`TESTING_APPENDIX_SCOPED_UNITTEST.md`](./TESTING_APPENDIX_SCOPED_UNITTEST.md) (scoped `unittest` execution and evidence).
 
@@ -14,7 +15,8 @@ Only a valid current-revision manifest narrows `planned_missing_contract` to dec
 
 ## Testing Strategy Contract
 
-For every workflow path that mutates production code, separate **verification intent** from **per-cycle execution scope**:
+For every workflow path that mutates production code, separate **verification intent** from **per-cycle execution
+scope**:
 
 - The approved plan or approved compact execution artifact must include or reference a `verification_plan` with stable case IDs, deterministic expected results, case-selection policy, impact targets, and risk/trigger metadata.
 - The `verification_plan` is the approved catalog of what may need to be proven; it is not an instruction to execute every case after every small change.
@@ -109,7 +111,15 @@ Scoped `unittest` execution and evidence rules (exact method IDs, the frozen run
 
 ### Deterministic static-check reuse
 
-Selected cases backed by an allowlisted stdlib-only repository validator and marked `reuse_if_valid` in the plan are reuse-decided by `python .agents/scripts/run_cached_check.py --root <workspace> --workflow-id <id> --command <allowlisted command>`: a same-workflow cache entry with an identical workspace content fingerprint and a passed origin verdict is valid reuse; anything else runs fresh through the same wrapper. The fingerprint covers workspace content only — never Python, dependency, or environment identity — which is why allowlist membership requires the validator to stay standard-library-only; a validator that gains external dependencies must leave the allowlist. Reuse surfaces through the existing report shape (`case_results` with `evidence_mode: reused` and `origin_evidence_ref` to the cached log); `execution.commands` still lists only fresh executions. Behavioral test suites are never cached, and this mechanism never crosses workflow instances.
+Selected cases backed by an allowlisted stdlib-only repository validator and marked `reuse_if_valid` in the
+plan are reuse-decided by `python .agents/scripts/run_cached_check.py --root <workspace> --workflow-id <id> --command <allowlisted command>`:
+a same-workflow cache entry with an identical workspace content fingerprint and a passed origin verdict is
+valid reuse; anything else runs fresh through the same wrapper. The fingerprint covers workspace content
+only — never Python, dependency, or environment identity — which is why allowlist membership requires the
+validator to stay standard-library-only; a validator that gains external dependencies must leave the allowlist.
+Reuse surfaces through the existing report shape (`case_results` with `evidence_mode: reused` and `origin_evidence_ref`
+to the cached log); `execution.commands` still lists only fresh executions. Behavioral test suites are never
+cached, and this mechanism never crosses workflow instances.
 
 Selection rules:
 
@@ -120,10 +130,10 @@ Selection rules:
 5. Use broad regression only when justified by a concrete expansion trigger, such as low-confidence blast-radius analysis, a selected test exposing unexpected downstream behavior, shared/core utility changes, public contract/schema changes, security boundaries, transaction/concurrency semantics, messaging/cache/distributed-state behavior, global runtime configuration, or another verified cross-cutting risk.
 6. A remediation cycle must be assessed against the **remediation delta**, previous failure/review evidence, and affected neighbors. Do not automatically replay the initial implementation's entire test scope.
 7. Scope selection may narrow execution only; it must not change approved expected results. If impact analysis reveals required verification outside the approved verification scope, use the normal scope-expansion approval path instead of silently adding tests.
-8. Legacy physical reuse is limited to a passed, traceable execution from the same workflow instance. The staged explicit static-check exception below requires immutable source identity and the stricter full-lineage freshness gate; it does not change the legacy cache's scope. It must point directly to the original executed evidence (never reset its timestamp, overwrite it, or form a reference cycle) and retain check identity, scope, proven expectation, result/exit/log reference, relevant input snapshot (including dirty tracked and relevant untracked files plus adds/deletes/renames), and compatible environment/toolchain/profile. Record the original-snapshot-to-current delta with safe fingerprints/references, never secret values, and check the snapshot again before accepting the gate.
+8. Legacy physical reuse is limited to a passed, traceable execution from the same workflow instance. Cross-instance reuse is not authorized. It must point directly to the original executed evidence (never reset its timestamp, overwrite it, or form a reference cycle) and retain check identity, scope, proven expectation, result/exit/log reference, relevant input snapshot (including dirty tracked and relevant untracked files plus adds/deletes/renames), and compatible environment/toolchain/profile. Record the original-snapshot-to-current delta with safe fingerprints/references, never secret values, and check the snapshot again before accepting the gate.
 9. Reuse is invalid after a relevant input/dependency/configuration change, missing/unreadable metadata or first-run origin, failed/blocked/unknown/flaky result, assertion-invalidating finding, changed expectation, `fresh_required`, or unverifiable mutable external environment. Unknown dependency/input scope requires conservative execution. A repaired failure reruns the check that detected it; an earlier pass cannot satisfy the repair. Mutable external environments default to `fresh_required` unless approved pinned state/version identity is verifiable. Invalid reuse falls back to execution within scope, or blocks when it cannot execute.
 
-### Staged B4 typed evidence requirements (D08; writer disabled)
+### Typed evidence requirements
 
 The approved verification Markdown may contain one closed JSON fence with the reserved declaration object:
 
@@ -134,31 +144,73 @@ The approved verification Markdown may contain one closed JSON fence with the re
 ]}
 ```
 
-A declaration is exact per phase/case; legacy plans without the reserved block remain valid. The final draft builder projects declared requirements from the original Markdown; a contradictory projection is refused. PRE obligations and selected final decisions must carry the corresponding approved requirement unchanged. Current-cycle output targets need not exist at dispatch. The orchestrator may attach a separate `historical_input` (exact `explicit_evidence` source) to a PRE obligation or final decision with `mode: execute`; this is contextual input, never a replacement for the approved requirement, fresh observation or executed result. The same immutable input may also be declared directly as an evidence requirement. Typed historical execution reuse is permitted only for the narrow staged explicit static-check path described below, with its H13 freshness and approval guards; all other typed historical inputs require fresh execution. The same-instance legacy reuse contract above remains in effect; foreign runtime aliases, report self-reference and untyped immutable reuse origins are not authorized. No migration, automatic cross-instance reuse, pass carry-forward or plan rewriting.
+A declaration is exact per phase/case; legacy plans without the reserved block remain valid. The final draft
+builder projects declared requirements from the original Markdown; a contradictory projection is refused.
+Parsing a declaration does not authorize runtime binding, historical execution reuse or pass carry-forward.
+Current-cycle output targets need not exist at dispatch. Historical references cannot replace a fresh
+observation. Apply the same-instance freshness rules above. Never use a foreign runtime alias or report
+self-reference as an execution origin.
 
 ### Batch-first final test execution (best effort)
 
-In final `TESTING`, after scope selection and valid evidence-reuse decisions, `tester` SHOULD map the remaining `execute` cases to their approved executable checks before running commands. Prefer one runner invocation for checks with a known compatible build root/module, test runner/phase, and execution profile/isolation instead of invoking the build once per test file. Different files or selection categories alone do not require separate commands. When compatibility is uncertain or a concrete fixture, profile, or isolation conflict exists, split conservatively and briefly explain the split in the existing `test_report`; batching uncertainty alone must not block testing. Grouping never widens approved case scope or relaxes exact method-ID and evidence requirements for adopted scoped `unittest` groups.
+In final `TESTING`, after scope selection and valid evidence-reuse decisions, `tester` SHOULD map the remaining
+`execute` cases to their approved executable checks before running commands. Prefer one runner invocation
+for checks with a known compatible build root/module, test runner/phase, and execution profile/isolation
+instead of invoking the build once per test file. Different files or selection categories alone do not require
+separate commands. When compatibility is uncertain or a concrete fixture, profile, or isolation conflict
+exists, split conservatively and briefly explain the split in the existing `test_report`; batching uncertainty
+alone must not block testing. Grouping never widens approved case scope or relaxes exact method-ID and evidence
+requirements for adopted scoped `unittest` groups.
 
-Collect all runnable selected outcomes and assertion failures before remediation when the runner supports it; avoid per-file fix-and-rerun during initial collection. Preserve actual command exit codes, failed cases, and available logs in the canonical `test_report`. Do not default to Maven `maven.test.failure.ignore` or mask failures with `|| true`; any runner-specific continue-on-failure behavior must still report failures, incomplete checks, and the observed process status accurately. Build/compile or harness failures are not ordinary deferred assertion failures. Existing `tests_passed`, evidence freshness, and failure-routing gates remain mandatory. After remediation, regroup only the newly selected current-delta checks (including repaired defect-detecting checks), not the original batch by default.
+Collect all runnable selected outcomes and assertion failures before remediation when the runner supports
+it; avoid per-file fix-and-rerun during initial collection. Preserve actual command exit codes, failed cases,
+and available logs in the canonical `test_report`. Do not default to Maven `maven.test.failure.ignore` or
+mask failures with `|| true`; any runner-specific continue-on-failure behavior must still report failures,
+incomplete checks, and the observed process status accurately. Build/compile or harness failures are not
+ordinary deferred assertion failures. Existing `tests_passed`, evidence freshness, and failure-routing gates
+remain mandatory. After remediation, regroup only the newly selected current-delta checks (including repaired
+defect-detecting checks), not the original batch by default.
 
-### Semantic impact resolution (dormant)
+### Semantic impact authority and fallback
 
-The optional Jev semantic resolver for bounded `impact_based` ambiguity is dormant: the initial mode is `disabled`, and the complete resolver contract — pre-dispatch ordering rules, `jev_judge_batch` wiring, shared-state construction, shadow provenance rules, three-layer decision trace, and fallback handling — is archived verbatim in [`archived/SEMANTIC_SELECTOR_RESOLVER.md`](./archived/SEMANTIC_SELECTOR_RESOLVER.md). The rules that remain in force here: a `semantic_selector` trace in a `test_execution_plan` is provenance only; `selected_cases`/`decisions` stay authoritative; tester must not recompute semantic impact or call the resolver; and resolver failure falls back to the existing conservative selector without blocking `TESTING`. Shadow assessment runs only for a recorded calibration objective with an eligible bounded frontier and never removes a case the baseline would execute.
+For bounded `impact_based` ambiguity the optional Jev resolver remains dormant (`disabled`); see [`archived/SEMANTIC_SELECTOR_RESOLVER.md`](./archived/SEMANTIC_SELECTOR_RESOLVER.md).
+A `semantic_selector` trace in a `test_execution_plan` is provenance only; `selected_cases`/`decisions` stay
+authoritative; tester must not recompute semantic impact or call the resolver; and resolver failure falls
+back to the existing conservative selector without blocking `TESTING`. Shadow assessment runs only for a
+recorded calibration objective with an eligible bounded frontier and never removes a case the baseline would
+execute.
 
 ### Verification handoff and evidence routing
 
-The orchestrator assembles `verification_handoff` inline before tester dispatch from selected approved expectations, actual delta/consumers, verified checks, gaps, decisions, constraints, and source references. References do not replace essential content; legacy missing mapping/handoff is reconstructed only from approved known facts or returned as a context gap. Tester dispatches include this handoff plus the approved verification plan, `testing_source_state`, implementation/remediation report, applicable rules/skills, and approved test-only findings.
+The orchestrator assembles `verification_handoff` inline before tester dispatch from selected approved expectations,
+actual delta/consumers, verified checks, gaps, decisions, constraints, and source references. References
+do not replace essential content; legacy missing mapping/handoff is reconstructed only from approved known
+facts or returned as a context gap. Tester dispatches include this handoff plus the approved verification
+plan, `testing_source_state`, implementation/remediation report, applicable rules/skills, and approved test-only
+findings.
 
 When `semantic_selector` trace is present, it is provenance only for `tester`.
 The final `selected_cases`/`decisions` remain authoritative; `tester` must not
 recompute semantic impact or call the resolver independently.
 
-Command metadata documents a check; it is not executed evidence. The shared path is upstream intent → verified existing checks → planner mapping → inline handoff; planners map approved obligations and do not produce exhaustive branch-level test recipes. Delivery has two tester phases, `PRE_IMPLEMENT_TESTING` and final `TESTING` (see [Two-Phase Testing Contract](#two-phase-testing-contract)). Conditional early tester support outside those states remains limited: feasibility is return-only; reproducer or parallel work requires approved verification scope, an explicit rationale and ownership boundary, frozen interface/expectation, and a checked source snapshot, without adding a state or changing approval. Production-surface preparation is instead the explicit implementer-owned `PREPARE_CODEBASE` state; it is never PRE evidence, and final `TESTING` fresh-runs relevant checks.
+Command metadata documents a check; it is not executed evidence. The shared path is upstream intent → verified
+existing checks → planner mapping → inline handoff; planners map approved obligations and do not produce
+exhaustive branch-level test recipes. Delivery has two tester phases, `PRE_IMPLEMENT_TESTING` and final `TESTING`
+(see [Two-Phase Testing Contract](#two-phase-testing-contract)). Conditional early tester support outside
+those states remains limited: feasibility is return-only; reproducer or parallel work requires approved verification
+scope, an explicit rationale and ownership boundary, frozen interface/expectation, and a checked source snapshot,
+without adding a state or changing approval. Production-surface preparation is instead the explicit implementer-owned
+`PREPARE_CODEBASE` state; it is never PRE evidence, and final `TESTING` fresh-runs relevant checks.
 
-A `tests_passed` transition requires all selected required cases and triggered conditional cases to have passed current execution or valid reuse evidence. `executed`, `reused`, and `satisfied` counts remain distinct; `commands` lists only this cycle's executions. Approved cases excluded by impact assessment do not count as skipped failures when the execution plan records a concrete rationale. Missing evidence blocks review and completion.
+A `tests_passed` transition requires all selected required cases and triggered conditional cases to have
+passed current execution or valid reuse evidence. `executed`, `reused`, and `satisfied` counts remain distinct;
+`commands` lists only this cycle's executions. Approved cases excluded by impact assessment do not count
+as skipped failures when the execution plan records a concrete rationale. Missing evidence blocks review
+and completion.
 
-Compile assessment is independent of behavioral test freshness. `compile_validation` records `mode: executed | reused`; reuse needs the same origin, snapshot, compatibility, and invalidation checks above, with an explicit per-cycle validity assessment rather than an inferred test policy.
+Compile assessment is independent of behavioral test freshness. `compile_validation` records `mode: executed | reused`;
+reuse needs the same origin, snapshot, compatibility, and invalidation checks above, with an explicit per-cycle
+validity assessment rather than an inferred test policy.
 
 Route tester failures by evidence classification:
 
@@ -168,13 +220,26 @@ Route tester failures by evidence classification:
 - `verification_plan_gap` -> `BLOCKED`, resolve through clarification/planner as appropriate, then regenerate the execution plan before `resume_testing`.
 - `unknown` -> `BLOCKED` and gather additional evidence before selecting a mutation owner.
 
-A mutation or plan-revision route requires all current failure classifications to support that route. Mixed route ownership or unresolved classifications use the existing stage-specific BLOCKED edge and recorded blocker; do not select a mutation owner from a matching subset. PRE uses the same conservative rule. Every observed failed case requires its own classified failure diagnostic keyed by case_id. A report-level diagnostic remains valid for compile/runner failures without a corresponding observed failed case; it cannot substitute for a case diagnostic.
+A mutation or plan-revision route requires all current failure classifications to support that route. Mixed
+route ownership or unresolved classifications use the existing stage-specific BLOCKED edge and recorded blocker;
+do not select a mutation owner from a matching subset. PRE uses the same conservative rule. Every observed
+failed case requires its own classified failure diagnostic keyed by case_id. A report-level diagnostic remains
+valid for compile/runner failures without a corresponding observed failed case; it cannot substitute for
+a case diagnostic.
 
-Do not automatically treat every failed test as a production-code defect. Preserve original failing evidence when tester-owned artifacts are corrected and rerun, and preserve the impact/exclusion rationale for each testing cycle.
+Do not automatically treat every failed test as a production-code defect. Preserve original failing evidence
+when tester-owned artifacts are corrected and rerun, and preserve the impact/exclusion rationale for each
+testing cycle.
 
 ## Two-Phase Testing Contract
 
-Initial implementation has two tester-owned phases with separate evidence roles: `PRE_IMPLEMENT_TESTING` (spec-first baseline, after production and verification scope approval and before behavioral implementation) and `TESTING` (final post-implementation gate, the only source of `tests_passed`). A required `PREPARE_CODEBASE` scaffold stage precedes PRE; it is implementer-owned and never substitutes for either tester phase. Per-workflow rows, guards, and the planning/approval loops are authoritative in each `state-model.md`; this section holds the shared policy. Both tester-owned phases run under the stage-clock wall-clock SLO in [`RUNTIME_CONTRACT.md`](./RUNTIME_CONTRACT.md); the clock is advisory and never replaces any gate in this contract.
+Initial implementation has two tester-owned phases with separate evidence roles: `PRE_IMPLEMENT_TESTING`
+(spec-first baseline, after production and verification scope approval and before behavioral implementation)
+and `TESTING` (final post-implementation gate, the only source of `tests_passed`). A required `PREPARE_CODEBASE`
+scaffold stage precedes PRE; it is implementer-owned and never substitutes for either tester phase. Per-workflow
+rows, guards, and the planning/approval loops are authoritative in each `state-model.md`; this section holds
+the shared policy. Both tester-owned phases run under the stage-clock wall-clock SLO in [`RUNTIME_CONTRACT.md`](./RUNTIME_CONTRACT.md);
+the clock is advisory and never replaces any gate in this contract.
 
 ### Routing
 
@@ -187,11 +252,18 @@ Initial implementation has two tester-owned phases with separate evidence roles:
 
 ### PRE dispatch and report
 
-The PRE plan build rule, the bounded PRE scope handoff with its completeness check, and the PRE micro form are in `TESTING_APPENDIX_PRE.md`.
+The PRE plan build rule, the bounded PRE scope handoff with its completeness check, and the PRE micro form
+are in `TESTING_APPENDIX_PRE.md`.
 
 `baseline_ready` confirms only that the manifest, artifacts, and observation classification are usable by implementation. It does not assert behavior correctness, does not raise final coverage counters, and creates no evidence reusable for `tests_passed`. `planned_missing_contract` is a readiness classification, not a compile pass.
 
-For a preparation workflow, preserve a trustworthy workspace baseline from immediately before preparation (including relevant dirty/untracked hashes) in the evidence/boundary records. The implementation report referenced by final `test_execution_plan.source_change_ref` carries that immutable baseline reference, accepted preparation/implementation handoff references, and factual net workflow production context (adds, modifications, deletions, surviving symbols/consumers). It excludes preexisting user work and net reversions; uncertain ownership or provenance is a gap/blocker, not a verified scope. This aggregate context is for tester/reviewer selection only and never replaces a per-dispatch `impact_handoff.changed_files` or assurance `changed_paths` equality.
+For a preparation workflow, preserve a trustworthy workspace baseline from immediately before preparation
+(including relevant dirty/untracked hashes) in the evidence/boundary records. The implementation report referenced
+by final `test_execution_plan.source_change_ref` carries that immutable baseline reference, accepted preparation/implementation
+handoff references, and factual net workflow production context (adds, modifications, deletions, surviving
+symbols/consumers). It excludes preexisting user work and net reversions; uncertain ownership or provenance
+is a gap/blocker, not a verified scope. This aggregate context is for tester/reviewer selection only and
+never replaces a per-dispatch `impact_handoff.changed_files` or assurance `changed_paths` equality.
 
 Persisted additions (additive; `runtime_schema_version` stays `1`). Tester-owned artifacts of one workflow live together under the evidence directory `.agents/orchestration/runtime/<workflow_id>-evidence/`; the runtime state itself stays at `.agents/orchestration/runtime/<workflow_id>.json`. Legacy flat artifacts remain readable history and are not migrated:
 
@@ -221,14 +293,29 @@ artifacts:
 
 ### Restricted PRE report grammar
 
-The canonical Markdown has exactly one closed fenced `pre_test_report:` mapping; preceding prose and a separate context-preflight fence are allowed. Fields use two-space indentation, nonblank single-line plain or quoted scalars, and flat block-list mappings for observations, blockers and artifact_changes. Empty sections use `[]`; requirement/case IDs and evidence_refs use inline scalar lists. Comments and blank lines are allowed. Plain `null` or `~` is allowed only for top-level `manifest_ref` on an unsuccessful report; omit other absent optional fields. Quote scalar text containing YAML punctuation.
+The canonical Markdown has exactly one closed fenced `pre_test_report:` mapping; preceding prose and a separate
+context-preflight fence are allowed. Fields use two-space indentation, nonblank single-line plain or quoted
+scalars, and flat block-list mappings for observations, blockers and artifact_changes. Empty sections use
+`[]`; requirement/case IDs and evidence_refs use inline scalar lists. Comments and blank lines are allowed.
+Plain `null` or `~` is allowed only for top-level `manifest_ref` on an unsuccessful report; omit other absent
+optional fields. Quote scalar text containing YAML punctuation.
 
-Reject flow mappings, nested mappings/lists inside items (including execution_summary children), block scalars, anchors, aliases, tags, plain null elsewhere, duplicate keys, multiple PRE blocks and unclosed fences. This is a restricted projection, not general YAML; malformed incident reports are never made acceptable. Preseal validation still precedes delivery snapshots or state publication.
+Reject flow mappings, nested mappings/lists inside items (including execution_summary children), block scalars,
+anchors, aliases, tags, plain null elsewhere, duplicate keys, multiple PRE blocks and unclosed fences. This
+is a restricted projection, not general YAML; malformed incident reports are never made acceptable. Preseal
+validation still precedes delivery snapshots or state publication.
 
-The first offending line in document order reports `PRE report <field_path> at line <N>: <reason>`. Paths are `pre_test_report.<key>` or `pre_test_report.<section>[<zero-based-index>].<key>` (the item path when no key parses); document-level errors name `pre_test_report` and the offending fence. Lines are 1-based in the original document after removing a BOM, count CRLF as one break and include preceding prose/fences.
+The first offending line in document order reports `PRE report <field_path> at line <N>: <reason>`. Paths
+are `pre_test_report.<key>` or `pre_test_report.<section>[<zero-based-index>].<key>` (the item path when
+no key parses); document-level errors name `pre_test_report` and the offending fence. Lines are 1-based in
+the original document after removing a BOM, count CRLF as one break and include preceding prose/fences.
 
-Semantic readiness exceptions have no grammar line number: every `not_executed` observation must state a nonblank raw/scalar reason or refuse `PRE report pre_test_report.observations[<i>].reason: not_executed requires a stated readiness exception reason`. Grammar failures retain the document-line diagnostic above. Final failure `file_refs`, `artifact_refs` and `stack_trace_ref` are exact paths: never trim; C0/DEL is `<field>[<index>]: control character U+XXXX`. A nonexistent full `path:line[:column]` with an existing regular path prefix is refused; put line locations in `probable_cause` or `log_excerpt` instead.
-
+Semantic readiness exceptions have no grammar line number: every `not_executed` observation must state a
+nonblank raw/scalar reason or refuse `PRE report pre_test_report.observations[<i>].reason: not_executed requires a stated readiness exception reason`.
+Grammar failures retain the document-line diagnostic above. Final failure `file_refs`, `artifact_refs` and
+`stack_trace_ref` are exact paths: never trim; C0/DEL is `<field>[<index>]: control character U+XXXX`. A
+nonexistent full `path:line[:column]` with an existing regular path prefix is refused; put line locations
+in `probable_cause` or `log_excerpt` instead.
 
 ### Single canonical report artifact
 
@@ -239,13 +326,17 @@ Semantic readiness exceptions have no grammar line number: every `not_executed` 
 - Dispatch-assurance bookkeeping directories keep their own narrow contract in `SUBAGENT_DISPATCH_ARTIFACT_GUIDE.md` and stay separate from the workflow evidence directory.
 - Partitioned PRE worker partials are intermediates governed by `PRE_TEST_PARTITIONER.md`, not canonical slot files; this rule neither renames nor forbids them.
 
-Stage-return records are not report twins: the tester-owned liveness sidecar `<workflow_id>-evidence/cycle-state.json` (`{cycle_token, phase: received | scope_mapped | running | writing_report | done, updated_at}`) is a dispatch/liveness record under the dispatch/boundary-record allowance above and never mirrors report content. Every tester report carries the dispatched `cycle_token` at top level — final `test_report` JSON and `pre_test_report` fenced YAML alike — and cycle delivery is defined by token equality with `execution.dispatch_return.cycle_token` per the stage-return guard in [`RUNTIME_CONTRACT.md`](./RUNTIME_CONTRACT.md). A report carrying a superseded token is readable history and never satisfies the current cycle's return check.
+Stage-return records are not report twins: the tester-owned liveness sidecar `<workflow_id>-evidence/cycle-state.json`
+(`{cycle_token, phase: received | scope_mapped | running | writing_report | done, updated_at}`) is a dispatch/liveness
+record under the dispatch/boundary-record allowance above and never mirrors report content. Every tester
+report carries the dispatched `cycle_token` at top level — final `test_report` JSON and `pre_test_report`
+fenced YAML alike — and cycle delivery is defined by token equality with `execution.dispatch_return.cycle_token`
+per the stage-return guard in [`RUNTIME_CONTRACT.md`](./RUNTIME_CONTRACT.md). A report carrying a superseded
+token is readable history and never satisfies the current cycle's return check.
 
-### F unused-cycle abandonment
+### S unused-cycle abandonment
 
-Only newly created, explicitly pinned `knowledge-core/flex-v1` deliveries gain protected
-unused-cycle retirement. Creation stays disabled operationally pending the coordinated
-reader/native-fence rollout in [RUNTIME_CONTRACT](./RUNTIME_CONTRACT.md#f-reader-first-tester-retirement-creation-remains-disabled-operationally).
+Only pinned S supports [protected retirement](./RUNTIME_APPENDIX_S.md#waiting-tester-retirement).
 In PRE or TESTING, use `tester_stage.py abandon` with the exact token and raw state SHA only
 for an unchecked waiting cycle proven undispatched under the publication guard. A second
 open requires explicit abandonment first unless the old cycle was genuinely delivered or
@@ -258,7 +349,7 @@ proposals and late reports are inert. After interrupted envelope publication, re
 exact durable state/lock, abandon that waiting cycle and reopen; never infer no-start from
 a missing envelope, report, metric or CLI error.
 
-F may actually dispatch unreserved POST attempt 2 only after the accepted designated writer
+S may dispatch an unreserved POST retry within capacity only after the accepted designated writer
 and a genuine failed tester return under unchanged intent, approval, checked scope/plan/
 controls and original verification identity. Blocked reports resolving failed qualify;
 success, rejection, recovery-only or exhausted history does not. Abandonment grants no
@@ -269,7 +360,6 @@ user cancellation or an independently genuine operational tooling blocker uses o
 existing transition routes. No tester result is fabricated. Result schemas, handoff shapes,
 role write ownership and independent final verification remain unchanged.
 
-
 ### S raw versus effective results (disabled)
 
 For a pinned `knowledge-core/flex-v2` instance the tester still reports raw results exactly as
@@ -278,21 +368,37 @@ effective gate may route on verified individual deferrals, and only with a curre
 execution (`baseline_ready` always needs the actual PRE report and manifest). An unsealed failed
 PRE or POST report is retained for original-role correction; a sealed report is corrected only as
 an immutable successor that reproduces the sealed facts. Canonical table:
-[RUNTIME_CONTRACT S section](./RUNTIME_CONTRACT.md#s-flexible-guard-profile-creation-disabled).
+[S operations](./RUNTIME_APPENDIX_S.md#s-flexible-guard-profile-creation-disabled).
 
 ### Partitioned PRE integration and recovery (dormant)
 
-Partitioned PRE integration is dormant tooling: the prepare/finalize aggregation barrier (`validate_pre_partition_aggregation.py` prepare/finalize), the canonical integrator profile, and the recovery/precedence rules live in [`PRE_TEST_PARTITIONER.md`](./PRE_TEST_PARTITIONER.md) and are not an active execution path. Single-tester PRE remains the only authorized execution; no partial worker outcome, stale sibling evidence, or aggregation result authorizes `baseline_ready` or raises final coverage.
+Partitioned PRE integration is dormant tooling: the prepare/finalize aggregation barrier (`validate_pre_partition_aggregation.py`
+prepare/finalize), the canonical integrator profile, and the recovery/precedence rules live in [`PRE_TEST_PARTITIONER.md`](./PRE_TEST_PARTITIONER.md)
+and are not an active execution path. Single-tester PRE remains the only authorized execution; no partial
+worker outcome, stale sibling evidence, or aggregation result authorizes `baseline_ready` or raises final
+coverage.
 
 ### Implementer local feedback
 
-During `IMPLEMENTATION`/`REMEDIATION`, `implementer` may re-run exactly the commands in the approved `base_spec_test_manifest` for red/green feedback. This is execute-only local feedback: it never edits tests, fixtures, assertions, expectations, or the manifest, and never widens the suite. Record it as `implementation_feedback[] {artifact_id, command, exit_code, result}` inside the implementation/remediation report (no separate slot); it is not final evidence and is never copied into `test_report.case_results`. Compile/build validation stays separate. A discrepancy found while coding is routed immediately to the orchestrator before any out-of-scope mutation.
+During `IMPLEMENTATION`/`REMEDIATION`, `implementer` may re-run exactly the commands in the approved `base_spec_test_manifest`
+for red/green feedback. This is execute-only local feedback: it never edits tests, fixtures, assertions,
+expectations, or the manifest, and never widens the suite. Record it as `implementation_feedback[] {artifact_id, command, exit_code, result}`
+inside the implementation/remediation report (no separate slot); it is not final evidence and is never copied
+into `test_report.case_results`. Compile/build validation stays separate. A discrepancy found while coding
+is routed immediately to the orchestrator before any out-of-scope mutation.
 
 Feedback is selective: run only the manifest commands relevant to the current change, not the whole manifest by default. Selecting narrows which approved commands are re-run; it never adds a command, widens a scoped group, or turns feedback into evidence.
 
 ### Final `TESTING` assessment and bounded design
 
-Before dispatching `TESTING`, extend the `test_execution_plan` with `design_budget {estimate_minutes, max_batches: 1}` and `permitted_artifact_actions[] {requirement_or_case_ids, action: reuse | repair | extend | create}` beside `expansion_triggers`. The budget is a finite effort estimate for the cycle, not a test-count quota. For review remediation, `TESTING` first repairs/extends/creates approved detecting checks if required, then executes fresh selected verification on the remediation delta. The first post-implementation cycle fresh-runs every direct base obligation: PRE observations and `implementation_feedback` are invalid after production mutation. Later remediation cycles select by remediation delta under the normal freshness contract, and the check that detected a defect reruns after its fix.
+Before dispatching `TESTING`, extend the `test_execution_plan` with `design_budget {estimate_minutes, max_batches: 1}`
+and `permitted_artifact_actions[] {requirement_or_case_ids, action: reuse | repair | extend | create}` beside
+`expansion_triggers`. The budget is a finite effort estimate for the cycle, not a test-count quota. For review
+remediation, `TESTING` first repairs/extends/creates approved detecting checks if required, then executes
+fresh selected verification on the remediation delta. The first post-implementation cycle fresh-runs every
+direct base obligation: PRE observations and `implementation_feedback` are invalid after production mutation.
+Later remediation cycles select by remediation delta under the normal freshness contract, and the check that
+detected a defect reruns after its fix.
 
 `TESTING` performs one consolidated assessment/amendment batch by default: assess the relevant baseline against the approved spec delta, direct mandatory obligations, and selected current-delta cases; compare coverage with mapped expected outcomes; apply permitted actions once; run final verification; then report or stop for re-scope. Tester stop conditions and amendment/retirement rules live in `.agents/agent_instructions/playbooks/tester/final_testing.md`; report shape references live in `../models/`, while the core ownership and pass invariants remain in `tester.md`.
 
@@ -302,19 +408,41 @@ Redispatch carries the cumulative design budget, actual usage, and expansion his
 
 ### Micro-tier testing cycle
 
-A `TESTING` cycle whose delta is small and bounded runs under a reduced ceremony tier so its cost matches its size. The tier is metadata in the `test_execution_plan` (`tier: micro | standard` plus `tier_rationale`); it never changes transitions, guards, approval, or the `tests_passed` evidence bar.
+A `TESTING` cycle whose delta is small and bounded runs under a reduced ceremony tier so its cost matches
+its size. The tier is metadata in the `test_execution_plan` (`tier: micro | standard` plus `tier_rationale`);
+it never changes transitions, guards, approval, or the `tests_passed` evidence bar.
 
-**Assignment (deterministic):** assign `tier: micro` when all of the following hold — changed files ≤ 2; selected direct obligations ≤ 4; no public contract, schema, or API change; no cross-cutting risk tag (shared/core utility, security boundary, transaction/concurrency, messaging/cache/distributed state, global runtime configuration); `scope_mode: focused`; no expansion trigger. Every other configuration is `tier: standard`, which is the unchanged default path. `PRE_IMPLEMENT_TESTING` uses the separate PRE tier rule below.
+**Assignment (deterministic):** assign `tier: micro` when all of the following hold — changed files ≤ 2;
+selected direct obligations ≤ 4; no public contract, schema, or API change; no cross-cutting risk tag (shared/core
+utility, security boundary, transaction/concurrency, messaging/cache/distributed state, global runtime configuration);
+`scope_mode: focused`; no expansion trigger. Every other configuration is `tier: standard`, which is the
+unchanged default path. `PRE_IMPLEMENT_TESTING` uses the separate PRE tier rule below.
 
 **PRE tier (deterministic):** assign `tier: micro` to a `pre_test_execution_plan` only when all of the following hold — no preparation ran (`preparation_targets` is empty or absent and `artifacts.codebase_preparation_manifest` is `null`); `approval.approved_scope` has 1 or 2 entries and each is an exact workspace-relative file path; the plan has 1 to 4 core obligations; every obligation's `artifact_action` is `reuse` or `extend`; and the union of `risk_tags` over the referenced verification cases is empty. PRE tier eligibility uses only the approved scope and the approved PRE obligations, never an implementation delta. Every other PRE plan is `tier: standard`; a zero-obligation plan keeps its existing rule and carries no tier. The tier shortens the PRE plan and report form only, as described by the PRE micro form in `TESTING_APPENDIX_PRE.md`, and `tester_stage.py open` rejects a `tier: micro` claim that fails this rule.
 
-**Minimal instances:** the plan and report keep their existing shapes — a micro cycle is a documented minimal instance, not a second schema. A micro plan may keep its `decisions` inline and compact (≤ 4 entries), omit semantic trace entirely, include `scoped_execution` only when actually used, and carry a minimal `verification_handoff` (approved expectations plus the actual delta, inline). A micro report is valid with `status`, the stage-return `cycle_token`, the three references, `testing_source_state`, `execution` (commands and counts) including `runner_seconds`, a minimal `design_budget {estimate_minutes, used_minutes}`, one `case_results` entry per selected case, `failures` when present, and `conclusion`; empty or null `test_artifacts`, `artifact_changes`, `scoped_execution`, `gap_report`, and `coverage` blocks are acceptable for a micro cycle. The always-present `runner_seconds` and minimal `design_budget` keep runner-versus-wall measurement and cumulative budget accounting intact. Every per-case result, classification, and pass rule elsewhere in this contract and in `tester.md` applies unchanged.
+**Minimal instances:** the plan and report keep their existing shapes — a micro cycle is a documented minimal
+instance, not a second schema. A micro plan may keep its `decisions` inline and compact (≤ 4 entries), omit
+semantic trace entirely, include `scoped_execution` only when actually used, and carry a minimal `verification_handoff`
+(approved expectations plus the actual delta, inline). A micro report is valid with `status`, the stage-return
+`cycle_token`, the three references, `testing_source_state`, `execution` (commands and counts) including
+`runner_seconds`, a minimal `design_budget {estimate_minutes, used_minutes}`, one `case_results` entry per
+selected case, `failures` when present, and `conclusion`; empty or null `test_artifacts`, `artifact_changes`,
+`scoped_execution`, `gap_report`, and `coverage` blocks are acceptable for a micro cycle. The always-present
+`runner_seconds` and minimal `design_budget` keep runner-versus-wall measurement and cumulative budget accounting
+intact. Every per-case result, classification, and pass rule elsewhere in this contract and in `tester.md`
+applies unchanged.
 
 A filled minimal instance is kept as a shape reference in [`test-report.micro.sample.yaml`](../models/test-report.micro.sample.yaml).
 
-**Static-check reuse pre-marking:** a micro plan marks its allowlisted static checks `reuse_if_valid` so [Deterministic static-check reuse](#deterministic-static-check-reuse) applies from the first cycle, not only on retests.
+**Static-check reuse pre-marking:** a micro plan marks its allowlisted static checks `reuse_if_valid` so
+[Deterministic static-check reuse](#deterministic-static-check-reuse) applies from the first cycle, not only
+on retests.
 
-**One-way escalation:** any mandatory `gap_report`, evidence of a wider blast radius, `second_batch_required`, a stage-clock SLO exceedance, or any need outside the minimal scope escalates the cycle — the orchestrator redispatches under `tier: standard` with the full profile. A tier never drops an obligation, weakens a guard, or changes approved expected results; freshness and reuse rules are identical in both tiers. The stage-clock SLO is not lowered because of a tier.
+**One-way escalation:** any mandatory `gap_report`, evidence of a wider blast radius, `second_batch_required`,
+a stage-clock SLO exceedance, or any need outside the minimal scope escalates the cycle — the orchestrator
+redispatches under `tier: standard` with the full profile. A tier never drops an obligation, weakens a guard,
+or changes approved expected results; freshness and reuse rules are identical in both tiers. The stage-clock
+SLO is not lowered because of a tier.
 
 ### Definition-version resume and migration
 
@@ -325,17 +453,37 @@ A filled minimal instance is kept as a shape reference in [`test-report.micro.sa
 - A separately designed migration requires explicit reviewed approval, exact original evidence and a verified migration procedure. There is no general v5-to-v6 migration helper. The earlier `definition_migrated` event and `workflow_definition_version: 5` rule belong to the pinned v5 harness, not to v6 activation.
 - New v6 delivery requires default policy/bootstrap and durable binding even when capture is disabled; new standalone code review has no knowledge enrollment. DIRECT is unchanged. Rollback: select the prior pinned harness for new work, preserve v6 runtime and real domain docs/index, resolve or finish in-flight v6 on its pinned harness. Never silently downgrade.
 
-
 ### Core report delivery validation
 
-On staged core PRE/final tester close, validate the exact canonical report bytes, current token, pinned execution plan and input evidence before sealing. Ready/passed requires existing complete success evidence and no blockers/failures. Failed/blocked reports retain classified diagnostics and available evidence, without fabricating successful observations or a missing PRE manifest. The actual result checker and resolution still validate the return event; stage-close liveness does not authorize success. Recheck report and dependency hashes under the existing state CAS, and retain report bytes in the existing content-addressed artifact store before publication. An orphan snapshot after refusal is not authority. Unprofiled and B1 records have no redelivery operation or new persisted delivery revision; the separately pinned staged B2 profile adds the following revision contract.
+On staged core PRE/final tester close, validate the exact canonical report bytes, current token, pinned execution
+plan and input evidence before sealing. Ready/passed requires existing complete success evidence and no blockers/failures.
+Failed/blocked reports retain classified diagnostics and available evidence, without fabricating successful
+observations or a missing PRE manifest. The actual result checker and resolution still validate the return
+event; stage-close liveness does not authorize success. Recheck report and dependency hashes under the existing
+state CAS, and retain report bytes in the existing content-addressed artifact store before publication. An
+orphan snapshot after refusal is not authority. Unprofiled and Harness records have no redelivery operation
+or persisted delivery revision.
 
-For the staged `knowledge-core/b2-v1` profile, each seal pins an immutable `tester-delivery/v2` record with exact report and dependency snapshots, dispatch/cycle/intent/claim and workspace digest. `activation-publish --publish-operation redeliver` accepts `report`, `supersedes` and `correction_reason` only before resolution, with native terminal and idle delegation, unchanged workspace/dependencies and mechanically equivalent whole JSON or PRE line endings. The prior candidate is superseded atomically with the active revision, and must be re-indexed before resolution. The same content is idempotent; the two-correction cap is derived across the same logical slot from immutable lineage, not a mutable counter. Semantic or execution changes require the existing fresh-dispatch/recovery path. Fresh B2 enrollment remains disabled; no automatic legacy migration.
+For S, each seal pins an immutable `tester-delivery/v2` record with
+exact report and dependency snapshots, dispatch/cycle/intent/claim and workspace digest. `activation-publish --publish-operation redeliver`
+accepts `report`, `supersedes` and `correction_reason` only before resolution, with native terminal and idle
+delegation and unchanged workspace/dependencies. Changed bytes require a committed S correction
+that proves equivalence against the current seal. Supersede the prior candidate atomically with
+the active revision. Re-index before resolution. Exact replay is inert. Derive correction spend
+from verified lineage and the limit from the effective v2 policy. Never charge publication twice.
+Semantic or execution changes require fresh dispatch or recovery.
 
-When a B2 seal cannot be resolved, verified artifact rejection retains the expected revision plus exact observed mismatch evidence, or the exact return projection that contradicts the seal. Recovery without an ordinary result retains the sealed report as historical evidence, not as an accepted return. A later dispatch opens a fresh cycle under existing bounded retry rules. Never reuse a sealed report as evidence of new execution, a native terminal callback, or no-start.
+When an S seal cannot be resolved, verified artifact rejection retains the expected revision plus exact observed
+mismatch evidence, or the exact return projection that contradicts the seal. Recovery without an ordinary
+result retains the sealed report as historical evidence, not as an accepted return. A later dispatch opens
+a fresh cycle under existing bounded retry rules. Never reuse a sealed report as evidence of new execution,
+a native terminal callback, or no-start.
 
-Pinned harness uses a separate pre-delivery bounded mechanical correction protocol, not B2 redelivery. Outstanding/held `correction_boundary` blocks tester close. After a settled correction, close validates the canonical report under the original cycle token; no test result, measurement, case or evidence identity may change. A correction task must not execute tests/builds or shell/code. Context observations, immutable original/attempt snapshots and charged correction lineage are retained under the [runtime correction protocol](./RUNTIME_CONTRACT.md#harness-profile-admission-and-correction). Invalid preflight is not correctable and uncertain lifecycle/delta stays held.
+Pinned harness uses a separate pre-delivery bounded mechanical correction protocol, not S redelivery. Outstanding/held
+`correction_boundary` blocks tester close. After a settled correction, close validates the canonical report
+under the original cycle token; no test result, measurement, case or evidence identity may change. A correction
+task must not execute tests/builds or shell/code. Context observations, immutable original/attempt snapshots
+and charged correction lineage are retained under the [runtime correction protocol](./RUNTIME_APPENDIX_HARNESS.md#harness-profile-admission-and-correction).
+Invalid preflight is not correctable and uncertain lifecycle/delta stays held.
 
-### Staged explicit static-check reuse (D08/D09, writer disabled)
-
-The reserved approved JSON declaration may include `static_reuse: [{case_id, freshness_policy: reuse_if_valid, command, expectation}]` as a JSON key beside `evidence_requirements` (same final case required). Only existing allowlisted stdlib checks are supported. Run the origin through `run_cached_check.py --evidence-case-id <case> --cycle-token <token> --json` (forces fresh execution); include the emitted `execution_witness_ref` and `log_path` in executed case evidence. A final selected reuse decision must identify exactly one explicit final source and provide nonempty `validity_assessment`. The original approved expectation, exact selected delivery, original executed witness/log, current source identity, whole strict Git workspace digest and validator fingerprint must match. Every intervening mutation must have a committed zero-delta pin and matching pre/post snapshot; unknown, failure, drift, test remediation and first post direct cases execute fresh instead. The report's reused row uses the original retained log pointer in both `origin_evidence_ref` and `evidence_refs`; it cannot cite a report as fresh execution or chain reused origins. PRE and behavioral/environment-dependent reuse remain unsupported. No automatic cross-instance cache lookup; ordinary same-instance legacy cache unchanged.
+Static witnesses and fingerprints support ordinary cache checks only. They confer no separate reuse authority.

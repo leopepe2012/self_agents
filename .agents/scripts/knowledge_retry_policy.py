@@ -1,30 +1,20 @@
-"""B3/S staged retry accounting: derive reservations and charges from verified lineage.
+"""S retry accounting: derive reservations and charges from verified lineage.
 
 No mutable counter ledger. Callers must supply boundaries/resolutions already
 verified by the core. This module does not authenticate native events, authorize
 dispatch, publish state, or infer infrastructure exemptions from result text.
 `knowledge-core-retry-policy/v2` (S) adds workflow-wide root and observation
-settings, an own task-retry allowance and coherent slot capacity; B3/B4 keep v1.
+settings, a separate task-retry allowance and coherent slot capacity.
 """
 from copy import deepcopy
 import re
 from check_knowledge_targets import CheckError, canonical_digest
 from workflow_definition import S_CONTRACT_PROFILE
 
-CONTRACT = "knowledge-core-retry-policy/v1"
 CONTRACT_V2 = "knowledge-core-retry-policy/v2"
 CONFIG_REF = ".agents/orchestration/orchestration.config.json"
-DEFAULTS = {
-    "max_execution_attempts": 2,
-    "max_infrastructure_retries": 2,
-    "max_delivery_corrections": 2,
-    "max_no_start_recoveries": 1,
-    "max_dispatches_per_slot": 5,
-    "max_recovery_dispatches_per_workflow": 20,
-}
 ROLES = {"implementer", "tester", "code_reviewer"}
 WORKFLOWS = {"wf_feature_development", "wf_bug_resolving", "wf_quick_update"}
-SLOT_LIMITS = set(DEFAULTS) - {"max_recovery_dispatches_per_workflow"}
 WORKFLOW_KEY = "max_recovery_dispatches_per_workflow"
 S_SLOT_KEYS = frozenset(("max_delivery_corrections", "max_task_retries", "max_infrastructure_retries",
                          "max_no_start_recoveries", "max_execution_attempts", "max_dispatches_per_slot"))
@@ -110,47 +100,12 @@ def check_identity(workflow, workflow_name, knowledge_policy):
         reject("Retry policy requires pinned knowledge policy")
 
 
-def checked_overrides(value, allowed):
-    if not isinstance(value, dict) or set(value) - allowed:
-        reject("Unsupported retry policy override")
-    for key, limit in value.items():
-        # Initial policy overrides may tighten defaults only. Increasing a
-        # bound is a separate authorized extension (B3-T03).
-        if type(limit) is not int or not (0 if key in (
-                "max_infrastructure_retries", "max_delivery_corrections",
-                "max_no_start_recoveries", "max_recovery_dispatches_per_workflow") else 1) <= limit <= DEFAULTS[key]:
-            reject("Invalid or unapproved retry limit: " + key)
-    return dict(value)
-
-
-def pin(workflow, workflow_name, knowledge_policy, *, workflow_overrides=None, role_overrides=None):
-    check_identity(workflow, workflow_name, knowledge_policy)
-    overrides = checked_overrides({} if workflow_overrides is None else workflow_overrides, set(DEFAULTS))
-    roles = {} if role_overrides is None else role_overrides
-    if not isinstance(roles, dict) or set(roles) - ROLES:
-        reject("Unsupported retry policy role")
-    checked_roles = {role: checked_overrides(values, SLOT_LIMITS) for role, values in roles.items()}
-    effective = {**DEFAULTS, **overrides}
-    for values in checked_roles.values():
-        if any(limit > effective[key] for key, limit in values.items()):
-            reject("Role override cannot relax workflow bound")
-    value = {"contract": CONTRACT, "workflow_id": workflow, "workflow_name": workflow_name,
-             "knowledge_policy": deepcopy(knowledge_policy), "workflow_overrides": overrides,
-             "role_overrides": checked_roles, "effective": effective}
-    return value
-
-
 def verify_policy(value, workflow, workflow_name, knowledge_policy):
-    if not isinstance(value, dict):
-        reject("Missing pinned retry policy")
-    if value.get("contract") == CONTRACT_V2:
-        expected = s_pin(workflow, workflow_name, knowledge_policy, defaults=value.get("defaults"),
-                         workflow_overrides=value.get("workflow_overrides"),
-                         role_overrides=value.get("role_overrides"))
-    else:
-        expected = pin(workflow, workflow_name, knowledge_policy,
-                       workflow_overrides=value.get("workflow_overrides"),
-                       role_overrides=value.get("role_overrides"))
+    if not is_s_policy(value):
+        reject("Expected pinned S retry policy v2")
+    expected = s_pin(workflow, workflow_name, knowledge_policy, defaults=value.get("defaults"),
+                     workflow_overrides=value.get("workflow_overrides"),
+                     role_overrides=value.get("role_overrides"))
     if value != expected:
         reject("Pinned retry policy identity or effective limits differ")
     return expected
@@ -163,11 +118,10 @@ def limits(policy, role):
 
 
 def empty_counts(policy=None):
-    counts = {"dispatches": 0, "executions": 0, "reserved": 0,
-              "infrastructure": 0, "corrections": 0, "no_start": 0}
-    if is_s_policy(policy):
-        counts["task_retries"] = 0
-    return counts
+    if policy is not None and not is_s_policy(policy):
+        reject("Expected pinned S retry policy v2")
+    return {"dispatches": 0, "executions": 0, "reserved": 0, "task_retries": 0,
+            "infrastructure": 0, "corrections": 0, "no_start": 0}
 
 
 def settlement(resolution):
@@ -219,9 +173,8 @@ def require_capacity(counts, workflow_recovery, policy, role, category):
         checks.append(("max_recovery_dispatches_per_workflow", workflow_recovery))
     fields = {"no_start": ("max_no_start_recoveries", "no_start"),
               "correction": ("max_delivery_corrections", "corrections"),
-              "infrastructure": ("max_infrastructure_retries", "infrastructure")}
-    if is_s_policy(policy):
-        fields["task_retry"] = ("max_task_retries", "task_retries")
+              "infrastructure": ("max_infrastructure_retries", "infrastructure"),
+              "task_retry": ("max_task_retries", "task_retries")}
     if category in fields:
         key, counter = fields[category]
         checks.append((key, counts[counter]))
@@ -231,25 +184,22 @@ def require_capacity(counts, workflow_recovery, policy, role, category):
 
 
 def reservation(policy, counts, workflow_recovery, boundary, previous):
-    s_policy = is_s_policy(policy)
-    roots = boundary.get("targeted_roots", []) if s_policy else []
-    if s_policy and (not isinstance(roots, list) or any(not isinstance(r, str) or not r for r in roots)
-                     or roots != sorted(set(roots))):
+    if not is_s_policy(policy):
+        reject("Expected pinned S retry policy v2")
+    roots = boundary.get("targeted_roots", [])
+    if (not isinstance(roots, list) or any(not isinstance(r, str) or not r for r in roots)
+            or roots != sorted(set(roots))):
         reject("Targeted roots must be sorted distinct root IDs")
     category = allocation_category(previous, bool(roots))
     require_capacity(counts, workflow_recovery, policy, boundary["role"], category)
     if type(boundary["attempt"]) is not int or boundary["attempt"] != counts["dispatches"] + 1:
         reject("Dispatch ordinal differs from allocated lineage")
-    value = {"contract": "knowledge-core-retry-reservation/v1",
+    return {"contract": "knowledge-core-retry-reservation/v2", "roots": list(roots),
              "policy_digest": canonical_digest(policy), "workflow_id": policy["workflow_id"],
              "slot_id": boundary["slot_id"], "dispatch_id": boundary["dispatch_id"],
              "ordinal": boundary["attempt"], "role": boundary["role"],
              "intent_digest": boundary["intent_digest"], "category": category,
              "execution_reserved": 1}
-    if s_policy:
-        value["contract"] = "knowledge-core-retry-reservation/v2"
-        value["roots"] = list(roots)
-    return value
 
 
 def replay(policy, records, *, pending=None, revision_count=None, extensions=()):
@@ -259,6 +209,8 @@ def replay(policy, records, *, pending=None, revision_count=None, extensions=())
     successors, never caller-supplied mutable counters. Pending revisions are
     supplied using the same callback with resolution=None.
     """
+    if not is_s_policy(policy):
+        reject("Expected pinned S retry policy v2")
     slots = {}
     previous = {}
     identities = {}
@@ -285,7 +237,7 @@ def replay(policy, records, *, pending=None, revision_count=None, extensions=())
         if boundary.get("contract") and boundary["role"]=="tester":
             token=boundary.get("tester_cycle_token")
             if not isinstance(token,str) or not token.strip() or token in tester_cycles:
-                reject("Missing or repeated B3 tester cycle token")
+                reject("Missing or repeated S tester cycle token")
             tester_cycles.add(token)
         identity = (boundary["role"], boundary["state"], boundary["intent_digest"])
         if slot in identities and identities[slot] != identity:
@@ -307,7 +259,7 @@ def replay(policy, records, *, pending=None, revision_count=None, extensions=())
         if category != "initial":
             workflow_recovery += 1
         counter = {"no_start": "no_start", "correction": "corrections", "infrastructure": "infrastructure",
-                   **({"task_retry": "task_retries"} if is_s_policy(policy) else {})}.get(category)
+                   "task_retry": "task_retries"}.get(category)
         if counter:
             counts[counter] += 1
         if revision_count is None and resolution is not None and resolution.get("delivery_revision"):
@@ -341,10 +293,10 @@ def replay(policy, records, *, pending=None, revision_count=None, extensions=())
 
 
 def verified_revision_count(root, workflow, boundary, revision, *, historical=False):
-    """Count only effective B2 immutable successors, not the first seal.
+    """Count only effective S immutable successors, not the first seal.
 
     The core must already have validated boundary, claim and resolution (or
-    current active revision). The shared B2 reader rechecks the exact chain;
+    current active revision). The shared reader rechecks the exact chain;
     a bad/missing snapshot is an error, never a zero-correction fallback.
     """
     if revision is None:
@@ -357,11 +309,9 @@ def verified_revision_count(root, workflow, boundary, revision, *, historical=Fa
 
 def replay_verified_lineage(root, workflow, policy, records, *,
                             pending=None, pending_revision=None, historical=False, extensions=()):
-    """B3/RC05 bridge over core-verified B2 revision and resolution lineage.
+    """Project core-verified S revision and resolution lineage without authorizing writes.
 
-    This is a read-only projection; it neither establishes live authority
-    nor changes the B2 profile. Pass only the current authoritative pending
-    boundary and its verified active revision. No caller-supplied counts.
+    Pass only the current authoritative pending boundary and its verified active revision.
     """
     if workflow != policy.get("workflow_id"):
         reject("Retry policy belongs to another workflow")
@@ -399,14 +349,11 @@ def prepare_reservation(root, workflow, policy, records, boundary, *, extensions
     return candidate
 
 
-def pin_from_config(root, workflow, workflow_name, knowledge_policy, *, profile=None):
-    """The single retry-policy source, read only at fresh bootstrap.
-
-    `retry_policy.defaults` feeds S alone and must be complete there; B3/B4
-    keep their v1 defaults and take only permitted tightening from
-    `retry_policy.workflows`, never S-only defaults.
-    """
+def pin_from_config(root, workflow, workflow_name, knowledge_policy, *, profile):
+    """Read the complete S policy only at fresh bootstrap, never on replay."""
     from check_knowledge_targets import read_optional_bytes, strict_json
+    if profile != S_CONTRACT_PROFILE:
+        reject("Retry policy requires S profile")
     raw = read_optional_bytes(root, CONFIG_REF)
     config = {} if raw is None else strict_json(raw, CONFIG_REF, "core_retry_policy_invalid")
     if not isinstance(config, dict) or set(config) - {"retry_policy"}:
@@ -417,17 +364,13 @@ def pin_from_config(root, workflow, workflow_name, knowledge_policy, *, profile=
     workflows = section.get("workflows", {})
     if not isinstance(workflows, dict) or set(workflows) - WORKFLOWS:
         reject("Unsupported retry policy workflow override")
-    s_selected = profile == S_CONTRACT_PROFILE
-    if s_selected and "defaults" not in section:
+    if "defaults" not in section:
         reject("S retry policy requires complete configured defaults")
     def build(name, item):
         if not isinstance(item, dict) or set(item) - {"limits", "roles"}:
             reject("Unsupported workflow retry override fields")
-        if s_selected:
-            return s_pin(workflow, name, knowledge_policy, defaults=section["defaults"],
-                         workflow_overrides=item.get("limits"), role_overrides=item.get("roles"))
-        return pin(workflow, name, knowledge_policy,
-                   workflow_overrides=item.get("limits"), role_overrides=item.get("roles"))
+        return s_pin(workflow, name, knowledge_policy, defaults=section["defaults"],
+                     workflow_overrides=item.get("limits"), role_overrides=item.get("roles"))
     # Every configured workflow is validated, not only the enrolled one.
     policies = {name: build(name, item) for name, item in workflows.items()}
     return policies.get(workflow_name) or build(workflow_name, {})
@@ -441,7 +384,7 @@ def pinned_policy(root, k, workflow, *, workflow_name=None):
         reject("Missing pinned retry policy")
     verified = verify_policy(policy, workflow, workflow_name if workflow_name is not None else policy.get("workflow_name"), k.get("policy"))
     from workflow_definition import s_profile
-    if is_s_policy(verified) != s_profile(k):
+    if not s_profile(k):
         reject("Pinned retry policy contract differs from the pinned profile")
     raw=canonical_bytes(verified)
     expected={"ref":retry_policy_ref(workflow),"sha256":digest_bytes(raw)}
@@ -467,9 +410,8 @@ def verified_state_view(root, state, *, records=None):
     from knowledge_retry_extension import read_extensions
     view = replay_verified_lineage(root, workflow, policy, records, pending=boundary,
                                    pending_revision=revision, extensions=read_extensions(root,workflow,k))
-    if is_s_policy(policy):
-        from knowledge_correction_lineage import verify_state
-        view = {**view, "correction": verify_state(root, workflow, k, policy, records, pending=boundary)}
+    from knowledge_correction_lineage import verify_state
+    view["correction"] = verify_state(root, workflow, k, policy, records, pending=boundary)
     return view
 
 
@@ -506,10 +448,10 @@ def s_slot_capacity(policy, boundary, projection):
 
 def tester_telemetry(root,state):
     """Read-only per-dispatch projection, never derive capacity from metrics."""
-    from workflow_definition import b3_profile, TERMINAL
+    from workflow_definition import s_profile, TERMINAL
     from knowledge_core import closed, pointer
     k=state.get("execution",{}).get("project_knowledge") or {}
-    if not b3_profile(k):
+    if not s_profile(k):
         return None
     workflow=state["workflow_id"]
     terminal=state["current_state"] in TERMINAL

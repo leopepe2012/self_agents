@@ -158,9 +158,9 @@ class StageFixture(unittest.TestCase):
         return output
 
 
-def core_captures(flex=False):
+def core_captures(s_profile=False):
     from test_knowledge_candidate_integration import core_lifecycle_captures
-    return core_lifecycle_captures(flex=flex)
+    return core_lifecycle_captures(s_limits={} if s_profile else None)
 
 
 class CoreStageFixture(unittest.TestCase):
@@ -170,11 +170,11 @@ class CoreStageFixture(unittest.TestCase):
     process; every test copies the workspace and mutates only its own copy."""
 
     CAPTURE = "pre_open_testing"
-    FLEX_CAPTURE = False
+    S_CAPTURE = False
 
     @classmethod
     def setUpClass(cls):
-        cls.captures = core_captures(flex=cls.FLEX_CAPTURE)
+        cls.captures = core_captures(s_profile=cls.S_CAPTURE)
 
     def snapshot(self, capture=None):
         from test_knowledge_candidate_integration import remove_git_dir
@@ -761,25 +761,31 @@ class CloseTests(CoreStageFixture):
         self.assertEqual(self.path.read_bytes(), before)
 
 
-class FlexAbandonTests(CoreStageFixture):
-    """AC-001/002/003/007: protected retirement of an unused F tester token.
+class SAbandonTests(CoreStageFixture):
+    """AC-001/002/003/007: protected retirement of an unused S tester token.
 
-    The fixture is driven from a genuinely bootstrapped ``knowledge-core/flex-v1``
-    delivery: the exact pristine F fragment was published through
-    ``knowledge_bootstrap`` before the lifecycle, so its policy pin, intent
-    provenance and plan-check lineage are F-created rather than relabelled.
+    The fixture is driven from a genuinely bootstrapped ``knowledge-core/flex-v2``
+    delivery: the exact pristine fragment was published through ``knowledge_bootstrap``
+    under the fixture-local writer switch before the lifecycle, so its policy pin, intent
+    provenance and plan-check lineage are S-created rather than relabelled. The switch
+    stays active for child CLIs only inside each test.
     """
 
-    CAPTURE = "flex_pre_open_pre_implement_testing"
-    FLEX = "knowledge-core/flex-v1"
-    FLEX_CAPTURE = True
+    CAPTURE = "s_pre_open_pre_implement_testing"
+    S_PROFILE = "knowledge-core/flex-v2"
+    S_CAPTURE = True
 
     def setUp(self):
+        from test_knowledge_candidate_integration import s_writer_enabled
+        guard = s_writer_enabled()
+        guard.__enter__()
+        self.addCleanup(guard.__exit__, None, None, None)
         super().setUp()
         self.rebind_workspace()
         knowledge = self.state["execution"]["project_knowledge"]
-        self.assertEqual(knowledge.get("contract_profile"), self.FLEX)
+        self.assertEqual(knowledge.get("contract_profile"), self.S_PROFILE)
         self.assertIsInstance(knowledge.get("policy"), dict)
+        self.assertIsInstance(knowledge.get("retry_policy"), dict)
         self.assertNotIn("worktree_identity", knowledge)
 
     def open_waiting(self):
@@ -1197,39 +1203,47 @@ class SummaryTests(unittest.TestCase):
     def usage(known, unknown, **totals):
         return {"known": known, "unknown": unknown, **{key: totals.get(key) for key in USAGE_KEYS}}
 
-    def test_profile_capability_parity_in_attempt_and_summary(self):
+    PARITY_PROFILES = {
+        "unprofiled": {},
+        "harness": {"contract_profile": "knowledge-core/harness-v1"},
+        "s": {"contract_profile": "knowledge-core/flex-v2", "retry_policy": {}},
+        "unknown": {"contract_profile": "knowledge-core/unknown"},
+        "mixed": {"contract_profile": "knowledge-core/harness-v1", "retry_policy": {}},
+    }
+    RETIRED_PARITY_PROFILES = {
+        "retired_b1": {"contract_profile": "knowledge-core/b1-v1"},
+        "retired_b2": {"contract_profile": "knowledge-core/b2-v1"},
+        "retired_b3": {"contract_profile": "knowledge-core/b3-v1", "retry_policy": {}},
+        "retired_b4": {"contract_profile": "knowledge-core/b4-v1", "retry_policy": {}},
+        "retired_flex": {"contract_profile": "knowledge-core/flex-v1"},
+    }
+
+    def attempt_records(self, profiles):
         from unittest.mock import patch
         from tester_stage import attempt_record
-        import workflow_definition as wd
         runtime = self.root / ".agents/orchestration/runtime"
-        profiles = {
-            "unprofiled": {},
-            "b1": {"contract_profile": wd.B1_CONTRACT_PROFILE},
-            "b2": {"contract_profile": wd.B2_CONTRACT_PROFILE},
-            "harness": {"contract_profile": wd.HARNESS_CONTRACT_PROFILE},
-            "b3": {"contract_profile": wd.B3_CONTRACT_PROFILE, "retry_policy": {}},
-            "b4": {"contract_profile": wd.B4_CONTRACT_PROFILE, "retry_policy": {}},
-            "unknown": {"contract_profile": "knowledge-core/unknown"},
-            "mixed": {"contract_profile": wd.HARNESS_CONTRACT_PROFILE, "retry_policy": {}},
-            "missing-pin": {"contract_profile": wd.B3_CONTRACT_PROFILE},
-        }
-        typed = {"b3", "b4"}
-        invalid = {"unknown", "mixed", "missing-pin"}
-        saved = {}
+        saved, results = {}, {}
         for name, knowledge in profiles.items():
+            state = {"workflow_id": name, "workflow_name": "wf_feature_development",
+                     "current_state": "TESTING",
+                     "execution": {"project_knowledge": knowledge,
+                                   "dispatch_return": {"cycle_token": "test-token"}}}
+            path = runtime / (name + ".json")
+            raw = json.dumps(state).encode()
+            path.write_bytes(raw)
+            saved[path] = raw
+            row = {"phase": "TESTING", "cycle_token": "test-token", "dispatch_ordinal": 3}
+            with patch("knowledge_retry_policy.tester_telemetry", return_value={"attempts": [row]}) as projection:
+                record = attempt_record(self.root, name, state, "TESTING", [], None, NOW, "delivered")
+            results[name] = (record, projection, row, state)
+        return saved, results
+
+    def test_profile_capability_parity_in_attempt_and_summary(self):
+        typed = {"s"}
+        invalid = {"unknown", "mixed"}
+        saved, results = self.attempt_records(self.PARITY_PROFILES)
+        for name, (record, projection, row, state) in results.items():
             with self.subTest(profile=name):
-                state = {"workflow_id": name, "workflow_name": "wf_feature_development",
-                         "current_state": "TESTING",
-                         "execution": {"project_knowledge": knowledge,
-                                       "dispatch_return": {"cycle_token": "test-token"}}}
-                path = runtime / (name + ".json")
-                raw = json.dumps(state).encode()
-                path.write_bytes(raw)
-                saved[path] = raw
-                row = {"phase": "TESTING", "cycle_token": "test-token", "dispatch_ordinal": 3}
-                with patch("knowledge_retry_policy.tester_telemetry",
-                           return_value={"attempts": [row]}) as projection:
-                    record = attempt_record(self.root, name, state, "TESTING", [], None, NOW, "delivered")
                 if name in typed:
                     projection.assert_called_once_with(self.root, state)
                     self.assertEqual(record["attempt"], 3)
@@ -1243,11 +1257,25 @@ class SummaryTests(unittest.TestCase):
                     self.assertEqual(record["attempt"], 1)
                     self.assertNotIn("retry_accounting", record)
         output = self.summary()
-        # The actual summary reader rejects incomplete B3/B4 evidence; the
+        # The actual summary reader rejects incomplete S evidence; the
         # mock above only isolates capability routing, not evidence validity.
         self.assertEqual(set(output["retry_accounting"]), typed | invalid)
         for name in typed | invalid:
             self.assertTrue(output["retry_accounting"][name]["error"])
+        for path, raw in saved.items():
+            self.assertEqual(path.read_bytes(), raw)
+
+    def test_retired_profile_attempt_and_summary_treat_every_retired_pin_as_invalid(self):
+        saved, results = self.attempt_records({**self.RETIRED_PARITY_PROFILES, "unknown": self.PARITY_PROFILES["unknown"]})
+        for name, (record, projection, row, state) in results.items():
+            with self.subTest(retired_profile=name):
+                projection.assert_not_called()
+                self.assertIsNone(record["attempt"])
+                self.assertTrue(record["retry_accounting_error"])
+        output = self.summary()
+        self.assertEqual(set(output["retry_accounting"]), set(results))
+        for name in results:
+            self.assertTrue(output["retry_accounting"][name]["error"], name)
         for path, raw in saved.items():
             self.assertEqual(path.read_bytes(), raw)
 

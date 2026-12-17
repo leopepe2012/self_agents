@@ -6,6 +6,9 @@ Distinguish a child's schema-valid context receipt from independent evidence tha
 
 ## Business rules and invariants
 
+- Default and Harness finalization use ordinary indexes. S alone protects provisional candidates and immutable delivery revisions. A rejected return retains mismatch evidence, never a successful receipt. The compatibility diagnostic `Protected indexing requires pinned B2 profile` names a retired profile. The gate actually requires S.
+- `local_legacy_ref` still checks implementation and remediation report membership. The selector uses the current delta, not a planner-specific mutation receipt. Static fingerprints and witnesses do not authorize cross-instance reuse.
+
 - Harness dispatch records require `receipt_policy: model-gate/v1` and `agent_config`. Declared dispatches never downgrade to legacy.
 - The orchestrator captures only after exact native start/terminal records bind the child and canonical session-file path. Session bytes are read-only; the observation retains metadata and a digest, not message bodies.
 - Follow the last record's parent lineage. A later abandoned branch containing tool use is ambiguous. Duplicate calls, unmatched results, malformed JSON or missing/mismatched model identity yield `not_verified`.
@@ -45,6 +48,8 @@ Installed runtime acceptance and release are separately authorized. R0 strict ha
 Source-delta review at [`3d12569`](https://github.com/chiendao1808/self_agents/blob/3d12569c9918861fec68c4692475c36cda099a18/docs/domain/index.md): static review of changes to the indexed sources since the previous substantive document commit; no installed acceptance, test pass or release approval is inferred.
 
 ## Change history
+
+- [Separated S indexing and rejection from ordinary evidence](../../../.agents/plans/2026-12-16-retire-b-f/).
 
 - Added model-epoch context observations and exact-path diagnostics: [approved implementation plan](https://github.com/chiendao1808/self_agents/blob/5f450355a524fa38ec27f15dbbf7fe57792ecd81/.agents/plans/2026-12-01-harness-runtime-blockers/implementation-plan.md).
 

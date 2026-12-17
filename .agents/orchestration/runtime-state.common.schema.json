@@ -281,8 +281,7 @@
           "properties": {
             "contract_profile": {
               "enum": [
-                "knowledge-core/b1-v1", "knowledge-core/b2-v1", "knowledge-core/b3-v1",
-                "knowledge-core/b4-v1", "knowledge-core/harness-v1", "knowledge-core/flex-v1",
+                "knowledge-core/harness-v1",
                 "knowledge-core/flex-v2"
               ]
             },

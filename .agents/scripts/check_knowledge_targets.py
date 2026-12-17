@@ -1339,7 +1339,6 @@ def valid_workflow_id(value: str) -> None:
 
 # B02 staged v6 scope evidence. Legacy v5 receipts retain their exact shape.
 SCOPE_CHECK = "knowledge-scope-check/v1"
-SCOPE_CHECK_V2 = "knowledge-scope-check/v2"
 SCOPE_FIELDS = {"contract", "workflow_id", "plan_ref", "plan_digest",
                 "policy_digest", "planned_paths", "scope_digest", "controls",
                 "staging_ref", "staging_digest", "staging_schedule"}
@@ -1515,7 +1514,7 @@ def ignored_runtime_ref(root: Path, workflow: str, ref: str) -> None:
 
 
 def scope_controls(root: Path, workflow: str, paths: set[str], artifacts: dict,
-                   refs: list[str], *, registration=None, verification=None) -> dict:
+                   refs: list[str], *, verification=None) -> dict:
     """Only exact authoritative planning slots or canonical ignored runtime files.
 
     No exemption for a sibling Markdown file just because it is near the plan.
@@ -1526,15 +1525,8 @@ def scope_controls(root: Path, workflow: str, paths: set[str], artifacts: dict,
     planned = {p.casefold() for p in paths}
     eligible = {artifacts.get(slot) for slot in CONTROL_SLOTS}
     forbidden = {v.casefold() for key, v in artifacts.items()
-                 if key not in CONTROL_SLOTS and isinstance(v, str)
-                 and not (registration is not None and key in ("quick_execution_brief","quick_fix_brief","fix_plan","remediation_plan")
-                          and v==artifacts.get("implementation_plan"))}
+                 if key not in CONTROL_SLOTS and isinstance(v, str)}
     controls = {}
-    registered=None
-    if registration is not None:
-        from knowledge_plan_controls import read_registration
-        record,_=read_registration(root,workflow,registration)
-        registered=record["registration"]["controls"]
     revision_path=verification["path"] if verification else None
     if revision_path:
         if revision_path!=artifacts.get("verification_plan") or revision_path not in refs:
@@ -1552,13 +1544,6 @@ def scope_controls(root: Path, workflow: str, paths: set[str], artifacts: dict,
             ignored_runtime_ref(root, workflow, ref)
             controls[ref] = {"kind": "ignored_runtime", "entry": None, "index_entry": None}
             continue
-        if registered is not None and ref!=revision_path:
-            from knowledge_plan_controls import verify_control
-            if ref not in eligible or ref not in registered:
-                scope_error("Expected exact predeclared planner control",ref)
-            verify_control(root,ref,registered[ref])
-            controls[ref]=registered[ref]
-            continue
         from knowledge_plan_controls import path_identity
         if ref not in eligible:
             scope_error("Expected exact eligible planning artifact",ref)
@@ -1569,8 +1554,6 @@ def scope_controls(root: Path, workflow: str, paths: set[str], artifacts: dict,
         if entry is None:
             scope_error("Planning control is missing", ref)
         controls[ref] = {"kind": "worktree_plan", "entry": entry, "index_entry": None}
-    if registered is not None and {p for p,v in controls.items() if v["kind"]!="ignored_runtime" and p!=revision_path}!=set(registered):
-        scope_error("Checked scope must preserve exact registered control membership")
     return controls
 
 
@@ -1596,8 +1579,10 @@ def schedule_identity(root: Path, workflow: str, ref: str | None) -> dict:
 
 def make_scope_check(root: Path, workflow: str, plan: str, policy_digest: str,
                      paths: list[str], artifacts: dict, controls: list[str],
-                     staging: str | None, *, registration=None, retained_controls=None,
+                     staging: str | None, *, retained_controls=None, registration=None,
                      verification_revision=None,revision_state=None) -> dict:
+    if registration is not None:
+        scope_error("Planning registration is not supported")
     valid_workflow_id(workflow)
     require_git_root(root)
     approved = strict_scope_paths(root, paths)
@@ -1618,7 +1603,7 @@ def make_scope_check(root: Path, workflow: str, plan: str, policy_digest: str,
         slot=protected.get(path.casefold())
         if slot is not None and not (slot=="verification_plan" and path==revision_path):
             scope_error("Protected planning artifact is a read-only reference, not a writable delivery path: "+slot,path)
-    pinned=scope_controls(root,workflow,approved,artifacts,controls,registration=registration,verification=verification)
+    pinned=scope_controls(root,workflow,approved,artifacts,controls,verification=verification)
     if retained_controls is not None:
         if set(pinned)!=set(retained_controls):
             scope_error("Retained control membership differs")
@@ -1630,8 +1615,7 @@ def make_scope_check(root: Path, workflow: str, plan: str, policy_digest: str,
     strict_v6_git_boundary(root,pinned)
     if artifacts.get("implementation_plan") != plan:
         scope_error("Plan differs from authoritative runtime artifact", plan)
-    return {"contract": SCOPE_CHECK_V2 if registration is not None else SCOPE_CHECK,
-            **({"registration":registration} if registration is not None else {}),
+    return {"contract": SCOPE_CHECK,
             **({"verification_revision":verification["evidence"]} if verification else {}),
             "workflow_id": workflow, "plan_ref": plan,
             "plan_digest": digest_bytes(evidence_bytes(root, plan)), "policy_digest": sha_arg(policy_digest),
@@ -1645,10 +1629,8 @@ def read_scope_check(root: Path, workflow: str, ref: str, digest: str) -> dict:
     if not ref.startswith(RUNTIME_PREFIX + workflow + "-evidence/") or not ref.endswith(".json"):
         scope_error("Scope check must be canonical workflow JSON evidence", ref)
     value = evidence_json(root, ref, digest)
-    typed=value.get("contract")==SCOPE_CHECK_V2
-    if (set(value) != ((SCOPE_FIELDS|{"registration"} if typed else SCOPE_FIELDS) |
-                      ({"verification_revision"} if "verification_revision" in value else set()))
-            or value["contract"] not in (SCOPE_CHECK,SCOPE_CHECK_V2)
+    if (set(value) != (SCOPE_FIELDS | ({"verification_revision"} if "verification_revision" in value else set()))
+            or value["contract"] != SCOPE_CHECK
             or value["workflow_id"] != workflow or not isinstance(value["controls"], dict)
             or not isinstance(value["planned_paths"], list)
             or not all(isinstance(p, str) for p in value["planned_paths"])):
@@ -1673,58 +1655,30 @@ def read_scope_check(root: Path, workflow: str, ref: str, digest: str) -> dict:
         if (not isinstance(control,dict) or control.get("kind")!="worktree_plan"
                 or control.get("entry")!={"sha256":revision["proposed"]["sha256"],"mode":revision["mode"]}):
             scope_error("Verification revision control differs from exact approved bytes/mode",revision_path)
-    registered=None
-    if typed:
-        from knowledge_plan_controls import read_registration
-        record,_=read_registration(root,workflow,value["registration"])
-        registered=record["registration"]["controls"]
-        if {p:v for p,v in value["controls"].items() if isinstance(v,dict) and v.get("kind")!="ignored_runtime" and p!=revision_path}!=registered:
-            scope_error("Checked controls differ from retained registration",ref)
+    from knowledge_plan_controls import validate_control, validate_path_name
     for path, control in value["controls"].items():
         workspace_path(root, path, "Checked control")
         key = path.casefold()
         if (key in seen or key in folded and path!=revision_path or key.startswith(DOMAIN) or key == POLICY_PATH.casefold()
                 or key.split("/")[0] == ".git" or not isinstance(control, dict)
-                or set(control) != ({"kind","entry","index_entry","owner"} if typed and control.get("kind")!="ignored_runtime" and path!=revision_path
-                                    else {"kind","entry","index_entry"})):
+                or set(control) != {"kind","entry","index_entry"}):
             scope_error("Invalid checked control", path)
         seen.add(key)
         if control["kind"] == "ignored_runtime" and control["entry"] is None and control["index_entry"] is None:
             ignored_runtime_ref(root, workflow, path)
-        elif typed and path!=revision_path and control["kind"] in ("tracked_plan","untracked_plan","worktree_plan"):
-            from knowledge_plan_controls import validate_control
-            validate_control(control)
-            if not path.endswith(".md") or key.startswith(RUNTIME_PREFIX):
-                scope_error("Invalid typed planning control",path)
         elif control["kind"] in ("tracked_plan","worktree_plan"):
-            entry = control["entry"]
-            if (not path.endswith(".md") or key.startswith(RUNTIME_PREFIX)
-                    or (key.startswith(".agents/") and not key.startswith(".agents/plans/"))
-                    or (control["kind"]=="worktree_plan" and control["index_entry"] is not None)
-                    or (control["kind"]=="tracked_plan" and
-                        (not isinstance(control["index_entry"],str) or
-                         not re.fullmatch(r"100(?:644|755) (?:[0-9a-f]{40}|[0-9a-f]{64}) 0",control["index_entry"])))
-                    or not isinstance(entry, dict) or set(entry) != {"sha256", "mode"}
-                    or not isinstance(entry["sha256"], str)
-                    or not re.fullmatch(r"[0-9a-f]{64}", entry["sha256"])
-                    or type(entry["mode"]) is not int or not 0 <= entry["mode"] <= 0o7777):
-                scope_error("Invalid tracked control evidence", path)
+            validate_path_name(path)
+            validate_control(control)
         else:
             scope_error("Unknown checked control class", path)
     return value
 
 
 def verify_scope_controls(root: Path, checked: dict) -> None:
+    from knowledge_plan_controls import verify_control
     for path, control in checked["controls"].items():
-        if "owner" in control and control["kind"] in ("tracked_plan","untracked_plan","worktree_plan"):
-            from knowledge_plan_controls import verify_control
+        if control["kind"] != "ignored_runtime":
             verify_control(root,path,control)
-        elif control["kind"] in ("tracked_plan","worktree_plan"):
-            from knowledge_plan_controls import path_identity
-            path_identity(root,path)
-            if (baseline_entry(root,path)!=control["entry"] or
-                    git(root,"check-ignore","-q","--",path,allowed=(0,1)).returncode==0):
-                scope_error("Approved control content or mode changed",path)
 
 
 def scope_matches_intent(root: Path, receipt: dict, *, current: bool = False) -> dict | None:
@@ -1946,17 +1900,12 @@ def direct_plan_content_only(old_check, scope_check):
     if any(old_controls[key] != new_controls[key] for key in old_controls if key != plan):
         return False
     before, after = old_controls[plan], new_controls[plan]
-    if old_check.get("contract")!=scope_check.get("contract"):
+    if old_check.get("contract")!=SCOPE_CHECK or scope_check.get("contract")!=SCOPE_CHECK:
         return False
-    if old_check.get("contract")==SCOPE_CHECK_V2:
-        from knowledge_plan_controls import content_only
-        if before.get("kind") not in ("tracked_plan","untracked_plan","worktree_plan") or after.get("kind") not in ("tracked_plan","untracked_plan","worktree_plan"):
-            return False
-        if not content_only(before,after):
-            return False
-    elif before["kind"] not in ("tracked_plan","worktree_plan") or after["kind"] not in ("tracked_plan","worktree_plan"):
+    if before["kind"] not in ("tracked_plan","worktree_plan") or after["kind"] not in ("tracked_plan","worktree_plan"):
         return False
-    return (before["entry"]["mode"] == after["entry"]["mode"]
+    from knowledge_plan_controls import content_only
+    return (content_only(before,after)
             and before["entry"]["sha256"] == old_check["plan_digest"]
             and after["entry"]["sha256"] == scope_check["plan_digest"])
 

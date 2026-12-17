@@ -102,7 +102,7 @@ def resolve_explicit_report(root,state,reference,*,include_lineage=False):
     from knowledge_stage_evidence import logical_reference,CYCLE_SLOTS,pre_projection,yaml_ids
     from knowledge_core import closed
     from knowledge_delivery_revision import chain
-    from workflow_definition import b2_profile,requires_default
+    from workflow_definition import s_profile,requires_default
     slot,binding=logical_reference(reference)
     if binding!="explicit_evidence":
         reject("Explicit report resolution requires explicit_evidence")
@@ -125,7 +125,7 @@ def resolve_explicit_report(root,state,reference,*,include_lineage=False):
     if not requires_default(source_state):
         reject("Explicit source requires supported core workflow history")
     k=source_state["execution"]["project_knowledge"]
-    if not b2_profile(k):
+    if not s_profile(k):
         reject("Explicit source lacks supported immutable delivery revisions")
     records=closed(root,workflow,k,historical=True)
     matches=[(b,e) for b,e in records if b["dispatch_id"]==source["dispatch_id"]]

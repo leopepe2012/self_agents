@@ -40,11 +40,8 @@ def path_identity(root, value, field="impact_handoff.changed_files", index=0):
         raise ImpactError(f"Unsafe impact path {value!r}: {exc}") from exc
 
 
-DELTA_CONTRACT="impact-mutation-delta/v1"
-
-
-def committed_delta(root,workflow,boundary,resolution,receipt,*,historical=False):
-    """Check retained ordinary diagnostic and optional versioned post-state pin.
+def committed_delta(root,workflow,boundary,resolution):
+    """Read actual changed paths from the retained ordinary diagnostic.
 
     An accepted delivery disposition records actual mutation even when the
     proposed event failed. No-start, interrupted and rejected have unknown
@@ -55,84 +52,24 @@ def committed_delta(root,workflow,boundary,resolution,receipt,*,historical=False
     if (resolution.get("return_disposition","accepted")!="accepted"
             or resolution.get("outcome") not in ("accepted","failed") or not resolution.get("receipt")):
         return None
-    ordinary=pointer(root,workflow,committed_pointer(root,workflow,boundary,resolution,"diagnostic",
-                     historical=historical),historical=historical)
+    ordinary=pointer(root,workflow,committed_pointer(root,workflow,boundary,resolution,"diagnostic"))
     delta=ordinary.get("actual_changed_paths")
     if (not isinstance(delta,list) or any(not isinstance(p,str) or not relative_posix(p) for p in delta)
             or len(set(delta))!=len(delta) or not set(delta).issubset(boundary["allowed_paths"])
             or ordinary.get("baseline_ref")!=boundary["baseline"]["ref"]):
         raise ImpactError("Committed source delta evidence is malformed")
-    pin=receipt.get("mutation_delta")
-    if pin is not None:
-        if (not isinstance(pin,dict) or set(pin)!={"contract","baseline","changed_paths","post_workspace_digest","source_report"}
-                or pin["contract"]!=DELTA_CONTRACT or pin["baseline"]!=boundary["baseline"]
-                or pin["changed_paths"]!=sorted(delta)
-                or not isinstance(pin["post_workspace_digest"],str) or not re.fullmatch(r"[0-9a-f]{64}",pin["post_workspace_digest"])):
-            raise ImpactError("Committed mutation delta pin differs from verified boundary")
-        report=pin["source_report"]
-        if report is not None and (not isinstance(report,dict) or set(report)!={"ref","sha256"}
-                or not isinstance(report["ref"],str) or not relative_posix(report["ref"])
-                or not isinstance(report["sha256"],str) or not re.fullmatch(r"[0-9a-f]{64}",report["sha256"])):
-            raise ImpactError("Invalid committed source report identity")
-    return {"changed_paths":sorted(delta),"pin":pin}
-
-
-def capture_mutation_delta(root,state,boundary,actual):
-    """Pure proposal captured again during the existing resolution CAS."""
-    from check_knowledge_targets import capture_v2_baseline,strict_v6_git_boundary
-    from knowledge_core import controls_for_state
-    controls=controls_for_state(root,state)
-    strict_v6_git_boundary(root,controls)
-    baseline=boundary["baseline"]
-    evidence_bytes(root,baseline["ref"],baseline["sha256"])
-    post=canonical_digest(capture_v2_baseline(root,controls=controls,frontier=baseline))
-    if changed_paths_v2(root,baseline["ref"],controls=controls)!=set(actual):
-        raise ImpactError("Mutation delta changed during settlement")
-    source_report=None
-    ref=state["artifacts"].get("implementation_report")
-    if ref is not None:
-        target=path_identity(root,ref)
-        if target is not None:
-            source_report={"ref":ref,"sha256":digest_bytes(evidence_bytes(root,ref))}
-    if canonical_digest(capture_v2_baseline(root,controls=controls,frontier=baseline))!=post:
-        raise ImpactError("Workspace changed during mutation settlement")
-    return {"contract":DELTA_CONTRACT,"baseline":baseline,"changed_paths":sorted(actual),
-            "post_workspace_digest":post,"source_report":source_report}
-
-
-def testing_entry(root,state,k,records,source_state):
-    """Prove current TESTING source from actual persisted entry, not mutable marker."""
-    from knowledge_transition_history import verify_entry
-    from knowledge_result_lineage import committed_evidence_map
-    history=state.get("history",[])
-    indices=[i for i,h in enumerate(history) if h.get("to_state")=="TESTING"
-             and h.get("from_state") not in ("TESTING","BLOCKED")]
-    refs=k.get("transition_provenance",[])
-    if not indices or len(refs)!=len(history) or history[-1].get("to_state")!="TESTING":
-        raise ImpactError("Current testing entry provenance unavailable")
-    i=indices[-1]
-    _,proof=verify_entry(root,state,i,refs[i],strict=True,historical=False,
-                         retained=committed_evidence_map(root,state["workflow_id"],records,historical=False))
-    origin=history[i]["from_state"]
-    expected=origin if origin in ("IMPLEMENTATION","REMEDIATION") else (
-        "TEST_REMEDIATION" if origin in ("CODE_REVIEW","REMEDIATION_APPROVAL") else None)
-    if expected!=source_state:
-        raise ImpactError("Testing source marker differs from actual entry")
-    return i+1,proof
+    return sorted(delta)
 
 
 def authoritative_source(root, state_ref, state_sha256, source_state, source_ref):
-    """Read current settled parent/tester boundary; no search for older passes."""
-    from knowledge_core import context, closed, pointer, MUTATION, logical_slot
-    from workflow_definition import b4_profile
-    from check_knowledge_targets import capture_v2_baseline,strict_v6_git_boundary
+    """Read the current settled implementer boundary; never search for older passes."""
+    from knowledge_core import context, closed, MUTATION
+    from check_knowledge_targets import strict_v6_git_boundary
     import knowledge_worktree as worktree
     try:
         raw=evidence_bytes(root,state_ref,state_sha256)
         state=strict_json(raw,state_ref,"impact_state_invalid")
         k,intent,workflow=context(root,state)
-        from knowledge_stage_evidence import approved_plan_pointer
-        verification=approved_plan_pointer(root,state,"verification_plan") if b4_profile(k) else None
         ignored_runtime_ref(root,workflow,state_ref)
         if (state_ref!=f".agents/orchestration/runtime/{workflow}.json"
                 or state["current_state"]!="TESTING"
@@ -153,71 +90,33 @@ def authoritative_source(root, state_ref, state_sha256, source_state, source_ref
         for ordinal,(old,entry) in enumerate(records):
             if old["contract"]!=MUTATION:
                 continue
-            receipt=pointer(root,workflow,entry["receipt"]) if entry.get("receipt") else {}
-            evidence=committed_delta(root,workflow,old,entry,receipt)
+            delta=committed_delta(root,workflow,old,entry)
             item={"dispatch_id":old["dispatch_id"],"state":old["state"],
                   "boundary":entry["boundary"],"resolution":k["boundary_history"][ordinal],
-                  "outcome":entry["outcome"],"changed_paths":evidence["changed_paths"] if evidence else None,
-                  "mutation_delta":evidence["pin"] if evidence else None}
+                  "outcome":entry["outcome"],"changed_paths":delta}
             lineage.append(item)
-        def unknown(reason):
-            return {"identity":None,"baseline":None,"changed_paths":None,
-                    "mutation_lineage":lineage,"source_gap":reason,
-                    "verification_plan":verification,
-                    "state":{"ref":state_ref,"sha256":state_sha256}}
-        if b4_profile(k):
-            entry_sequence,proof=testing_entry(root,state,k,records,source_state)
-        else:
-            entry_sequence,proof=None,None
         if boundary["contract"]!=MUTATION:
-            if b4_profile(k) and source_state=="TEST_REMEDIATION":
-                if proof["entry"]["from_state"]=="CODE_REVIEW" and proof.get("resolution")!=k["boundary_history"][-1]:
-                    raise ImpactError("Test remediation entry differs from latest reviewer resolution")
-                # Review/approval is not a mutation. The upcoming tester has
-                # not yet made a committed correction; do not reuse prior delta.
-                return unknown("TEST_REMEDIATION_NOT_YET_SETTLED")
             raise ImpactError("Latest resolution is not a mutation source")
         if boundary["intent_digest"]!=k["intent"]["sha256"]:
             raise ImpactError("Latest mutation belongs to a superseded intent")
-        if boundary["role"]=="implementer":
-            if boundary["state"]!=source_state or resolution["outcome"]!="accepted":
-                raise ImpactError("Latest resolution is not the accepted current production source")
-            if proof is not None and proof.get("resolution")!=k["boundary_history"][-1]:
-                raise ImpactError("Production source differs from actual testing entry resolution")
-            adapter="settled_implementer_parent"
-        elif b4_profile(k) and boundary["role"]=="tester" and boundary["state"]=="TESTING":
-            if boundary["entry_sequence"]<entry_sequence or boundary["slot_id"]!=logical_slot(state,k["intent"]["sha256"]):
-                raise ImpactError("Tester mutation belongs to an earlier testing entry")
-            adapter="settled_tester_mutation"
-        else:
+        if boundary["role"]!="implementer":
             raise ImpactError("Unsupported current mutation source")
-        receipt=pointer(root,workflow,resolution["receipt"]) if resolution.get("receipt") else {}
-        evidence=committed_delta(root,workflow,boundary,resolution,receipt)
-        if evidence is None:
-            return unknown("UNSETTLED_OR_UNVERIFIED_MUTATION")
-        pin=evidence["pin"]
-        if b4_profile(k) and pin is None:
-            return unknown("MISSING_COMMITTED_MUTATION_DELTA_PIN")
+        if boundary["state"]!=source_state or resolution["outcome"]!="accepted":
+            raise ImpactError("Latest resolution is not the accepted current production source")
+        delta=lineage[-1]["changed_paths"]
+        if delta is None:
+            return {"identity":None,"baseline":None,"changed_paths":None,
+                    "mutation_lineage":lineage,"source_gap":"UNSETTLED_OR_UNVERIFIED_MUTATION",
+                    "state":{"ref":state_ref,"sha256":state_sha256}}
         report=path_identity(root,source_ref)
         if report is None:
             raise ImpactError("Current source report missing")
         report_pointer={"ref":source_ref,"sha256":digest_bytes(evidence_bytes(root,source_ref))}
-        if pin is not None:
-            if pin["source_report"] is None:
-                return unknown("SOURCE_REPORT_NOT_PINNED_AT_SETTLEMENT")
-            if pin["source_report"]!=report_pointer or canonical_digest(capture_v2_baseline(root,controls=controls,frontier=boundary["baseline"]))!=pin["post_workspace_digest"]:
-                raise ImpactError("Current source report or workspace bytes drifted after settlement")
-        if adapter=="settled_tester_mutation" and receipt.get("stage_dependencies",{}).get("source_change_ref")!=report_pointer:
-            raise ImpactError("Settled tester source differs from pinned execution-plan source")
         identity={"workflow_id":workflow,"dispatch_id":boundary["dispatch_id"],
                   "intent_digest":boundary["intent_digest"],"boundary":resolution["boundary"],
                   "resolution":k["boundary_history"][-1],"source_report":report_pointer}
-        if pin is not None:
-            identity.update(adapter=adapter,mutation_delta=pin)
-        return {"identity":identity,"baseline":boundary["baseline"],"changed_paths":evidence["changed_paths"],
-                "mutation_lineage":lineage,"source_gap":("UNPINNED_POST_MUTATION_SNAPSHOT" if pin is None else
-                    "FAILED_CURRENT_MUTATION" if resolution["outcome"]!="accepted" else None),
-                "verification_plan":verification,
+        return {"identity":identity,"baseline":boundary["baseline"],"changed_paths":delta,
+                "mutation_lineage":lineage,"source_gap":"UNPINNED_POST_MUTATION_SNAPSHOT",
                 "controls":controls,
                 "state":{"ref":state_ref,"sha256":state_sha256}}
     except (CheckError,OSError,ValueError,KeyError,TypeError,AttributeError) as exc:
@@ -394,14 +293,6 @@ def normalize(root, handoff, cli_paths, *, baseline_ref=None, baseline_sha256=No
         gap("PRIOR_STRUCTURAL_COMPLETENESS",prior_effective)
         rank={"unknown":0,"partial":1,"complete":2}
         effective=min((effective,prior_effective),key=rank.__getitem__)
-    if source and source.get("identity") and source["identity"].get("mutation_delta"):
-        from check_knowledge_targets import capture_v2_baseline,strict_v6_git_boundary
-        strict_v6_git_boundary(root,source.get("controls"))
-        identity=source["identity"]
-        report=identity["source_report"]
-        if (canonical_digest(capture_v2_baseline(root,controls=source.get("controls"),frontier=source["baseline"]))!=identity["mutation_delta"]["post_workspace_digest"]
-                or digest_bytes(evidence_bytes(root,report["ref"]))!=report["sha256"]):
-            raise ImpactError("Source workspace or report drifted during normalization")
     return {"changed_paths":sorted(actual),"declared_changed_paths":sorted(declared),
             "verified_consumer_paths":sorted(consumers),"matching_paths":sorted(actual|consumers),
             "legacy_semantic_consumers":semantic,"verified_consumer_symbols":sorted(set(verified_symbols)),

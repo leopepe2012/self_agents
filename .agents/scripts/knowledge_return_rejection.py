@@ -1,4 +1,4 @@
-"""B2 explicit rejection for objectively invalid result contracts/context evidence.
+"""S explicit rejection for objectively invalid result contracts/context evidence.
 
 Conservative recovery lane: actual native terminal, exact provisional candidate
 when present, no unresolved mutation/independent advisor checkpoint. No schema
@@ -7,7 +7,7 @@ failure is inferred to be an infrastructure exemption or ordinary return.
 import argparse
 import copy
 from check_knowledge_targets import CheckError, canonical_digest, capture_v2_baseline, changed_paths_v2, strict_v6_git_boundary
-from workflow_definition import b2_profile
+from workflow_definition import s_profile
 
 RESOLUTION_V2="knowledge-core-resolution/v2"
 REJECTION="knowledge-core-return-rejection/v1"
@@ -252,8 +252,8 @@ def proposal(root,state,request):
     from knowledge_delivery_revision import chain,current_revision
     import knowledge_worktree as worktree
     k,intent,workflow=context(root,state)
-    if not b2_profile(k):
-        reject("Explicit return rejection requires pinned B2 profile")
+    if not s_profile(k):
+        reject("Explicit return rejection requires pinned S profile")
     closed(root,workflow,k)
     active=k.get("outstanding_boundary") or k.get("expected_review")
     if not active or k.get("partial_recovery"):

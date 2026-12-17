@@ -13,18 +13,18 @@ class NormalizedFinalizationCompatibilityTests(unittest.TestCase):
     def test_w05a2b_live_normalization_requires_fresh_protected_implementation(self):
         from knowledge_core import finalization_normalizes, MUTATION
         from knowledge_finalization import CONTRACT, CONTRACT_V2
-        from workflow_definition import B1_CONTRACT_PROFILE, B2_CONTRACT_PROFILE, HARNESS_CONTRACT_PROFILE
+        from workflow_definition import S_CONTRACT_PROFILE, HARNESS_CONTRACT_PROFILE
         root=Path(".")
         workflow="wf-fixture"
         boundary={"contract":MUTATION,"state":"IMPLEMENTATION","role":"implementer",
                   "dispatch":{"ref":"dispatch","sha256":"a"*64}}
-        knowledge={"contract_profile":B2_CONTRACT_PROFILE}
+        knowledge={"contract_profile":S_CONTRACT_PROFILE}
         with patch("knowledge_core.pointer",return_value={"variant":"implementer.change"}):
             self.assertTrue(finalization_normalizes(root,workflow,knowledge,boundary,{},None))
             self.assertTrue(finalization_normalizes(root,workflow,knowledge,boundary,{},({},{"contract":CONTRACT_V2})))
             self.assertFalse(finalization_normalizes(root,workflow,knowledge,boundary,{},({},{"contract":CONTRACT})))
             self.assertFalse(finalization_normalizes(root,workflow,knowledge,boundary,{"acceptance":{}},None))
-            for profile in (None,B1_CONTRACT_PROFILE,HARNESS_CONTRACT_PROFILE):
+            for profile in (None,HARNESS_CONTRACT_PROFILE):
                 k={} if profile is None else {"contract_profile":profile}
                 self.assertFalse(finalization_normalizes(root,workflow,k,boundary,{},None))
             self.assertTrue(finalization_normalizes(root,workflow,knowledge,{**boundary,"state":"REMEDIATION"},{},None))
@@ -38,7 +38,7 @@ class NormalizedFinalizationCompatibilityTests(unittest.TestCase):
         import json
         from knowledge_core import finalization_normalizes, MUTATION
         from knowledge_finalization import CONTRACT, CONTRACT_V4
-        from workflow_definition import B1_CONTRACT_PROFILE,HARNESS_CONTRACT_PROFILE
+        from workflow_definition import HARNESS_CONTRACT_PROFILE
         dispatch={"result_contract":"result-contract/v1","variant":"implementer.change",
                   "invocation_kind":"workflow","dispatch_id":"fixture","agent":"implementer",
                   "workflow_id":"wf-fixture","current_state":"IMPLEMENTATION"}
@@ -46,7 +46,7 @@ class NormalizedFinalizationCompatibilityTests(unittest.TestCase):
         short={"result":{}}
         boundary={"contract":MUTATION,"state":"IMPLEMENTATION","role":"implementer","dispatch":{},"dispatch_id":"fixture"}
         request={"return":{}}
-        for profile in (None,B1_CONTRACT_PROFILE,HARNESS_CONTRACT_PROFILE):
+        for profile in (None,HARNESS_CONTRACT_PROFILE):
             k={} if profile is None else {"contract_profile":profile}
             def decide(raw,prepared=None,knowledge=k,req=request):
                 with patch("knowledge_core.pointer",side_effect=lambda *args,**kwargs:json.dumps(raw).encode() if kwargs.get("json") is False else dispatch):
@@ -61,8 +61,8 @@ class NormalizedFinalizationCompatibilityTests(unittest.TestCase):
 
     def test_w05a2b2_exact_protected_stage_variant_matrix(self):
         from knowledge_core import finalization_normalizes, MUTATION, REVIEW
-        from workflow_definition import B2_CONTRACT_PROFILE
-        knowledge={"contract_profile":B2_CONTRACT_PROFILE}
+        from workflow_definition import S_CONTRACT_PROFILE
+        knowledge={"contract_profile":S_CONTRACT_PROFILE}
         for contract,stage,role,variant in (
                 (MUTATION,"PREPARE_CODEBASE","implementer","implementer.prepare"),
                 (MUTATION,"PRE_IMPLEMENT_TESTING","tester","tester.pre"),
@@ -336,73 +336,9 @@ class LogicalArtifactBindingTests(unittest.TestCase):
         with self.assertRaises(CheckError):
             logical_reference(value)
 
-    def test_approved_verification_identity_and_retained_bytes(self):
-        import tempfile
-        import subprocess
-        from knowledge_plan_contract import verification_identity,verify_bound_verification,verify_retained_verification
-        from knowledge_delivery_revision import snapshot_ref
-        with tempfile.TemporaryDirectory() as folder:
-            root=Path(folder)
-            subprocess.run(["git","init","-q",str(root)],check=True)
-            (root/".gitignore").write_text(".agents/orchestration/runtime/\n",encoding="utf-8")
-            (root/".agents/orchestration/runtime/w-evidence").mkdir(parents=True)
-            (root/"plans").mkdir()
-            path=root/"plans/verification.md"
-            raw=b"VP-001 original\n"
-            path.write_bytes(raw)
-            state={"workflow_id":"w","artifacts":{"implementation_plan":"plans/implementation.md",
-                                                  "verification_plan":"plans/verification.md"}}
-            identity=verification_identity(root,state)
-            self.assertEqual(identity["snapshot"],snapshot_ref("w",identity["original"]["sha256"]))
-            plan={"contract":"knowledge-plan-check/v4","workflow_id":"w","plan_ref":"plans/implementation.md",
-                  "verification_plan":identity}
-            with self.assertRaises(CheckError):
-                verify_bound_verification(root,state,plan)
-            self.assertEqual(verify_bound_verification(root,state,plan,retain=True),identity["original"])
-            path.write_bytes(b"VP-001 edited\n")
-            with self.assertRaisesRegex(CheckError,"approved revision"):
-                verify_bound_verification(root,state,plan)
-            self.assertEqual(verify_retained_verification(root,plan,historical=True),raw)
-            (root/identity["snapshot"]["ref"]).write_bytes(b"corrupt")
-            with self.assertRaises(CheckError):
-                verify_retained_verification(root,plan,historical=True)
-            with self.assertRaises(CheckError):
-                verify_bound_verification(root,state,{**plan,"contract":"knowledge-plan-check/v3"})
-            state["artifacts"]["verification_plan"]="plans/missing.md"
-            with self.assertRaises(CheckError):
-                verification_identity(root,state)
-
-    def test_logical_requirement_output_and_foreign_legacy_rejection(self):
-        import tempfile
-        import subprocess
-        from knowledge_stage_evidence import logical_requirements,local_legacy_ref
-        with tempfile.TemporaryDirectory() as folder:
-            root=Path(folder)
-            subprocess.run(["git","init","-q",str(root)],check=True)
-            (root/".gitignore").write_text(".agents/orchestration/runtime/\n",encoding="utf-8")
-            state={"workflow_id":"w","current_state":"TESTING","artifacts":{}}
-            requirement={"artifact_slot":"test_report","binding":"current_cycle","case_id":"VP-001"}
-            decision={"case_id":"VP-001","mode":"execute","evidence_requirement":requirement}
-            plan={"selected_cases":{"direct":["VP-001"]},"decisions":[decision]}
-            self.assertEqual(logical_requirements(root,state,plan,"TESTING"),[])
-            self.assertEqual(local_legacy_ref(state,"plans/check.log"),"plans/check.log")
-            with self.assertRaises(CheckError):
-                local_legacy_ref(state,".agents/orchestration/runtime/foreign-evidence/test-report.json")
-            for bad in ({"artifact_slot":"pre_test_report"},{"case_id":"VP-002"},{"binding":"latest"}):
-                decision["evidence_requirement"]={**requirement,**bad}
-                with self.assertRaises(CheckError):
-                    logical_requirements(root,state,plan,"TESTING")
-            decision["evidence_requirement"]={**requirement,"binding":"explicit_evidence",
-                "source":{"workflow_id":"other","dispatch_id":"d","cycle_token":"t","delivery_revision":1,
-                          "pointer":{"ref":".agents/orchestration/runtime/other-evidence/core-artifact-"+"a"*64+".bin",
-                                     "sha256":"a"*64}}}
-            decision["mode"]="reuse"
-            with self.assertRaisesRegex(CheckError,"fresh execution required"):
-                logical_requirements(root,state,plan,"TESTING")
-
-    def test_approved_declaration_projection_and_explicit_pre_transport(self):
+    def test_approved_declaration_parser_is_standalone_and_confers_no_runtime_reuse(self):
         import json
-        from knowledge_stage_evidence import approved_evidence_requirements,verify_requirement_projection,logical_requirements,report_evidence_ref
+        from knowledge_stage_evidence import approved_evidence_requirements
         pre={"artifact_slot":"pre_test_report","binding":"current_cycle","case_id":"VP-001"}
         final={"artifact_slot":"test_report","binding":"current_cycle","case_id":"VP-001"}
         rows=[{"phase":"PRE_IMPLEMENT_TESTING","evidence_requirement":pre},
@@ -412,56 +348,11 @@ class LogicalArtifactBindingTests(unittest.TestCase):
         for raw in (b"\xff",b"static_reuse: invalid",block([{"phase":[],"evidence_requirement":pre}])):
             with self.assertRaises(CheckError):
                 approved_evidence_requirements(raw)
-        declared=approved_evidence_requirements(block(rows))
+        self.assertTrue(approved_evidence_requirements(block(rows)))
         self.assertEqual(approved_evidence_requirements(b"# Legacy VP-001"),{})
         for raw in (block(rows+rows),block(rows)[:-4],b"evidence_requirement: invalid",b"```yaml\nevidence_requirement: invalid\n```"):
             with self.assertRaises(CheckError):
                 approved_evidence_requirements(raw)
-        for phase,plan,field in (
-            ("PRE_IMPLEMENT_TESTING",{"obligations":[{"requirement_or_case_ids":["VP-001"],"evidence_requirement":pre}]},"obligations"),
-            ("TESTING",{"selected_cases":{"direct":["VP-001"]},"decisions":[{"case_id":"VP-001","evidence_requirement":final}]},"decisions")):
-            verify_requirement_projection(plan,phase,declared)
-            for rows in ([],[dict(plan[field][0],evidence_requirement={"artifact_slot":"verification_plan","binding":"approved_revision"})],plan[field]*2):
-                with self.assertRaisesRegex(CheckError,"omits or changes"):
-                    verify_requirement_projection({**plan,field:rows},phase,declared)
-        digest="a"*64
-        pointer={"ref":f".agents/orchestration/runtime/w-evidence/core-artifact-{digest}.bin","sha256":digest}
-        explicit={"artifact_slot":"test_report","binding":"explicit_evidence","case_id":"VP-001","source":{
-            "workflow_id":"w","dispatch_id":"d","cycle_token":"t","delivery_revision":1,"pointer":pointer}}
-        state={"workflow_id":"w","current_state":"PRE_IMPLEMENT_TESTING","execution":{"project_knowledge":{
-            "contract_profile":"knowledge-core/b4-v1","retry_policy":{}}}}
-        plan={"obligations":[{"requirement_or_case_ids":["VP-001"],"mode":"execute","evidence_requirement":explicit}]}
-        with patch("knowledge_artifact_history.resolve_explicit_report",return_value={"pointer":pointer}) as resolver:
-            self.assertEqual(logical_requirements(Path("."),state,plan,"PRE_IMPLEMENT_TESTING"),[pointer])
-            resolver.assert_called_once()
-        with self.assertRaisesRegex(CheckError,"Historical input"):
-            report_evidence_ref(state,plan,pointer["ref"])
-        plan["obligations"][0]["mode"]="reuse"
-        with self.assertRaisesRegex(CheckError,"fresh execution required"):
-            logical_requirements(Path("."),state,plan,"PRE_IMPLEMENT_TESTING")
-
-    def test_typed_current_cycle_report_cannot_change_execution_mode(self):
-        from knowledge_stage_evidence import verify_final_report
-        state={"workflow_id":"w","current_state":"TESTING","testing":{"source_state":"IMPLEMENTATION"},
-               "execution":{"project_knowledge":{"contract_profile":"knowledge-core/b4-v1","retry_policy":{}}},
-               "artifacts":{"verification_plan":"vp.md","test_execution_plan":"plan.json"}}
-        plan={"source_change_ref":"change.md","selected_cases":{"direct":["VP-001"]},
-              "decisions":[{"case_id":"VP-001","mode":"execute","evidence_requirement":{
-                  "artifact_slot":"test_report","binding":"current_cycle","case_id":"VP-001"}}]}
-        row={"case_id":"VP-001","result":"passed","evidence_mode":"reused","evidence_refs":["check.log"],
-             "origin_evidence_ref":"check.log","validity_rationale":"claimed valid"}
-        report={"status":"passed","verification_plan_ref":"vp.md","test_execution_plan_ref":"plan.json",
-                "source_change_ref":"change.md","testing_source_state":"IMPLEMENTATION","case_results":[row],
-                "conclusion":{"result":"passed","blocking_failures":[]},"failures":[]}
-        with patch("knowledge_stage_evidence.evidence_bytes",return_value=b"fixture"):
-            with self.assertRaisesRegex(CheckError,"Typed execution decision differs"):
-                verify_final_report(Path("."),state,plan,report)
-            row["evidence_mode"]="executed"
-            row.pop("origin_evidence_ref")
-            self.assertEqual(verify_final_report(Path("."),state,plan,report),set())
-            plan["decisions"][0]["mode"]="reuse"
-            with self.assertRaisesRegex(CheckError,"Typed execution decision differs"):
-                verify_final_report(Path("."),state,plan,report)
 
     def test_current_cycle_absent_output_missing_input_and_instance_isolation(self):
         import json
@@ -1650,7 +1541,7 @@ class S3bFinalGateTests(unittest.TestCase):
 
     def test_vp001_only_fresh_s_gains_units_and_chains(self):
         """VP-001: S admits a fresh three-owner plan; retrofit, other profiles, standalone chains and knowledge transfers refuse."""
-        from workflow_definition import S_CONTRACT_PROFILE, FLEX_CONTRACT_PROFILE
+        from workflow_definition import S_CONTRACT_PROFILE, HARNESS_CONTRACT_PROFILE
         from knowledge_execution_units import require_supported_execution
         plan, _ = self.chain_plan([self.A, self.B, self.C], self.P, {})
         plan = {**plan, "outcome": "enabled_no_capture_required", "previous_intent_digest": None}
@@ -1659,7 +1550,7 @@ class S3bFinalGateTests(unittest.TestCase):
         for name, knowledge, changed in (
                 ("S retrofit with a previous intent", {"contract_profile": S_CONTRACT_PROFILE}, {"previous_intent_digest": "b" * 64}),
                 ("S with a revision proof", {"contract_profile": S_CONTRACT_PROFILE}, {"unit_revision": {}}),
-                ("F profile", {"contract_profile": FLEX_CONTRACT_PROFILE}, {}),
+                ("Harness profile", {"contract_profile": HARNESS_CONTRACT_PROFILE}, {}),
                 ("unprofiled three-owner chain", {}, {})):
             with self.subTest(refused=name):
                 with self.assertRaises(CheckError) as caught:
@@ -2535,20 +2426,41 @@ class S3bFinalGateTests(unittest.TestCase):
             if complete:
                 e.update({"return": {"ref": "r"}, "acceptance": {"ref": "a"}, "receipt": {"ref": "c"}, "claim": {"ref": "l"}})
             return b, e
+        # Real retained-authority check over a coherent evidence chain (no private function is patched):
+        # every boundary shares one approval, intent and plan identity unless a case alters it.
+        approval = {"approved_scope": ["src/a.py"], "approved_verification_scope": ["tests/a.py"],
+                    "knowledge_approval_ref": "approval"}
+        provenance = {"approval": approval, "intent": {"ref": "intent", "sha256": self.D},
+                      "plan_check": {"ref": "plan-check"}, "contract_profile": S_CONTRACT_PROFILE}
+        evidence = {"provenance": provenance,
+                    "plan-check": {"scope_check": {"ref": "scope"}, "planned_paths": ["src/a.py"],
+                                   "plan_ref": "plan.md", "plan_digest": "c" * 64},
+                    "scope": {"control_artifacts": []}}
+        def fake_pointer(root, workflow, value, *, json=True, historical=False):
+            return evidence[value["ref"]]
+        def authored(b):
+            return {**b, "intent_provenance": {"ref": "provenance"}, "approval_snapshot": approval}
         def attempt(records, prior, n):
-            boundary = {"dispatch_id": "t%d" % n, "state": "TESTING", "role": "tester", "intent_digest": self.D,
-                        "slot_id": "t", "attempt": n, "entry_sequence": 2}
-            with patch("knowledge_core.flex_retry_authority") as authority:
+            boundary = authored({"dispatch_id": "t%d" % n, "state": "TESTING", "role": "tester", "intent_digest": self.D,
+                                 "slot_id": "t", "attempt": n, "entry_sequence": 2})
+            records = [(authored(b), e) for b, e in records]
+            prior = [(authored(b), e) for b, e in prior]
+            with patch("knowledge_core.pointer", side_effect=fake_pointer), \
+                    patch("knowledge_plan_contract.retained_revision_identity", return_value={"sha256": "d" * 64}):
                 core.check_dispatch_schedule(k, schedule, boundary, records, prior, root=self.root, workflow="w")
-            return authority
         first = tester(1)
         with self.subTest(case="qualified retry derives the accepted writer from the unit schedule"):
-            authority = attempt([writer, first], [first], 2)
-            authority.assert_called_once()
-            self.assertEqual(authority.call_args.args[6], "dW")
+            attempt([writer, first], [first], 2)
         with self.subTest(case="ordinal above two stays eligible while the predecessor chain is qualified"):
             second = tester(2)
-            self.assertTrue(attempt([writer, first, second], [first, second], 3).called)
+            attempt([writer, first, second], [first, second], 3)
+        with self.subTest(case="changed retained authority refuses a qualified retry"):
+            evidence["provenance"] = {**provenance, "approval": {**approval, "knowledge_approval_ref": "other"}}
+            try:
+                with self.assertRaises(CheckError):
+                    attempt([writer, first], [first], 2)
+            finally:
+                evidence["provenance"] = provenance
         # The accepted writer is derived from the unit schedule, so a disqualified predecessor or a writer
         # accepted only after the failure is retry_not_eligible, while no writer at all is the writer frontier.
         for name, records, prior, code in (
@@ -2561,14 +2473,9 @@ class S3bFinalGateTests(unittest.TestCase):
                 ("writer accepted only after the failed tester", [first, writer], [first], "retry_not_eligible"),
                 ("no accepted writer", [first], [first], "staging_deadline_reached")):
             with self.subTest(refusal=name):
-                with patch("knowledge_core.flex_retry_authority") as authority, self.assertRaises(CheckError) as caught:
-                    core.check_dispatch_schedule(k, schedule, {"dispatch_id": "t2", "state": "TESTING", "role": "tester",
-                                                               "intent_digest": self.D, "slot_id": "t", "attempt": 2,
-                                                               "entry_sequence": 2},
-                                                 records, prior, root=self.root, workflow="w")
+                with self.assertRaises(CheckError) as caught:
+                    attempt(records, prior, 2)
                 self.assertEqual(caught.exception.code, code)
-                authority.assert_not_called()
-
 
 
 if __name__ == "__main__":

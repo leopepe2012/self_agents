@@ -5,7 +5,7 @@ import copy
 from check_knowledge_targets import CheckError, canonical_digest
 from knowledge_core import pointer, ROLES, logical_slot
 from knowledge_provenance import store
-from workflow_definition import profile_history_required, core_contract_profile, b_family_profile, s_profile
+from workflow_definition import profile_history_required, core_contract_profile, s_profile
 
 CORE=set(ROLES)|{"CODE_REVIEW"}
 
@@ -386,8 +386,7 @@ def verify_entry(root,state,i,ref,*,strict,historical,new_write=False,retained=N
             or (i and history[i-1].get("to_state")!=h.get("from_state"))):
         reject("Historical ordinary transition entry differs")
     d=pointer(root,workflow,effective_pointer(effective,h["ordinary_decision"]),historical=historical)
-    validate_decision(d,workflow,h,strict=strict,
-                      new_write=new_write or bool(b_family_profile(k)))
+    validate_decision(d,workflow,h,strict=strict,new_write=new_write)
     from knowledge_result_lineage import retained_evidence_pointer
     for p in d["evidence"]:
         pointer(root,workflow,retained_evidence_pointer(p,retained or {}),json=False,historical=historical)
@@ -423,15 +422,6 @@ def verify_entry(root,state,i,ref,*,strict,historical,new_write=False,retained=N
             if (strict or entry.get("plan_check") is not None) and (
                     not entry.get("plan_check") or entry["plan_check"]!=v.get("plan_check")):
                 reject("Historical approval differs from the presented plan check")
-        if b_family_profile(k):
-            plan=pointer(root,workflow,v["plan_check"],historical=historical)
-            from knowledge_plan_contract import verify_plan_contract
-            scope=pointer(root,workflow,plan["scope_check"],historical=historical)
-            verify_plan_contract(k,plan,scope)
-            rows=plan["preparation"]["declaration"]["targets"]
-            if (bool(rows)!=(target=="PREPARE_CODEBASE")
-                    or any(row["path"] not in approval.get("approved_scope",[]) for row in rows.values())):
-                reject("Historical approval route differs from pinned preparation declaration")
     if "explicit_user" in h["guard"]:
         key,status={"DESIGN_REVIEW":("design_approval_ref","status"),
                     "REMEDIATION_APPROVAL":("remediation_approval_ref","remediation_status")}.get(source,("knowledge_approval_ref","status"))

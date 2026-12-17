@@ -359,24 +359,28 @@ except Exception as exc:
 """
 
 
-@unittest.skipUnless(default_live_enabled(), "F retirement races require active v6")
+@unittest.skipUnless(default_live_enabled(), "S retirement races require active v6")
 class CrossProcessRetirementTests(unittest.TestCase):
-    """AC-001/002/003/007: the shared publication guard serializes F retirement.
+    """AC-001/002/003/007: the shared publication guard serializes S retirement.
 
-    The fixture is a genuinely bootstrapped F delivery captured immediately
-    after an unused PRE open. Real subprocesses contend for the same guard and
-    state CAS; no sleep-based ordering is used.
+    The fixture is a genuinely bootstrapped S delivery captured immediately
+    after an unused PRE open, under the fixture-local writer switch (children
+    included). Real subprocesses contend for the same guard and state CAS; no
+    sleep-based ordering is used.
     """
 
     @classmethod
     def setUpClass(cls):
         from test_knowledge_candidate_integration import core_lifecycle_captures
-        cls.capture = core_lifecycle_captures(flex=True)["flex_pre_open_pre_implement_testing"]
+        cls.capture = core_lifecycle_captures(s_limits={})["s_pre_open_pre_implement_testing"]
 
     def setUp(self):
-        from test_knowledge_candidate_integration import remove_git_dir
+        from test_knowledge_candidate_integration import remove_git_dir, s_writer_enabled
         from test_check_knowledge_targets import WORKFLOW_ID
-        self.root = Path(tempfile.mkdtemp(prefix="flex-retirement-race-")).resolve()
+        guard = s_writer_enabled()
+        guard.__enter__()
+        self.addCleanup(guard.__exit__, None, None, None)
+        self.root = Path(tempfile.mkdtemp(prefix="s-retirement-race-")).resolve()
         self.addCleanup(remove_git_dir, self.root)
         shutil.copytree(self.capture, self.root, dirs_exist_ok=True)
         self.workflow = WORKFLOW_ID
@@ -408,15 +412,13 @@ class CrossProcessRetirementTests(unittest.TestCase):
         return json.loads(self.state_path.read_text(encoding="utf-8"))["execution"]["project_knowledge"]
 
     def test_held_guard_blocks_marker_publication_and_retirement(self):
+        # Native publication contention is exercised through the committed guard in
+        # test_knowledge_core_task_guard.mjs (s_native_publication); this is the unused-PRE retirement race only.
         holder = subprocess.Popen([sys.executable, "-c", HOLDER_SCRIPT, str(SCRIPTS), str(self.state_path)],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                   text=True, encoding="utf-8")
-        request = {"workflow_id": self.workflow, "state_sha256": self.sha, "owner": "a" * 64,
-                   "operation": "lifecycle", "value": {}, "raw": "{}"}
         try:
             self.assertEqual(holder.stdout.readline().strip(), "held")
-            with self.assertRaises(FileExistsError):
-                lease.publish_flex_native(self.root, request)
             before = self.state_path.read_bytes()
             refused = self.abandon(self.token, self.sha)
             self.assertNotEqual(refused.returncode, 0, refused.stdout + refused.stderr)
@@ -427,10 +429,6 @@ class CrossProcessRetirementTests(unittest.TestCase):
             holder.stdin.flush()
             _, holder_stderr = holder.communicate(timeout=60)
         self.assertEqual(holder.returncode, 0, holder_stderr)
-        # Released: the same publication reaches its own authority refusal.
-        with self.assertRaises(Exception) as caught:
-            lease.publish_flex_native(self.root, request)
-        self.assertNotIsInstance(caught.exception, FileExistsError)
         committed = self.abandon(self.token, self.sha)
         self.assertEqual(committed.returncode, 0, committed.stdout + committed.stderr)
         knowledge = self.knowledge()

@@ -1,11 +1,11 @@
-"""B3 authenticated external infrastructure-only evidence adapter.
+"""S authenticated external infrastructure-only evidence adapter.
 
 The existing independently provisioned recovery authority signs a distinct
 statement type. It must observe the actual runner/provider event and establish
 that task execution did not occur. This is an opt-in external assertion, not
 automatic native error classification. No private key is handled by the core.
 Local authority and operator cessation are never eligible.
-The typed-retry capability covers B3, B4 and S; for S a verified infrastructure
+A verified infrastructure
 absence releases only E and its replacement uses the infrastructure allowance.
 """
 from check_knowledge_targets import CheckError, baseline_matches
@@ -23,9 +23,9 @@ def verify(root, workflow, k, boundary, resolution, *, historical=False, live=Fa
     from knowledge_core import pointer, MUTATION
     from knowledge_owner_recovery import authority, verify_signature
     from knowledge_lifecycle import verify_retained
-    from workflow_definition import b3_profile
+    from workflow_definition import s_profile
     chain=resolution.get("native_lifecycle") or {}
-    if (not b3_profile(k) or boundary.get("contract")!=MUTATION
+    if (not s_profile(k) or boundary.get("contract")!=MUTATION
             or resolution.get("outcome")!="interrupted"
             or resolution.get("return_disposition")!="not_delivered"
             or not resolution.get("claim") or not boundary.get("native_owner")

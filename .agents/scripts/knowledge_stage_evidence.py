@@ -197,121 +197,6 @@ def approved_evidence_requirements(raw,*,reuse_policies=False):
     return policies if reuse_policies else declarations
 
 
-def verify_requirement_projection(plan,phase,declarations):
-    """Selected cases cannot omit, replace or duplicate approved requirements."""
-    expected={case:requirement for (stage,case),requirement in declarations.items() if stage==phase}
-    if not expected:
-        return
-    rows=plan.get("obligations" if phase=="PRE_IMPLEMENT_TESTING" else "decisions",[])
-    if not isinstance(rows,list) or any(not isinstance(row,dict) for row in rows):
-        reject("Invalid execution-plan requirement projection")
-    if phase=="TESTING":
-        selected=plan.get("selected_cases")
-        if not isinstance(selected,dict):
-            reject("Missing selected cases for approved requirement projection")
-        required={case for case in expected if any(isinstance(ids,list) and case in ids for ids in selected.values())}
-        identities=lambda row:[row.get("case_id")]
-    else:
-        required=set(expected)
-        identities=lambda row:row.get("requirement_or_case_ids",[])
-    for case in required:
-        matches=[row for row in rows if isinstance(identities(row),list) and case in identities(row)]
-        if len(matches)!=1 or matches[0].get("evidence_requirement")!=expected[case]:
-            reject("Execution plan omits or changes approved evidence requirement: "+case)
-
-
-def row_requirements(row):
-    for field in ("evidence_requirement","historical_input"):
-        if field in row:
-            ref=row[field]
-            slot,binding=logical_reference(ref)
-            if field=="historical_input" and binding!="explicit_evidence":
-                reject("Historical input requires explicit_evidence binding")
-            yield ref,slot,binding
-
-
-def logical_requirements(root,state,plan,phase):
-    """Consume selected execution-plan requirements; return pointer-only inputs.
-
-    Output requirements do not read a report before dispatch. Explicit evidence
-    is identity-only for execute; the narrow static reuse path revalidates H13
-    freshness and approval, retaining exact pointer-only dependencies.
-    """
-    from knowledge_artifact_history import resolve_explicit_report
-    slots=CYCLE_SLOTS[phase]
-    rows=plan.get("obligations" if phase=="PRE_IMPLEMENT_TESTING" else "decisions",[])
-    if not isinstance(rows,list):
-        reject("Execution-plan requirements must be a list")
-    pointers={}
-    for row in rows:
-        if not isinstance(row,dict):
-            reject("Invalid execution-plan requirement row")
-        for ref,slot,binding in row_requirements(row):
-            case=ref.get("case_id")
-            if phase=="TESTING":
-                assigned=row.get("case_id")
-                selected=plan.get("selected_cases",{})
-                if (not isinstance(assigned,str) or not assigned
-                        or case not in (None,assigned)
-                        or not isinstance(selected,dict)
-                        or not any(isinstance(ids,list) and assigned in ids for ids in selected.values())):
-                    reject("Logical requirement does not match selected case")
-            else:
-                identities=row.get("requirement_or_case_ids",[])
-                if case is not None and (not isinstance(identities,list) or case not in identities):
-                    reject("Logical requirement does not match PRE obligation")
-                assigned=case
-            if binding=="current_cycle":
-                if slot not in slots[:2]:
-                    reject("Logical current-cycle requirement differs from tester phase")
-                if slot==slots[1]:
-                    tester_output_target(root,{**state,"current_state":phase},ref)
-                    continue
-                pointer=artifact_pointer(root,state,slot)
-            elif binding=="approved_revision":
-                pointer=approved_plan_pointer(root,state,slot)
-            else:
-                if not assigned:
-                    reject("Explicit PRE input requires exact case identity")
-                exact={**ref,"case_id":assigned}
-                if row.get("mode")=="reuse" and phase=="TESTING":
-                    from knowledge_reuse_freshness import validate_explicit_reuse
-                    proof=validate_explicit_reuse(root,state,plan,row)
-                    for item in proof["inputs"]:
-                        if item["ref"] in pointers and pointers[item["ref"]]!=item:
-                            reject("Conflicting logical evidence pointers")
-                        pointers[item["ref"]]=item
-                    pointer=proof["report"]
-                elif row.get("mode")=="execute":
-                    pointer=resolve_explicit_report(root,state,exact)["pointer"]
-                else:
-                    reject("Explicit evidence is identity-only; fresh execution required")
-            if pointer["ref"] in pointers and pointers[pointer["ref"]]!=pointer:
-                reject("Conflicting logical evidence pointers")
-            pointers[pointer["ref"]]=pointer
-    return [pointers[key] for key in sorted(pointers)]
-
-
-def report_evidence_ref(state,plan,ref,*,origin=False):
-    """A historical report is context, never proof of fresh execution."""
-    from workflow_definition import b4_profile
-    if not b4_profile(state.get("execution",{}).get("project_knowledge",{})):
-        return ref
-    local_legacy_ref(state,ref)
-    phase=state["current_state"]
-    rows=plan.get("obligations" if phase=="PRE_IMPLEMENT_TESTING" else "decisions",[])
-    for row in rows:
-        for value,_,binding in row_requirements(row):
-            if binding=="explicit_evidence" and ref==value["source"]["pointer"]["ref"]:
-                reject("Historical input cannot be reported as fresh execution evidence")
-    prefix=f".agents/orchestration/runtime/{state['workflow_id']}-evidence/"
-    if ref in {prefix+slots[2] for slots in CYCLE_SLOTS.values()}:
-        reject("Canonical tester report cannot prove its own execution")
-    if origin and ref.startswith(prefix+"core-artifact-") and ref.endswith(".bin"):
-        reject("Untyped immutable origin requires explicit freshness validation pending H13")
-    return ref
-
-
 def tester_cycle_bindings(root,state,token):
     """Read-only dispatch projection; existing core plan/input pins remain authoritative."""
     phase=state.get("current_state")
@@ -320,39 +205,10 @@ def tester_cycle_bindings(root,state,token):
         reject("Current tester phase and cycle token required")
     plan_slot,report_slot,_=slots
     inputs={plan_slot:{"binding":"current_cycle","pointer":artifact_pointer(root,state,plan_slot)}}
-    from workflow_definition import b4_profile
-    if b4_profile(state.get("execution",{}).get("project_knowledge",{})):
-        for slot in sorted(LOGICAL_PLAN_SLOTS):
-            inputs[slot]={"binding":"approved_revision","pointer":approved_plan_pointer(root,state,slot)}
     return {"contract":"artifact-bindings/v1","workflow_id":state["workflow_id"],"phase":phase,"cycle_token":token,
             "inputs":inputs,
             "outputs":{report_slot:{"binding":"current_cycle","cycle_token":token,
                 "target":tester_output_target(root,state,{"artifact_slot":report_slot,"binding":"current_cycle"})}}}
-
-
-def approved_plan_pointer(root,state,slot):
-    """Resolve only the active approved revision, not an unbound plan slot."""
-    from knowledge_core import pointer
-    from knowledge_plan_contract import verify_bound_verification,verify_live_plan
-    k=state["execution"]["project_knowledge"]
-    workflow=state["workflow_id"]
-    plan=pointer(root,workflow,k["plan_check"])
-    intent=pointer(root,workflow,k["intent"])
-    scope=pointer(root,workflow,plan["scope_check"])
-    verify_live_plan(root,k,plan,scope)
-    if (plan["workflow_id"]!=workflow or intent.get("workflow_id")!=workflow
-            or plan["scope_check"]!={"ref":intent.get("scope_check_ref"),"sha256":intent.get("scope_check_digest")}
-            or intent.get("approval_ref")!=state["approval"].get("knowledge_approval_ref")
-            or state["approval"].get("status") not in ("approved","granted")
-            or any(plan.get(field)!=intent.get(field) for field in ("plan_ref","plan_digest","planned_paths","previous_intent_digest"))
-            or state["artifacts"].get("implementation_plan")!=plan["plan_ref"]):
-        reject("Logical plan binding differs from active approved intent")
-    verification=verify_bound_verification(root,state,plan)
-    if slot=="verification_plan":
-        return verification
-    if slot=="implementation_plan":
-        return {"ref":plan["plan_ref"],"sha256":plan["plan_digest"]}
-    reject("Unknown approved planning slot")
 
 
 def artifact_pointer(root,state,slot):
@@ -377,11 +233,6 @@ def tester_plan(root,state):
         reject("Current tester execution plan differs from open cycle")
     if state["execution"].get("dispatch_return",{}).get("inputs")!=tester_inputs(root,state):
         reject("Tester input evidence changed after open")
-    from workflow_definition import b4_profile
-    if b4_profile(state["execution"].get("project_knowledge",{})):
-        # Re-derive at every existing live core plan check (prepare/claim/seal/
-        # resolve), not from the nonauthoritative dispatch envelope.
-        tester_cycle_bindings(root,state,state["execution"]["dispatch_return"].get("cycle_token"))
     return ref
 
 
@@ -394,7 +245,7 @@ def string_ids(values,label):
 FAILURE_CLASSES={"production_code","test_artifact","environment_or_tooling","verification_plan_gap","unknown"}
 
 
-def verify_final_report(root,state,plan,report,*,require_success=True,reuse_paths=None):
+def verify_final_report(root,state,plan,report,*,require_success=True):
     """Shared final delivery checks; only success requires all selected cases passed."""
     slots=state["artifacts"]
     status=report.get("status")
@@ -483,43 +334,11 @@ def verify_final_report(root,state,plan,report,*,require_success=True,reuse_path
         refs=row.get("evidence_refs",[])
         if not isinstance(refs,list) or (observed and not refs):
             reject("Case evidence references required")
-        from workflow_definition import b4_profile
-        explicit=None
-        if b4_profile(state.get("execution",{}).get("project_knowledge",{})):
-            decisions=[d for d in plan.get("decisions",[]) if isinstance(d,dict) and d.get("case_id")==row["case_id"]]
-            typed=[d for d in decisions if any(row_requirements(d))]
-            if typed:
-                if len(decisions)!=1:
-                    reject("Ambiguous typed case decision")
-                decision=typed[0]
-                if observed and (decision.get("mode") not in ("execute","reuse")
-                        or (mode=="reused")!=(decision["mode"]=="reuse")):
-                    reject("Typed execution decision differs from report evidence mode")
-                if any(binding=="explicit_evidence" for _,_,binding in row_requirements(decision)):
-                    explicit=decision
-        if explicit is not None and mode=="reused":
-            from knowledge_reuse_freshness import validate_explicit_reuse
-            proof=validate_explicit_reuse(root,state,plan,explicit)
-            origin=proof["origin"]["ref"]
-            if (row["result"]!="passed" or not row.get("validity_rationale")
-                    or row.get("origin_evidence_ref")!=origin or refs!=[origin]):
-                reject("Explicit reuse report must identify the original executed log")
-            evidence_bytes(root,origin,proof["origin"]["sha256"])
-            if reuse_paths is not None:
-                reuse_paths.add(origin)
-            continue
         for ref in string_ids(refs,"case evidence"):
-            evidence_bytes(root,report_evidence_ref(state,plan,ref))
+            evidence_bytes(root,ref)
         if mode=="reused":
             if row["result"]!="passed" or not row.get("validity_rationale") or not row.get("origin_evidence_ref"):
                 reject("Reused case lacks valid passed origin and assessment")
-            from workflow_definition import b4_profile
-            if b4_profile(state.get("execution",{}).get("project_knowledge",{})):
-                report_evidence_ref(state,plan,row["origin_evidence_ref"],origin=True)
-                for decision in plan.get("decisions",[]):
-                    if (isinstance(decision,dict) and decision.get("case_id")==row["case_id"]
-                            and any(binding=="explicit_evidence" for _,_,binding in row_requirements(decision))):
-                        reject("Explicit evidence requires verified freshness and original execution")
             evidence_bytes(root,row["origin_evidence_ref"])
     return {row["classification"] for row in failures}
 
@@ -719,12 +538,6 @@ def verify_pre_report(root,state,plan,raw,result,*,require_success=True):
         observation=yaml_scalar(row.get("observation",""))
         if observation not in ("expected_red","passed","not_executed","blocked") or (status=="ready" and observation=="blocked"):
             reject("PRE contains invalid or blocked observation")
-        from workflow_definition import b4_profile
-        if b4_profile(state.get("execution",{}).get("project_knowledge",{})):
-            explicit=any(binding=="explicit_evidence" and value.get("case_id") in by_id[aid]["requirement_or_case_ids"]
-                         for obligation in obligations for value,_,binding in row_requirements(obligation))
-            if explicit and observation=="not_executed":
-                reject("Explicit PRE input requires a fresh observation pending H13")
         if observation=="not_executed":
             reason = row.get("reason", "")
             if not reason or not reason.strip() or not yaml_scalar(reason).strip():
@@ -732,7 +545,7 @@ def verify_pre_report(root,state,plan,raw,result,*,require_success=True):
         observed.append(aid)
         if row.get("evidence_refs"):
             for ref in yaml_ids(row["evidence_refs"]):
-                evidence_bytes(root,report_evidence_ref(state,plan,ref))
+                evidence_bytes(root,ref)
     if len(observed)!=len(set(observed)) or (status=="ready" and set(observed)!=set(by_id)):
         reject("PRE observations do not cover each manifest entry")
     return classes
@@ -805,7 +618,6 @@ def validate_tester_delivery(root,state,raw,*,result=None,event=None):
     token=block.get("cycle_token")
     plan_ref=tester_plan(root,state)
     plan=pointer(root,state["workflow_id"],plan_ref)
-    reuse_paths=set()
     if phase=="PRE_IMPLEMENT_TESTING":
         report=pre_projection(raw)
         projection={"cycle_token":token,"manifest_ref":state["artifacts"].get("base_spec_test_manifest")}
@@ -815,7 +627,7 @@ def validate_tester_delivery(root,state,raw,*,result=None,event=None):
         report=strict_json(raw,"test-report.json","candidate_stage_evidence_invalid")
         if not isinstance(report,dict):
             reject("Final report must be an object")
-        classes=verify_final_report(root,state,plan,report,require_success=False,reuse_paths=reuse_paths)
+        classes=verify_final_report(root,state,plan,report,require_success=False)
 
     if not isinstance(token,str) or not token or report.get("cycle_token")!=token:
         reject("Tester report differs from current cycle token")
@@ -831,17 +643,13 @@ def validate_tester_delivery(root,state,raw,*,result=None,event=None):
     if phase=="PRE_IMPLEMENT_TESTING" and report["manifest_ref"] is not None:
         refs["manifest"]=artifact_pointer(root,state,"base_spec_test_manifest")
     paths=tester_report_evidence_paths(report,pre=phase=="PRE_IMPLEMENT_TESTING")
-    from workflow_definition import b4_profile
-    if b4_profile(state.get("execution",{}).get("project_knowledge",{})):
-        for path in paths-reuse_paths:
-            local_legacy_ref(state,path)
     refs["report_evidence"]=[dependency_pointer(root,ref) for ref in sorted(paths)]
     # New non-protected closes pin the exact output dependencies as well as
     # the report. An absent pin on an already sealed legacy cycle retains its
     # original semantics; protected profiles continue to use delivery_revision.
     if "delivery_dependencies" in block:
-        from workflow_definition import b2_profile
-        if (b2_profile(state["execution"]["project_knowledge"])
+        from workflow_definition import s_profile
+        if (s_profile(state["execution"]["project_knowledge"])
                 or block.get("last_verdict")!="delivered"
                 or not isinstance(block.get("delivered_report"),dict)
                 or block["delivered_report"].get("sha256")!=digest_bytes(raw)
@@ -973,10 +781,6 @@ def preparation_targets(root,state):
     """Read approved preparation using the same prospective parser."""
     ref=state["artifacts"].get("implementation_plan")
     raw=evidence_bytes(root,ref)
-    from workflow_definition import b_family_profile
-    k=state.get("execution",{}).get("project_knowledge",{})
-    if b_family_profile(k):
-        parse_preparation_declaration(raw,state["approval"].get("approved_scope",[]),projection=True)
     return parse_preparation_declaration(raw,state["approval"].get("approved_scope",[]))
 
 
@@ -1104,9 +908,7 @@ def verify_preparation(root,state,payload):
             reject("Preparation gap lacks reason: "+row["surface_id"])
         if "blocking" in row and row["blocking"] is not False:
             reject("Prepared success cannot carry a blocking or invalid gap: "+row["surface_id"])
-    from workflow_definition import b_family_profile
-    verify_preparation_accounting(root,targets,manifest,ids,
-        profiled=bool(b_family_profile(state["execution"]["project_knowledge"])))
+    verify_preparation_accounting(root,targets,manifest,ids)
     declared=payload["result"]["compile_validation"]
     if actual!=declared:
         fields=sorted(set(actual)|set(declared)) if isinstance(declared,dict) else []
@@ -1163,22 +965,7 @@ def tester_inputs(root,state,phase=None):
             if verification!=checked["planning_trace"]["sources"]["verification_plan"]["original"]:
                 reject("Tester verification input differs from approved planning trace")
             verify_tester_selection(graph,phase,plan,verification["ref"])
-    from workflow_definition import b4_profile
-    if b4_profile(state.get("execution",{}).get("project_knowledge",{})):
-        if verification!=approved_plan_pointer(root,state,"verification_plan"):
-            reject("Tester verification-plan input differs from approved revision")
-        if "verification_plan_ref" in plan and plan["verification_plan_ref"]!=verification["ref"]:
-            reject("Execution plan references another verification plan")
-    if b4_profile(state.get("execution",{}).get("project_knowledge",{})):
-        local_legacy_ref(state,plan.get(key))
-    inputs={"verification_plan":verification,key:dependency_pointer(root,plan.get(key))}
-    if b4_profile(state.get("execution",{}).get("project_knowledge",{})):
-        declarations=approved_evidence_requirements(evidence_bytes(root,verification["ref"],verification["sha256"]))
-        verify_requirement_projection(plan,phase,declarations)
-        logical=logical_requirements(root,state,plan,phase)
-        if logical:
-            inputs["logical_inputs"]=logical
-    return inputs
+    return {"verification_plan":verification,key:dependency_pointer(root,plan.get(key))}
 
 
 def dependent_evidence(root,state,payload,phase=None):

@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -574,40 +574,63 @@ test('VP-030 conflicting lifecycle events preserve native records', t => {
   assert.deepEqual(fs.readFileSync(terminal), original);
 });
 
-test('explicit B1 profile accepted but unknown profile rejected before claim', t => {
-  const f=fixture(t), guard=createCoreTaskGuard(()=>assert.fail('dry run must not claim'));
+const RETIRED_PROFILES=['knowledge-core/b1-v1','knowledge-core/b2-v1','knowledge-core/b3-v1','knowledge-core/b4-v1','knowledge-core/flex-v1'];
+
+const UNSUPPORTED_PROFILE_REASON='Knowledge core candidate: unsupported explicit core contract profile; compatible reader required';
+
+test('retired_profile: every retired pin is rejected before claim exactly like an unknown identity', t => {
+  let claimCalls=0;
+  const guard=createCoreTaskGuard(()=>{claimCalls++;assert.fail('retired or unknown profile must not claim');});
+  const f=fixture(t);
   const k=f.state.execution.project_knowledge;
-  k.contract_profile='knowledge-core/b1-v1';
-  f.put(f.stateRef,f.state);
-  assert.equal(guard.before(f.event,f.ctx,{commit:false}),undefined);
-  k.contract_profile='unknown';
-  f.put(f.stateRef,f.state);
-  assert.equal(guard.before(f.event,f.ctx,{commit:false}).block,true);
+  // The unknown control runs first; every retired row must match it exactly.
+  const rows=['unknown',...RETIRED_PROFILES].map(profile=>[profile+' bare',{contract_profile:profile}]);
+  rows.push(['b3 retry accounting',{contract_profile:'knowledge-core/b3-v1',retry_policy:{}}]);
+  rows.push(['b4 populated window',{contract_profile:'knowledge-core/b4-v1',retry_policy:{},
+    plan_control_window:{ref:'.agents/orchestration/runtime/'+f.workflow+'-evidence/window.json',sha256:'a'.repeat(64)}}]);
+  rows.push(['flex-v1 open record',{contract_profile:'knowledge-core/flex-v1',
+    tester_open:{ref:'.agents/orchestration/runtime/'+f.workflow+'-evidence/open.json',sha256:'a'.repeat(64)}}]);
+  const saved=JSON.stringify(k);
+  const evidenceDir=path.join(f.root,'.agents/orchestration/runtime',f.workflow+'-evidence');
+  const inventory=()=>fs.readdirSync(evidenceDir).sort();
+  let control;
+  for(const [label,fields] of rows){
+    for(const key of Object.keys(k)) delete k[key];
+    Object.assign(k,JSON.parse(saved),fields);
+    f.put(f.stateRef,f.state);
+    const before=fs.readFileSync(path.join(f.root,f.stateRef));
+    const files=inventory();
+    const verdict=guard.before(f.event,f.ctx,{commit:true});
+    assert.equal(verdict?.block,true,label);
+    assert.equal(verdict.reason,UNSUPPORTED_PROFILE_REASON,label);
+    control??=verdict;
+    assert.deepEqual(verdict,control,label);
+    assert.equal(claimCalls,0,label);
+    const after=fs.readFileSync(path.join(f.root,f.stateRef));
+    assert.deepEqual(after,before,label);
+    const persisted=JSON.parse(after).execution.project_knowledge;
+    assert.equal('dispatch_claim' in persisted,false,label);
+    assert.equal('correction_claim' in persisted,false,label);
+    assert.deepEqual(inventory(),files,label);
+    assert.equal(inventory().some(name=>/claim|request|admission/.test(name)),false,label);
+  }
 });
 
-test('explicit F profile accepted by the native guard and never mixes native or retry identity', t => {
+test('unprofiled lane never admits tester-retirement evidence or retry accounting', t => {
   const f=fixture(t), guard=createCoreTaskGuard(()=>assert.fail('dry run must not claim'));
   const k=f.state.execution.project_knowledge;
-  k.contract_profile='knowledge-core/flex-v1';
-  f.put(f.stateRef,f.state);
   assert.equal(guard.before(f.event,f.ctx,{commit:false}),undefined);
-  // F cannot carry Harness/native ownership fields.
-  k.worktree_identity={ref:'.agents/orchestration/runtime/wf-test-evidence/core-worktree-identity.json',
-                       sha256:'a'.repeat(64)};
-  f.put(f.stateRef,f.state);
-  const native=guard.before(f.event,f.ctx,{commit:false});
-  assert.equal(native.block,true);
-  // F cannot carry B-family retry accounting either.
-  delete k.worktree_identity;
-  k.retry_policy={};
-  f.put(f.stateRef,f.state);
-  assert.equal(guard.before(f.event,f.ctx,{commit:false}).block,true);
-  // Tester-retirement evidence is F-only, never admitted on an unprofiled lane.
-  delete k.retry_policy;
-  delete k.contract_profile;
-  k.tester_open={};
-  f.put(f.stateRef,f.state);
-  assert.equal(guard.before(f.event,f.ctx,{commit:false}).block,true);
+  for(const [label,fields] of [
+    ['retry accounting',{retry_policy:{}}],
+    ['tester retirement evidence',{tester_open:{}}]]){
+    const saved=JSON.stringify(k);
+    Object.assign(k,fields);
+    f.put(f.stateRef,f.state);
+    assert.equal(guard.before(f.event,f.ctx,{commit:false}).block,true,label);
+    for(const key of Object.keys(k)) delete k[key];
+    Object.assign(k,JSON.parse(saved));
+    f.put(f.stateRef,f.state);
+  }
 });
 
 test('explicit S profile accepted by the native guard only with its typed v2 retry pin and S-only fields', t => {
@@ -642,7 +665,7 @@ test('explicit S profile accepted by the native guard only with its typed v2 ret
   k.correction_head={ref:dir+'correction-head.json',sha256:'c'.repeat(64)};
   f.put(f.stateRef,f.state);
   assert.equal(guard.before(f.event,f.ctx,{commit:false}),undefined);
-  // F and B3 lanes must not accept S-only fields.
+  // Retired and unknown identities never accept S-only fields.
   k.contract_profile='knowledge-core/flex-v1';
   delete k.retry_policy;delete k.retry_policy_ref;
   f.put(f.stateRef,f.state);
@@ -1165,72 +1188,14 @@ test('synchronous admission veto after durable claim records positive no-start e
   assert.equal(guard.before(f.event,f.ctx).block,true);
 });
 
-test('B3 guard rejects legacy mix and policy snapshot mismatch before claim', t => {
+test('unprofiled guard refuses retry accounting before claim', t => {
   const f=fixture(t);
   const k=f.state.execution.project_knowledge;
   const guard=createCoreTaskGuard(()=>{throw Error('must not claim invalid profile');});
-  k.retry_policy={contract:'knowledge-core-retry-policy/v1',workflow_id:f.workflow,
+  k.retry_policy={contract:'knowledge-core-retry-policy/v2',workflow_id:f.workflow,
     workflow_name:f.state.workflow_name,knowledge_policy:k.policy,effective:{max_execution_attempts:2}};
   f.put(f.stateRef,f.state);
   assert.equal(guard.before(f.event,f.ctx,{commit:false}).block,true);
-  k.contract_profile='knowledge-core/b3-v1';
-  k.retry_policy_ref=f.put('.agents/orchestration/runtime/'+f.workflow+'-evidence/core-retry-policy.json',k.retry_policy);
-  k.retry_policy.effective.max_execution_attempts=3;
-  f.put(f.stateRef,f.state);
-  assert.equal(guard.before(f.event,f.ctx,{commit:false}).block,true);
-});
-
-
-test('B4 planner window requires exact native marker and correlates completion', t => {
-  const f=fixture(t);
-  execFileSync('git',['init','-q'],{cwd:f.root});
-  fs.writeFileSync(path.join(f.root,'.git/info/exclude'),'.agents/orchestration/runtime/\n');
-  f.state.current_state='PLANNING'; f.state.active_agent='planner'; f.state.history=[];
-  const k=f.state.execution.project_knowledge;
-  delete k.outstanding_boundary; delete k.intent;
-  k.contract_profile='knowledge-core/b4-v1';
-  k.retry_policy={contract:'knowledge-core-retry-policy/v1',workflow_id:f.workflow,
-    workflow_name:f.state.workflow_name,knowledge_policy:k.policy};
-  k.retry_policy_ref=f.put('.agents/orchestration/runtime/'+f.workflow+'-evidence/core-retry-policy.json',k.retry_policy);
-  const prefix='.agents/orchestration/runtime/'+f.workflow+'-evidence/';
-  const owner=hash(Buffer.from(fs.realpathSync.native(f.sessionFile)));
-  const window=f.put(prefix+'core-plan-window-fixture.json',{contract:'knowledge-plan-control-window/v1',
-    workflow_id:f.workflow,dispatch_id:'planner-1',native_owner:owner,policy:k.policy,
-    declaration:{state:'PLANNING',entry_sequence:0}});
-  k.plan_control_window=window;
-  f.put(f.stateRef,f.state);
-  const deny=createCoreTaskGuard(()=>{throw Error('planner must not claim production boundary');},
-    undefined,undefined,undefined,undefined,()=>{throw Error('writer disabled');});
-  const guard=createCoreTaskGuard(()=>{throw Error('planner must not claim production boundary');},
-    undefined,undefined,undefined,undefined,(root,workflow,ref,stateHash,actualOwner)=>{
-      assert.equal(root,f.root);assert.equal(workflow,f.workflow);assert.deepEqual(ref,window);
-      assert.equal(stateHash,hash(fs.readFileSync(path.join(root,f.stateRef))));
-      assert.equal(actualOwner,owner);
-    });
-  guard.bind(f.workflow,f.ctx);
-  const item=f.event.input.tasks[0];item.agent='planner';item.task='Assignment';
-  assert.equal(guard.before(f.event,f.ctx,{commit:false}).block,true);
-  item.task+='\nKNOWLEDGE_PLAN_CONTROL planner-1 '+window.sha256;
-  assert.equal(deny.before(f.event,f.ctx).block,true);
-  assert.equal(guard.before(f.event,f.ctx,{commit:false}),undefined);
-  assert.equal(guard.before(f.event,f.ctx),undefined);
-  assert.equal(guard.before(f.event,f.ctx).block,true);
-  const base=prefix+'core-plan-lifecycle-'+window.sha256;
-  const read=phase=>JSON.parse(fs.readFileSync(path.join(f.root,base+'-'+phase+'.json'),'utf8'));
-  const child=path.join(f.root,'planner-child.jsonl');fs.writeFileSync(child,'{}\n');
-  const event={parentToolCallId:'call-1',index:0,agent:'planner',id:'planner-child',sessionFile:child};
-  guard.lifecycle({...event,status:'completed'});
-  assert.equal(fs.existsSync(path.join(f.root,base+'-terminal.json')),false);
-  guard.lifecycle({...event,status:'started'});
-  assert.equal(read('started').child_id,'planner-child');
-  guard.lifecycle({...event,id:'other-child',status:'completed'});
-  assert.equal(fs.existsSync(path.join(f.root,base+'-terminal.json')),false);
-  const restarted=createCoreTaskGuard();
-  restarted.attach(f.ctx);
-  restarted.lifecycle({...event,status:'completed'});
-  assert.equal(read('terminal').status,'completed');
-  assert.deepEqual(read('admitted').window,window);
-  assert.equal(guard.before(f.event,f.ctx).block,true);
 });
 
 const SUPPORT_TASK = {agent:'req_analyzer', task:'analysis'};
@@ -1653,3 +1618,723 @@ test('VP-015 owner epoch mismatch has one exact message and a matching control i
   assert.equal(guard.before(markedEvent(f, matching, 'control-call'), f.next), undefined);
   assert.equal(runner.count(), 1);
 });
+
+// ---------------------------------------------------------------------------------------------
+// Genuine S native publication (VP-001, VP-003). The Python driver bootstraps a real isolated S delivery
+// (fixture-local writer switch only), pins this machine's main session path digest before arming, and captures
+// armed, unclaimed boundaries. Everything below runs through the committed guard callbacks and the real
+// activation-publish CLI; the Harness enrollment and claim-writing substitutes are never used.
+// ---------------------------------------------------------------------------------------------
+const SCRIPTS = path.join(REPO_ROOT, '.agents/scripts');
+const PY = process.env.PYTHON || 'python';
+const DRIVER = path.join(REPO_ROOT, '.agents/tests/test_knowledge_candidate_integration.py');
+const digestOf = file => hash(Buffer.from(fs.realpathSync.native(file)));
+const sBuilds = new Map();
+after(() => { for (const build of sBuilds.values()) fs.rmSync(build.base, {recursive: true, force: true}); });
+
+// kind: 'pre' (tester correction), 'IMPLEMENTATION' (mutation correction), 'CODE_REVIEW' (review correction).
+// Lifecycle builds run serially, one per requested kind.
+function sBuild(kind) {
+  if (!sBuilds.has(kind)) {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 's-native-'));
+    sBuilds.set(kind, {base});
+    const out = execFileSync(PY, [DRIVER, 's-native-build', base, kind],
+      {cwd: path.dirname(DRIVER), encoding: 'utf8', maxBuffer: 1 << 29, timeout: 1200000});
+    Object.assign(sBuilds.get(kind), JSON.parse(out.trim().split('\n').at(-1)));
+  }
+  return sBuilds.get(kind);
+}
+
+// Child CLIs cannot see a Python patch of the release switch; this temporary sitecustomize (outside the
+// repository) flips the same constant in every interpreter the guard spawns, and is undone afterwards.
+function sWriterShim(t) {
+  const shim = fs.mkdtempSync(path.join(os.tmpdir(), 's-writer-'));
+  fs.writeFileSync(path.join(shim, 'sitecustomize.py'), 'import sys\nsys.path.insert(0, ' + JSON.stringify(SCRIPTS) +
+    ')\nimport workflow_definition\nworkflow_definition.S_PROFILE_WRITER_ENABLED = True\n');
+  const previous = process.env.PYTHONPATH;
+  process.env.PYTHONPATH = shim + (previous ? path.delimiter + previous : '');
+  t.after(() => {
+    if (previous === undefined) delete process.env.PYTHONPATH; else process.env.PYTHONPATH = previous;
+    fs.rmSync(shim, {recursive: true, force: true});
+  });
+}
+
+// The fixture workspace carries no scripts: an injected runner invokes the real CLI against it. It never writes state.
+function sRunner(root, workflow, expected, request, operation = 'claim') {
+  const result = cp.spawnSync(PY, [path.join(SCRIPTS, 'knowledge_runtime.py'), '--root', '.', '--state',
+    '.agents/orchestration/runtime/' + workflow + '.json', '--phase', 'activation-publish', '--publish-operation', operation,
+    '--expected-state-sha256', expected, '--core-request', request.ref], {cwd: root, encoding: 'utf8', timeout: 120000});
+  if (result.error || result.status !== 0) throw new Error('claim refused: ' + result.stdout + result.stderr);
+}
+
+function sFixture(t, kind, name, runner = sRunner) {
+  sWriterShim(t);
+  const build = sBuild(kind), cap = build.captures[name];
+  // A recovery-authorized capture pins its original binding bytes, including the workspace path, so it is restored there.
+  const recovered = kind.endsWith(':recovery');
+  const pinned = recovered ? JSON.parse(fs.readFileSync(path.join(cap.root, LEGACY_BINDING), 'utf8')).workspace : null;
+  if (recovered) {
+    // Only a direct, absent <tmpdir>/tmp*/ws child is ever created, and only that exclusively owned parent is removed.
+    const parent = path.dirname(pinned);
+    assert.equal(path.dirname(parent), fs.realpathSync.native(os.tmpdir()), 'pinned workspace must sit under the temp directory');
+    assert.ok(path.basename(pinned) === 'ws' && path.basename(parent).startsWith('tmp'), 'unexpected pinned workspace shape');
+    fs.mkdirSync(parent);
+    fs.mkdirSync(pinned);
+  }
+  const root = recovered ? pinned : fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 's-guard-')));
+  const sessions = fs.mkdtempSync(path.join(os.tmpdir(), 's-sessions-'));
+  fs.cpSync(cap.root, root, {recursive: true});
+  t.after(() => {
+    fs.rmSync(recovered ? path.dirname(root) : root, {recursive: true, force: true});
+    fs.rmSync(sessions, {recursive: true, force: true});
+  });
+  if (!recovered) {
+    const bindingFile = path.join(root, LEGACY_BINDING);
+    fs.writeFileSync(bindingFile, JSON.stringify({...JSON.parse(fs.readFileSync(bindingFile, 'utf8')), workspace: root}));
+  }
+  const workflow = build.workflow, dir = '.agents/orchestration/runtime/';
+  const f = {root, workflow, cap, build, sessions, stateRef: dir + workflow + '.json', evidenceRef: dir + workflow + '-evidence/',
+    owner: digestOf(build.main), ctx: {cwd: root, agent: {kind: 'main'}, sessionManager: {getSessionFile: () => build.main}}};
+  Object.assign(f, {
+    abs: ref => path.join(root, ref),
+    bytes: ref => fs.readFileSync(path.join(root, ref)),
+    exists: ref => fs.existsSync(path.join(root, ref)),
+    json: ref => JSON.parse(fs.readFileSync(path.join(root, ref), 'utf8')),
+    state: () => JSON.parse(fs.readFileSync(path.join(root, f.stateRef), 'utf8')),
+    stateBytes: () => fs.readFileSync(path.join(root, f.stateRef)),
+    listing: () => fs.readdirSync(path.join(root, f.evidenceRef)).sort(),
+    lifecycle: (boundary, phase) => f.evidenceRef + 'core-lifecycle-' + boundary.sha256 + '-' + phase + '.json',
+    pointer: ref => ({ref, sha256: hash(fs.readFileSync(path.join(root, ref)))}),
+    session: (id, transcript) => {
+      const file = path.join(sessions, id + '.jsonl');
+      fs.writeFileSync(file, transcript ? Buffer.from(transcript, 'base64') : '{}\n');
+      return file;
+    },
+    guard: () => createCoreTaskGuard(runner),
+    knowledge: () => f.state().execution.project_knowledge,
+    markerRef: f.evidenceRef + 'core-parent-live.json',
+    // Every immutable lifecycle/writer record by name, with its exact bytes.
+    retained: () => Object.fromEntries(f.listing().filter(n => /^core-(lifecycle|writer)/.test(n) && !n.includes('rejected'))
+      .map(n => [n, f.bytes(f.evidenceRef + n).toString('hex')])),
+    rejections: () => f.listing().filter(n => n.endsWith('-lifecycle-rejected.json')),
+  });
+  return f;
+}
+
+// console.warn carries the guard's non-throwing lifecycle diagnostics.
+function quiet(run) {
+  const warnings = [], original = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  try { run(); } finally { console.warn = original; }
+  return warnings;
+}
+
+const entryOf = state => hash(Buffer.from(JSON.stringify(state.history?.at(-1) ?? null)));
+const HOLDER = 'import sys\nfrom pathlib import Path\nsys.path.insert(0, sys.argv[1])\n' +
+  'from runtime_state_publication import publication_guard\nwith publication_guard(Path(sys.argv[2])):\n' +
+  '    print("held", flush=True)\n    sys.stdin.readline()\n';
+
+// A real second process holds the cooperating publication guard until released over a pipe (no sleeps).
+function holdPublication(statePath) {
+  const holder = cp.spawn(PY, ['-c', HOLDER, SCRIPTS, statePath], {stdio: ['pipe', 'pipe', 'pipe']});
+  let out = '', err = '';
+  holder.stderr.setEncoding('utf8');
+  holder.stderr.on('data', chunk => { err += chunk; });
+  holder.stdout.setEncoding('utf8');
+  const ready = new Promise((resolve, reject) => {
+    holder.stdout.on('data', chunk => { out += chunk; if (out.includes('held')) resolve(); });
+    holder.on('error', reject);
+    holder.on('exit', code => reject(new Error('holder exited early ' + code + ' ' + err)));
+  });
+  const release = async () => {
+    const exited = new Promise(resolve => holder.on('exit', resolve));
+    holder.stdin.write('release\n');
+    holder.stdin.end();
+    assert.equal(await exited, 0, err);
+  };
+  return {ready, release, kill: () => holder.kill()};
+}
+
+// The serialized bridge request exactly as the guard builds it. Used only to vary one targeted identity
+// beyond what the guard itself can reach; every row below is also checked for state and evidence invariance.
+function bridge(f, request) {
+  const code = 'import sys,json; from pathlib import Path; sys.path.insert(0,sys.argv[1]); from knowledge_worktree import ' +
+    'publish_flex_native; print(json.dumps(publish_flex_native(Path(sys.argv[2]),json.load(sys.stdin))))';
+  const body = {workflow_id: f.workflow, state_sha256: hash(f.stateBytes()), owner: f.owner, phase: null, ...request,
+    raw: JSON.stringify(request.value) + '\n'};
+  return cp.spawnSync(PY, ['-c', code, SCRIPTS, f.root], {input: JSON.stringify(body), encoding: 'utf8', cwd: f.root, timeout: 60000});
+}
+
+const taskEvent = (agent, text, id) => ({toolName: 'task', toolCallId: id,
+  input: {tasks: [{agent, task: 'Assignment\n' + text}]}});
+
+test('s_native_publication: held guard refuses native start without fallback; released start, writer receipt and terminal link exactly', async t => {
+  const f = sFixture(t, 'pre', 's_armed_implementation');
+  const {boundary, dispatch, role, scope} = f.cap;
+  assert.equal(role, 'implementer');
+  const guard = f.guard();
+  assert.equal(guard.before(taskEvent(role, 'KNOWLEDGE_CORE_BOUNDARY ' + dispatch + ' ' + boundary.sha256, 'impl-call'), f.ctx), undefined);
+  // Genuine claim published by the real CLI, then durable native admission published by the serialized bridge.
+  const claim = f.knowledge().dispatch_claim, boundaryValue = f.json(boundary.ref);
+  assert.deepEqual(f.json(claim.ref), {contract: 'knowledge-core-dispatch-claim/v1', workflow_id: f.workflow, boundary,
+    dispatch_id: dispatch, intent_digest: boundaryValue.intent_digest});
+  const admission = f.pointer(f.lifecycle(boundary, 'admitted'));
+  assert.deepEqual(f.json(admission.ref), {contract: 'knowledge-core-native-admission/v1', workflow_id: f.workflow,
+    boundary, claim, dispatch_id: dispatch, role, state: 'IMPLEMENTATION', owner: f.owner, tool_call_id: 'impl-call', index: 0});
+  const childFile = f.session('impl-child', f.cap.transcript);
+  const started = {parentToolCallId: 'impl-call', index: 0, agent: role, id: 'impl-child', sessionFile: childFile, status: 'started'};
+  const stateAfterClaim = f.stateBytes();
+
+  // Contention inside the serialized native publication, after durable admission and before the start callback.
+  const holder = holdPublication(f.abs(f.stateRef));
+  let released = false;
+  t.after(() => { if (!released) holder.kill(); });
+  await holder.ready;
+  const listing = f.listing(), retained = f.retained();
+  const warnings = quiet(() => guard.lifecycle(started));
+  assert.match(warnings.join('\n'), /serialized native publication refused[\s\S]*Cooperating publication guard is held/);
+  assert.deepEqual(f.stateBytes(), stateAfterClaim);
+  assert.deepEqual(f.retained(), retained);
+  assert.equal(f.exists(f.lifecycle(boundary, 'started')), false);
+  assert.equal(f.exists(f.markerRef), false);
+  const added = f.listing().filter(name => !listing.includes(name));
+  assert.equal(added.length, 1);
+  assert.match(added[0], /-lifecycle-rejected\.json$/);
+  const rejected = f.json(f.evidenceRef + added[0]);
+  assert.equal(rejected.status, 'started');
+  assert.deepEqual(rejected.claim, claim);
+  assert.match(rejected.reason, /^serialized native publication refused/);
+  assert.match(rejected.reason, /Cooperating publication guard is held/);
+  released = true;
+  await holder.release();
+
+  // Same callback after release (the claimed boundary is never redispatched).
+  assert.deepEqual(quiet(() => guard.lifecycle(started)), []);
+  const session = digestOf(childFile);
+  assert.deepEqual(f.json(f.lifecycle(boundary, 'started')), {contract: 'knowledge-core-native-start/v1', admission,
+    child_id: 'impl-child', session_sha256: session});
+  const marker = {contract: 'knowledge-core-parent/v1', workflow_id: f.workflow, owner: f.owner, state: 'IMPLEMENTATION', role,
+    entry: entryOf(f.state()), claim, boundary, id: 'impl-child', session_sha256: session, call_id: 'impl-call'};
+  assert.deepEqual(f.json(f.markerRef), marker);
+
+  // Delegated writer while the parent is live: marker binds claim, parent, nested child and the allowed scope.
+  const parent = {kind: 'sub', depth: 1, name: role, id: 'impl-child'};
+  const envelope = {delegation_id: 'worker1', parent: {id: 'impl-child', role}, child: {role: 'worker'},
+    runtime_state_ref: f.stateRef, mutation_boundary: {write_intent: 'production', ownership: 'approved_production',
+      baseline_required: true, workspace_baseline_ref: boundaryValue.baseline.ref, allowed_paths: [scope[0]]}};
+  assert.equal(coreNestedReason(f.root, parent, childFile, envelope), undefined);
+  assert.match(coreNestedReason(f.root, parent, childFile, {...envelope,
+    mutation_boundary: {...envelope.mutation_boundary, allowed_paths: ['src/other.py']}}), /not inside/);
+  const writerChild = 'impl-child.worker1';
+  assert.equal(reserveCoreWriter(f.root, parent, childFile, envelope, writerChild, 'nested-call'), true);
+  const writerRef = f.evidenceRef + 'core-writer-' + hash(Buffer.from(writerChild)) + '.json';
+  const reservation = {contract: 'knowledge-core-delegated-writer/v1', workflow_id: f.workflow, parent_id: 'impl-child',
+    child_id: writerChild, parent_tool_call_id: 'nested-call', claim, allowed_paths: [scope[0]]};
+  assert.deepEqual(f.json(writerRef), reservation);
+  // Foreign claim, out-of-scope path and foreign terminal identities cannot delegate or settle a writer.
+  assert.notEqual(bridge(f, {operation: 'writer', value: {...reservation, child_id: 'impl-child.other',
+    claim: f.pointer(f.lifecycle(boundary, 'admitted'))}}).status, 0);
+  assert.notEqual(bridge(f, {operation: 'writer', value: {...reservation, child_id: 'impl-child.other',
+    allowed_paths: ['src/other.py']}}).status, 0);
+  assert.equal(releaseCoreWriter(f.root, {agent: 'worker', id: writerChild, parentToolCallId: 'foreign', status: 'completed'}), false);
+  const writerMarker = f.pointer(writerRef);
+  // The writer is released while the parent marker is still live (first writer-terminal publication needs it).
+  assert.equal(releaseCoreWriter(f.root, {agent: 'worker', id: writerChild, parentToolCallId: 'nested-call', status: 'completed'}), true);
+  assert.deepEqual(f.json(f.evidenceRef + 'core-writer-terminal-' + writerMarker.sha256 + '.json'),
+    {contract: 'knowledge-core-writer-terminal/v1', workflow_id: f.workflow, marker: writerMarker, reservation, status: 'completed'});
+  assert.equal(f.exists(f.markerRef), true);
+
+  // Terminal pins the exact admission and start; the marker disappears only now.
+  const done = {...started, status: 'completed'};
+  assert.deepEqual(quiet(() => guard.lifecycle(done)), []);
+  assert.deepEqual(f.json(f.lifecycle(boundary, 'terminal')), {contract: 'knowledge-core-native-terminal/v1', admission,
+    started: f.pointer(f.lifecycle(boundary, 'started')), child_id: 'impl-child', session_sha256: session, status: 'completed'});
+  assert.equal(f.exists(f.markerRef), false);
+  assert.deepEqual(f.stateBytes(), stateAfterClaim);
+
+  // Exact replay is byte-stable; a foreign or conflicting child never changes retained authority.
+  const frozen = f.retained(), frozenListing = f.listing();
+  assert.deepEqual(quiet(() => { guard.lifecycle(started); guard.lifecycle(done); }), []);
+  assert.deepEqual(f.retained(), frozen);
+  assert.deepEqual(f.listing(), frozenListing);
+  assert.match(quiet(() => guard.lifecycle({...done, id: 'foreign-child'})).join('\n'), /conflicting native lifecycle replay|differs/);
+  assert.deepEqual(f.retained(), frozen);
+  assert.equal(f.exists(f.markerRef), false);
+});
+
+test('s_native_publication: idle planner keeps unclaimed marker creation and cleanup', t => {
+  const f = sFixture(t, 'pre', 's_idle_planning');
+  const guard = f.guard(), before = f.stateBytes();
+  assert.equal(guard.before(taskEvent('planner', 'Draft the plan', 'plan-call'), f.ctx), undefined);
+  const childFile = f.session('plan-child');
+  const started = {parentToolCallId: 'plan-call', index: 0, agent: 'planner', id: 'plan-child', sessionFile: childFile, status: 'started'};
+  assert.deepEqual(quiet(() => guard.lifecycle(started)), []);
+  const state = f.state();
+  assert.deepEqual(f.json(f.markerRef), {contract: 'knowledge-core-parent/v1', workflow_id: f.workflow, owner: f.owner,
+    state: state.current_state, role: 'planner', entry: entryOf(state), claim: null, boundary: null, id: 'plan-child',
+    session_sha256: digestOf(childFile), call_id: 'plan-call'});
+  assert.deepEqual(quiet(() => guard.lifecycle({...started, status: 'completed'})), []);
+  assert.equal(f.exists(f.markerRef), false);
+  assert.deepEqual(f.stateBytes(), before);
+  assert.deepEqual(f.retained(), {});
+});
+
+const correctionEvent = c => taskEvent(c.role, 'KNOWLEDGE_CORE_CORRECTION ' + c.parentDispatch + ' ' + c.index + ' ' + c.boundary.sha256, c.child);
+const originalOf = k => k.outstanding_boundary ?? k.expected_review;
+
+// One genuine S correction through the committed guard: real claim and admission, native start (parent marker
+// for implementer and reviewer only), refused delegation, terminal, replay, then the real resolve and commit.
+async function correctionThroughGuard(t, kind, name, {marker}) {
+  const f = sFixture(t, kind, name), c = f.cap, guard = f.guard();
+  const k0 = f.knowledge(), parentBoundary = originalOf(k0), parentClaim = k0.dispatch_claim;
+  assert.ok(parentClaim && parentBoundary && c.boundary.sha256 === k0.correction_boundary.sha256);
+  assert.equal('correction_claim' in k0, false);
+  const parentRetained = f.retained();
+  assert.ok(Object.keys(parentRetained).some(n => n.includes(parentBoundary.sha256 + '-terminal')), 'parent completed through the guard');
+  const childBoundary = f.json(c.boundary.ref);
+  // Child constructors omit the original entry and epoch; the original parent frontier carries them.
+  assert.equal('entry_sequence' in childBoundary || 'owner_epoch' in childBoundary, false);
+  assert.deepEqual([childBoundary.parent_boundary, childBoundary.parent_claim], [parentBoundary, parentClaim]);
+
+  assert.equal(guard.before(correctionEvent(c), f.ctx), undefined);
+  const k1 = f.knowledge(), claim = k1.correction_claim;
+  assert.deepEqual(f.json(claim.ref), {contract: 'knowledge-core-dispatch-claim/v1', workflow_id: f.workflow,
+    boundary: c.boundary, dispatch_id: childBoundary.dispatch_id, intent_digest: childBoundary.intent_digest});
+  // The original parent claim and its completed evidence are untouched; only the child SHA names new lifecycle records.
+  assert.deepEqual([originalOf(k1), k1.dispatch_claim], [parentBoundary, parentClaim]);
+  const admission = f.pointer(f.lifecycle(c.boundary, 'admitted'));
+  assert.deepEqual(f.json(admission.ref), {contract: 'knowledge-core-native-admission/v1', workflow_id: f.workflow,
+    boundary: c.boundary, claim, dispatch_id: childBoundary.dispatch_id, role: c.role, state: childBoundary.state,
+    owner: f.owner, tool_call_id: c.child, index: 0});
+  const stateAfterClaim = f.stateBytes();
+  const added = Object.keys(f.retained()).filter(n => !(n in parentRetained));
+  assert.deepEqual(added, ['core-lifecycle-' + c.boundary.sha256 + '-admitted.json']);
+
+  const childFile = f.session(c.child, c.transcript);
+  const started = {parentToolCallId: c.child, index: 0, agent: c.role, id: c.child, sessionFile: childFile, status: 'started'};
+  assert.deepEqual(quiet(() => guard.lifecycle(started)), []);
+  const session = digestOf(childFile);
+  assert.deepEqual(f.json(f.lifecycle(c.boundary, 'started')),
+    {contract: 'knowledge-core-native-start/v1', admission, child_id: c.child, session_sha256: session});
+  if (marker) {
+    assert.deepEqual(f.json(f.markerRef), {contract: 'knowledge-core-parent/v1', workflow_id: f.workflow, owner: f.owner,
+      state: childBoundary.state, role: c.role, entry: entryOf(f.state()), claim, boundary: c.boundary, id: c.child,
+      session_sha256: session, call_id: c.child});
+  } else {
+    assert.equal(f.exists(f.markerRef), false, 'a tester correction never creates a parent marker');
+  }
+
+  // No correction delegates: the nested spawn and any nested task are refused and write nothing.
+  const child = {kind: 'sub', depth: 1, name: c.role, id: c.child};
+  const childCtx = {cwd: f.root, agent: child, sessionManager: {getSessionFile: () => childFile}};
+  const envelope = {delegation_id: 'worker1', parent: {id: c.child, role: c.role}, child: {role: 'worker'},
+    runtime_state_ref: f.stateRef, mutation_boundary: {write_intent: 'production', ownership: 'approved_production',
+      baseline_required: true, workspace_baseline_ref: childBoundary.baseline?.ref ?? 'x', allowed_paths: [c.artifact]}};
+  if (marker) assert.throws(() => reserveCoreWriter(f.root, child, childFile, envelope, c.child + '.worker1', 'nested-call'), /Knowledge core delegation/);
+  else assert.equal(reserveCoreWriter(f.root, child, childFile, envelope, c.child + '.worker1', 'nested-call'), false);
+  assert.equal(f.listing().some(n => n.startsWith('core-writer-')), false);
+  assert.match(guard.before({toolName: 'task', toolCallId: 'nested-task', input: {agent: 'thinker', task: 'nested'}}, childCtx)?.reason ?? '',
+    /correction_execution_forbidden/);
+  assert.equal(guard.guardWrite({toolName: 'bash', input: {command: 'echo hi'}}, childCtx)?.block, true);
+  // An implementer or tester correction rewrites its one canonical artifact; a reviewer correction is return-only.
+  if (c.successor) assert.equal(guard.guardWrite({toolName: 'write', input: {path: f.abs(c.artifact)}}, childCtx)?.block, true);
+  else assert.equal(guard.guardWrite({toolName: 'write', input: {path: f.abs(c.artifact)}}, childCtx), undefined);
+
+  // The child leaves the corrected canonical artifact; terminal pins admission and start exactly.
+  const successorFile = path.join(f.sessions, 'corrected-return.json');
+  fs.writeFileSync(c.successor ? successorFile : f.abs(c.artifact), Buffer.from(c.corrected, 'base64'));
+  const done = {...started, status: 'completed'};
+  // The genuine terminal callback publishes the immutable terminal record and itself removes the exact marker.
+  assert.deepEqual(quiet(() => guard.lifecycle(done)), []);
+  assert.deepEqual(f.json(f.lifecycle(c.boundary, 'terminal')), {contract: 'knowledge-core-native-terminal/v1', admission,
+    started: f.pointer(f.lifecycle(c.boundary, 'started')), child_id: c.child, session_sha256: session, status: 'completed'});
+  assert.equal(f.exists(f.markerRef), false);
+  assert.deepEqual(f.stateBytes(), stateAfterClaim);
+  for (const ptr of [claim, c.boundary, admission, f.json(f.lifecycle(c.boundary, 'started')).admission,
+      f.json(f.lifecycle(c.boundary, 'terminal')).started, parentBoundary, parentClaim])
+    assert.equal(hash(f.bytes(ptr.ref)), ptr.sha256, ptr.ref);
+
+  // Exact replay is byte-stable; a foreign or conflicting child changes no retained authority.
+  const frozen = f.retained(), frozenListing = f.listing();
+  assert.deepEqual(quiet(() => { guard.lifecycle(started); guard.lifecycle(done); }), []);
+  assert.deepEqual([f.retained(), f.listing()], [frozen, frozenListing]);
+  assert.notDeepEqual(quiet(() => guard.lifecycle({...done, id: 'foreign-child'})), []);
+  assert.deepEqual(f.retained(), frozen);
+
+  // Real resolve and commit: settlement charges once, the original parent claim and evidence stay intact.
+  const settled = JSON.parse(execFileSync(PY, [DRIVER, 's-native-settle', f.root, childFile, ...(c.successor ? [successorFile] : [])],
+    {cwd: path.dirname(DRIVER), encoding: 'utf8', maxBuffer: 1 << 28}).trim().split('\n').at(-1));
+  assert.deepEqual([settled.outcome, settled.committed, settled.replay, settled.replay_stable, settled.slot_corrections],
+    ['corrected', 'correction_committed', 'correction_already_committed', true, 1]);
+  const k2 = f.knowledge();
+  assert.deepEqual([originalOf(k2), k2.dispatch_claim], [parentBoundary, parentClaim]);
+  assert.equal('correction_boundary' in k2 || 'correction_claim' in k2, false);
+  const [lineageDispatch, rows] = Object.entries(k2.correction_lineage)[0];
+  assert.equal(lineageDispatch, c.parentDispatch);
+  assert.deepEqual(rows.map(row => [row.index, row.boundary, row.resolution !== null]), [[1, c.boundary, true]]);
+  for (const [name, hex] of Object.entries(parentRetained)) assert.equal(f.bytes(f.evidenceRef + name).toString('hex'), hex, name);
+  // A restarted guard replays the settled callbacks from retained admission without new authority.
+  const restarted = f.guard(), settledBytes = f.stateBytes(), settledRetained = f.retained(), settledListing = f.listing();
+  restarted.attach(f.ctx);
+  assert.deepEqual(quiet(() => { restarted.lifecycle(started); restarted.lifecycle(done); }), []);
+  assert.deepEqual([f.stateBytes(), f.retained(), f.listing()], [settledBytes, settledRetained, settledListing]);
+  return {f, c};
+}
+
+test('s_native_correction: mutation correction publishes under its own identity through the guard', async t => {
+  await correctionThroughGuard(t, 'IMPLEMENTATION', 's_correction_armed_implementation', {marker: true});
+});
+
+test('s_native_correction: review correction publishes under its own identity through the guard', async t => {
+  await correctionThroughGuard(t, 'CODE_REVIEW', 's_correction_armed_code_review', {marker: true});
+});
+
+test('s_native_correction: tester correction publishes without a parent marker', async t => {
+  await correctionThroughGuard(t, 'pre', 's_correction_armed_pre_implement_testing', {marker: false});
+});
+
+test('s_native_correction: exclusive veto before start names its exact claim and owner and permits no start', t => {
+  // The guard publishes the owner's pre-start veto for an ordinary claim whose admission failed after the durable claim.
+  const ordinary = sFixture(t, 'pre', 's_armed_implementation', (...args) => {
+    sRunner(...args);
+    throw new Error('simulated publication reply failure');
+  });
+  const o = ordinary.cap, boundaryValue = ordinary.json(o.boundary.ref);
+  assert.equal(ordinary.guard().before(taskEvent(o.role, 'KNOWLEDGE_CORE_BOUNDARY ' + o.dispatch + ' ' + o.boundary.sha256, 'impl-call'),
+    ordinary.ctx).block, true);
+  const ordinaryClaim = ordinary.knowledge().dispatch_claim;
+  assert.deepEqual(ordinary.json(ordinary.lifecycle(o.boundary, 'vetoed')), {contract: 'knowledge-core-native-veto/v1',
+    workflow_id: ordinary.workflow, boundary: o.boundary, claim: ordinaryClaim, dispatch_id: o.dispatch, role: o.role,
+    state: boundaryValue.state, owner: ordinary.owner, tool_call_id: 'impl-call', index: 0,
+    reason: 'simulated publication reply failure'});
+  assert.equal(ordinary.exists(ordinary.lifecycle(o.boundary, 'admitted')) || ordinary.exists(ordinary.lifecycle(o.boundary, 'started')), false);
+
+  // A charged correction claim is vetoed through the same serialized bridge: exact claim and owner, no admission or start.
+  const f = sFixture(t, 'pre', 's_correction_armed_pre_implement_testing', (...args) => {
+    sRunner(...args);
+    throw new Error('simulated publication reply failure');
+  });
+  const c = f.cap, childBoundary = f.json(c.boundary.ref), guard = f.guard();
+  const parentClaim = f.knowledge().dispatch_claim;
+  assert.equal(guard.before(correctionEvent(c), f.ctx).block, true);
+  const claim = f.knowledge().correction_claim;
+  assert.ok(claim);
+  assert.equal(f.exists(f.lifecycle(c.boundary, 'admitted')), false);
+  const veto = {contract: 'knowledge-core-native-veto/v1', workflow_id: f.workflow, boundary: c.boundary, claim,
+    dispatch_id: childBoundary.dispatch_id, role: c.role, state: childBoundary.state, owner: f.owner, tool_call_id: c.child,
+    index: 0, reason: 'owner refused before native start'};
+  const published = bridge(f, {operation: 'lifecycle', phase: 'vetoed', value: veto});
+  assert.equal(published.status, 0, published.stderr);
+  assert.deepEqual(f.json(f.lifecycle(c.boundary, 'vetoed')), veto);
+  assert.deepEqual(f.knowledge().dispatch_claim, parentClaim);
+  const state = f.stateBytes(), retained = f.retained(), listing = f.listing();
+  const childFile = f.session(c.child, c.transcript);
+  const admitted = bridge(f, {operation: 'lifecycle', phase: 'admitted', value: {...veto, contract: 'knowledge-core-native-admission/v1',
+    reason: undefined}});
+  assert.notEqual(admitted.status, 0);
+  assert.match(admitted.stderr, /contradicts retained veto|identity differs/);
+  const started = bridge(f, {operation: 'lifecycle', phase: 'started', value: {contract: 'knowledge-core-native-start/v1',
+    admission: f.pointer(f.lifecycle(c.boundary, 'vetoed')), child_id: c.child, session_sha256: digestOf(childFile)}});
+  assert.notEqual(started.status, 0);
+  assert.deepEqual([f.stateBytes(), f.retained(), f.listing()], [state, retained, listing]);
+});
+
+test('s_native_correction: every invalid identity refuses without fallback, state change or authority', async t => {
+  const f = sFixture(t, 'IMPLEMENTATION', 's_correction_armed_implementation');
+  const c = f.cap, guard = f.guard();
+  assert.equal(guard.before(correctionEvent(c), f.ctx), undefined);
+  const original = f.stateBytes(), listing = f.listing(), retained = f.retained(), childBoundary = f.json(c.boundary.ref);
+  const value = () => {
+    const state = f.knowledge();
+    return {contract: 'knowledge-core-native-admission/v1', workflow_id: f.workflow, boundary: c.boundary, claim: state.correction_claim,
+      dispatch_id: childBoundary.dispatch_id, role: c.role, state: childBoundary.state, owner: f.owner, tool_call_id: c.child, index: 0};
+  };
+  const admit = extra => bridge(f, {operation: 'lifecycle', phase: 'admitted', value: value(), ...extra});
+
+  // Control: the exact admission replays byte-stably through the bridge.
+  const control = admit({});
+  assert.equal(control.status, 0, control.stderr);
+  assert.equal(JSON.parse(control.stdout).published, true);
+  assert.deepEqual([f.stateBytes(), f.retained(), f.listing()], [original, retained, listing]);
+
+  const rows = [
+    ['half pair: claim missing', s => { delete s.execution.project_knowledge.correction_claim; }, /exact armed and claimed tail/],
+    ['half pair: boundary missing', s => { delete s.execution.project_knowledge.correction_boundary; }, /exact armed and claimed tail/],
+    ['unresolved orphan without a correction pair', s => {
+      delete s.execution.project_knowledge.correction_boundary; delete s.execution.project_knowledge.correction_claim; },
+      /exact armed and claimed tail/],
+    ['both original boundaries', s => { const x = s.execution.project_knowledge; const o = originalOf(x);
+      x.outstanding_boundary = o; x.expected_review = o; }, /exactly one original boundary/],
+    ['neither original boundary', s => { const x = s.execution.project_knowledge;
+      delete x.outstanding_boundary; delete x.expected_review; }, /exactly one original boundary/],
+    ['wrong parent claim', s => { const x = s.execution.project_knowledge; x.dispatch_claim = x.correction_claim; },
+      /Persisted claim does not match outstanding boundary|differs/],
+    ['wrong parent pointer', s => { const x = s.execution.project_knowledge;
+      if (x.outstanding_boundary) x.outstanding_boundary = x.correction_boundary; else x.expected_review = x.correction_boundary; },
+      /Persisted claim does not match outstanding boundary|differs|frontier changed/],
+    ['child claim of the parent', s => { const x = s.execution.project_knowledge; x.correction_claim = x.dispatch_claim; },
+      /Native correction claim differs from charged child/],
+    ['dispatch identity', s => { const x = s.execution.project_knowledge;
+      x.correction_lineage = {['other-' + c.parentDispatch]: x.correction_lineage[c.parentDispatch]}; },
+      /Native correction differs from completed parent or charged lineage/],
+    ['index', s => { s.execution.project_knowledge.correction_lineage[c.parentDispatch][0].index = 2; }, /Invalid native correction row/],
+    ['correction head', s => { const x = s.execution.project_knowledge; x.correction_head = x.policy; },
+      /Native correction differs from completed parent or charged lineage/],
+    ['entry sequence of the original parent', s => { s.history = s.history.slice(0, -1); }, /Native lifecycle claim frontier changed/],
+    ['role and state', s => { s.current_state = 'CODE_REVIEW'; }, /Native lifecycle claim frontier changed/],
+    ['active agent', s => { s.active_agent = 'tester'; }, /Native lifecycle claim frontier changed/],
+  ];
+  for (const [label, mutate, expected] of rows) {
+    const state = JSON.parse(original.toString('utf8'));
+    mutate(state);
+    fs.writeFileSync(f.abs(f.stateRef), JSON.stringify(state));
+    const mutated = f.stateBytes();
+    const result = admit({});
+    assert.notEqual(result.status, 0, label);
+    assert.match(result.stderr, expected, label);
+    assert.deepEqual([f.stateBytes(), f.retained(), f.listing()], [mutated, retained, listing], label);
+    fs.writeFileSync(f.abs(f.stateRef), original);
+  }
+  // Stale CAS, foreign bound owner and a conflicting immutable admission.
+  for (const [label, extra, expected] of [
+      ['stale CAS', {state_sha256: 'f'.repeat(64)}, /Stale runtime state|stale|differs/i],
+      ['foreign bound owner', {owner: 'e'.repeat(64)}, /differs from bound owner/],
+      ['conflicting admission', {value: {...value(), tool_call_id: 'other-call'}}, /Retained identity or occupant differs/]]) {
+    const result = admit(extra);
+    assert.notEqual(result.status, 0, label);
+    assert.match(result.stderr, expected, label);
+    assert.deepEqual([f.stateBytes(), f.retained(), f.listing()], [original, retained, listing], label);
+  }
+  // Start without exact admission fields, a foreign child session and a substituted marker are refused too.
+  const start = extra => bridge(f, {operation: 'lifecycle', phase: 'started', value: {contract: 'knowledge-core-native-start/v1',
+    admission: f.pointer(f.lifecycle(c.boundary, 'admitted')), child_id: c.child, session_sha256: digestOf(f.session(c.child, c.transcript)),
+    ...extra}});
+  assert.notEqual(start({admission: {ref: f.lifecycle(c.boundary, 'admitted'), sha256: '0'.repeat(64)}}).status, 0);
+  assert.notEqual(start({session_sha256: 'bad'}).status, 0);
+  assert.deepEqual([f.stateBytes(), f.retained(), f.listing()], [original, retained, listing]);
+});
+
+// Evidence names other than the live marker and refusal diagnostics (written by any refused publication).
+const authorityListing = f => f.listing().filter(n => n !== 'core-parent-live.json' && !n.includes('rejected'));
+
+// A started correction child whose terminal lifecycle was published through the bridge, so the genuine marker stays
+// in place for cleanup probes (the guard's own terminal callback would otherwise remove it).
+function terminalWithoutCallback(t, kind, name) {
+  const f = sFixture(t, kind, name), c = f.cap, guard = f.guard();
+  assert.equal(guard.before(correctionEvent(c), f.ctx), undefined);
+  const childFile = f.session(c.child, c.transcript);
+  const started = {parentToolCallId: c.child, index: 0, agent: c.role, id: c.child, sessionFile: childFile, status: 'started'};
+  assert.deepEqual(quiet(() => guard.lifecycle(started)), []);
+  const terminal = {contract: 'knowledge-core-native-terminal/v1', admission: f.pointer(f.lifecycle(c.boundary, 'admitted')),
+    started: f.pointer(f.lifecycle(c.boundary, 'started')), child_id: c.child, session_sha256: digestOf(childFile), status: 'completed'};
+  const published = bridge(f, {operation: 'lifecycle', phase: 'terminal', value: terminal});
+  assert.equal(published.status, 0, published.stderr);
+  return {f, c, childFile, started, guard};
+}
+
+// Every substitution below keeps the genuine invocation identifiers and echoes the substituted bytes exactly, so the
+// bridge's byte comparison cannot detect it; only the complete expected parent record can.
+for (const [kind, name] of [['IMPLEMENTATION', 's_correction_armed_implementation'], ['CODE_REVIEW', 's_correction_armed_code_review']]) {
+  test('s_native_correction: pending-correction parent cleanup refuses every substituted ' + kind + ' marker and keeps its bytes', t => {
+    const {f, c} = terminalWithoutCallback(t, kind, name);
+    const genuine = f.json(f.markerRef), genuineBytes = f.bytes(f.markerRef);
+    const parentClaim = f.knowledge().dispatch_claim;
+    assert.equal(genuine.role, c.role);
+    const variants = {
+      owner: {owner: 'e'.repeat(64)}, workflow_id: {workflow_id: 'wf-foreign'}, call_id: {call_id: 'foreign-call'},
+      id: {id: 'foreign-child'}, session_sha256: {session_sha256: 'd'.repeat(64)},
+      contract: {contract: 'knowledge-core-parent/v2'},
+      state: {state: genuine.state === 'TESTING' ? 'PLANNING' : 'TESTING'},
+      entry: {entry: 'e'.repeat(64)}, 'entry null': {entry: null},
+      'claim of the original parent': {claim: parentClaim}, 'claim cleared': {claim: null},
+      'boundary of the original parent': {boundary: f.knowledge().outstanding_boundary ?? f.knowledge().expected_review},
+      'extra field': {extra: 1},
+    };
+    for (const role of ['implementer', 'code_reviewer', 'tester', 'planner'])
+      if (role !== c.role) variants['role ' + role] = {role};
+    const state = f.stateBytes(), retained = f.retained(), listing = authorityListing(f);
+    for (const [label, change] of Object.entries(variants)) {
+      const value = {...genuine, ...change};
+      fs.writeFileSync(f.abs(f.markerRef), JSON.stringify(value) + '\n');
+      const bytes = f.bytes(f.markerRef);
+      assert.notDeepEqual(bytes, genuineBytes, label);
+      const result = bridge(f, {operation: 'parent-terminal', value});
+      assert.notEqual(result.status, 0, label + ' must be refused: ' + result.stdout);
+      assert.match(result.stderr, /Parent cleanup differs from correction invocation/, label);
+      assert.deepEqual(f.bytes(f.markerRef), bytes, label);
+      assert.deepEqual([f.stateBytes(), f.retained(), authorityListing(f)], [state, retained, listing], label);
+    }
+    // Control: the genuine marker is removed by the same request path, so the refusals above are due to the substitution.
+    fs.writeFileSync(f.abs(f.markerRef), genuineBytes);
+    const cleaned = bridge(f, {operation: 'parent-terminal', value: genuine});
+    assert.equal(cleaned.status, 0, cleaned.stderr);
+    assert.equal(JSON.parse(cleaned.stdout).published, true);
+    assert.equal(f.exists(f.markerRef), false);
+    assert.deepEqual([f.stateBytes(), f.retained(), authorityListing(f)], [state, retained, listing]);
+  });
+
+  test('s_native_correction: a ' + kind + ' marker substituted before the child terminal survives that callback unchanged', t => {
+    const f = sFixture(t, kind, name), c = f.cap, guard = f.guard();
+    const parentClaim = f.knowledge().dispatch_claim;
+    assert.equal(guard.before(correctionEvent(c), f.ctx), undefined);
+    const childFile = f.session(c.child, c.transcript);
+    const started = {parentToolCallId: c.child, index: 0, agent: c.role, id: c.child, sessionFile: childFile, status: 'started'};
+    assert.deepEqual(quiet(() => guard.lifecycle(started)), []);
+    const genuine = f.bytes(f.markerRef);
+    fs.writeFileSync(f.abs(f.markerRef), JSON.stringify({...JSON.parse(genuine), claim: parentClaim}) + '\n');
+    const substituted = f.bytes(f.markerRef);
+    const warnings = quiet(() => guard.lifecycle({...started, status: 'completed'})).join('\n');
+    assert.match(warnings, /Parent cleanup differs from correction invocation|Parent cleanup requires terminal correction lifecycle|Parent marker replaced/);
+    assert.deepEqual(f.bytes(f.markerRef), substituted);
+    // The terminal record itself is genuine and immutable; only the substituted marker was refused.
+    assert.equal(f.json(f.lifecycle(c.boundary, 'terminal')).status, 'completed');
+    // The genuine marker is removed once restored, by an explicit cleanup request.
+    fs.writeFileSync(f.abs(f.markerRef), genuine);
+    const cleaned = bridge(f, {operation: 'parent-terminal', value: JSON.parse(genuine)});
+    assert.equal(cleaned.status, 0, cleaned.stderr);
+    assert.equal(f.exists(f.markerRef), false);
+  });
+}
+
+test('s_native_correction: a tester correction refuses cleanup of every marker, including a fabricated matching one', t => {
+  const {f, c, childFile} = terminalWithoutCallback(t, 'pre', 's_correction_armed_pre_implement_testing');
+  assert.equal(c.role, 'tester');
+  assert.equal(f.exists(f.markerRef), false, 'a tester correction never creates a parent marker');
+  const claim = f.knowledge().correction_claim, childBoundary = f.json(c.boundary.ref);
+  const fabricated = {contract: 'knowledge-core-parent/v1', workflow_id: f.workflow, owner: f.owner, state: childBoundary.state,
+    role: 'tester', entry: entryOf(f.state()), claim, boundary: c.boundary, id: c.child, session_sha256: digestOf(childFile),
+    call_id: c.child};
+  const state = f.stateBytes(), retained = f.retained(), listing = authorityListing(f);
+  for (const [label, value] of Object.entries({tester: fabricated, implementer: {...fabricated, role: 'implementer'},
+      'code reviewer': {...fabricated, role: 'code_reviewer'}, 'original parent claim': {...fabricated, claim: f.knowledge().dispatch_claim}})) {
+    fs.writeFileSync(f.abs(f.markerRef), JSON.stringify(value) + '\n');
+    const bytes = f.bytes(f.markerRef);
+    const result = bridge(f, {operation: 'parent-terminal', value});
+    assert.notEqual(result.status, 0, label + ' must be refused: ' + result.stdout);
+    assert.match(result.stderr, /Claimed role cannot hold a parent marker/, label);
+    assert.deepEqual(f.bytes(f.markerRef), bytes, label);
+    assert.deepEqual([f.stateBytes(), f.retained(), authorityListing(f)], [state, retained, listing], label);
+  }
+});
+
+// Rewrites the charged child boundary (and the claim that names it) with one targeted change, then repins the
+// correction pair and lineage tail to the new bytes so only that change can differ. Returns a restore function.
+function repinChild(f, mutate) {
+  const c = f.cap, oldClaim = f.knowledge().correction_claim;
+  const saved = {state: f.stateBytes(), boundary: f.bytes(c.boundary.ref), claim: f.bytes(oldClaim.ref), listing: f.listing()};
+  const child = f.json(c.boundary.ref);
+  mutate(child);
+  const boundaryBytes = Buffer.from(JSON.stringify(child) + '\n');
+  const boundary = {ref: c.boundary.ref, sha256: hash(boundaryBytes)};
+  const claimBytes = Buffer.from(JSON.stringify({...f.json(oldClaim.ref), boundary, intent_digest: child.intent_digest}) + '\n');
+  const claim = {ref: oldClaim.ref, sha256: hash(claimBytes)};
+  fs.writeFileSync(f.abs(boundary.ref), boundaryBytes);
+  fs.writeFileSync(f.abs(claim.ref), claimBytes);
+  const state = f.state(), k = state.execution.project_knowledge;
+  k.correction_boundary = boundary;
+  k.correction_claim = claim;
+  for (const rows of Object.values(k.correction_lineage)) for (const row of rows) if (row.resolution === null) row.boundary = boundary;
+  fs.writeFileSync(f.abs(f.stateRef), JSON.stringify(state));
+  return {boundary, claim, restore: () => {
+    fs.writeFileSync(f.abs(boundary.ref), saved.boundary);
+    fs.writeFileSync(f.abs(claim.ref), saved.claim);
+    fs.writeFileSync(f.abs(f.stateRef), saved.state);
+    for (const n of f.listing()) if (!saved.listing.includes(n)) fs.rmSync(f.abs(f.evidenceRef + n));
+  }};
+}
+
+test('s_native_correction: isolated, repinned child identities refuse inherited slot, intent and parent lifecycle drift', t => {
+  const f = sFixture(t, 'IMPLEMENTATION', 's_correction_armed_implementation');
+  const c = f.cap, guard = f.guard();
+  assert.equal(guard.before(correctionEvent(c), f.ctx), undefined);
+  const childBoundary = f.json(c.boundary.ref);
+  assert.ok(childBoundary.slot_id && childBoundary.intent_digest && childBoundary.parent_lifecycle?.status === 'completed');
+  const admit = r => bridge(f, {operation: 'lifecycle', phase: 'admitted', value: {contract: 'knowledge-core-native-admission/v1',
+    workflow_id: f.workflow, boundary: r.boundary, claim: r.claim, dispatch_id: childBoundary.dispatch_id, role: c.role,
+    state: childBoundary.state, owner: f.owner, tool_call_id: c.child, index: 0}});
+  const retained = f.retained();
+
+  // Control: a byte-different but semantically identical child, fully repinned, is accepted.
+  const control = repinChild(f, child => { child.__neutral = undefined; });
+  const bytes = f.stateBytes();
+  const accepted = admit(control);
+  assert.equal(accepted.status, 0, 'the repinning itself must be valid: ' + accepted.stderr);
+  assert.deepEqual(f.stateBytes(), bytes);
+  control.restore();
+  assert.deepEqual(f.retained(), retained);
+
+  const parentChain = childBoundary.parent_lifecycle;
+  for (const [label, mutate] of [
+      ['inherited slot differs', child => { child.slot_id = 'foreign-' + child.slot_id; }],
+      ['inherited slot missing', child => { delete child.slot_id; }],
+      ['intent digest differs', child => { child.intent_digest = 'a'.repeat(64); }],
+      ['intent digest missing', child => { delete child.intent_digest; }],
+      ['completed parent lifecycle: status rewritten', child => { child.parent_lifecycle = {...parentChain, status: 'started'}; }],
+      ['completed parent lifecycle: missing', child => { delete child.parent_lifecycle; }]]) {
+    const repinned = repinChild(f, mutate);
+    const mutated = f.stateBytes(), listing = f.listing();
+    const result = admit(repinned);
+    assert.notEqual(result.status, 0, label + ' must be refused: ' + result.stdout);
+    assert.match(result.stderr, /Native correction differs from completed parent or charged lineage/, label);
+    assert.deepEqual([f.stateBytes(), f.listing()], [mutated, listing], label);
+    repinned.restore();
+    assert.deepEqual(f.retained(), retained, label);
+  }
+});
+
+test('s_native_correction: a recovery-authorized parent with a stale owner epoch refuses correction publication', t => {
+  const f = sFixture(t, 'IMPLEMENTATION:recovery', 's_correction_armed_implementation');
+  const c = f.cap, guard = f.guard();
+  assert.equal(guard.before(correctionEvent(c), f.ctx), undefined);
+  const k = f.knowledge(), parentBoundary = f.json((k.outstanding_boundary ?? k.expected_review).ref), childBoundary = f.json(c.boundary.ref);
+  // Fixture sanity: genuinely recovery-authorized, the original parent pins epoch 0 and no owner transfer exists.
+  assert.ok(k.recovery_authority);
+  assert.deepEqual([parentBoundary.owner_epoch, (k.owner_transfers ?? []).length], [0, 0]);
+  assert.equal('owner_epoch' in childBoundary, false);
+  const admit = () => bridge(f, {operation: 'lifecycle', phase: 'admitted', value: {contract: 'knowledge-core-native-admission/v1',
+    workflow_id: f.workflow, boundary: c.boundary, claim: f.knowledge().correction_claim, dispatch_id: childBoundary.dispatch_id,
+    role: c.role, state: childBoundary.state, owner: f.owner, tool_call_id: c.child, index: 0}});
+  const original = f.stateBytes(), retained = f.retained(), listing = f.listing();
+  // Control: the exact current epoch is admitted (byte-stable replay of the guard's own admission).
+  const control = admit();
+  assert.equal(control.status, 0, control.stderr);
+  assert.deepEqual([f.stateBytes(), f.retained(), f.listing()], [original, retained, listing]);
+  // The original parent boundary and its claim are rewritten and repinned so that only the pinned epoch differs.
+  const key = k.outstanding_boundary ? 'outstanding_boundary' : 'expected_review';
+  const repinParent = epoch => {
+    const parent = {...parentBoundary, owner_epoch: epoch};
+    const boundaryBytes = Buffer.from(JSON.stringify(parent) + '\n');
+    const boundary = {ref: k[key].ref, sha256: hash(boundaryBytes)};
+    const claimBytes = Buffer.from(JSON.stringify({...f.json(k.dispatch_claim.ref), boundary}) + '\n');
+    const claim = {ref: k.dispatch_claim.ref, sha256: hash(claimBytes)};
+    fs.writeFileSync(f.abs(boundary.ref), boundaryBytes);
+    fs.writeFileSync(f.abs(claim.ref), claimBytes);
+    const state = f.state();
+    state.execution.project_knowledge[key] = boundary;
+    state.execution.project_knowledge.dispatch_claim = claim;
+    fs.writeFileSync(f.abs(f.stateRef), JSON.stringify(state));
+    return f.stateBytes();
+  };
+  const snapshot = {state: original, boundary: f.bytes(k[key].ref), claim: f.bytes(k.dispatch_claim.ref)};
+  const restore = () => {
+    fs.writeFileSync(f.abs(k[key].ref), snapshot.boundary);
+    fs.writeFileSync(f.abs(k.dispatch_claim.ref), snapshot.claim);
+    fs.writeFileSync(f.abs(f.stateRef), snapshot.state);
+  };
+  // Control: repinning the current epoch is accepted, so the rewrite machinery itself is valid.
+  let mutated = repinParent(0);
+  let result = admit();
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual([f.stateBytes(), f.retained(), f.listing()], [mutated, retained, listing]);
+  restore();
+  // A parent that pinned a different epoch than the current owner lineage is refused at the frontier.
+  for (const epoch of [1, 2, null]) {
+    mutated = repinParent(epoch);
+    result = admit();
+    assert.notEqual(result.status, 0, 'epoch ' + epoch + ' must be refused: ' + result.stdout);
+    assert.match(result.stderr, /Native lifecycle claim frontier changed/, 'epoch ' + epoch);
+    assert.deepEqual([f.stateBytes(), f.retained(), f.listing()], [mutated, retained, listing], 'epoch ' + epoch);
+    restore();
+  }
+});
+

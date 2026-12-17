@@ -428,7 +428,7 @@ export function syncAcceptedDispatchHints(root, ledger, runtime) {
   let discovered = 0;
   for (const item of items) {
     if (!isObj(item) || item.result_contract !== 'result-contract/v1') continue;
-    // B2 candidates are provisional. Native inventory is independent; do not
+    // S candidates are provisional. Native inventory is independent; do not
     // promote an index hint into an accepted-dispatch hint before resolution.
     if (item.candidate) {
       const refs=runtime.execution?.project_knowledge?.boundary_history;

@@ -59,37 +59,26 @@ class DefaultActivationTests(unittest.TestCase):
         import workflow_definition as wd
         self.assertEqual(wd.DELIVERY,frozenset(("wf_feature_development","wf_bug_resolving","wf_quick_update")))
         self.assertEqual(wd.CURRENT_DEFINITION_VERSION,6)
-        self.assertFalse(any((wd.B1_PROFILE_WRITER_ENABLED,wd.B2_PROFILE_WRITER_ENABLED,
-                              wd.B3_PROFILE_WRITER_ENABLED,wd.B4_PROFILE_WRITER_ENABLED)))
+        self.assertFalse(wd.S_PROFILE_WRITER_ENABLED)
         self.assertIsNone(wd.fresh_core_profile())
-        for profile in (None,wd.B1_CONTRACT_PROFILE,wd.B2_CONTRACT_PROFILE,
-                        wd.B3_CONTRACT_PROFILE,wd.B4_CONTRACT_PROFILE,wd.HARNESS_CONTRACT_PROFILE):
+        for profile in (None,wd.S_CONTRACT_PROFILE,wd.HARNESS_CONTRACT_PROFILE):
             with self.subTest(profile=profile):
                 k=fragment(None)
                 if profile is not None:
                     k["contract_profile"]=profile
-                if profile in (wd.B3_CONTRACT_PROFILE,wd.B4_CONTRACT_PROFILE):
-                    k["retry_policy"]={}
                 before=copy.deepcopy(k)
                 self.assertEqual(wd.core_contract_profile(k),profile)
-                b_family=profile in (wd.B1_CONTRACT_PROFILE,wd.B2_CONTRACT_PROFILE,
-                                     wd.B3_CONTRACT_PROFILE,wd.B4_CONTRACT_PROFILE)
-                self.assertEqual(wd.b_family_profile(k),profile if b_family else None)
                 self.assertEqual(wd.harness_profile(k),profile==wd.HARNESS_CONTRACT_PROFILE)
-                self.assertEqual(wd.b2_profile(k),profile in (wd.B2_CONTRACT_PROFILE,
-                                                            wd.B3_CONTRACT_PROFILE,wd.B4_CONTRACT_PROFILE))
-                self.assertEqual(wd.b3_profile(k),profile in (wd.B3_CONTRACT_PROFILE,wd.B4_CONTRACT_PROFILE))
-                self.assertEqual(wd.b4_profile(k),profile==wd.B4_CONTRACT_PROFILE)
-                self.assertEqual(wd.plan_check_contract(k),"knowledge-plan-check/v4" if
-                                 profile==wd.B4_CONTRACT_PROFILE else
-                                 "knowledge-plan-check/v3" if b_family else "knowledge-plan-check/v2")
+                self.assertEqual(wd.s_profile(k),profile==wd.S_CONTRACT_PROFILE)
+                self.assertEqual(wd.plan_check_contract(k),"knowledge-plan-check/v2")
                 self.assertTrue(wd.profile_history_required(k))
                 state={"workflow_definition_version":6,"workflow_name":"wf_feature_development",
                        "current_state":"COMPLETED","execution":{"project_knowledge":k}}
                 self.assertEqual(wd.phase_kind(state,"core-history"),"core")
                 with self.assertRaisesRegex(ValueError,"Historical state is read-only"):
                     wd.phase_kind(state,"core-commit")
-                if profile in (wd.B3_CONTRACT_PROFILE,wd.B4_CONTRACT_PROFILE):
+                if profile==wd.S_CONTRACT_PROFILE:
+                    # The held S writer must not freeze or enable a previously pinned instance.
                     with self.assertRaisesRegex(ValueError,"writer remains staged"):
                         wd.phase_kind({**state,"current_state":"TESTING"},"core-commit")
                 elif profile==wd.HARNESS_CONTRACT_PROFILE:
@@ -200,7 +189,7 @@ class DefaultActivationTests(unittest.TestCase):
         publish(root,ref,expected,{"event":"cancelled","target":"CANCELLED","decision":pointer})
         terminal=json.loads((root/ref).read_text(encoding="utf-8"))
         (root/BINDING).unlink()
-        shutil.rmtree(root/".git")
+        integration.remove_git_dir(root/".git")  # Windows Git objects are read-only
         self.cli(root,"validate_runtime_state.py","--state",ref)
         self.cli(root,"knowledge_runtime.py","--state",ref,"--phase","verify")
         terminal["history"]=[]
@@ -289,126 +278,71 @@ class DefaultActivationTests(unittest.TestCase):
     def test_active_feature_with_preparation(self):
         integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,preparation=True,active_v6=True)
 
-    def test_b3_signed_infrastructure_retry_extension_and_historical_replay(self):
-        from unittest.mock import patch
-        with patch("workflow_definition.B3_PROFILE_WRITER_ENABLED",True):
-            integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,
-                preparation=True,b3_infrastructure=True)
+    def test_s_profile_rejects_indexed_review_report_mismatch(self):
+        integration.CandidateIntegrationTests.run_s_stages(self,reject_artifact="review")
 
-    def test_b3_delivery_redelivery_and_review_lifecycle(self):
-        from unittest.mock import patch
-        with patch("workflow_definition.B3_PROFILE_WRITER_ENABLED",True):
-            for name in ("wf_feature_development","wf_bug_resolving","wf_quick_update"):
-                with self.subTest(name=name):
-                    integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,
-                        workflow_name=name,b3_delivery=True)
+    def test_s_profile_explicit_rejected_review(self):
+        integration.CandidateIntegrationTests.run_s_stages(self,reject_review=True)
 
-    def test_b4_actual_bind_pre_revision_and_supplied_plan(self):
-        from unittest.mock import patch
-        with patch("workflow_definition.B4_PROFILE_WRITER_ENABLED",True):
-            integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,
-                revision=True,b4_planning=True)
-            integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,
-                supplied_plan=True,b4_planning=True)
+    def test_s_profile_protected_index_lifecycle(self):
+        integration.CandidateIntegrationTests.run_s_stages(self)
 
-    def test_b4_authoritative_production_and_test_remediation_sources(self):
-        from unittest.mock import patch
-        with patch("workflow_definition.B4_PROFILE_WRITER_ENABLED",True):
-            for kind in ("production","test"):
-                with self.subTest(remediation=kind):
-                    integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,
-                        b4_planning=True,remediation=kind)
+    def test_s_profile_sealed_owner_retirement(self):
+        integration.CandidateIntegrationTests.run_s_stages(self,owner_recovery="sealed")
 
-    def test_b4_explicit_static_reuse_across_completed_instances(self):
-        from unittest.mock import patch
-        with patch("workflow_definition.B4_PROFILE_WRITER_ENABLED",True):
-            integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,
-                b4_planning=True,supplied_plan=True,static_reuse=True)
+    def test_s_protected_tester_delivery_lifecycle(self):
+        integration.CandidateIntegrationTests.run_s_stages(self,tester_facade=True)
 
-    def test_b2_profile_rejects_wrong_tester_projection(self):
-        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,b2_profile=True,reject_artifact="projection")
+    def test_s_explicit_planning_trace_protected_lifecycle(self):
+        integration.CandidateIntegrationTests.run_s_stages(self,planning_trace=True)
 
-    def test_b2_profile_rejects_indexed_review_report_mismatch(self):
-        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,b2_profile=True,reject_artifact="review")
+    def test_s_protected_preparation_and_remediation_normalized_lifecycle(self):
+        integration.CandidateIntegrationTests.run_s_stages(self,preparation=True,remediation="production")
 
-    def test_b2_profile_rejects_indexed_artifact_mismatch(self):
-        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,b2_profile=True,reject_artifact=True)
+    def test_s_profile_rejects_wrong_tester_projection(self):
+        integration.CandidateIntegrationTests.run_s_stages(self,reject_artifact="projection")
 
-    def test_b2_profile_rejects_indexed_dependency_mismatch(self):
-        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,b2_profile=True,reject_artifact="dependency")
+    def test_s_profile_rejects_indexed_artifact_mismatch(self):
+        integration.CandidateIntegrationTests.run_s_stages(self,reject_artifact=True)
 
-    def test_b2_profile_sealed_interruption_and_recovery(self):
-        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,b2_profile=True,sealed_recovery=True)
+    def test_s_profile_rejects_indexed_dependency_mismatch(self):
+        integration.CandidateIntegrationTests.run_s_stages(self,reject_artifact="dependency")
 
-    def test_b2_profile_sealed_owner_retirement(self):
-        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,b2_profile=True,owner_recovery="sealed")
+    def test_s_profile_sealed_interruption_and_recovery(self):
+        integration.CandidateIntegrationTests.run_s_stages(self,sealed_recovery=True)
 
-    def test_b2_profile_no_start_disposition(self):
-        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,b2_profile=True,recovery_cancel=True)
+    def test_s_signed_infrastructure_retry_replacement_and_historical_replay(self):
+        # Signed infrastructure absence on a genuinely claimed S mutation; no B3 writer flag or v1 grant is involved.
+        integration.CandidateIntegrationTests.run_s_stages(self,preparation=True,owner_recovery="sealed",s_infrastructure=True)
 
-    def test_b2_profile_rejects_invalid_context_evidence(self):
-        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,b2_profile=True,reject_mutation="context")
+    def test_s_profile_no_start_disposition(self):
+        integration.CandidateIntegrationTests.run_s_stages(self,recovery_cancel=True)
 
-    def test_b2_profile_rejected_mutation_requires_reconciliation(self):
-        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,b2_profile=True,reject_mutation=True)
+    def test_s_profile_rejects_invalid_context_evidence(self):
+        integration.CandidateIntegrationTests.run_s_stages(self,reject_mutation="context")
 
-    def test_b2_profile_explicit_rejected_review(self):
-        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,b2_profile=True,reject_review=True)
-
-    def test_b2_profile_protected_index_lifecycle(self):
-        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,b2_profile=True,closure_unindexed=True)
-
-    def test_w05a2b3_b1_normalized_lifecycle(self):
-        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,b1_profile=True,
-                                                          closure_unindexed="default")
+    def test_s_profile_rejected_mutation_requires_reconciliation(self):
+        integration.CandidateIntegrationTests.run_s_stages(self,reject_mutation=True)
 
     def test_w05a2b3_default_normalized_lifecycle(self):
         integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,
                                                           preparation=True,remediation="production",closure_unindexed="default")
 
-    def test_w05a2b2_protected_all_stage_normalized_lifecycle(self):
-        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,b2_profile=True,
-                                                          preparation=True,remediation="production",closure_unindexed="all")
-
     def test_w05c_nonprotected_tester_delivery_lifecycle(self):
         integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,
             closure_unindexed="default",tester_facade=True)
-
-    def test_w05c_protected_tester_delivery_lifecycle(self):
-        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,b2_profile=True,
-            closure_unindexed="all",tester_facade=True)
 
     def test_w05d_explicit_planning_trace_lifecycle(self):
         integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,
             closure_unindexed="default",planning_trace=True)
 
-    def test_w05d_explicit_planning_trace_protected_lifecycle(self):
-        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,
-            b2_profile=True,closure_unindexed="all",planning_trace=True)
-
-    def test_w06_traced_protected_redelivery_lifecycle(self):
-        # The legacy protected delivery path performs same-cycle redelivery,
-        # stale receipt refusal and budget checks before historical replay.
-        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,
-            b2_profile=True,planning_trace=True)
-
     def test_w05d_explicit_planning_trace_unit_lifecycle(self):
         integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,
             closure_unindexed="default",planning_trace=True,trace_units=True)
 
-    def test_w05c_b1_tester_delivery_lifecycle(self):
-        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,b1_profile=True,
-            closure_unindexed="default",tester_facade=True)
-
     def test_w05c_legacy_sealed_tester_lifecycle(self):
         integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,
             closure_unindexed="default",legacy_tester_seal=True)
-
-    def test_b1_profile_preparation_lifecycle(self):
-        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,preparation=True,active_v6=True,b1_profile=True)
-
-    def test_b1_profile_absent_lifecycle(self):
-        integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,b1_profile=True)
 
     def test_active_bug(self):
         integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,workflow_name="wf_bug_resolving",active_v6=True)

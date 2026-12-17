@@ -9,7 +9,9 @@ import re
 import sys
 from collections import defaultdict, deque
 from dataclasses import dataclass
+from difflib import get_close_matches
 from pathlib import Path
+from urllib.parse import unquote
 
 # Single source of the workflow definition version; sibling import resolves because the script
 # directory is sys.path[0] for standalone execution (tests also run it from .agents/scripts).
@@ -29,7 +31,18 @@ RELOAD_RULE_MARKERS = (
     'A contract already read in full in the current orchestrator session and byte-identical since that read satisfies "read before action"',
     "A new session, a resumed workflow, context compaction or truncation, or any doubt that the full text is still loaded requires a full read",
 )
-APPENDIX_GLOB = "TESTING_APPENDIX_*.md"
+APPENDICES = {
+    "PLANNING": (),
+    "RUNTIME": (
+        "RUNTIME_APPENDIX_LEGACY.md",
+        "RUNTIME_APPENDIX_HARNESS.md",
+        "RUNTIME_APPENDIX_S.md",
+        "RUNTIME_APPENDIX_RECOVERY.md",
+    ),
+    "DISPATCH": (),
+    "TESTING": ("TESTING_APPENDIX_PRE.md", "TESTING_APPENDIX_SCOPED_UNITTEST.md"),
+    "RESULT": (),
+}
 LOADING_CONDITION_PREFIX = "**Loading condition:**"
 # Shorter lines (headings, fences, list stubs) repeat legitimately between core and appendix.
 APPENDIX_DUPLICATE_MIN_CHARS = 80
@@ -738,28 +751,268 @@ def validate_reuse_contract(workflow_dir: Path, model: StateModel) -> None:
             fail(model.path, f"{transition.source}/{transition.event} must require valid compile evidence")
 
 
-def validate_testing_appendices(orchestrator_text: str) -> None:
-    """Keep the testing core/appendix split loadable: one condition, one table row, one core link, no copies."""
+def markdown_lines(text: str):
+    """Preserve line positions so a displaced or fenced row cannot become a loading row."""
+    fence = ""
+    for raw in text.splitlines():
+        line = raw.strip()
+        marker = re.match(r"(`{3,}|~{3,})", line)
+        if fence:
+            yield line, True
+            if line.rstrip(fence[0]) == "" and len(line) >= len(fence):
+                fence = ""
+        elif marker:
+            fence = marker[1]
+            yield line, True
+        else:
+            yield line, False
+
+
+def headings(text: str):
+    for line, fenced in markdown_lines(text):
+        if not fenced and (match := re.match(r"^#{1,6}\s+(.+?)(?:\s+#+)?$", line)):
+            yield match[1].strip()
+
+
+def anchors(text: str) -> set[str]:
+    ids = set()
+    for title in headings(text):
+        slug = re.sub(r"[^\w\s-]", "", title.lower()).replace(" ", "-")
+        candidate = slug
+        suffix = 0
+        while candidate in ids:
+            suffix += 1
+            candidate = f"{slug}-{suffix}"
+        ids.add(candidate)
+    for line, fenced in markdown_lines(text):
+        if not fenced:
+            ids.update(re.findall(r"""(?:\bid=["']|\{#)([\w-]+)""", line))
+    return ids
+
+
+def prose(text: str) -> set[str]:
+    paragraphs = set()
+    words = []
+    for line, fenced in markdown_lines(text + "\n\n"):
+        boundary = fenced or not line or line.startswith(("#", "|", "<", "```"))
+        if boundary or re.match(r"(?:[-*+]|\d+\.)\s", line):
+            paragraph = " ".join(words)
+            if len(paragraph) >= APPENDIX_DUPLICATE_MIN_CHARS:
+                paragraphs.add(paragraph)
+            words.clear()
+        if not boundary:
+            words.extend(line.split())
+    return paragraphs
+
+
+def reference_targets(text: str) -> dict[str, str]:
+    return {match[1].casefold(): match[2] for line, fenced in markdown_lines(text)
+            if not fenced and (match := re.match(r"^\[([^]]+)\]:\s+(\S+)", line))}
+
+
+def line_links(line: str, refs: dict[str, str]):
+    for match in re.finditer(r"\[([^]]*)\](?:\(([^)\s]+)\)|\[([^]]*)\])", line):
+        target = match[2] or refs.get((match[3] or match[1]).casefold())
+        if target and not re.match(r"[a-zA-Z][\w+.-]*:|//", target):
+            yield unquote(target)
+
+
+def links(text: str):
+    refs = reference_targets(text)
+    for line, fenced in markdown_lines(text):
+        if not fenced:
+            yield from line_links(line, refs)
+
+
+def loading_rows(text: str):
+    section = table = header = False
+    refs = reference_targets(text)
+    for line, fenced in markdown_lines(text):
+        if not fenced and line.startswith(("## ", "# ")):
+            section = line == "## Required contract loading"
+        if section and not fenced and line == "| Condition | Required reading before action |":
+            header = True
+            section = False
+            continue
+        if header:
+            table = not fenced and bool(re.fullmatch(r"\|\s*:?-+:?\s*\|\s*:?-+:?\s*\|", line))
+            header = False
+            continue
+        if not line.startswith("|") or fenced:
+            table = False
+        if line.startswith("|"):
+            condition, _, reading = line[1:].partition("|")
+            for url in line_links(reading, refs):
+                yield url, condition.strip(), table, fenced
+
+
+def validate_appendices(orchestrator_text: str) -> None:
     for marker in RELOAD_RULE_MARKERS:
         if marker not in orchestrator_text:
             fail(ORCHESTRATOR_PATH, f"missing contract reload rule: {marker!r}")
-    appendices = sorted(TESTING_CONTRACT_PATH.parent.glob(APPENDIX_GLOB))
-    if not appendices:
-        return
-    core_text = read_text(TESTING_CONTRACT_PATH)
-    core_lines = set(core_text.splitlines())
-    table_text = "\n".join(line for line in orchestrator_text.splitlines() if line.startswith("|"))
-    for appendix in appendices:
-        name = re.escape(appendix.name)
-        lines = read_text(appendix).splitlines()
-        if sum(1 for line in lines if line.startswith(LOADING_CONDITION_PREFIX)) != 1:
-            fail(appendix, "appendix missing single loading condition")
-        if len(re.findall(rf"\]\((?:\./)?contracts/{name}\)", table_text)) != 1:
-            fail(ORCHESTRATOR_PATH, f"appendix must be linked exactly once in the loading table: {appendix.name}")
-        if not re.search(rf"\]\((?:\./)?{name}\)", core_text):
-            fail(TESTING_CONTRACT_PATH, f"core contract missing appendix link: {appendix.name}")
-        if any(len(line) >= APPENDIX_DUPLICATE_MIN_CHARS and line in core_lines for line in lines):
-            fail(appendix, "appendix duplicates core contract text")
+
+    directory = TESTING_CONTRACT_PATH.parent
+    cores = {family: directory / f"{family}_CONTRACT.md" for family in APPENDICES}
+    required = {name for names in APPENDICES.values() for name in names}
+    discovered = {p.name for p in directory.glob("*_APPENDIX_*.md") if p.is_file()}
+    documents = {ORCHESTRATOR_PATH: orchestrator_text}
+    for path in (*cores.values(), *(directory / name for name in sorted(discovered))):
+        if path.is_file():
+            documents[path] = read_text(path)
+
+    rows = defaultdict(list)
+    for url, condition, valid, fenced in loading_rows(orchestrator_text):
+        target = (ORCHESTRATION_DIR / url.partition("#")[0]).resolve()
+        rows[target].append((condition, valid, fenced))
+
+    # Operational section citations are not declarations of ownership. Only the owning
+    # core declares the complete appendix; other cores may cite specific procedures.
+    owners = defaultdict(list)
+    for core in cores.values():
+        for url in links(documents.get(core, "")):
+            if "#" not in url:
+                owners[(directory / url).resolve()].append(core)
+
+    for name in sorted(required | discovered):
+        path = directory / name
+        family = name.split("_APPENDIX_", 1)[0]
+        if name not in discovered:
+            fail(path, "missing required file")
+            continue
+        if family not in cores:
+            fail(path, "unknown appendix owner")
+            continue
+        core = cores[family]
+        if name not in APPENDICES[family] or core not in documents:
+            fail(path, "orphan appendix")
+            continue
+        if sum(name in names for names in APPENDICES.values()) > 1:
+            fail(path, "ambiguous appendix owner")
+        text = documents[path]
+        conditions = [line[len(LOADING_CONDITION_PREFIX):].strip()
+                      for line, fenced in markdown_lines(text)
+                      if not fenced and line.startswith(LOADING_CONDITION_PREFIX)]
+        if len(conditions) != 1 or not conditions[0]:
+            fault = "missing" if not conditions else "duplicate" if len(conditions) > 1 else "empty"
+            fail(path, f"appendix missing single loading condition: {fault}")
+
+        hits = [condition for condition, valid, _ in rows[path] if valid]
+        if not hits and rows[path]:
+            fault = "in fence" if any(row[2] for row in rows[path]) else "outside loading table"
+            fail(path, f"appendix row {fault}")
+        elif len(hits) != 1:
+            fault = "duplicate" if hits else "missing"
+            fail(path, f"appendix must be linked exactly once in the loading table: {fault}")
+        elif not hits[0]:
+            fail(path, "empty loading table condition")
+
+        count = owners[path].count(core)
+        if len(owners[path]) > count:
+            fail(path, "wrong core appendix link")
+            if count:
+                fail(path, "ambiguous appendix owner")
+        elif not count:
+            fail(path, "core contract missing appendix link")
+        if count > 1:
+            fail(path, "duplicate core appendix link")
+
+        common = set(documents[core].splitlines()).intersection(text.splitlines())
+        if any(len(line) >= APPENDIX_DUPLICATE_MIN_CHARS for line in common):
+            fail(path, "appendix duplicates core contract text: line")
+        elif prose(documents[core]) & prose(text):
+            fail(path, "appendix duplicates core contract text: paragraph")
+
+    validate_contract_links(documents, required)
+
+
+def validate_contract_links(documents: dict[Path, str], required: set[str]) -> None:
+    directory = TESTING_CONTRACT_PATH.parent
+    ids = {}
+    reported = set()
+    readers = list(ORCHESTRATION_DIR.glob("wf_*/*.md")) + list(directory.glob("*.md"))
+    for folder in (".agents/agent_instructions", ".agents/skills", ".omp/agents",
+                   ".codex/agents", ".claude/agents", "docs/domain"):
+        readers.extend((ROOT / folder).rglob("*.md"))
+    for path in readers:
+        if path not in documents:
+            documents[path] = read_text(path)
+    for source, text in documents.items():
+        for url in links(text):
+            file, _, fragment = url.partition("#")
+            target = (source.parent / file).resolve() if file else source
+            # Fixtures can omit external documentation trees. Follow references into
+            # the live contracts, and all links out of an appendix, never snapshots.
+            if target.parent != directory and source.name not in required:
+                if source.parent != directory or source.name not in {f"{key}_CONTRACT.md" for key in APPENDICES}:
+                    continue
+                if target.is_relative_to(ROOT / "docs") and not (ROOT / "docs").exists():
+                    continue
+            if not target.is_relative_to(ROOT) or not target.is_file():
+                problem = "file link"
+            elif fragment:
+                if target not in ids:
+                    ids[target] = anchors(documents[target] if target in documents else read_text(target))
+                if fragment in ids[target]:
+                    continue
+                problem = "fragment"
+            else:
+                continue
+            name = target.name
+            if name not in required and source.name not in required:
+                if fragment:
+                    matches = [item for item in required if directory / item in documents
+                               and fragment in anchors(documents[directory / item])]
+                    if len(matches) == 1:
+                        name = matches[0]
+                if name not in required and "_APPENDIX_" in name:
+                    name = next(iter(get_close_matches(name, sorted(required), n=1)), name)
+            if name in required or source.name in required:
+                owner = directory / name if name in required else source
+                message = f"stale appendix {problem}"
+            else:
+                owner, message = source, f"stale contract {problem}: {url}"
+            if (owner, message) not in reported:
+                fail(owner, message)
+                reported.add((owner, message))
+
+
+def report_contract_costs() -> None:
+    """Compare fixed cold-read scenarios, not the files a live session actually read."""
+    directory = TESTING_CONTRACT_PATH.parent
+    planning, runtime, dispatch, testing, result = (
+        directory / f"{family}_CONTRACT.md" for family in APPENDICES
+    )
+    guide = ORCHESTRATOR_PATH
+    delivery = (guide, runtime, dispatch, testing, result)
+    scenarios = (
+        ("selection", 64839, (guide, planning)),
+        ("fresh_v6", 302221, (guide, planning, runtime, dispatch)),
+        ("pre", 344766, (*delivery, directory / "TESTING_APPENDIX_PRE.md")),
+        ("testing", 351053, (*delivery, directory / "TEST_SCOPE_SELECTOR.md")),
+        ("review", 261867, (guide, runtime, result, directory / "ADVISOR_RECONCILIATION.md")),
+        ("s_validation", 213200, (guide, runtime, directory / "RUNTIME_APPENDIX_S.md")),
+    )
+    warnings = []
+    sizes = {}
+    for name, baseline, paths in scenarios:
+        members = list(dict.fromkeys(paths))
+        for path in members:
+            if path not in sizes:
+                sizes[path] = path.stat().st_size
+        total = sum(sizes[path] for path in members)
+        delta = f"{total - baseline:+d}"
+        row = {"path": name, "members": [show(path) for path in members],
+               "total": total, "baseline": baseline, "delta": delta}
+        print("cold_read_bytes " + json.dumps(row, separators=(",", ":")))
+        if total > baseline:
+            warnings.append(f"WARNING cold_read_bytes growth path={name} delta={delta}")
+    for warning in warnings:
+        print(warning)
+    coded = re.compile(r"\b(?:Batch [A-Z]\b|Phase \d+|TASK-\d+|[A-Z]\d{2,}[a-z]?|P\d+-F\d+)\b")
+    for path in (planning, runtime, dispatch, testing, result):
+        for title in headings(read_text(path)):
+            if coded.search(title):
+                print(f"WARNING delivery-code core heading {show(path)}: {title}")
 
 
 def parse_orchestrator_workflows() -> set[str]:
@@ -819,6 +1072,8 @@ def main(root: Path = DEFAULT_ROOT) -> int:
         "RUNTIME_CONTRACT.md",
         "DISPATCH_CONTRACT.md",
         "TESTING_CONTRACT.md",
+        "RESULT_CONTRACT.md",
+        "ADVISOR_RECONCILIATION.md",
         "TEST_SCOPE_SELECTOR.md",
     ):
         path = ORCHESTRATION_DIR / "contracts" / name
@@ -826,7 +1081,7 @@ def main(root: Path = DEFAULT_ROOT) -> int:
             fail(path, "missing required canonical contract")
         elif f"./contracts/{name}" not in core:
             fail(ORCHESTRATOR_PATH, f"missing required contract load link: {name}")
-    validate_testing_appendices(core)
+    validate_appendices(core)
     workflow_dirs = discover_workflows()
     discovered_names = {path.name for path in workflow_dirs}
     catalog_names = parse_orchestrator_workflows()
@@ -863,6 +1118,7 @@ def main(root: Path = DEFAULT_ROOT) -> int:
         f"Workflow contract validation passed: {len(workflow_dirs)} workflows "
         "have consistent state models, transitions, approvals, and runtime templates."
     )
+    report_contract_costs()
     return 0
 
 

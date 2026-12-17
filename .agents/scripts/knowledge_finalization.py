@@ -129,7 +129,7 @@ def normalized_preparation_v2(root,workflow,boundary,resolution,projection,*,his
 
 
 def normalized_nonprotected_v3(root,workflow,boundary,resolution,*,historical=False,stage=False):
-    """Retain exact ordinary inputs without creating a B2 candidate or index shape."""
+    """Retain exact ordinary inputs without creating a protected candidate or index shape."""
     from knowledge_core import CLAIM, pointer, check_pointer_identity, normalized_variant
     from knowledge_artifact_history import retain_bytes, publish
     from knowledge_delivery_revision import snapshot_ref
@@ -289,7 +289,8 @@ def verify_committed(root, workflow, boundary, resolution, *, historical=False):
     hold=value.get("indexed_hold")
     normalized = None
     if value.get("contract") in (CONTRACT_V2, CONTRACT_V3):
-        if indexed or "result_candidate" not in base:
+        from workflow_definition import S_CONTRACT_PROFILE
+        if indexed or "result_candidate" not in base or value.get("contract_profile") != S_CONTRACT_PROFILE:
             reject("Normalized journal requires a fresh protected return")
         normalized = normalized_return_v1(root, workflow, boundary, base, historical=historical)
         if value["contract"]==CONTRACT_V3:
@@ -299,8 +300,8 @@ def verify_committed(root, workflow, boundary, resolution, *, historical=False):
             if has_preparation_compile_reference(normalized["envelope"]):
                 reject("Preparation compile reference requires versioned journal v3")
     elif value.get("contract")==CONTRACT_V4:
-        from workflow_definition import B1_CONTRACT_PROFILE,HARNESS_CONTRACT_PROFILE,FLEX_CONTRACT_PROFILE
-        if indexed or "result_candidate" in base or value.get("contract_profile") not in (None,B1_CONTRACT_PROFILE,HARNESS_CONTRACT_PROFILE,FLEX_CONTRACT_PROFILE):
+        from workflow_definition import HARNESS_CONTRACT_PROFILE
+        if indexed or "result_candidate" in base or value.get("contract_profile") not in (None,HARNESS_CONTRACT_PROFILE):
             reject("Non-protected normalized journal differs from supported fresh profile")
         normalized=normalized_nonprotected_v3(root,workflow,boundary,base,historical=historical)
     if value != record(workflow, boundary, base, entry, value["source_state_sha256"],

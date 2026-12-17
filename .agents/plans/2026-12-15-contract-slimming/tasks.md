@@ -1,0 +1,31 @@
+# Contract slimming delivery checklist
+
+Dependencies below are sequential. Requirement links resolve through the owned CHG, PRE-O and VP entries. The JSON owns writable paths and phase assignments; the checklist supplies order and exit conditions only. A completed checkbox is not approval or runtime evidence.
+
+```json
+{"planning_trace_version":1,"tasks":[
+  {"id":"TASK-001","state":"PRE_IMPLEMENT_TESTING","role":"tester","paths":[".agents/tests/test_contract_validators.py"],"change_refs":[],"verification_refs":[],"pre_obligation_refs":["PRE-O-001","PRE-O-002","PRE-O-003"]},
+  {"id":"TASK-002","state":"IMPLEMENTATION","role":"implementer","paths":[],"change_refs":["CHG-001"],"verification_refs":[],"pre_obligation_refs":[]},
+  {"id":"TASK-003","state":"IMPLEMENTATION","role":"implementer","paths":[".agents/scripts/validate_workflow_contracts.py",".agents/orchestration/contracts/RUNTIME_CONTRACT.md",".agents/orchestration/contracts/PLANNING_CONTRACT.md",".agents/orchestration/contracts/DISPATCH_CONTRACT.md",".agents/orchestration/contracts/TESTING_CONTRACT.md",".agents/orchestration/contracts/RESULT_CONTRACT.md",".agents/orchestration/contracts/RUNTIME_APPENDIX_LEGACY.md",".agents/orchestration/contracts/RUNTIME_APPENDIX_B.md",".agents/orchestration/contracts/RUNTIME_APPENDIX_HARNESS.md",".agents/orchestration/contracts/RUNTIME_APPENDIX_FLEX.md",".agents/orchestration/contracts/RUNTIME_APPENDIX_RECOVERY.md",".agents/orchestration/ORCHESTRATOR.md",".agents/orchestration/wf_feature_development/state-model.md",".agents/orchestration/wf_bug_resolving/state-model.md",".agents/orchestration/wf_quick_update/state-model.md"],"change_refs":["CHG-002","CHG-003","CHG-004","CHG-005"],"verification_refs":[],"pre_obligation_refs":[]},
+  {"id":"TASK-004","state":"IMPLEMENTATION","role":"implementer","paths":["docs/domain/harness/contract-loading.md","docs/domain/index.md"],"change_refs":["CHG-006","CHG-007"],"verification_refs":[],"pre_obligation_refs":[]},
+  {"id":"TASK-005","state":"TESTING","role":"tester","paths":[".agents/tests/test_contract_validators.py"],"change_refs":[],"verification_refs":["VP-001","VP-002","VP-003","VP-004","VP-005","VP-006"],"pre_obligation_refs":[]}
+]}
+```
+
+Before approval, the orchestrator checks scope/trace and reserves `pre-1` then `pre-2` (retry only) before writer `impl-1`. Unprofiled core allows at most two attempts per stage entry and intent; reservations add no attempts. Secure approval, capture the pre-change snapshot and confirm a safe publication boundary before dispatch. One ordinary PRE tester; one non-unit implementation dispatch with the full union for TASK-002–004, not separate partial-scope calls. Retain pending deadlines. No parallel edits.
+
+- [ ] **TASK-001 — step 0 baseline.** After approval, capture original behavior, topology and six totals before test changes. Reuse existing checks, extend missing public outcomes in the existing fixture and prepare owner-specific pin cutovers against the approved destinations. Keep separate test hunks attributable to the matching group, with expected reds recorded rather than weakening old assertions. Hand off the manifest, pre-change pin references, measurements and gaps. No production edits.
+- [ ] **TASK-002 — finish step 0 before any production edit.** After accepted PRE, reconcile original and prepared pins; complete the temporary `contract-disposition-map` including exhaustive pin/link and scenario indices. Freeze planned destinations and projected savings. Resolve all actors, compatibility and rollback boundaries before proceeding. Include the frozen map and subsequent actual-destination reconciliation in the implementation return for orchestrator retention. If incomplete, stop before moves.
+- [ ] **TASK-003 — steps 1–5.** After the map gate, make each numbered boundary below independently restorable. Group tester-authored changes by the corresponding cutover without staging, modifying tests as implementer or introducing intermediate dispatch rights. Keep incomplete groups isolated. Use only permitted implementation feedback; final proof belongs to TASK-005.
+  - [ ] 1. Install generalized owner, row, duplicate and anchor checks for the existing TESTING set. Keep all exact markers.
+  - [ ] 2. Trim mapped non-authority; preserve the five named inventory exceptions and general replay guarantees.
+  - [ ] 3a. Move LEGACY and retarget checkpoint, pilot, native and rehearsal references.
+  - [ ] 3b. Move B with shared capability routing, preserving universal CAS, retry and pending guards.
+  - [ ] 3c. Move HARNESS admission/correction, leaving default refusal, cancellation and finalization available.
+  - [ ] 3d. Move FLEX with both hold anchors and all delivery model prose links. For each 3a–d include its owner link, single condition, loading row, required-set entry and matching pin disposition together.
+  - [ ] 4. Extract advanced RECOVERY by the same rules. Consolidate default lifecycle and other cores, maintain active anchors and child instructions. Reconcile map both ways and account for each group’s measured bytes.
+  - [ ] 5. Add the six-path advisory report and maintenance checklist. Isolate final prose wrapping from semantic and tooling changes. Hand off actual paths and rollback boundaries.
+- [ ] **TASK-004 — capture and close implementation.** After tooling and file sets settle, register the new capability and write its seven-section doc once, referencing the plan or workflow per project policy. Complete approved compile/build validation for changed Python, documentation assessment and actual-delta reconciliation. Do not treat this as TESTING.
+- [ ] **TASK-005 — final gate.** After accepted implementation, run the orchestrator-selected approved cases against the actual delta. Complete mutation coverage and exact pin moves in test scope only. Record case results, loads, costs and evidence, separating product defects from test or environment gaps. Route missing scope for revision; never silently waive acceptance.
+
+After TESTING, the independent `code_reviewer` in CODE_REVIEW records AC-010 and challenges the actual map and rollback groups. The orchestrator reconciles evidence and status under normal guards; no write authority or reviewer task is added to the mutation trace.

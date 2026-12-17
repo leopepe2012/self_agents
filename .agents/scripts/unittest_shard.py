@@ -15,37 +15,19 @@ TESTS = REPO_ROOT / ".agents/tests"
 PATTERN = "test_knowledge_default_activation.py"
 DEFAULT_WEIGHT = 1
 
-# Per-method seconds from CI run #96 on commit 0bceda5 (rounded).
+# Per-method seconds from CI run #96 on commit 0bceda5 (rounded); methods without a retained timing take the default weight.
 WEIGHTS = {
-    "test_b4_explicit_static_reuse_across_completed_instances": 105,
-    "test_b4_authoritative_production_and_test_remediation_sources": 102,
-    "test_b3_delivery_redelivery_and_review_lifecycle": 62,
-    "test_b4_actual_bind_pre_revision_and_supplied_plan": 47,
     "test_active_direct_pre_revision": 11,
     "test_active_scope_expanding_remediation": 11,
-    "test_b1_profile_preparation_lifecycle": 10,
-    "test_b2_profile_protected_index_lifecycle": 10,
-    "test_b2_profile_rejects_indexed_artifact_mismatch": 10,
     "test_active_feature_with_preparation": 10,
-    "test_b2_profile_rejects_indexed_review_report_mismatch": 9,
     "test_active_quick": 6,
-    "test_b2_profile_rejected_mutation_requires_reconciliation": 4,
     "test_legacy_active_blocked_terminal_readable_and_code_review_excluded": 1,
     "test_active_early_cancellation_has_real_transition_lineage": 1,
     "test_staged_release_boundary_and_profile_reader_compatibility": 0,
-    "test_b2_profile_explicit_rejected_review": 9,
-    "test_b3_signed_infrastructure_retry_extension_and_historical_replay": 9,
-    "test_b2_profile_sealed_interruption_and_recovery": 9,
-    "test_b2_profile_sealed_owner_retirement": 8,
-    "test_b2_profile_rejects_indexed_dependency_mismatch": 8,
-    "test_b1_profile_absent_lifecycle": 7,
     "test_active_greenfield_capture": 7,
     "test_active_bug": 6,
     "test_active_supplied_bug_plan": 6,
     "test_current_templates_and_default_bootstrap_all_delivery_routes": 6,
-    "test_b2_profile_rejects_wrong_tester_projection": 6,
-    "test_b2_profile_rejects_invalid_context_evidence": 4,
-    "test_b2_profile_no_start_disposition": 4,
     "test_v5_pilot_and_native_terminal_shape_without_git": 1,
     "test_active_legacy_tester_refuses_before_writing_evidence": 0,
 }

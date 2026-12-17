@@ -7,14 +7,14 @@ Recover an explicitly enrolled workflow owner without rebinding silently or rewr
 ## Business rules and invariants
 
 - Enroll once, immediately after original bind: empty history, intent, boundaries and outputs, idle parent. Use the original per-workflow durable binding; current linked-worktree admission is governed by core admission, not a worktree-wide writer reservation. Signed mode needs the original public-key pin; local mode forbids any pin and requires an immutable per-workflow user trust-choice pointer. Never retrofit existing workflows.
-- `authority()` and signature verification stay signed-only for external retirement, B3 infrastructure exemption and B4 planner-window cessation. Shared lineage readers use `lineage_authority()`; mixed authority/record modes fail closed.
+- `authority()` and signature verification stay signed-only for external retirement and the S infrastructure exemption. Shared lineage readers use `lineage_authority()`; mixed authority/record modes fail closed.
 - Local records always carry `assurance: local_operator_cooperative`, `independently_attested: false`. The declaration retains the exact observation, original/current workspace snapshot, stop/no-restart assertions, reason, operator identity, timestamps, transcript and optional evidence. The commit pins that declaration.
 - Only a state-CAS-published `owner_transfers` pointer grants authority. No-clobber records written before a failed CAS are non-authoritative orphans, retained without automatic cleanup. Publication after CAS is committed even if cleanup fails; ambiguous outcomes require durable-state reconciliation.
 - Transfer order forbids reusing retired identities. Retained original binding and pre-retirement state snapshots anchor history, claim, intent, previous transfers and boundary prefix. Boundary `owner_epoch` equals the applicable transfer count.
-- Claimed recovery records only interrupted, consuming an attempt (B2 not_delivered), never success/no-start/native terminal or transition authority. Indexed ordinary returns require ordinary reconciliation. Mutation baselines must be restored exactly after preserving any observed delta; reviewer readiness must be unchanged.
+- Claimed recovery records only interrupted, consuming an attempt (S `not_delivered`), never success/no-start/native terminal or transition authority. Indexed ordinary returns require ordinary reconciliation. Mutation baselines must be restored exactly after preserving any observed delta; reviewer readiness must be unchanged.
 - Cleanup removes only exact recorded markers (and a retained lease if present) after CAS. `recover-owner-cleanup` requires the latest committed retirement and the unchanged history/boundary frontier, with no outstanding boundary, expected review or claim. A historical committed transfer does not authorize cleanup of current controls. Retired main sessions and children lose cooperating ownership rights.
 
-- The normal `core-recovery-status` owner view verifies original binding, authority and transfer chain; it distinguishes unenrolled, signed and local modes and reports effective owner/epoch, retired owners and latest retirement for enrolled workflows. Availability is not cessation proof or permission to transfer; the diagnostic is not retry-safe. Planner-window recovery remains separate.
+- The normal `core-recovery-status` owner view verifies original binding, authority and transfer chain; it distinguishes unenrolled, signed and local modes and reports effective owner/epoch, retired owners and latest retirement for enrolled workflows. Availability is not cessation proof or permission to transfer; the diagnostic is not retry-safe. A retained planner window blocks work. No planner registration or recovery route remains.
 - If publication outcome is ambiguous, `reconcile_retirement` verifies the exact state-published pointer against the retained chain and closed records. An absent pointer is not published; a committed pointer is not replayable. Cleanup eligibility is separate from publication status. The operator command may report committed with unknown cleanup state; if the workflow advanced, do not clean its current controls or roll back.
 - Historical owner audit verifies the actual authority and transfer bytes once per audit, checks each retained ordinary history prefix and boundary ordinal/epoch/owner, and never reuses this proof for live mutation. Native admission verifies the effective owner against the retained binding; a foreign/retired owner cannot reuse stale session selection. Worktree identity, current boundary owner/epoch, and unresolved correction/claim state are checked before transfer. Mutation recovery uses trusted controls at the original baseline frontier; review recovery requires equivalent retained reconciliation. See [core admission](./core-admission.md) for the shared guards.
 
@@ -35,9 +35,9 @@ The console command uses `/dev/tty` or `CONIN$`/`CONOUT$`; stdin, argv, environm
 ## Known pitfalls
 
 - Do not retry an ambiguous publication before reading owner_transfers and the state SHA. Do not roll back a committed transfer or delete orphan evidence.
-- No timeout/PID-based takeover. Retained publication locks, bootstrap locks, foreign markers, native-terminal markers, planner windows, partial recovery and advisor ownership require their exact separate routes.
+- No timeout/PID-based takeover. Retained publication locks, bootstrap locks, foreign markers, native-terminal markers, partial recovery and advisor ownership require their exact separate routes.
 - Unenrolled loss, invalid immutable history and indexed-return deadlocks use quarantine-and-successor in a separate Git worktree, preserving original bytes. Moving a binding aside is non-canonical.
-- Restart all OMP sessions and quiesce incompatible writers before local enrollment. Enrollment is never automatic; until separate installed acceptance PASS and release approval, offer it only on explicit user request with NOT RUN disclosed. B1–B4 writers stay disabled. Fixture checks do not certify installed consoles.
+- Restart all OMP sessions and quiesce incompatible writers before local enrollment. Enrollment is never automatic; until separate installed acceptance PASS and release approval, offer it only on explicit user request with NOT RUN disclosed. Retired profiles cannot use these routes. Fixture checks do not certify installed consoles.
 
 ## Entry points
 
@@ -46,16 +46,18 @@ The console command uses `/dev/tty` or `CONIN$`/`CONOUT$`; stdin, argv, environm
 - `.agents/scripts/knowledge-core-task-guard.mjs`: binding, bind, guardWrite, before; native admission and cooperative executor refusal.
 - `.agents/scripts/knowledge_core.py`: closed historical cessation validation and prepare owner_epoch.
 - `.agents/scripts/knowledge_provenance.py` and `knowledge_recovery.py`: retained intent/terminal owner audit.
-- `.agents/scripts/knowledge_request_validation.py` and `knowledge_infrastructure_evidence.py`: closed enrollment requests and signed-only B3 exclusion.
+- `.agents/scripts/knowledge_request_validation.py` and `knowledge_infrastructure_evidence.py`: closed enrollment requests and signed-only S exemption.
 - S: `knowledge_correction_lineage.py` (replay), `knowledge_return_correction.py` (dormant-parent correction lifecycle) and `knowledge-core-task-guard.mjs` (`selectedCorrectionFor`).
 
 ## Not yet surveyed
 
-Installed operator-console acceptance, independent supervisor provisioning, other projects' legacy archives, native-v6 adoption and advisor recovery are outside this change. Existing signed/B3/B4 behavior requires separate final regression evidence.
+Installed operator-console acceptance, independent supervisor provisioning, other projects' legacy archives, native-v6 adoption and advisor recovery are outside this change. Signed recovery requires separate final regression evidence.
 
 Source-delta review at [`3d12569`](https://github.com/chiendao1808/self_agents/blob/3d12569c9918861fec68c4692475c36cda099a18/docs/domain/index.md): static review of changes to the indexed sources since the previous substantive document commit; no installed acceptance, test pass or release approval is inferred.
 
 ## Change history
+
+- [Separated S nonexecution from owner retirement and removed planner recovery](../../../.agents/plans/2026-12-16-retire-b-f/).
 
 - Documented S verified nonexecution and dormant-parent ownership while S stays disabled: [approved slice-3 plan](../../../.agents/plans/2026-12-12-flexible-guards/slice-3/implementation-plan.md).
 
