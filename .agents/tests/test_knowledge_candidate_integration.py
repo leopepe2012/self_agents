@@ -18,7 +18,7 @@ from pathlib import Path
 from test_check_knowledge_targets import Workspace, REPO_ROOT, WORKFLOW_ID, sha256
 sys.path.insert(0, str(REPO_ROOT / ".agents/scripts"))
 from check_knowledge_targets import (capture_v2_baseline, make_scope_check, status_preview,
-    direct_plan_content_only, canonical_digest, RECONCILE_CONTRACT)
+    direct_plan_content_only, canonical_digest, RECONCILE_CONTRACT, SCOPE_CHECK)
 from knowledge_bootstrap import canonical_bytes, fragment
 from knowledge_activation import plan_check, bind_checked, publish_update
 from knowledge_core import (context, prepare, resolve, CLAIM, complete, completed_blocked_review,
@@ -493,7 +493,7 @@ class SLifecycle:
 class CandidateIntegrationTests(unittest.TestCase):
     def test_direct_revision_control_exception_is_content_only(self):
         plan=".agents/plans/fixture/implementation.md"
-        base={"planned_paths":["src/a.py"],"plan_ref":plan,"plan_digest":"a"*64,"policy_digest":"b"*64,
+        base={"contract":SCOPE_CHECK,"planned_paths":["src/a.py"],"plan_ref":plan,"plan_digest":"a"*64,"policy_digest":"b"*64,
               "staging_ref":None,"staging_digest":None,"staging_schedule":None,
               "controls":{plan:{"kind":"tracked_plan","entry":{"sha256":"a"*64,"mode":0o644},
                                 "index_entry":"100644 "+"c"*40+" 0"}}}
