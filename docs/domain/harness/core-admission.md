@@ -6,6 +6,9 @@ Keep bounded core work progressing or return an honest BLOCKED outcome without f
 
 ## Business rules and invariants
 
+- For unprofiled v6, prepare, locked arm and claim each check the workflow’s effective session binding against current approval provenance, even without recovery enrollment. A missing or changed binding cannot satisfy a pinned owner. Only an unbound intent and absent binding match without an owner. Claim checks the armed identity, owner epoch when applicable, role-specific approved paths and current stage evidence. Review grants no mutation paths. A claim records one dispatch attempt, not a start or permission to retry.
+- Unprofiled `finalize-return` checks the ordinary return before indexing and resolves against a private index. Only that invocation may use its proposal to assemble the journal-linked result. After staging, the publisher resolves again from the original state, rechecks evidence, actual delta or review snapshot, owner and writer lifecycle, then replaces state only if the expected digest still matches. The index, resolution, receipt or review and claim closure commit together. Prepared files alone grant nothing; only exact verified committed replay acknowledges without another write or cycle.
+
 - `knowledge-core/harness-v1` is a raw profile identity distinct from S. Fresh/default enrollment remains off. Existing pinned harness instances remain operable with the enrollment switch off.
 - Enrollment requires a separate linked Git worktree. Identity pins the real worktree, git-dir and common-dir paths. A no-clobber occupant reserves this worktree for one workflow. Other nonterminal runtime states prevent enrollment, regardless of workflow kind.
 - Bootstrap crash after identity or occupant publication is resumed only by the same pristine workflow with identical bytes. A pristine reservation has no cancellation or timeout takeover; resume bootstrap or start a successor in another worktree.
@@ -94,6 +97,8 @@ Installed acceptance, process restarts and release activation are separate TASK-
 Source-delta review at [`3d12569`](https://github.com/chiendao1808/self_agents/blob/3d12569c9918861fec68c4692475c36cda099a18/docs/domain/index.md): static review of changes to the indexed sources since the previous substantive document commit; no installed acceptance, test pass or release approval is inferred.
 
 ## Change history
+
+- [Shared publisher admission and provisional return assembly](../../../.agents/plans/2026-12-17-core-publisher-s2/implementation-plan.md).
 
 - [Retired B and F admission while retaining protected S operations](../../../.agents/plans/2026-12-16-retire-b-f/).
 

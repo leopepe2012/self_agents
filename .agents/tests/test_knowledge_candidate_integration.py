@@ -5278,10 +5278,171 @@ class CandidateIntegrationTests(unittest.TestCase):
         with s_writer_enabled():
             return CandidateIntegrationTests.run_stages(self, s_profile=True, **kwargs)
 
+    def test_publisher_s2_claim_authority(self):
+        self.run_stages(lifecycle=True, active_v6=True, publisher_s2="authority")
+
+    def test_publisher_s2_fresh_return_and_late_fences(self):
+        self.run_stages(lifecycle=True, active_v6=True, publisher_s2="fresh")
+
+    def test_publisher_s2_original_index_and_late_fences(self):
+        self.run_stages(lifecycle=True, active_v6=True, publisher_s2="indexed")
+
+    def test_publisher_s2_verified_failure_is_not_success(self):
+        self.run_stages(lifecycle=True, active_v6=True, publisher_s2="failure")
+
+    def test_publisher_s2_review_receipt_readiness(self):
+        self.run_stages(lifecycle=True, active_v6=True, publisher_s2="review")
+        self.run_stages(lifecycle=True, active_v6=True, publisher_s2="review_failure")
+
+    def publisher_s2_claim_checks(self, root, state_ref, request, claim, source, verification):
+        """PRE-O-001: actual publisher refusals, with each disposable preimage restored."""
+        from knowledge_lifecycle import BINDING
+        original = (root/state_ref).read_bytes()
+        state = json.loads(original)
+        active = request["boundary"]
+        boundary = json.loads((root/active["ref"]).read_bytes())
+        claim_request = {"boundary": active, "claim": claim}
+        binding = root/BINDING
+        binding_bytes = binding.read_bytes()
+        intent = state["execution"]["project_knowledge"]["intent"]
+        intent_path = root/intent["ref"]
+        intent_bytes = intent_path.read_bytes()
+        baseline_path = root/(source if boundary["role"] == "implementer" else verification)
+        baseline_bytes = baseline_path.read_bytes() if baseline_path.exists() else None
+        for scenario in ("changed_binding", "missing_binding", "approval", "provenance",
+                         "stage", "baseline"):
+            with self.subTest(publisher_s2_claim=scenario, role=boundary["role"]):
+                try:
+                    changed = copy.deepcopy(state)
+                    if scenario == "changed_binding":
+                        binding.write_bytes(canonical_bytes({**json.loads(binding_bytes), "session_sha256": "e"*64}))
+                    elif scenario == "missing_binding":
+                        binding.unlink()
+                    elif scenario == "approval":
+                        changed["approval"]["approved_verification_scope"] = []
+                    elif scenario == "provenance":
+                        intent_path.write_bytes(intent_bytes+b" ")
+                    elif scenario == "stage":
+                        changed["active_agent"] = "code_reviewer"
+                    elif scenario == "baseline":
+                        baseline_path.parent.mkdir(parents=True, exist_ok=True)
+                        baseline_path.write_bytes((baseline_bytes or b"")+b"unapproved baseline drift\n")
+                    (root/state_ref).write_bytes(canonical_bytes(changed))
+                    preimage = (root/state_ref).read_bytes()
+                    with self.assertRaises(CheckError):
+                        publish_update(root, state_ref, sha256(preimage), "claim", claim_request)
+                    self.assertEqual((root/state_ref).read_bytes(), preimage)
+                finally:
+                    (root/state_ref).write_bytes(original)
+                    binding.write_bytes(binding_bytes)
+                    intent_path.write_bytes(intent_bytes)
+                    if baseline_bytes is None:
+                        baseline_path.unlink(missing_ok=True)
+                    else:
+                        baseline_path.write_bytes(baseline_bytes)
+
+    def publisher_s2_final_checks(self, root, state_ref, request, resolution_request,
+                                 payload, stage, active, claim, source, dependency=None):
+        """PRE-O-002/003: mutate external facts only after real candidate staging."""
+        from knowledge_activation import _temporary as stage_bytes
+        from knowledge_finalization import journal_ref, read_prepared
+        from knowledge_lifecycle import BINDING
+        original = (root/state_ref).read_bytes()
+        expected = sha256(original)
+        workflow = json.loads(original)["workflow_id"]
+        folder = f".agents/orchestration/runtime/{workflow}-evidence/"
+        def save_probe(name, value):
+            ref = folder+"publisher-s2-"+stage.lower()+"-"+name+".json"
+            raw = canonical_bytes(value)
+            (root/ref).write_bytes(raw)
+            return {"ref": ref, "sha256": sha256(raw)}
+        if stage == "IMPLEMENTATION":
+            wrong = save_probe("wrong-dispatch", {**payload, "dispatch_id": "foreign-dispatch"})
+            with self.subTest(publisher_s2_return="wrong_dispatch"):
+                with self.assertRaises(CheckError):
+                    publish_update(root, state_ref, expected, "finalize-return", {**request, "return": wrong})
+                self.assertEqual((root/state_ref).read_bytes(), original)
+            contradictory = copy.deepcopy(payload)
+            contradictory["result"]["compile_validation"]["result"] = "failed"
+            wrong_compile = save_probe("contradictory-compile", contradictory)
+            with self.subTest(publisher_s2_return="contradictory_compile"):
+                with self.assertRaises(CheckError):
+                    publish_update(root, state_ref, expected, "finalize-return", {**request, "return": wrong_compile})
+                self.assertEqual((root/state_ref).read_bytes(), original)
+            with self.subTest(publisher_s2_return="conflicting_index"):
+                conflict = json.loads(original)
+                rows = conflict["metadata"]["raw_context"]["agent_outputs"]
+                matching = [e for e in rows if e.get("dispatch_id") == payload["dispatch_id"]]
+                row = matching[0] if matching else {
+                    "result_contract": "result-contract/v1", "dispatch_id": payload["dispatch_id"],
+                    "agent": payload["agent"], "variant": payload["variant"],
+                    "result_ref": request["return"]["ref"], "acceptance_ref": resolution_request["acceptance"]["ref"]}
+                rows.append({**row, "result_ref": wrong["ref"]})
+                try:
+                    conflict_raw = canonical_bytes(conflict)
+                    (root/state_ref).write_bytes(conflict_raw)
+                    with self.assertRaises(CheckError):
+                        publish_update(root, state_ref, sha256(conflict_raw), "finalize-return", request)
+                    self.assertEqual((root/state_ref).read_bytes(), conflict_raw)
+                finally:
+                    (root/state_ref).write_bytes(original)
+            with self.subTest(publisher_s2_return="pre_replace_interruption"):
+                with patch("knowledge_activation.replace_locked", side_effect=OSError("publisher-s2 before replacement")):
+                    with self.assertRaisesRegex(OSError, "publisher-s2 before replacement"):
+                        publish_update(root, state_ref, expected, "finalize-return", request)
+                self.assertEqual((root/state_ref).read_bytes(), original)
+                _, prepared = read_prepared(root, workflow, active)
+                self.assertEqual(prepared["source_state_sha256"], expected)
+                self.assertEqual(prepared["request"], request)
+                with self.assertRaises(CheckError):
+                    publish_update(root, state_ref, expected, "commit", resolution_request)
+                self.assertEqual((root/state_ref).read_bytes(), original)
+        # Each independent fence is observed at its relevant frontier, rather than
+        # multiplying all owner/delta probes across every delivery stage.
+        paths = ({
+            "return": root/request["return"]["ref"],
+            "journal": root/journal_ref(workflow, active),
+            "owner": root/BINDING,
+            "lifecycle": root/lifecycle_ref(workflow, active, "terminal"),
+            "live_writer": root/(folder+"core-delegated-writer-live.json"),
+            "actual_delta": root/"src/publisher-s2-foreign.py",
+        } if stage == "IMPLEMENTATION" else {})
+        if dependency is not None:
+            paths["pre_manifest" if stage == "PRE_IMPLEMENT_TESTING" else
+                  "final_case_evidence" if stage == "TESTING" else "review_report"] = root/dependency
+        for scenario, target in paths.items():
+            with self.subTest(publisher_s2_late=scenario, stage=stage):
+                before = target.read_bytes() if target.exists() else None
+                def drift_after_stage(parent, raw):
+                    temp = stage_bytes(parent, raw)
+                    if scenario == "lifecycle":
+                        target.unlink()
+                    elif scenario == "owner":
+                        target.write_bytes(canonical_bytes({**json.loads(before), "session_sha256": "e"*64}))
+                    elif scenario == "live_writer":
+                        target.write_bytes(canonical_bytes({
+                            "contract": "knowledge-core-delegated-writer/v1", "workflow_id": workflow,
+                            "parent_id": payload["dispatch_id"], "child_id": payload["dispatch_id"]+".worker",
+                            "parent_tool_call_id": "nested", "claim": claim, "allowed_paths": [source]}))
+                    else:
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        target.write_bytes((before or b"")+b" ")
+                    return temp
+                try:
+                    with patch("knowledge_activation._temporary", side_effect=drift_after_stage):
+                        with self.assertRaises(CheckError):
+                            publish_update(root, state_ref, expected, "finalize-return", request)
+                    self.assertEqual((root/state_ref).read_bytes(), original)
+                finally:
+                    if before is None:
+                        target.unlink(missing_ok=True)
+                    else:
+                        target.write_bytes(before)
+
     def run_stages(self, *, lifecycle, preparation=False, remediation=None, workflow_name="wf_feature_development", advisor_only=False,
                    resume=False, revision=False, expand_scope=False,recovery_cancel=False,owner_recovery=False,active_v6=False,supplied_plan=False,capture=None,reject_review=False,reject_mutation=False,reject_artifact=False,sealed_recovery=False,shared_workspace=None,incident_close=False,local_operator=False,schedule_retry=False,blocker_preflight=False,index_refusal=False,foreign_scope=False,s_session=None,s_guard=False,s_infrastructure=False,
                    harness_lifecycle=False,harness_post_retry=False,harness_indexed_uncorrectable=False,
-                   harness_correction_exhausted=False,full_matrix=False,open_capture=None,implementation_refusal_stop=False,idle_cancel_stage=None,idle_operational_stage=None,revision_debt_probe=False,closure_unindexed=False,stop_fence=False,stop_claimed=False,stop_native_terminal=False,stop_indexed=False,stop_partial=False,logical_staging=False,unit_revision=False,tester_facade=False,legacy_tester_seal=False,planning_trace=False,trace_units=False,remediation_units=False,verification_reapproval=False,capture_post_revision=False,capture_pre_revision=False,s_profile=False,s_limits=None,s_correct=False,s_prelude=None,s_replace=False,s_deferral=False):
+                   harness_correction_exhausted=False,full_matrix=False,open_capture=None,implementation_refusal_stop=False,idle_cancel_stage=None,idle_operational_stage=None,revision_debt_probe=False,closure_unindexed=False,stop_fence=False,stop_claimed=False,stop_native_terminal=False,stop_indexed=False,stop_partial=False,logical_staging=False,unit_revision=False,tester_facade=False,legacy_tester_seal=False,planning_trace=False,trace_units=False,remediation_units=False,verification_reapproval=False,capture_post_revision=False,capture_pre_revision=False,s_profile=False,s_limits=None,s_correct=False,s_prelude=None,s_replace=False,s_deferral=False,publisher_s2=None):
         protected_delivery = s_profile  # S delivery is protected indexed delivery with tester open/abandon.
         if s_profile:
             # Isolated S: genuine bootstrap on the v2 profile (fixture writer switch only); the profile alone selects it.
@@ -6565,6 +6726,9 @@ class CandidateIntegrationTests(unittest.TestCase):
                     did = f"{stage.lower()}-{visits[stage]}-{unit_prefix}{attempt}"
                     prefix = folder+did+"-"
                     event = passed_event if success else failed_event
+                    if ((publisher_s2 == "failure" and stage == "IMPLEMENTATION")
+                            or (publisher_s2 == "review_failure" and stage == "TESTING")):
+                        success, event = False, failed_event
                     if s_deferral and stage=="TESTING":
                         event = "test_artifact_failure"  # real failed POST: two test-artifact shortfalls
                     if lifecycle and event in ("blocked","spec_or_scope_change_required"):
@@ -6782,8 +6946,55 @@ class CandidateIntegrationTests(unittest.TestCase):
                         s_before = {"workflow": s_view["workflow_spend"], "root": s_view["root_spend"][s_rid],
                                     "slots": copy.deepcopy(s_view["slot_spend"])}
                         request["targeted_roots"] = [s_rid]
+                    if publisher_s2 == "authority" and not review:
+                        for scenario in ("wrong_role", "opposite_role_path"):
+                            with self.subTest(publisher_s2_admission=scenario, stage=stage):
+                                denied = dict(request)
+                                if scenario == "wrong_role":
+                                    wrong_dispatch = {**dispatch, "agent": "implementer" if agent == "tester" else "tester"}
+                                    denied["dispatch"] = save(prefix+"wrong-role.json", wrong_dispatch)
+                                else:
+                                    denied["allowed_paths"] = [source if agent == "tester" else verification]
+                                original_state = (root/state_ref).read_bytes()
+                                with self.assertRaises(CheckError):
+                                    prepare(root, persisted, denied)
+                                self.assertEqual((root/state_ref).read_bytes(), original_state)
+                    if publisher_s2 == "review" and review:
+                        # After acceptance the report alias is replaceable. Admission
+                        # consumes the exact current receipt and its retained report.
+                        from knowledge_core import pointer, closed as pinned_closed
+                        records = pinned_closed(root, workflow, persisted["execution"]["project_knowledge"])
+                        final_boundary, final_resolution = records[-1]
+                        final_receipt = pointer(root, workflow, final_resolution["receipt"])
+                        self.assertEqual(final_boundary["state"], "TESTING")
+                        retained = next(pair["snapshot"] for pair in final_resolution["artifact_snapshots"]
+                                        if pair["original"] == final_receipt["tester_delivery"])
+                        final_path = root/retained["ref"]
+                        final_bytes = final_path.read_bytes()
+                        original_state = (root/state_ref).read_bytes()
+                        # These are integrity probes only, not unsuccessful/nonfinal lineage.
+                        for scenario in ("missing_final", "stale_final", "corrupt_failed_report", "corrupt_pre_report"):
+                            with self.subTest(publisher_s2_review_admission=scenario):
+                                try:
+                                    if scenario == "missing_final":
+                                        final_path.unlink()
+                                    elif scenario == "stale_final":
+                                        final_path.write_bytes(final_bytes+b" ")
+                                    elif scenario == "corrupt_failed_report":
+                                        final_path.write_bytes(canonical_bytes({**json.loads(final_bytes), "status": "failed"}))
+                                    else:
+                                        final_path.write_bytes((root/persisted["artifacts"]["pre_test_report"]).read_bytes())
+                                    with self.assertRaises(CheckError):
+                                        prepare(root, persisted, request, review=True)
+                                    self.assertEqual((root/state_ref).read_bytes(), original_state)
+                                finally:
+                                    final_path.write_bytes(final_bytes)
                     proposal = prepare(root, persisted, request, review=review)
                     self.assertEqual(proposal["boundary"]["attempt"], attempt)
+                    if publisher_s2 == "review" and review:
+                        self.assertEqual(proposal["boundary"]["latest_result_sha256"],
+                                         final_resolution["receipt"]["sha256"])
+                        return
                     if (trace_units or remediation_units) and stage=="IMPLEMENTATION":
                         self.assertEqual(proposal["boundary"]["execution_unit_id"],"TASK-001")
                     if logical_staging and stage=="IMPLEMENTATION":
@@ -7005,7 +7216,29 @@ class CandidateIntegrationTests(unittest.TestCase):
                     else:
                         claim = save(prefix+"claim.json", {"contract": CLAIM, "workflow_id": workflow,
                             "boundary": active, "dispatch_id": did, "intent_digest": req["intent"]["sha256"]})
+                        if publisher_s2 == "authority":
+                            self.publisher_s2_claim_checks(root, state_ref, request, claim, source, verification)
                         publish_update(root, state_ref, armed["state_sha256"], "claim", {"boundary": active, "claim": claim})
+                        if publisher_s2 == "authority":
+                            winner = (root/state_ref).read_bytes()
+                            # Deterministic interleaving: both attempts pin the armed preimage;
+                            # the second arrives after the winner, then retries at current revision.
+                            for scenario, digest in (("competing_preimage", armed["state_sha256"]),
+                                                     ("duplicate_current", sha256(winner))):
+                                with self.subTest(publisher_s2_claim=scenario, stage=stage):
+                                    with self.assertRaises(CheckError) as refused:
+                                        publish_update(root, state_ref, digest, "claim", {"boundary": active, "claim": claim})
+                                    if scenario == "competing_preimage":
+                                        self.assertEqual(refused.exception.code, "state_precondition_mismatch")
+                                        self.assertEqual(refused.exception.expected_state_sha256, armed["state_sha256"])
+                                        self.assertEqual(refused.exception.observed_state_sha256, sha256(winner))
+                                    else:
+                                        self.assertEqual(refused.exception.code, "core_boundary_invalid")
+                                        self.assertEqual(str(refused.exception), "Exactly one unclaimed armed boundary required")
+                                    self.assertEqual((root/state_ref).read_bytes(), winner)
+                            self.assertEqual(json.loads(winner)["execution"]["project_knowledge"]["dispatch_claim"], claim)
+                            if stage == "IMPLEMENTATION":
+                                return
                     if stop_claimed and stage=="IMPLEMENTATION":
                         from knowledge_recovery import stop_fence_ref
                         from check_knowledge_targets import canonical_digest as stop_history_digest
@@ -7662,7 +7895,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                         # canonical implementation report or final report case rows.
                         case_results=[{"case_id":"VP-001","result":"passed","evidence_mode":"executed",
                                        "evidence_refs":[persisted["artifacts"]["implementation_report"]]}] if lifecycle else []
-                        if tester_facade and success:
+                        if (tester_facade or publisher_s2) and success:
                             # Separate case evidence from the input/source-change
                             # pin, so POST probes exercise output dependencies.
                             post_case_evidence=save(prefix+"case-evidence.json",{"case_id":"VP-001","result":"passed"})
@@ -7675,7 +7908,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                             "case_results":case_results,
                             "conclusion":{"result":"passed","blocking_failures":[]},"failures":[]}) if lifecycle else (
                                 save(prefix+"test-report.json", {"status": "passed"}) if success else None)
-                        if (harness_post_retry or full_matrix) and not success:
+                        if (harness_post_retry or full_matrix or publisher_s2 == "review_failure") and not success:
                             value=json.loads((root/report["ref"]).read_bytes())
                             value.update(status="blocked",case_results=[],
                                 conclusion={"result":"blocked","blocking_failures":["fixture runner unavailable"]},
@@ -7842,7 +8075,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                                   and (stage=="IMPLEMENTATION" or closure_unindexed=="all"))
                     unindexed_plain=(closure_unindexed=="default" and not protected_delivery and success)
                     shortened_lane=unindexed_protected or unindexed_plain
-                    unindexed_finalization=(full_matrix and (agent=="tester" or review) and success) or shortened_lane
+                    unindexed_finalization=(full_matrix and (agent=="tester" or review) and success) or shortened_lane or publisher_s2 == "fresh"
                     if not protected_delivery and not unindexed_finalization:
                         persisted["metadata"]["raw_context"]["agent_outputs"].append(index_entry)
                     resolution_request = {"return": ret, "ordinary_evidence": ordinary, "acceptance": acceptance}
@@ -7853,7 +8086,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                     elif (success or lifecycle) and variant == "tester.pre":
                         persisted["artifacts"]["pre_test_report"] = payload["result"]["pre_test_report"]["report_ref"]
                         persisted["artifacts"]["base_spec_test_manifest"] = payload["result"]["pre_test_report"]["manifest_ref"]
-                    elif (success or ((harness_post_retry or full_matrix) and stage=="TESTING")) and variant == "tester.verify":
+                    elif (success or ((harness_post_retry or full_matrix or publisher_s2 == "review_failure") and stage=="TESTING")) and variant == "tester.verify":
                         persisted["artifacts"]["test_report"] = payload["result"]["test_report"]["report_ref"]
                     if agent == "tester" and success:
                         wrong_token = {**persisted, "execution": {**persisted["execution"],
@@ -8395,7 +8628,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                     old_cycle=persisted["execution"]["review_cycle"]
                     profile_finalization=(success and stage=="IMPLEMENTATION"
                                           and (protected_delivery or harness_lifecycle))
-                    if shortened_lane or (full_matrix and (agent=="tester" or review)) or profile_finalization or (advisor_only and review) or (stop_indexed and stage=="IMPLEMENTATION"):
+                    if publisher_s2 == "fresh" or (publisher_s2 in ("indexed", "failure") and stage == "IMPLEMENTATION") or shortened_lane or (full_matrix and (agent=="tester" or review)) or profile_finalization or (advisor_only and review) or (stop_indexed and stage=="IMPLEMENTATION"):
                         # W03e: tester close and review artifact validation remain
                         # independent of the single index/resolution CAS.
                         if shortened_lane:
@@ -8445,6 +8678,12 @@ class CandidateIntegrationTests(unittest.TestCase):
                         original_advisor=copy.deepcopy(persisted["execution"].get("advisor_reconciliation"))
                         if unindexed_finalization:
                             self.assertFalse(any(e.get("dispatch_id")==did for e in original_index))
+                        if publisher_s2 in ("fresh", "indexed") and not review:
+                            dependency = (manifest["ref"] if variant == "tester.pre" else
+                                          post_case_evidence["ref"] if variant == "tester.verify" else
+                                          report_ptr["ref"] if review else None)
+                            self.publisher_s2_final_checks(root, state_ref, final_request, resolution_request,
+                                payload, stage, active, claim, source, dependency)
                         if tester_facade and agent=="tester" and success:
                             # Semantically unchanged JSON is still a different
                             # dependency revision. Neither close retry nor
@@ -8580,7 +8819,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                             self.assertFalse(held["release_authorized"])
                             self.assertEqual((root/state_ref).read_bytes(),original_state)
                             held_value=json.loads((root/held["audit"]["ref"]).read_bytes())
-                            self.assertEqual(held_value["index_rows"],[])
+                            self.assertEqual(held_value["index_rows"],[] if unindexed_finalization else [index_entry])
                             self.assertEqual(held_value["prepared_finalization"]["status"],"prepared")
                             self.assertEqual(publish_update(root,state_ref,before["sha256"],"record-finalization-hold",hold_request),held)
                             for competing in ("commit","index-result","redeliver","record-partial","interrupted"):
@@ -8614,6 +8853,9 @@ class CandidateIntegrationTests(unittest.TestCase):
                             with self.assertRaisesRegex(CheckError,"exact review report pointer"):
                                 publish_update(root,state_ref,before["sha256"],"finalize-return",without_report)
                             self.assertEqual((root/state_ref).read_bytes(),original_state)
+                            if publisher_s2 in ("fresh", "indexed"):
+                                self.publisher_s2_final_checks(root, state_ref, final_request, resolution_request,
+                                    payload, stage, active, claim, source, report_ptr["ref"])
                             # Simulate lost acknowledgment after atomic reviewer
                             # cycle/index/history replacement.
                             with patch("knowledge_activation._sync_dir",side_effect=OSError("review post-CAS fault")):
@@ -8655,6 +8897,23 @@ class CandidateIntegrationTests(unittest.TestCase):
                         self.assertEqual(replay["outcome"],"already_committed")
                         self.assertEqual(replay["resolution"],result["resolution"])
                         self.assertEqual((root/state_ref).read_bytes(),after)
+                        if publisher_s2 and stage == "IMPLEMENTATION":
+                            self.assertIsNone(published["execution"]["project_knowledge"].get("dispatch_claim"))
+                            self.assertIsNone(published["execution"]["project_knowledge"].get(
+                                "expected_review" if review else "outstanding_boundary"))
+                            self.assertEqual(len([row for row in published["metadata"]["raw_context"]["agent_outputs"]
+                                                  if row.get("dispatch_id") == did]), 1)
+                            for scenario in ("stale_preimage", "altered_committed_replay"):
+                                with self.subTest(publisher_s2_replay=scenario, stage=stage):
+                                    replay_request = final_request
+                                    replay_digest = before["sha256"]
+                                    if scenario == "altered_committed_replay":
+                                        replay_digest = sha256(after)
+                                        alias = save(prefix+"publisher-s2-replay-alias.json",payload)
+                                        replay_request = {**final_request, "return": alias}
+                                    with self.assertRaises(CheckError):
+                                        publish_update(root,state_ref,replay_digest,"finalize-return",replay_request)
+                                    self.assertEqual((root/state_ref).read_bytes(),after)
                         resolution_request.update(acceptance=result["acceptance"],receipt=result["receipt"],resolution=result["resolution"])
                         resolution_request["return"]=final_request["return"]
                         resolution=json.loads((root/result["resolution"]["ref"]).read_bytes())
@@ -8732,6 +8991,51 @@ class CandidateIntegrationTests(unittest.TestCase):
                     self.assertFalse(result["transition_authorized"])
                     persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
                     self.assertEqual(persisted["current_state"], stage)
+                    if ((publisher_s2 == "review" and stage == "PRE_IMPLEMENT_TESTING")
+                            or (publisher_s2 == "review_failure" and stage == "TESTING")):
+                        # Probe the real entry boundary: normal transition publication
+                        # cannot produce CODE_REVIEW with either negative lineage.
+                        # Do not forge a review-stage history to reach prepare's later fence.
+                        from knowledge_core import latest, pointer, closed as settled_closed
+                        from knowledge_result_lineage import committed_payload
+                        from knowledge_transition import transition_edge
+                        original_state = (root/state_ref).read_bytes()
+                        knowledge = persisted["execution"]["project_knowledge"]
+                        records = settled_closed(root, workflow, knowledge)
+                        latest_boundary, latest_resolution = records[-1]
+                        last, receipt = latest(root, workflow, knowledge)
+                        self.assertEqual(latest_boundary["state"], stage)
+                        self.assertEqual(last, latest_resolution["receipt"])
+                        self.assertEqual(receipt, pointer(root, workflow, last))
+                        actual_payload, issues = committed_payload(root, workflow, latest_boundary, latest_resolution)
+                        self.assertEqual(issues, [])
+                        with self.subTest(publisher_s2_review_entry=stage):
+                            if stage == "PRE_IMPLEMENT_TESTING":
+                                self.assertEqual(latest_resolution["outcome"], "accepted")
+                                self.assertEqual(actual_payload["proposed_event"], "baseline_ready")
+                                self.assertFalse(any(b["state"] == "TESTING" for b, _ in records))
+                                with self.assertRaisesRegex(CheckError, "^Event/target not uniquely defined in authoritative state model$") as refused:
+                                    transition_edge(root, persisted, "tests_passed", "CODE_REVIEW")
+                            else:
+                                self.assertEqual(latest_resolution["outcome"], "failed")
+                                self.assertFalse(result["ordinary_success"])
+                                self.assertEqual(actual_payload["proposed_event"], "testing_blocked")
+                                delivered = pointer(root, workflow, receipt["tester_delivery"])
+                                self.assertEqual(delivered["status"], "blocked")
+                                self.assertEqual(delivered["failures"][0]["classification"], "environment_or_tooling")
+                                with self.assertRaisesRegex(CheckError, "^Ordinary accepted return differs from proposed event$") as refused:
+                                    advance("tests_passed", "CODE_REVIEW")
+                            self.assertEqual(refused.exception.code, "candidate_transition_invalid")
+                            self.assertEqual((root/state_ref).read_bytes(), original_state)
+                        if stage == "TESTING":
+                            return
+                    if publisher_s2 and (review or (publisher_s2 in ("indexed", "failure") and stage == "IMPLEMENTATION")):
+                        if review:
+                            self.assertEqual(persisted["execution"]["review_cycle"], 1)
+                        elif publisher_s2 == "failure":
+                            self.assertFalse(result["ordinary_success"])
+                            self.assertIsNone(persisted["execution"]["project_knowledge"].get("outstanding_boundary"))
+                        return
                     if logical_staging and not review and intent["knowledge_intent"]["staging_schedule"] is not None:
                         committed=json.loads((root/resolution_request["receipt"]["ref"]).read_bytes())
                         self.assertIn("unit_debt",committed)

@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { associationSelected, bindingIdentity, digest, physical, sessionIdentity, selectionHead, publishSelection, reserveBinding, detachedHolds } from './advisor-session.mjs';
+import { associationSelected, bindingIdentity, digest, physical, sessionIdentity, selectionHead, publishSelection, reserveBinding } from './advisor-session.mjs';
 
 export const CONTRACT = 'advisor-reconciliation/v1';
 const ledgerVersions = new WeakMap(); // optimistic write token, not serialized
@@ -614,7 +614,6 @@ export function bindCheckpointMainSession(root, workflowId, mainSessionFile, { a
     if (!head || !head.value.bindings.some(b => b.side === 'advisor')) select();
     return { status: 'already_bound', workflow_id: workflowId };
   }
-  if(detachedHolds(root).some(id=>id!==workflowId)) throw Error('detached_or_interrupted_worktree_requires_isolation');
   const ledger = loadLedger(root, workflowId);
   const historical = findBoundLedger(root, sessionFile);
   if (historical?.workflow_id === workflowId) {

@@ -1,6 +1,5 @@
 /** Workflow/boundary-scoped admission with durable session selection.
- * Detach never transfers authority; unresolved detached work still excludes a
- * successor writer in this checkout. These are cooperating guards, not a sandbox.
+ * Detach never transfers authority. These are cooperating guards, not a sandbox.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -1005,7 +1004,6 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
     const advisor=findBoundLedger(root,ctx.sessionManager.getSessionFile(),{active:true});
     if((existing && existing.workflow_id!==workflow) || (advisor && advisor.workflow_id!==workflow))
       throw new Error('session_bound_to_other_workflow');
-    if(detachedHolds(root).some(id=>id!==workflow)) throw new Error('detached unresolved worktree; use isolated checkout');
     const current = read(root, ROOT + workflow + '.json');
     if (!liveCandidate(current.value) || current.value.workflow_id !== workflow)
       throw new Error('binding requires live v6 delivery candidate');
@@ -1144,11 +1142,6 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
         ref?.toLowerCase().startsWith(ROOT.toLowerCase());
       const owner=(testerWrite && ctx.agent.depth===1 && testerArtifactOwner(root,ctx)) ||
         selectedOwner(root,ctx,event) || parentOwner(root,ctx.agent);
-      const holds=detachedHolds(root);
-      if(ctx.agent?.kind==='main' && ['knowledge_core_bind','advisor_checkpoint_bind'].includes(event?.toolName) &&
-          holds.length===1 && holds[0]===event.input?.workflow_id) return undefined;
-      if(holds.some(id=>id!==owner?.workflow_id) && !['read','grep','glob','find','ls'].includes(event?.toolName))
-        return fail('detached unresolved worktree; use isolated checkout or original recovery');
       const correction=correctionFor(root,ctx.agent);
       if(correction) {
         if(['write','edit'].includes(event?.toolName)) {
@@ -1263,8 +1256,6 @@ export function createCoreTaskGuard(run = publish, bootstrap = invokeBootstrap, 
       if(ctx.agent?.kind==='main') { try { mainSession=sessionIdentity(ctx); } catch { /* reported below */ } }
       if(mainSession && unsettledSelection(root,mainSession).length)
         return fail('interrupted session binding requires exact explicit rebind');
-      if(detachedHolds(root).some(id=>id!==selectedSession?.workflow_id))
-        return fail('detached unresolved worktree; use isolated checkout or original recovery');
       if(occupant && selectedSession?.workflow_id!==occupant.workflow_id && ctx.agent?.kind!=='sub')
         return fail('occupied worktree; use a separate linked worktree');
       if(!selectedSession && rawSelection(root,ctx))
