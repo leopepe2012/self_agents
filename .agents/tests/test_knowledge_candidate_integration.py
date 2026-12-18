@@ -4825,6 +4825,31 @@ class CandidateIntegrationTests(unittest.TestCase):
         with s_writer_enabled():
             self.run_stages(lifecycle=True, active_v6=True, s_profile=True, s_limits={}, s_deferral=True)
 
+    def test_bind_takeover_s_idle_writer_claim_shapes_refuse_without_mutation(self):
+        from knowledge_recovery import s_idle_evidence
+        from test_knowledge_operator_recovery import checkout_inventory
+        fx = SLifecycle(self, "s_pre_open_testing")
+        state = fx.state()
+        child = "unmatched-idle-writer"
+        name = "core-writer-" + sha256(child.encode()) + ".json"
+        for label, claim in (
+                ("unhashable digest", {"ref": fx.folder + "orphan-claim.json", "sha256": ["not-a-string"]}),
+                ("orphan digest", {"ref": fx.folder + "orphan-claim.json", "sha256": "f"*64}),
+                ("non-object claim", ["not-a-dict"])):
+            with self.subTest(reservation=label):
+                reservation = fx.save(name, {
+                    "contract": "knowledge-core-delegated-writer/v1", "workflow_id": fx.workflow,
+                    "parent_id": "closed-parent", "child_id": child, "parent_tool_call_id": "nested",
+                    "claim": claim, "allowed_paths": ["src/refund/new.py"]})
+                before = checkout_inventory(fx.root)
+                try:
+                    with self.assertRaisesRegex(CheckError, "Unterminated reservation or unmatched writer terminal"):
+                        s_idle_evidence(fx.root, state)
+                finally:
+                    after = checkout_inventory(fx.root)
+                    (fx.root / reservation["ref"]).unlink(missing_ok=True)
+                    self.assertEqual(after, before)
+
     def test_bind_takeover_idle_late_history_preserves_prior_evidence(self):
         from test_knowledge_operator_recovery import BoundWorkflow, registered_bind, current_binding, BINDING
         w = BoundWorkflow(self, history=True)
