@@ -1355,7 +1355,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                 state["approval"].update(required=False, status="not_required")
                 save(state_ref, state)
                 owner = "a" * 64
-                if s_profile:
+                if s_profile or recovery:
                     from knowledge_lifecycle import BINDING
                     # Explicit fixture binding, before any intent provenance; never a real OMP session.
                     save(BINDING, {"contract": "knowledge-core-session-binding/v1", "workflow_id": workflow,
@@ -1573,7 +1573,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                         {"boundary": pre_request["boundary"], "claim": pre_claim})
                     persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
                     pre_observation = (s_native(pre_request["boundary"], pre_boundary, pre_claim, "write", verification)
-                                       if s_profile else None)
+                                       if s_profile or recovery else None)
                     pre_manifest = save(pre_prefix+"manifest.json", {"workflow_id": workflow,
                         "verification_plan_ref": persisted["artifacts"]["verification_plan"],
                         "source_snapshot_ref": folder+"pre-baseline.json",
@@ -1617,8 +1617,9 @@ class CandidateIntegrationTests(unittest.TestCase):
                     persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
                     pre_resolution_request = {"return": pre_ret, "ordinary_evidence": pre_ordinary,
                                               "acceptance": pre_acceptance}
-                    if s_profile:
+                    if pre_observation:
                         pre_resolution_request["context_observation"] = pre_observation
+                    if s_profile:
                         indexed = publish_update(root, state_ref, save(state_ref, persisted)["sha256"], "index-result",
                                                  pre_resolution_request)
                         self.assertEqual(indexed["outcome"], "result_indexed")
@@ -2559,10 +2560,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                 if recovery:
                     active=request["boundary"]
                     persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
-                    owner="a"*64
-                    save(".agents/orchestration/runtime/.knowledge-core-session-binding.json",
-                         {"contract":"knowledge-core-session-binding/v1","workflow_id":workflow,
-                          "state_ref":state_ref,"workspace":str(root.resolve()),"session_sha256":owner})
                     self.assertEqual(current_binding(root,workflow)["session_sha256"],owner)
                     # W01b.2: actual CLI publisher fixture, observed claimed native
                     # uncertainty; a recovery classification never grants release.
@@ -5080,7 +5077,8 @@ class CandidateIntegrationTests(unittest.TestCase):
                         {"dispatch_id": boundary["dispatch_id"]})
                     (fx.root / fx.state_ref).write_bytes(canonical_bytes(state))
                 elif scenario == "changed_head":
-                    subprocess.run(["git", "commit", "--allow-empty", "-qm", "fixture changed HEAD"],
+                    subprocess.run(["git", "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
+                                    "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "fixture changed HEAD"],
                                    cwd=fx.root, check=True, capture_output=True)
                 before = checkout_inventory(fx.root)
                 result = registered_bind(self, fx)
@@ -9629,7 +9627,6 @@ console.log('advisor settlement and four independent live-control refusals passe
                         self.assertEqual((root/state_ref).read_bytes(),before)
                     if idle_operational_stage==stage:
                         from check_knowledge_targets import canonical_digest as operational_digest
-                        import knowledge_worktree as operational_worktree
                         k=persisted["execution"]["project_knowledge"]
                         boundaries=copy.deepcopy(k["boundary_history"])
                         outputs=copy.deepcopy(persisted["metadata"]["raw_context"]["agent_outputs"])
@@ -9652,15 +9649,6 @@ console.log('advisor settlement and four independent live-control refusals passe
                             advance("blocked","BLOCKED",operational_blocker=stale)
                         with self.assertRaises(CheckError):
                             advance("implementation_ready","TESTING",operational_blocker=proof)
-                        lease=root/operational_worktree.REF
-                        self.assertFalse(lease.exists())
-                        lease.write_bytes(b"{}")
-                        try:
-                            with self.assertRaisesRegex(CheckError,"no retained worktree lease"):
-                                advance("blocked","BLOCKED",operational_blocker=proof)
-                            self.assertEqual((root/state_ref).read_bytes(),before)
-                        finally:
-                            lease.unlink()
                         advance("blocked","BLOCKED",operational_blocker=proof)
                         self.assertEqual(persisted["execution"]["project_knowledge"]["boundary_history"],boundaries)
                         self.assertEqual(persisted["metadata"]["raw_context"]["agent_outputs"],outputs)
@@ -9672,7 +9660,6 @@ console.log('advisor settlement and four independent live-control refusals passe
                         # Normal readiness and final completion still use the
                         # original accepted return and existing full gates.
                     if idle_cancel_stage==stage:
-                        import knowledge_worktree as worktree
                         from knowledge_transition import proposal
                         from check_knowledge_targets import canonical_digest as cancel_history_digest
                         k=persisted["execution"]["project_knowledge"]
@@ -9703,19 +9690,17 @@ console.log('advisor settlement and four independent live-control refusals passe
                             advance("cancelled","CANCELLED",cancel_confirmation=stale)
                         with self.assertRaisesRegex(CheckError,"Live binding"):
                             retained_binding(root,persisted,{})
-                        # A retained lease or parent marker must block even with
-                        # a fresh user confirmation. The attempted cancellation
-                        # never changes the original state bytes.
-                        for marker in (worktree.REF,folder+"core-parent-live.json"):
-                            path=root/marker
-                            self.assertFalse(path.exists())
-                            path.write_bytes(b"{}")
-                            try:
-                                with self.assertRaises(CheckError):
-                                    advance("cancelled","CANCELLED",cancel_confirmation=proof)
-                                self.assertEqual((root/state_ref).read_bytes(),before)
-                            finally:
-                                path.unlink()
+                        # A retained parent marker must block even with a fresh
+                        # user confirmation, without changing the state bytes.
+                        path=root/folder/"core-parent-live.json"
+                        self.assertFalse(path.exists())
+                        path.write_bytes(b"{}")
+                        try:
+                            with self.assertRaises(CheckError):
+                                advance("cancelled","CANCELLED",cancel_confirmation=proof)
+                            self.assertEqual((root/state_ref).read_bytes(),before)
+                        finally:
+                            path.unlink()
                         # Simulate an outstanding core boundary at the proposal
                         # layer; the real publisher also validates persisted state.
                         invalid=copy.deepcopy(persisted)

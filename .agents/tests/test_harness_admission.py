@@ -17,6 +17,8 @@ from harness_evidence_fixture import (NativeEvidenceFixture, PREFIX, STATE_REF, 
 from workflow_definition import default_live_enabled
 from check_knowledge_targets import CheckError, canonical_digest, digest_bytes
 from knowledge_core import logical_slot, pointer
+from knowledge_stage_evidence import artifact_pointer, tester_inputs, validate_tester_delivery
+from tester_stage import ENVELOPE_NAME, PLAN_SLOT, TOKEN_PREFIX
 from knowledge_bootstrap import canonical_bytes
 from knowledge_activation import publish_update
 from knowledge_recovery import admission_refusal, verify_admission_refusal
@@ -49,15 +51,18 @@ class HarnessAdmissionTests(NativeEvidenceFixture):
         k = {"contract_profile": "knowledge-core/harness-v1", "worktree_identity": identity,
              "intent": self.intent_ref, "plan_check": self.store("fixture-plan-check", {}),
              "boundary_history": [], "results": []}
-        self.persist({"workflow_id": WORKFLOW, "workflow_name": "wf_feature_development",
+        state = {"workflow_id": WORKFLOW, "workflow_name": "wf_feature_development",
             "workflow_definition_version": 6, "current_state": "TESTING", "active_agent": "tester",
             "status": "running", "history": [{"sequence": 1, "from_state": "IMPLEMENTATION", "to_state": "TESTING"}],
             "approval": {"required": False, "status": "approved", "approved_scope": ["src.py"],
                          "approved_verification_scope": []},
             "testing": {"cycle": 1, "max_cycles": 3, "source_state": "IMPLEMENTATION",
                         "pre_implementation": {"status": "not_started"}},
-            "execution": {"project_knowledge": k, "dispatch_return": {"cycle_token": "test-fixture"}, "blocker": None},
-            "metadata": {"raw_context": {"agent_outputs": []}}})
+            "execution": {"project_knowledge": k, "blocker": None},
+            "artifacts": {"verification_plan": self.store("fixture-verification-plan", {})["ref"]},
+            "metadata": {"raw_context": {"agent_outputs": []}}}
+        self.open_tester(state)
+        self.persist(state)
         def context(root, value):
             return value["execution"]["project_knowledge"], self.intent, WORKFLOW
         def dispatch_identity(root, workflow, state, request, **kwargs):
@@ -113,10 +118,38 @@ class HarnessAdmissionTests(NativeEvidenceFixture):
             fn(*args, **kwargs)
         self.assertEqual(caught.exception.code, code, str(caught.exception))
 
+    def open_tester(self, state):
+        phase = state["current_state"]
+        token = TOKEN_PREFIX[phase] + "-fixture"
+        now = "2026-12-18T00:00:00Z"
+        source_key = "source_snapshot_ref" if phase == "PRE_IMPLEMENT_TESTING" else "source_change_ref"
+        source = self.store("fixture-tester-source", {})
+        plan_body = {source_key: source["ref"],
+                     "verification_plan_ref": state["artifacts"]["verification_plan"]}
+        if phase == "PRE_IMPLEMENT_TESTING":
+            plan_body.update(obligations=[], zero_obligation_rationale="Schedule admission fixture has no PRE checks")
+        plan = self.store("fixture-tester-plan", plan_body)
+        state["artifacts"][PLAN_SLOT[phase]] = plan["ref"]
+        state["execution"]["stage_clock"] = {
+            "state": phase, "dispatched_at": now, "returned_at": None,
+            "slo_minutes": 15, "slo_scope_reason": "fixture", "checked_at": None,
+            "elapsed_minutes": None, "status": "within_slo", "escalations": []}
+        state["execution"]["dispatch_return"] = {
+            "cycle_token": token, "handle": "fixture", "wait_started_at": now,
+            "status": "waiting", "triage": [],
+            "plan": artifact_pointer(self.root, state, PLAN_SLOT[phase]),
+            "inputs": tester_inputs(self.root, state)}
+        self.save(PREFIX + ENVELOPE_NAME, {
+            "workflow_id": WORKFLOW, "workflow_name": state["workflow_name"],
+            "current_state": phase, "agent": "tester", "cycle_token": token,
+            "handle": "fixture", "artifacts": state["artifacts"]})
+
     def change_phase(self, phase, role):
         state = self.state()
         state.update(current_state=phase, active_agent=role)
         state["history"] = [{"sequence": 1, "from_state": "PLAN_REVIEW", "to_state": phase}]
+        if role == "tester":
+            self.open_tester(state)
         self.persist(state)
 
     def stage_publish(self, request, *, update=False):
@@ -402,10 +435,24 @@ class HarnessAdmissionTests(NativeEvidenceFixture):
         self.assertEqual(claimed["outcome"], "claimed")
         state = self.state()
         token = state["execution"]["dispatch_return"]["cycle_token"]
-        report_ref = self.store("fixture-amended-pre-report", "fixture PRE report\n")
-        manifest_ref = self.store("fixture-amended-pre-manifest", "fixture PRE manifest\n")
-        state.setdefault("artifacts", {})["pre_test_report"] = report_ref["ref"]
+        plan = pointer(self.root, WORKFLOW, state["execution"]["dispatch_return"]["plan"])
+        manifest_ref = self.store("fixture-amended-pre-manifest", {
+            "workflow_id": WORKFLOW, "verification_plan_ref": plan["verification_plan_ref"],
+            "source_snapshot_ref": plan["source_snapshot_ref"], "entries": [],
+            "zero_obligation_rationale": plan["zero_obligation_rationale"]})
+        report_ref = self.save(PREFIX + "pre-test-report.md", (
+            "```yaml\npre_test_report:\n"
+            f"  status: ready\n  cycle_token: {token}\n"
+            f"  pre_test_execution_plan_ref: {state['artifacts']['pre_test_execution_plan']}\n"
+            f"  source_snapshot_ref: {plan['source_snapshot_ref']}\n"
+            f"  manifest_ref: {manifest_ref['ref']}\n"
+            "  observations: []\n  blockers: []\n```\n").encode("utf-8"))
+        state["artifacts"]["pre_test_report"] = report_ref["ref"]
         state["artifacts"]["base_spec_test_manifest"] = manifest_ref["ref"]
+        state["execution"]["stage_clock"]["returned_at"] = "2026-12-18T00:01:00Z"
+        state["execution"]["dispatch_return"].update(last_verdict="delivered", delivered_report=report_ref)
+        state["execution"]["dispatch_return"]["delivery_dependencies"] = validate_tester_delivery(
+            self.root, state, (self.root / report_ref["ref"]).read_bytes())
         self.persist(state)
         returned = build_result(self.root, dispatch_id="P2", agent="tester",
             executor_agent="tester", variant="tester.pre", workflow_id=WORKFLOW,

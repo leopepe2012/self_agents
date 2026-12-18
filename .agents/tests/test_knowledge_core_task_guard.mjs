@@ -1374,8 +1374,11 @@ def put(name, value):
     ref = prefix + name
     (root / ref).write_bytes(raw)
     return {"ref": ref, "sha256": hashlib.sha256(raw).hexdigest()}
+put("core-session-binding.json", {"contract": "knowledge-core-session-binding/v1", "workflow_id": wf,
+                                "state_ref": state_ref, "workspace": str(root.resolve()), "session_sha256": "a"*64})
 state = json.loads((root / state_ref).read_bytes())
-state.update(current_state=stage, active_agent="tester", approval={"status": "approved"})
+state.update(current_state=stage, active_agent="tester",
+             approval={"status": "approved", "approved_verification_scope": ["test.py"]})
 state["history"] = [{"sequence": 1, "from_state": "IMPLEMENTATION", "to_state": stage}]
 token = "cr004-open-current-cycle"
 state["execution"]["dispatch_return"] = {"status": "waiting", "cycle_token": token}
@@ -1383,7 +1386,8 @@ state["execution"]["stage_clock"] = {"state": stage, "returned_at": None}
 put("tester-dispatch-envelope.json", {"workflow_id": wf, "current_state": stage,
                                     "agent": "tester", "cycle_token": token})
 k = state["execution"]["project_knowledge"]
-intent = {"enabled": False, "staging_schedule": None}
+intent = {"enabled": False, "staging_schedule": None, "approval_ref": "fixture-approval",
+          "planned_paths": ["test.py"]}
 k["intent"] = put("cr004-intent.json", intent)
 k["plan_check"] = put("cr004-plan.json", {})
 k["results"] = []
@@ -1398,6 +1402,8 @@ boundary = {"contract": "knowledge-core-boundary/v1", "workflow_id": wf,
     "entry_sequence": 1, "slot_id": core.logical_slot(state, k["intent"]["sha256"]),
     "approval_snapshot": state["approval"], "attempt": 1, "staging_slot": None,
     "allowed_paths": ["test.py"], "artifact_allocation": allocation,
+    "ownership": "test_only", "approval_ref": intent["approval_ref"],
+    "scope_digest": core.canonical_digest(sorted(intent["planned_paths"])),
     "baseline": put("cr004-baseline.json", {}), "preflight": put("cr004-preflight.json", preflight)}
 active = put("cr004-boundary.json", boundary)
 k["outstanding_boundary"] = active

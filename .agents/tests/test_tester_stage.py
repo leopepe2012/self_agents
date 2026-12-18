@@ -185,6 +185,8 @@ class CoreStageFixture(unittest.TestCase):
         runtime = self.root / ".agents/orchestration/runtime"
         self.path = runtime / f"{self.workflow}.json"
         self.evidence = runtime / f"{self.workflow}-evidence"
+        if (runtime / ".knowledge-core-session-binding.json").is_file():
+            self.rebind_workspace()
         self.envelope_path = self.evidence / "tester-dispatch-envelope.json"
         self.metrics = self.evidence / "dispatch-metrics.jsonl"
         self.state = json.loads(self.path.read_text(encoding="utf-8"))
