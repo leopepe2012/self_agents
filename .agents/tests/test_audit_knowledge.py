@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import shlex
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 AUDIT = SCRIPTS / "audit_knowledge.py"
@@ -148,8 +151,40 @@ class ScopedKnowledgeTests(unittest.TestCase):
         self.write(DOC, "# Updated doc\n")
         self.assertEqual(self.freshness("--source-path", SRC)["status"], "working_tree_changed")
 
+    def test_staged_only_change_ignores_inherited_index(self):
+        self.init_git()
+        alternate = self.root / ".git/clean-index"
+        alternate.write_bytes((self.root / ".git/index").read_bytes())
+        self.write(SRC, "staged source\n")
+        self.git("add", SRC)
+        self.write(SRC, "initial\n")
+        with patch.dict(os.environ, {"GIT_INDEX_FILE": str(alternate)}):
+            data = self.freshness("--source-path", SRC)
+        self.assertEqual(data["status"], "working_tree_changed")
+        self.assertEqual(data["dirty_paths"], [SRC])
+
+    def test_filter_cannot_be_hidden_by_inherited_config(self):
+        self.write(".gitattributes", f"{SRC} filter=sentinel\n")
+        self.init_git()
+        with tempfile.TemporaryDirectory() as outside:
+            sentinel = Path(outside) / "filter-ran"
+            config = Path(outside) / "empty-config"
+            config.write_text("", encoding="utf-8")
+            program = (f"from pathlib import Path; import sys; "
+                       f"Path({sentinel.as_posix()!r}).write_text('ran'); "
+                       "sys.stdout.write(sys.stdin.read())")
+            command = f"{shlex.quote(Path(sys.executable).as_posix())} -c {shlex.quote(program)}"
+            self.git("config", "--local", "filter.sentinel.clean", command)
+            self.write(SRC, "changed\n")
+            with patch.dict(os.environ, {"GIT_CONFIG": str(config)}):
+                data = self.freshness("--source-path", SRC)
+            self.assertFalse(sentinel.exists(), "freshness must never execute Git clean filters")
+            self.assertNotEqual(data["status"], "no_scoped_change_detected")
+
     def test_missing_untracked_ignored_and_hidden_index(self):
         self.init_git()
+        alternate = self.root / ".git/clean-index"
+        alternate.write_bytes((self.root / ".git/index").read_bytes())
         missing = "src/refund/missing.py"
         self.assertEqual(self.freshness("--source-path", missing)["status"], "scope_incomplete")
         self.write(missing, "new file")
@@ -160,7 +195,8 @@ class ScopedKnowledgeTests(unittest.TestCase):
         self.assertEqual(data["ignored_paths"], [missing])
         self.git("update-index", "--assume-unchanged", SRC)
         self.write(SRC, "hidden modification")
-        data = self.freshness("--source-path", SRC)
+        with patch.dict(os.environ, {"GIT_INDEX_FILE": str(alternate)}):
+            data = self.freshness("--source-path", SRC)
         self.assertEqual(data["status"], "scope_incomplete")
         self.assertEqual(data["unverified_index_paths"], [SRC])
 
@@ -186,6 +222,17 @@ class ScopedKnowledgeTests(unittest.TestCase):
         ph = self.save("evidence/receipt.json", recorded)
         opts = ("--check-stale", "--prior-receipt", "evidence/receipt.json", "--prior-receipt-sha256", ph)
         self.assertEqual(self.select(*opts, dispatch="d2")["selected"][0]["delivery"], "reuse_reported_read")
+        alternate = self.root / ".git/clean-index"
+        alternate.write_bytes((self.root / ".git/index").read_bytes())
+        self.write(SRC, "staged source, same doc\n")
+        self.git("add", SRC)
+        self.write(SRC, "initial\n")
+        with patch.dict(os.environ, {"GIT_INDEX_FILE": str(alternate)}):
+            staged = self.select(*opts, dispatch="staged")
+        self.assertEqual(staged["selected"][0]["freshness"], "working_tree_changed")
+        self.assertEqual(staged["selected"][0]["delivery"], "reference")
+        self.assertEqual(staged["references"][0]["path"], DOC)
+        self.git("reset", "HEAD", "--", SRC)
         self.write(SRC, "dirty source, same doc\n")
         changed = self.select(*opts, dispatch="d3")
         self.assertEqual(changed["selected"][0]["freshness"], "working_tree_changed")

@@ -887,8 +887,10 @@ test('s_rollout: real rooted bootstrap binds only the configured worktree as S',
     fs.writeFileSync(sessionFile, '{}\n');
     const ctx = {cwd: root, agent: {kind: 'main'}, sessionManager: {getSessionFile: () => sessionFile}};
     const candidateFiles = ['workflow_definition.py', 'knowledge_bootstrap.py', 'knowledge_runtime.py',
-      'knowledge_activation.py', 'knowledge_candidate_validation.py', 'knowledge_core.py', 'knowledge_transition.py'];
-    const candidateBytes = candidateFiles.map(name => fs.readFileSync(path.join(root, '.agents/scripts', name)));
+      'knowledge_activation.py', 'knowledge_candidate_validation.py', 'knowledge_core.py', 'knowledge_transition.py']
+      .map(name => path.join('.agents/scripts', name));
+    candidateFiles.push('.agents/orchestration/orchestration.config.json');
+    const candidateBytes = candidateFiles.map(name => fs.readFileSync(path.join(root, name)));
     const guard = createCoreTaskGuard();
     assert.equal(guard.bind(workflow, ctx).status, 'bound');
     const retained = fs.readFileSync(statePath);
@@ -910,7 +912,7 @@ test('s_rollout: real rooted bootstrap binds only the configured worktree as S',
     assert.deepEqual(fs.readFileSync(statePath), retained);
     assert.deepEqual(fs.readdirSync(evidence).sort().map(name =>
       [name, hash(fs.readFileSync(path.join(evidence, name)))]), evidenceBytes);
-    assert.deepEqual(candidateFiles.map(name => fs.readFileSync(path.join(root, '.agents/scripts', name))), candidateBytes);
+    assert.deepEqual(candidateFiles.map(name => fs.readFileSync(path.join(root, name))), candidateBytes);
     snapshots.push(knowledge);
   }
   assert.notEqual(snapshots[0].contract_profile, snapshots[1].contract_profile);

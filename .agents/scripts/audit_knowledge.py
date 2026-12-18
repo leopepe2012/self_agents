@@ -17,7 +17,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 from check_knowledge_targets import (
-    INDEX, CAPABILITY_ID, UNMAPPED, ArgumentParser, CheckError, Row,
+    INDEX, CAPABILITY_ID, UNMAPPED, _GIT_REPOSITORY_ENV, ArgumentParser, CheckError, Row,
     digest_bytes, is_domain_doc, optional_regular_path, status_preview, workspace_path,
 )
 
@@ -65,12 +65,13 @@ def git_query(root: Path, deadline: float, *args: str,
     remaining = min(GIT_COMMAND_SECONDS, deadline - time.monotonic())
     if remaining <= 0:
         raise TimeoutError("Freshness budget exhausted")
+    env = {k: v for k, v in os.environ.items() if k.upper() not in _GIT_REPOSITORY_ENV}
+    env.update(GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1", GIT_LITERAL_PATHSPECS="0",
+               GIT_GLOB_PATHSPECS="0", GIT_NOGLOB_PATHSPECS="0", GIT_ICASE_PATHSPECS="0")
     result = subprocess.run(
         ["git", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", *args],
         cwd=root, capture_output=True, check=False, timeout=remaining,
-        env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1",
-             "GIT_LITERAL_PATHSPECS": "0", "GIT_GLOB_PATHSPECS": "0",
-             "GIT_NOGLOB_PATHSPECS": "0", "GIT_ICASE_PATHSPECS": "0"},
+        env=env,
     )
     if result.returncode not in allowed:
         raise ValueError(f"Git diagnostic unavailable ({args[0]}: {result.returncode})")

@@ -386,13 +386,24 @@ def capabilities_for(path: str, rows: dict[str, Row], targets: dict[str, Target]
     return {cap for cap, row in rows.items() if row.matches(path)}
 
 
+# Repository/index come from root discovery; GIT_CONFIG is dropped so filter discovery sees what later commands use.
+_GIT_REPOSITORY_ENV = frozenset({
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
+    "GIT_PREFIX", "GIT_IMPLICIT_WORK_TREE", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE",
+    "GIT_REPLACE_REF_BASE", "GIT_NO_REPLACE_OBJECTS", "GIT_CONFIG",
+})
+
+
 def git(root: Path, *args: str, allowed: tuple[int, ...] = (0,),
         code: str = "git_unavailable", input: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
+    env = {k: v for k, v in os.environ.items() if k.upper() not in _GIT_REPOSITORY_ENV}
+    env.update(GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1", GIT_LITERAL_PATHSPECS="0")
     try:
         result = subprocess.run(
             ["git", "-c", "core.fsmonitor=false", *args], cwd=root, capture_output=True, check=False,
             input=input,
-            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1", "GIT_LITERAL_PATHSPECS": "0"},
+            env=env,
         )
     except OSError as exc:
         raise CheckError("git_unavailable", str(exc)) from exc

@@ -1,6 +1,7 @@
 """B01 staged bootstrap: real CLI, temporary files, no installed runner claims."""
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -156,6 +157,12 @@ class BootstrapTests(unittest.TestCase):
         import stat
         import check_knowledge_targets as targets
         from knowledge_bootstrap import publish_checked
+        from workflow_definition import s_rollout
+        default_control = b'{"writer_enabled":true,"mode":"default"}'
+        root = self.s_rollout_workspace("maximum-control")
+        control = self.s_rollout_control(root)
+        control.write_bytes(default_control.ljust(1024))
+        self.assertEqual(s_rollout(root).mode, "default")
         faults = {
             "malformed": b"{", "duplicate": b'{"writer_enabled":true,"mode":"default","mode":"closed"}',
             "unknown": b'{"writer_enabled":true,"mode":"default","extra":1}',
@@ -163,9 +170,11 @@ class BootstrapTests(unittest.TestCase):
             "case": b'{"writer_enabled":true,"mode":"Default"}',
             "false-default": b'{"writer_enabled":false,"mode":"default"}',
             "false-closed": b'{"writer_enabled":false,"mode":"closed"}',
-            "oversized": b" " * 1025,
+            "nan": b'{"writer_enabled":NaN,"mode":"default"}',
+            "oversized": default_control.ljust(1025),
         }
-        for label in (*faults, "directory", "hardlink", "tracked", "nonignored", "inactive", "harness",
+        for label in (*faults, "directory", "hardlink", "tracked", "tracked-alternate-index",
+                      "nonignored", "inactive", "harness",
                       "unreadable", "symlink", "reparse", "unsafe-ancestor"):
             for explicit in (False, True):
                 with self.subTest(fault=label, explicit=explicit):
@@ -177,17 +186,24 @@ class BootstrapTests(unittest.TestCase):
                         control.unlink()
                         control.mkdir()
                     elif label == "hardlink":
-                        import os
                         os.link(control, control.with_suffix(".alias"))
-                    elif label == "tracked":
+                    elif label in ("tracked", "tracked-alternate-index"):
                         subprocess.run(["git", "-C", str(root), "add", "-f",
                                         ".agents/orchestration/runtime/.s-rollout.local"], check=True)
+                        if label == "tracked-alternate-index":
+                            alternate_env = {"GIT_INDEX_FILE": str(root / "alternate.index")}
+                            subprocess.run(["git", "-C", str(root), "read-tree", "--empty"],
+                                           env={**os.environ, **alternate_env}, check=True)
                     elif label == "nonignored":
                         (self.root / ".git/info/exclude").write_text("", encoding="utf-8")
                     ref, digest = self.s_rollout_state(root, "unsafe", explicit=explicit)
                     before = (root / ref).read_bytes()
                     try:
                         with ExitStack() as stack:
+                            if label == "tracked-alternate-index":
+                                stack.enter_context(patch.dict(os.environ, alternate_env))
+                                with self.assertRaisesRegex(ValueError, "must be ignored and untracked"):
+                                    s_rollout(root)
                             if label == "inactive":
                                 stack.enter_context(patch("workflow_definition.CURRENT_DEFINITION_VERSION", 5))
                             if label == "harness":
@@ -225,8 +241,14 @@ class BootstrapTests(unittest.TestCase):
                                     ("preview", lambda: propose(root, ref, json.loads(before))),
                                     ("publish", lambda: publish_checked(root, ref, digest))):
                                 with self.subTest(operation=operation_name):
-                                    with self.assertRaises((CheckError, ValueError, OSError)):
+                                    refusal = (self.assertRaisesRegex(ValueError, "exceeds 1 KiB")
+                                               if label == "oversized" else
+                                               self.assertRaises((CheckError, ValueError, OSError)))
+                                    with refusal as raised:
                                         operation()
+                                    if label == "nan":
+                                        self.assertIsInstance(raised.exception, CheckError)
+                                        self.assertEqual(raised.exception.code, "s_rollout_invalid")
                         self.assertEqual((root / ref).read_bytes(), before)
                         evidence = root / ".agents/orchestration/runtime/unsafe-evidence"
                         self.assertTrue(all(p.name.startswith("core-publication-rejected-")
@@ -327,8 +349,10 @@ class BootstrapTests(unittest.TestCase):
                 retry_ref = ".agents/orchestration/runtime/race-evidence/core-retry-policy.json"
                 retry_path = root / retry_ref
                 if fault == "tracked-retry":
+                    preview = bootstrap.propose(root, ref, json.loads(before))
+                    retry_raw = canonical_bytes(preview["project_knowledge"]["retry_policy"])
                     retry_path.parent.mkdir()
-                    retry_path.write_bytes(b"tracked destination\n")
+                    retry_path.write_bytes(retry_raw)
                     subprocess.run(["git", "-C", str(root), "add", "-f", retry_ref], check=True)
                 ignored = targets.ignored_runtime_ref
                 temporary = bootstrap._temporary
@@ -349,8 +373,15 @@ class BootstrapTests(unittest.TestCase):
 
                 with patch.object(targets, "ignored_runtime_ref", side_effect=admission), \
                      patch.object(bootstrap, "_temporary", side_effect=stage):
-                    with self.assertRaises((CheckError, ValueError)):
-                        bootstrap.publish_checked(root, ref, digest)
+                    if fault == "tracked-retry":
+                        with self.assertRaisesRegex(
+                                CheckError, "Runtime evidence must be ignored and untracked") as refusal:
+                            bootstrap.publish_checked(root, ref, digest)
+                        self.assertEqual(refusal.exception.code, "scope_evidence_invalid")
+                        self.assertEqual(refusal.exception.path, retry_ref)
+                    else:
+                        with self.assertRaises((CheckError, ValueError)):
+                            bootstrap.publish_checked(root, ref, digest)
                 self.assertEqual((root / ref).read_bytes(), before)
                 policy = retry_path.with_name("knowledge-policy.json")
                 if fault == "late-drift":
@@ -361,7 +392,7 @@ class BootstrapTests(unittest.TestCase):
                 else:
                     self.assertFalse(policy.exists())
                     if fault == "tracked-retry":
-                        self.assertEqual(retry_path.read_bytes(), b"tracked destination\n")
+                        self.assertEqual(retry_path.read_bytes(), retry_raw)
                     else:
                         self.assertFalse(retry_path.exists())
 
