@@ -64,7 +64,7 @@ def _candidate_errors(root, state):
             return []
         from workflow_definition import s_profile, require_profile_writer
         if s_profile(k):
-            require_profile_writer(k)
+            require_profile_writer(k, root=root)
         ignored_runtime_ref(root, workflow, f".agents/orchestration/runtime/{workflow}.json")
         ignored_runtime_ref(root, workflow, k["policy"]["ref"])
         records = closed(root, workflow, k)

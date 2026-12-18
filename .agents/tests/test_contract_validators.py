@@ -306,11 +306,13 @@ class ContractValidatorTests(unittest.TestCase):
             ("S creation guard anchor", s_app, r"s-flexible-guard-profile-creation-disabled"),
             ("Harness identity", harness, r"`knowledge-core/harness-v1` is a separate raw profile"),
             ("Harness enrollment disabled", harness, r"`HARNESS_ENROLLMENT_ENABLED` remains false"),
-            ("recovery never resets success or retry", recovery, r"No automatic rollback, no success or retry reset"),
         )
         for label, appendix, pattern in owner_pins:
             with self.subTest(pin=label, destination=appendix):
                 self.assertRegex(self.normalized_contracts(REPO_ROOT, "RUNTIME_CONTRACT.md", appendix), pattern)
+        self.assertRegex(self.normalized_contracts(REPO_ROOT, recovery), r"No restore hold or rollback\.")
+        self.assertRegex(self.normalized_contracts(REPO_ROOT, recovery), r"Do not fabricate a terminal, result, acceptance or refund\.")
+        self.assertRegex(self.normalized_contracts(REPO_ROOT, recovery), r"No stage, scope or retry permission is implied\.")
 
         # S reads default plus its own appendix: shared restrictions present, abandonment and protection retained.
         s_set = self.normalized_contracts(REPO_ROOT, *self.DEFAULT_CORES, s_app)

@@ -1,5 +1,6 @@
 """Shared workflow version, canonical state-model reading and lifecycle routing."""
 import re
+from typing import NamedTuple
 
 
 def state_model_name(text):
@@ -82,7 +83,8 @@ def default_history_required():
 HARNESS_CONTRACT_PROFILE = "knowledge-core/harness-v1"
 HARNESS_ENROLLMENT_ENABLED = False
 S_CONTRACT_PROFILE = "knowledge-core/flex-v2"
-S_PROFILE_WRITER_ENABLED = False  # isolated fixtures only; no release or migration
+S_PROFILE_WRITER_ENABLED = False  # Shipped hold when no worktree control is present.
+S_ROLLOUT_REF = ".agents/orchestration/runtime/.s-rollout.local"
 S_ONLY_FIELDS = ("correction_head", "deferred_obligations")
 
 
@@ -149,23 +151,63 @@ def profile_history_required(knowledge):
     return default_history_required()
 
 
-def require_profile_writer(knowledge):
+class SRollout(NamedTuple):
+    writer_enabled: bool
+    mode: str
+    sha256: str | None
+
+
+def s_rollout(root=None):
+    """Only absence selects the shipped baseline. Never infer a root from cwd."""
+    from check_knowledge_targets import (
+        digest_bytes, git, optional_regular_path, require_git_root, strict_json, tracked_exact,
+    )
+    path = optional_regular_path(root, S_ROLLOUT_REF) if root is not None else None
+    if path is None:
+        return SRollout(S_PROFILE_WRITER_ENABLED, "opt_in", None)
+    require_git_root(root)
+    if tracked_exact(root, S_ROLLOUT_REF) or git(
+            root, "check-ignore", "-q", "--", S_ROLLOUT_REF, allowed=(0, 1)).returncode:
+        raise ValueError("Local S rollout must be ignored and untracked")
+    if path.stat().st_nlink != 1:
+        raise ValueError("Local S rollout requires a single-link file")
+    with path.open("rb") as handle:
+        raw = handle.read(1025)
+    if len(raw) > 1024:
+        raise ValueError("Local S rollout exceeds 1 KiB")
+    value = strict_json(raw, S_ROLLOUT_REF, "s_rollout_invalid")
+    if (not isinstance(value, dict) or set(value) != {"writer_enabled", "mode"}
+            or type(value["writer_enabled"]) is not bool
+            or value["mode"] not in ("opt_in", "default", "closed")
+            or not value["writer_enabled"] and value["mode"] != "opt_in"):
+        raise ValueError("Invalid local S rollout mode or writer permission")
+    return SRollout(value["writer_enabled"], value["mode"], digest_bytes(raw))
+
+
+def require_profile_writer(knowledge, *, root=None):
     if s_profile(knowledge):
-        if not S_PROFILE_WRITER_ENABLED:
+        # Closing fresh enrollment must leave pinned S work operable.
+        if not s_rollout(root).writer_enabled:
             raise ValueError("S correction writer remains staged; historical read only")
         if not default_live_enabled():
             raise ValueError("Pinned S profile requires a compatible active v6 writer; historical read only")
 
 
-def s_fresh_eligible():
-    """Fresh S needs its own switch alone; it never mixes with another writer."""
-    return S_PROFILE_WRITER_ENABLED and default_live_enabled() and not HARNESS_ENROLLMENT_ENABLED
+def s_fresh_eligible(rollout=None):
+    rollout = rollout or s_rollout()
+    return (rollout.writer_enabled and rollout.mode != "closed"
+            and default_live_enabled() and not HARNESS_ENROLLMENT_ENABLED)
 
 
-def fresh_core_profile():
-    """Implicit fresh selection; S is only ever selected by its exact explicit fragment."""
-    if S_PROFILE_WRITER_ENABLED and HARNESS_ENROLLMENT_ENABLED:
+def fresh_core_profile(rollout=None):
+    """Implicit selection must never downgrade an incompatible default."""
+    rollout = rollout or s_rollout()
+    if rollout.writer_enabled and HARNESS_ENROLLMENT_ENABLED:
         raise ValueError("S writer configuration cannot mix with other writer switches")
+    if rollout.mode == "default":
+        if not s_fresh_eligible(rollout):
+            raise ValueError("Default S enrollment requires an active v6 writer")
+        return S_CONTRACT_PROFILE
     if HARNESS_ENROLLMENT_ENABLED and default_live_enabled():
         return HARNESS_CONTRACT_PROFILE
     return None
@@ -220,7 +262,7 @@ def core_phase(phase):
     return phase in ("bootstrap","bootstrap-publish","scope-plan","transition-publish","ordinary-publish") or phase.startswith(("activation-","core-"))
 
 
-def phase_kind(state, phase):
+def phase_kind(state, phase, *, root=None):
     """Select one adapter path; explicit staged APIs do not authorize resume."""
     bootstrap = phase in ("bootstrap","bootstrap-publish","core-recover-lock")
     kind = lifecycle_kind(state,bootstrap=bootstrap)
@@ -229,7 +271,7 @@ def phase_kind(state, phase):
         if kind != "core":
             raise ValueError("Core phase requires default v6 delivery; native and legacy ownership are separate")
         if not terminal:
-            require_profile_writer(state.get("execution",{}).get("project_knowledge",{}))
+            require_profile_writer(state.get("execution",{}).get("project_knowledge",{}), root=root)
         if terminal and phase not in ("core-history","core-recover-lock","core-recover-binding","activation-publish"):
             raise ValueError("Historical state is read-only")
         return kind

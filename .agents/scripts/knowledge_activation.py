@@ -35,7 +35,7 @@ def candidate(root, state):
     verify_default_policy(root, state)
     k = state["execution"]["project_knowledge"]
     from workflow_definition import require_profile_writer
-    require_profile_writer(k)
+    require_profile_writer(k, root=root)
     if "native_guard" in k or "native_adoption_ref" in k:
         reject("Native activation is separate")
     return k, state["workflow_id"]

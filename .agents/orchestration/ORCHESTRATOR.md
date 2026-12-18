@@ -31,7 +31,7 @@ These are execution requirements. Read the stated contract in full before taking
 | Clarifying, assessing a supplied plan, selecting a workflow, choosing planning granularity/profile, or persisting planning artifacts | [`PLANNING_CONTRACT.md`](./contracts/PLANNING_CONTRACT.md) |
 | Initializing, resuming, validating, persisting, transitioning, approving, blocking, or completing runtime state | [`RUNTIME_CONTRACT.md`](./contracts/RUNTIME_CONTRACT.md) |
 | Before optional enrollment (even before bind), status/history investigation, interruption, no-start, partial work, unresolved claim, ambiguous publication, parent/lock repair, transfer, abnormal hold, quarantine or exceptional release | [`RUNTIME_APPENDIX_RECOVERY.md`](./contracts/RUNTIME_APPENDIX_RECOVERY.md) with RUNTIME |
-| S pin or explicit fresh S selection before any attempt | [`RUNTIME_APPENDIX_S.md`](./contracts/RUNTIME_APPENDIX_S.md) with RUNTIME |
+| Before any attempt with an S pin, explicit S request or local `.s-rollout.local` control (including implicit default) | [`RUNTIME_APPENDIX_S.md`](./contracts/RUNTIME_APPENDIX_S.md) with RUNTIME |
 | Pinned Harness, proposed admission or occupancy, observation or correction | [`RUNTIME_APPENDIX_HARNESS.md`](./contracts/RUNTIME_APPENDIX_HARNESS.md) with RUNTIME |
 | Historical/v5 validation, pilot, requested preview, enforcement or consumption rehearsal, or pinned native H | [`RUNTIME_APPENDIX_LEGACY.md`](./contracts/RUNTIME_APPENDIX_LEGACY.md) with RUNTIME |
 | Dispatching any child agent or applying child-context and mutation-boundary rules | [`DISPATCH_CONTRACT.md`](./contracts/DISPATCH_CONTRACT.md) |
@@ -52,7 +52,8 @@ For each orchestrated implementer/tester dispatch **and delegated worker product
 
 ## Operating loop
 
-**S hold:** creation is disabled. `S_PROFILE_WRITER_ENABLED` stays false outside isolated fixtures.
+**S hold:** creation is disabled as shipped. `S_PROFILE_WRITER_ENABLED` stays false.
+Only the separately authorized [worktree trial](./contracts/RUNTIME_APPENDIX_S.md#local-trial-and-drain) changes local admission.
 Deploy compatible readers and the native publication fence together. Quiesce incompatible writers.
 Restart OMP at an authorized settled frontier before native reliance on the changed guard.
 Restart does not authorize creation. Require separate installed and CI acceptance and explicit release approval.

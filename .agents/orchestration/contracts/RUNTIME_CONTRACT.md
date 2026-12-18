@@ -13,7 +13,7 @@ mixed identities; preserve evidence and hold on missing, uncertain or unreadable
 
 - [Legacy and rehearsal](./RUNTIME_APPENDIX_LEGACY.md): Historical/v5 validation, pilot, requested preview, enforcement or consumption rehearsal, or pinned native H. Never enroll or execute a v5 pilot on v6.
 - [Harness](./RUNTIME_APPENDIX_HARNESS.md): Pinned Harness, proposed admission or occupancy, observation or correction. No fresh enrollment. Harness correction limits do not apply to S.
-- [S operations](./RUNTIME_APPENDIX_S.md): S pin or explicit fresh S selection before any attempt. Creation disabled. Keep raw gate results distinct from effective gates.
+- [S operations](./RUNTIME_APPENDIX_S.md): load before any attempt with an S pin, explicit S request or local `.s-rollout.local` control (including implicit default). Creation disabled as shipped. Keep raw gate results distinct from effective gates.
 - [Advanced recovery](./RUNTIME_APPENDIX_RECOVERY.md): Before optional enrollment (even before bind), status/history investigation, interruption, no-start, partial work, unresolved claim, ambiguous publication, parent/lock repair, transfer, abnormal hold, quarantine or exceptional release. No automatic retry, release or transfer. Never infer cessation.
 
 ## Workflow and Runtime Contract Validation
@@ -881,9 +881,9 @@ then preflight and publish under guard/CAS.
 
 ## Admission refusal and settled cancellation
 
-Bootstrap publication selects retry-policy path admission from initialized raw profile pins. Only pristine
-records consult enrollment switches. Replay verifies canonical state, policy, profile and required
-retry pin without re-enrollment or repinning. Follow the [S creation hold](./RUNTIME_APPENDIX_S.md#s-flexible-guard-profile-creation-disabled).
+Bootstrap publication admits the retry-policy path from the locked proposal: only pristine records
+use fresh selection; initialized records use the raw pin. Replay verifies canonical state, policy,
+profile and required retry pin without re-enrollment or repinning. Follow the [S hold, local trial and drain](./RUNTIME_APPENDIX_S.md#s-flexible-guard-profile-creation-disabled).
 Tester attempt/summary telemetry uses validated S reservations,
 not raw strings. Mixed/invalid profiles produce accounting errors, never legacy counts or execution decisions.
 Keep exact raw identity and field presence in bootstrap, intent and transition provenance. Separate S

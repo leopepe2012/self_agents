@@ -1,23 +1,69 @@
 # Runtime — S operations
 
-**Loading condition:** S pin or explicit fresh S selection before any attempt.
+**Loading condition:** Before any attempt with an S pin, explicit S request or local `.s-rollout.local` control (including implicit default).
 
 Orchestrator only. Apply with [RUNTIME](./RUNTIME_CONTRACT.md).
 
 ### S flexible-guard profile (creation disabled)
 
-`knowledge-core/flex-v2` (S) is a separate raw identity. Creation is disabled.
-`S_PROFILE_WRITER_ENABLED` stays false outside isolated fixtures. Deploy compatible Python readers
-and the native publication fence together. Quiesce incompatible writers. Restart OMP at an authorized
-settled frontier before native reliance on the changed guard. Release also requires separate installed
-and CI acceptance and explicit authorization. Local validation is not installed-runtime acceptance.
+`knowledge-core/flex-v2` (S) is a separate raw identity. Creation is disabled as shipped.
+`S_PROFILE_WRITER_ENABLED` stays false. Without a local control the writer is off and mode is `opt_in`.
+Only pristine v6 feature, bug and quick delivery can select S, with active v6, writer on and Harness off.
+Unmarked means absent `execution.project_knowledge` or exactly `fragment(None)`; explicit S means
+exactly `fragment(None, profile=S_CONTRACT_PROFILE)`. Never mix writers or relax a raw identity check.
 
-Only `knowledge_bootstrap.initial_profile` can select S before first bind. It requires active v6,
-the exact pristine `fragment(None, profile=S_CONTRACT_PROFILE)`, the S writer enabled and Harness
-enrollment off. `fresh_core_profile()` never selects S. Unmarked templates stay ordinary by default.
+| Local mode | Writer | Fresh unmarked | Fresh explicit S |
+|---|---|---|---|
+| `opt_in` | off | ordinary | refuse |
+| `opt_in` | on | ordinary | S |
+| `default` | on | S | S |
+| `closed` | on | ordinary | refuse |
+
+With Harness off, incompatible `default` refuses both requests, never ordinary fallback. Harness
+enrollment also conflicts with an enabled S writer. Live S checks writer permission and active v6,
+not fresh eligibility. Existing ordinary and Harness pins do not adopt local selection.
 Initialized S instances replay their pinned bytes; no migration, relabelling or downgrade exists.
 Keep plan-check v2 and default history. S grants neither Harness occupancy nor native-pilot enrollment.
 Retired profiles are unsupported explicit identities, not aliases.
+
+#### Local trial and drain
+
+The operator control is `.agents/orchestration/runtime/.s-rollout.local` in the selected Git worktree,
+not workflow evidence, a CLI or environment override, or shared Git configuration. Require an ignored,
+untracked, single-link regular file, no links or reparse points in the path, at most 1024 bytes of
+strict JSON with exactly boolean `writer_enabled` and case-sensitive `mode` as above. Reject unreadable,
+unsafe, duplicate, unknown or invalid settings. Only absence selects the shipped hold.
+
+Preview grants no authority. Under the state lock, checked bootstrap admits storage for the selected
+profile, rechecks control presence and byte digest before enrollment effects and again before state CAS.
+Observed drift refuses; do not change settings concurrently. Retain partial policy, retry and advisor
+files. Retry bytes without a committed S pin prevent ordinary enrollment on that ID even after closing.
+Never delete, transfer or repin them. A different clean ID can bootstrap independently.
+
+1. Ship compatible Python readers and the native publication fence together, held. Obtain separate
+   authorization for isolated installed acceptance and a settled OMP restart. Require installed
+   **interactive and headless** evidence (real bind, stop, one authorized dispatch, renewed stop,
+   detach, competing-writer denial, closure and pinned continuation) and passing required CI jobs
+   and shards at the **exact candidate SHA**. Then obtain explicit authorization for this worktree.
+   Plan approval, fixtures, restart or green CI alone never activate a trial.
+2. Inventory and quiesce **every nonterminal workflow and launcher sharing the checkout**, all writers
+   and incompatible sessions. Account for pins, partial evidence, edits, controls and pending takeover
+   cleanup per workflow. Reconcile edits and finish cleanup through authorized workflow-specific routes.
+   Require no outstanding operation, unresolved lock, claim, publication or competing writer authority.
+   Confirmed takeover, detach and restart neither settle work nor change rollout. Old readers may
+   ignore `closed`; never mix versions. Hold on uncertain settlement, unreadable settings or pin mismatch.
+3. Verify root, approved candidate bytes, ignored untracked destination and prior bytes or absence.
+   Only the operator may install `{"writer_enabled":true,"mode":"default"}` by atomic replacement
+   from a new same-directory regular temporary file. Record root, candidate, approval and before/after
+   digests, verify readback and unchanged candidate bytes, and restart compatible OMP sessions at the
+   authorized settled frontier. In a separate eligible main session without competing core or advisor
+   selection, bind one new unmarked ID here and inspect its S profile and retry pin. Never repurpose
+   the delivery session; one actual main session selects one workflow.
+4. For separately authorized rollback repeat the entire inventory, quiescence and settled replacement
+   procedure changing only `mode` to `closed`. Verify live pinned continuation, fresh explicit refusal
+   and ordinary clean bootstrap. Keep writer, compatible readers, evidence and locks through drain or
+   quarantine. Never remove the file, use `opt_in`, disable the writer or retry an uncertain ID during
+   drain. BLOCKED never changes rollout. Removal or downgrade needs separate authorization after drain.
 
 ### Waiting tester retirement
 
@@ -36,6 +82,13 @@ parent and delegated-writer publication share that guard through exclusive write
 Abandonment and removal of the two optional open blocks commit in one state replacement;
 the protected chained `tester_abandonments` rows retain the original identity and input
 snapshots. No report, boundary, resolution, transition, attempt or counter is manufactured.
+
+Only an interactive main may [confirm takeover](./RUNTIME_APPENDIX_RECOVERY.md#confirmed-main-session-takeover)
+after the old owner and all children stop. Recheck authority, finish cleanup and bind explicitly.
+An armed S boundary retains partial edits and closes interrupted (`takeover_cessation`, `not_delivered`),
+not accepted, terminal or credited for retry. For S idle proof only, verified cessation can stand in
+for the missing native terminal on that boundary and its matching retained delegation. It creates
+no writer terminal. Other unresolved evidence and retained locks still veto idle.
 
 A second S open cannot silently supersede an unused token: abandon first, then open a new
 cycle. Old envelopes and late results cannot arm, claim or deliver the new token. An envelope

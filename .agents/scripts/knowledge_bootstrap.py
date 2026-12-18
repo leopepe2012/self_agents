@@ -16,7 +16,7 @@ from check_knowledge_targets import (
     CheckError, digest_bytes, evidence_bytes, read_optional_bytes, strict_json,
     status_preview, validate_policy_snapshot, valid_workflow_id, optional_regular_path,
 )
-from workflow_definition import DEFAULT_ADOPTION, DEFAULT_MODE, requires_default, lifecycle_kind
+from workflow_definition import DEFAULT_ADOPTION, DEFAULT_MODE, lifecycle_kind, s_rollout
 from runtime_state_publication import state_lock, replace_locked, read_expected_state, observe_state_commit
 
 RUNTIME = ".agents/orchestration/runtime"
@@ -141,25 +141,23 @@ def verify_default_policy(root, state):
     return snapshot
 
 
-def initial_profile(knowledge):
-    """Only the exact pristine opt-in selects S; replay never consults rollout.
-
-    Fresh S additionally needs its own isolated writer switch alone; a bare
-    identity is never an initialized profile.
-    """
-    from workflow_definition import (S_CONTRACT_PROFILE, core_contract_profile,
-                                     fresh_core_profile, s_fresh_eligible)
+def initial_profile(knowledge, rollout):
+    """Select only for pristine fragments; initialized replay uses the raw pin."""
+    from workflow_definition import S_CONTRACT_PROFILE, fresh_core_profile, s_fresh_eligible
     if knowledge == fragment(None, profile=S_CONTRACT_PROFILE):
-        if not s_fresh_eligible():
+        if not s_fresh_eligible(rollout):
             reject("S enrollment is disabled or mixed with another writer switch")
         return S_CONTRACT_PROFILE
-    if knowledge is not None and knowledge != fragment(None):
-        return core_contract_profile(knowledge)
-    return fresh_core_profile()
+    return fresh_core_profile(rollout)
 
 
 def propose(root, ref, state):
-    workflow = verify_initial(root, ref, state)
+    proposal, _ = _propose(root, verify_initial(root, ref, state), state)
+    return proposal
+
+
+def _propose(root, workflow, state):
+    rollout = None
     identity = None
     ref_policy = policy_ref(workflow)
     from workflow_definition import core_contract_profile
@@ -188,7 +186,8 @@ def propose(root, ref, state):
         if existing is not None and existing != raw:
             reject("Existing policy differs; reserve a new workflow or review setup")
         outcome = "ready"
-        profile=initial_profile(k)
+        rollout = s_rollout(root)
+        profile = initial_profile(k, rollout)
         retry_policy=None
         retry_ref=None
         if profile == S_CONTRACT_PROFILE:
@@ -208,7 +207,7 @@ def propose(root, ref, state):
         reject("Unexpected native journal")
     return {"outcome": outcome, "policy_snapshot": snapshot, "policy_bytes": raw.decode("utf-8"),
             "project_knowledge": fragment(pointer,profile=profile,retry_policy=retry_policy,retry_ref=retry_ref,worktree_identity=identity),
-            "advisor_publications": advisor_publications, "transition_authorized": False}
+            "advisor_publications": advisor_publications, "transition_authorized": False}, rollout
 
 
 def _sync_dir(path):
@@ -242,19 +241,35 @@ def publish(root, ref, expected_state_sha256):
     Caller must verify ignore status under the project Git contract before use.
     A retained lock after process death is a manual setup blocker.
     """
+    return _publish(root, ref, expected_state_sha256, checked=False)
+
+
+def _publish(root, ref, expected_state_sha256, *, checked):
+    from check_knowledge_targets import ignored_runtime_ref
+    from workflow_definition import S_CONTRACT_PROFILE
     raw_state = read_expected_state(root, ref, expected_state_sha256)
     state = strict_json(raw_state, ref, "knowledge_bootstrap_invalid")
     workflow = verify_initial(root, ref, state)
+    if checked:
+        ignored_runtime_ref(root, workflow, ref)
     runtime_path = optional_regular_path(root, ref)
     parent = runtime_path.parent
     if (parent / f"{workflow}-bootstrap.lock").exists():
         reject("Retained bootstrap lock; review before retry")
     with state_lock(runtime_path, expected_state_sha256,operation="bootstrap-publish"):
         read_expected_state(root, ref, expected_state_sha256)
-        proposal = propose(root, ref, state)
+        proposal, rollout = _propose(root, workflow, state)
+        knowledge = proposal["project_knowledge"]
+        if checked:
+            ignored_runtime_ref(root, workflow, policy_ref(workflow))
+            if knowledge.get("contract_profile") == S_CONTRACT_PROFILE:
+                ignored_runtime_ref(root, workflow, retry_policy_ref(workflow))
         if proposal["outcome"] == "already_initialized":
             return proposal
-        pointer = proposal["project_knowledge"]["policy"]
+        # Bind admission and CAS to the same control bytes, never reselect a lane.
+        if s_rollout(root) != rollout:
+            reject("Local S rollout changed before bootstrap publication")
+        pointer = knowledge["policy"]
         raw = proposal["policy_bytes"].encode("utf-8")
         target = root / pointer["ref"]
         target.parent.mkdir(exist_ok=True)
@@ -271,9 +286,9 @@ def publish(root, ref, expected_state_sha256):
             finally:
                 temp.unlink(missing_ok=True)
         evidence_bytes(root, pointer["ref"], pointer["sha256"])
-        retry_ref=proposal["project_knowledge"].get("retry_policy_ref")
+        retry_ref = knowledge.get("retry_policy_ref")
         if retry_ref is not None:
-            raw_retry=canonical_bytes(proposal["project_knowledge"]["retry_policy"])
+            raw_retry = canonical_bytes(knowledge["retry_policy"])
             retry_target=root/retry_ref["ref"]
             if read_optional_bytes(root,retry_ref["ref"]) is None:
                 retry_temp=_temporary(retry_target.parent,raw_retry)
@@ -308,10 +323,12 @@ def publish(root, ref, expected_state_sha256):
             evidence_bytes(root, item["ref"], digest_bytes(advisor_raw))
         if proposal["advisor_publications"].get("policy"):
             state["execution"]["advisor_reconciliation"]["completion_policy"] = proposal["advisor_publications"]["policy"]
-        state["execution"]["project_knowledge"] = proposal["project_knowledge"]
+        state["execution"]["project_knowledge"] = knowledge
         temp = _temporary(parent, canonical_bytes(state))
         try:
             read_expected_state(root, ref, expected_state_sha256)
+            if s_rollout(root) != rollout:
+                reject("Local S rollout changed before bootstrap commit")
             replace_locked(temp, runtime_path, expected_state_sha256)
             _sync_dir(parent)
         finally:
@@ -333,22 +350,10 @@ def publish_checked(root, ref, expected_state_sha256):
 def _publish_checked(root, ref, expected_state_sha256):
     """Orchestrator entry: validate canonical ignored storage before publication."""
     from check_knowledge_targets import ignored_runtime_ref
-    raw = read_expected_state(root, ref, expected_state_sha256)
-    state = strict_json(raw, ref, "knowledge_bootstrap_invalid")
-    workflow = verify_initial(root, ref, state)
-    ignored_runtime_ref(root, workflow, ref)
-    ignored_runtime_ref(root, workflow, policy_ref(workflow))
-    from workflow_definition import S_CONTRACT_PROFILE
-    k=state["execution"].get("project_knowledge")
-    # Replay uses the already pinned raw identity, never today's fresh-enrollment
-    # switches. Only pristine initialization may select a fresh profile.
-    profile=initial_profile(k)
-    if profile == S_CONTRACT_PROFILE:
-        ignored_runtime_ref(root,workflow,retry_policy_ref(workflow))
-    proposal = publish(root, ref, expected_state_sha256)
+    proposal = _publish(root, ref, expected_state_sha256, checked=True)
     persisted = strict_json(evidence_bytes(root, ref), ref, "knowledge_bootstrap_invalid")
     verify_default_policy(root, persisted)
-    ignored_runtime_ref(root, workflow, policy_ref(workflow))
+    ignored_runtime_ref(root, persisted["workflow_id"], policy_ref(persisted["workflow_id"]))
     proposal.update(state_sha256=digest_bytes(evidence_bytes(root, ref)),
                     transition_authorized=False)
     return proposal

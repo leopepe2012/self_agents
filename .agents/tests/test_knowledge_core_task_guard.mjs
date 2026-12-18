@@ -859,6 +859,63 @@ test('bare recovery authority without an enrolled lineage fails closed with one 
   assert.equal(bound, undefined);
 });
 
+test('s_rollout: real rooted bootstrap binds only the configured worktree as S', t => {
+  const candidate = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const snapshots = [];
+  for (const enabled of [false, true]) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 's-rollout-bind-'));
+    t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+    for (const folder of ['scripts', 'orchestration']) {
+      fs.cpSync(path.join(candidate, '.agents', folder), path.join(root, '.agents', folder),
+        {recursive: true, filter: source => !['runtime', '__pycache__'].includes(path.basename(source))});
+    }
+    gitIgnoreRuntime({root});
+    const runtime = path.join(root, '.agents/orchestration/runtime');
+    fs.mkdirSync(runtime, {recursive: true});
+    if (enabled) fs.writeFileSync(path.join(runtime, '.s-rollout.local'),
+      JSON.stringify({writer_enabled: true, mode: 'default'}));
+    const template = fs.readFileSync(path.join(root,
+      '.agents/orchestration/wf_quick_update/state-model.md'), 'utf8').replace(/\r\n/g, '\n');
+    const state = JSON.parse(template.match(/## Runtime state template[\s\S]*?```json\n([\s\S]*?)\n```/)[1]);
+    const workflow = enabled ? 'configured' : 'held';
+    state.workflow_id = workflow;
+    state.workflow_definition_version = 6;
+    state.metadata.updated_at = '2026-12-18T00:00:00Z';
+    const statePath = path.join(runtime, workflow + '.json');
+    fs.writeFileSync(statePath, JSON.stringify(state));
+    const sessionFile = path.join(root, 'main.jsonl');
+    fs.writeFileSync(sessionFile, '{}\n');
+    const ctx = {cwd: root, agent: {kind: 'main'}, sessionManager: {getSessionFile: () => sessionFile}};
+    const candidateFiles = ['workflow_definition.py', 'knowledge_bootstrap.py', 'knowledge_runtime.py',
+      'knowledge_activation.py', 'knowledge_candidate_validation.py', 'knowledge_core.py', 'knowledge_transition.py'];
+    const candidateBytes = candidateFiles.map(name => fs.readFileSync(path.join(root, '.agents/scripts', name)));
+    const guard = createCoreTaskGuard();
+    assert.equal(guard.bind(workflow, ctx).status, 'bound');
+    const retained = fs.readFileSync(statePath);
+    const knowledge = JSON.parse(retained).execution.project_knowledge;
+    assert.equal(knowledge.contract_profile, enabled ? 'knowledge-core/flex-v2' : undefined,
+      'the real child must resolve the selected worktree local default');
+    if (enabled) {
+      const retry = fs.readFileSync(path.join(root, knowledge.retry_policy_ref.ref));
+      assert.equal(hash(retry), knowledge.retry_policy_ref.sha256);
+      assert.deepEqual(JSON.parse(retry), knowledge.retry_policy);
+      assert.equal(JSON.parse(retry).workflow_id, workflow);
+    } else {
+      assert.equal(fs.existsSync(path.join(runtime, workflow + '-evidence/core-retry-policy.json')), false);
+    }
+    const evidence = path.join(runtime, workflow + '-evidence');
+    const evidenceBytes = fs.readdirSync(evidence).sort().map(name =>
+      [name, hash(fs.readFileSync(path.join(evidence, name)))]);
+    assert.equal(guard.bind(workflow, ctx).status, 'already_bound');
+    assert.deepEqual(fs.readFileSync(statePath), retained);
+    assert.deepEqual(fs.readdirSync(evidence).sort().map(name =>
+      [name, hash(fs.readFileSync(path.join(evidence, name)))]), evidenceBytes);
+    assert.deepEqual(candidateFiles.map(name => fs.readFileSync(path.join(root, '.agents/scripts', name))), candidateBytes);
+    snapshots.push(knowledge);
+  }
+  assert.notEqual(snapshots[0].contract_profile, snapshots[1].contract_profile);
+});
+
 test('fresh explicit bind calls bootstrap and admits only current support role', t=>{
   const f=fixture(t);
   gitIgnoreRuntime(f);

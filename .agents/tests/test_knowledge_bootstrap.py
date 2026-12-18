@@ -49,6 +49,350 @@ class BootstrapTests(unittest.TestCase):
                                 capture_output=True, text=True, encoding="utf-8")
         return result.returncode, json.loads(result.stdout)
 
+    def s_rollout_workspace(self, name):
+        root = self.linked_worktree(name)
+        (root / ".agents/orchestration/runtime").mkdir(parents=True, exist_ok=True)
+        return root
+
+    def s_rollout_control(self, root, mode="default", writer=True):
+        control = root / ".agents/orchestration/runtime/.s-rollout.local"
+        temporary = control.with_suffix(".tmp")
+        temporary.write_bytes(canonical_bytes({"writer_enabled": writer, "mode": mode}))
+        temporary.replace(control)
+        return control
+
+    def s_rollout_state(self, root, workflow, name="wf_feature_development", explicit=False):
+        state = self.template(name)
+        state["workflow_id"] = workflow
+        if explicit:
+            state["execution"]["project_knowledge"] = fragment(None, profile=self.S_PROFILE)
+        ref = f".agents/orchestration/runtime/{workflow}.json"
+        path = root / ref
+        path.write_bytes(canonical_bytes(state))
+        return ref, hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def s_rollout_cli(self, root, ref, phase, *args):
+        result = subprocess.run(
+            [sys.executable, str(SCRIPTS / "knowledge_runtime.py"), "--root", str(root),
+             "--state", ref, "--phase", phase, *args],
+            capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return json.loads(result.stdout)
+
+    def s_rollout_s(self, root, ref):
+        state = json.loads((root / ref).read_bytes())
+        knowledge = state["execution"]["project_knowledge"]
+        self.assertEqual(knowledge.get("contract_profile"), self.S_PROFILE,
+                         "local default must enroll fresh delivery as S")
+        retry = knowledge["retry_policy_ref"]
+        raw = (root / retry["ref"]).read_bytes()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), retry["sha256"])
+        self.assertEqual(raw, canonical_bytes(knowledge["retry_policy"]))
+        return state, knowledge, raw
+
+    def s_rollout_put(self, root, workflow, name, value):
+        ref = f".agents/orchestration/runtime/{workflow}-evidence/{name}"
+        raw = canonical_bytes(value)
+        (root / ref).write_bytes(raw)
+        return {"ref": ref, "sha256": hashlib.sha256(raw).hexdigest()}
+
+    def s_rollout_live_update(self, root, ref, mutate):
+        import copy
+        from knowledge_transition import publish as transition_publish
+        state = json.loads((root / ref).read_bytes())
+        workflow = state["workflow_id"]
+        binding = {"contract": "knowledge-core-session-binding/v1", "workflow_id": workflow,
+                   "state_ref": ref, "workspace": str(root.resolve()), "session_sha256": "a" * 64}
+        self.s_rollout_put(root, workflow, "core-session-binding.json", binding)
+        candidate = copy.deepcopy(state)
+        mutate(candidate)
+        pointer = self.s_rollout_put(root, workflow, "ordinary-candidate.json", candidate)
+        expected = hashlib.sha256((root / ref).read_bytes()).hexdigest()
+        result = transition_publish(root, ref, expected, {"candidate": pointer}, update=True)
+        self.assertEqual(result["outcome"], "ordinary_updated")
+        return json.loads((root / ref).read_bytes())
+
+    def test_s_rollout_default_preview_and_checked_cli_publication(self):
+        for index, name in enumerate(("wf_feature_development", "wf_bug_resolving", "wf_quick_update")):
+            retry_rules = None
+            for intent in ("absent", "fragment", "explicit"):
+                with self.subTest(workflow=name, intent=intent):
+                    root = self.s_rollout_workspace(f"default-{index}-{intent}")
+                    self.s_rollout_control(root)
+                    ref, digest = self.s_rollout_state(root, f"default-{index}-{intent}", name,
+                                                      explicit=intent == "explicit")
+                    if intent == "absent":
+                        state = json.loads((root / ref).read_bytes())
+                        state["execution"].pop("project_knowledge", None)
+                        (root / ref).write_bytes(canonical_bytes(state))
+                        digest = hashlib.sha256((root / ref).read_bytes()).hexdigest()
+                    before = {p.relative_to(root): p.read_bytes()
+                              for p in (root / ".agents/orchestration/runtime").rglob("*") if p.is_file()}
+                    preview = self.s_rollout_cli(root, ref, "bootstrap")
+                    self.assertEqual(preview["project_knowledge"].get("contract_profile"), self.S_PROFILE)
+                    self.assertFalse(preview["transition_authorized"])
+                    self.assertEqual(before, {p.relative_to(root): p.read_bytes()
+                                              for p in (root / ".agents/orchestration/runtime").rglob("*") if p.is_file()})
+                    published = self.s_rollout_cli(root, ref, "bootstrap-publish",
+                                                   "--expected-state-sha256", digest)
+                    state, knowledge, _ = self.s_rollout_s(root, ref)
+                    rules = {key: knowledge["retry_policy"][key] for key in
+                             ("defaults", "workflow_overrides", "role_overrides", "effective")}
+                    if retry_rules is None:
+                        retry_rules = rules
+                    self.assertEqual(rules, retry_rules, "retry rules must not depend on enrollment intent")
+                    self.assertEqual(knowledge, preview["project_knowledge"])
+                    self.assertEqual(knowledge, published["project_knowledge"])
+                    self.assertEqual(state["history"], [])
+                    self.assertFalse(published["transition_authorized"])
+                    policy = knowledge["policy"]
+                    self.assertEqual(hashlib.sha256((root / policy["ref"]).read_bytes()).hexdigest(),
+                                     policy["sha256"])
+
+    def test_s_rollout_control_modes_and_unsafe_inputs_refuse_without_fallback(self):
+        from unittest.mock import patch
+        from contextlib import ExitStack
+        from types import SimpleNamespace
+        import stat
+        import check_knowledge_targets as targets
+        from knowledge_bootstrap import publish_checked
+        faults = {
+            "malformed": b"{", "duplicate": b'{"writer_enabled":true,"mode":"default","mode":"closed"}',
+            "unknown": b'{"writer_enabled":true,"mode":"default","extra":1}',
+            "missing": b'{"mode":"default"}', "nonboolean": b'{"writer_enabled":1,"mode":"default"}',
+            "case": b'{"writer_enabled":true,"mode":"Default"}',
+            "false-default": b'{"writer_enabled":false,"mode":"default"}',
+            "false-closed": b'{"writer_enabled":false,"mode":"closed"}',
+            "oversized": b" " * 1025,
+        }
+        for label in (*faults, "directory", "hardlink", "tracked", "nonignored", "inactive", "harness",
+                      "unreadable", "symlink", "reparse", "unsafe-ancestor"):
+            for explicit in (False, True):
+                with self.subTest(fault=label, explicit=explicit):
+                    root = self.s_rollout_workspace(f"unsafe-{label}-{explicit}")
+                    control = self.s_rollout_control(root)
+                    if label in faults:
+                        control.write_bytes(faults[label])
+                    elif label == "directory":
+                        control.unlink()
+                        control.mkdir()
+                    elif label == "hardlink":
+                        import os
+                        os.link(control, control.with_suffix(".alias"))
+                    elif label == "tracked":
+                        subprocess.run(["git", "-C", str(root), "add", "-f",
+                                        ".agents/orchestration/runtime/.s-rollout.local"], check=True)
+                    elif label == "nonignored":
+                        (self.root / ".git/info/exclude").write_text("", encoding="utf-8")
+                    ref, digest = self.s_rollout_state(root, "unsafe", explicit=explicit)
+                    before = (root / ref).read_bytes()
+                    try:
+                        with ExitStack() as stack:
+                            if label == "inactive":
+                                stack.enter_context(patch("workflow_definition.CURRENT_DEFINITION_VERSION", 5))
+                            if label == "harness":
+                                stack.enter_context(patch("workflow_definition.HARNESS_ENROLLMENT_ENABLED", True))
+                            if label in ("symlink", "reparse", "unsafe-ancestor"):
+                                safe_path = targets.optional_regular_path
+                                original_lstat = Path.lstat
+                                unsafe_path = control.parent if label == "unsafe-ancestor" else control
+
+                                def inspect(path, *args, **kwargs):
+                                    entry = original_lstat(path, *args, **kwargs)
+                                    if path == unsafe_path:
+                                        return SimpleNamespace(
+                                            st_mode=stat.S_IFLNK if label != "reparse" else entry.st_mode,
+                                            st_file_attributes=0x400 if label == "reparse" else 0)
+                                    return entry
+
+                                def inspect_control(base, relative):
+                                    if relative == ".agents/orchestration/runtime/.s-rollout.local":
+                                        with patch.object(Path, "lstat", inspect):
+                                            return safe_path(base, relative)
+                                    return safe_path(base, relative)
+
+                                stack.enter_context(patch.object(targets, "optional_regular_path", inspect_control))
+                            if label == "unreadable":
+                                original_open = Path.open
+
+                                def read_control(path, *args, **kwargs):
+                                    if path == control:
+                                        raise PermissionError("fixture unreadable local control")
+                                    return original_open(path, *args, **kwargs)
+
+                                stack.enter_context(patch.object(Path, "open", read_control))
+                            for operation_name, operation in (
+                                    ("preview", lambda: propose(root, ref, json.loads(before))),
+                                    ("publish", lambda: publish_checked(root, ref, digest))):
+                                with self.subTest(operation=operation_name):
+                                    with self.assertRaises((CheckError, ValueError, OSError)):
+                                        operation()
+                        self.assertEqual((root / ref).read_bytes(), before)
+                        evidence = root / ".agents/orchestration/runtime/unsafe-evidence"
+                        self.assertTrue(all(p.name.startswith("core-publication-rejected-")
+                                            for p in evidence.glob("*")),
+                                        "refusal must not publish policy, retry or advisor evidence")
+                    finally:
+                        (self.root / ".git/info/exclude").write_text(
+                            ".agents/orchestration/runtime/\n", encoding="utf-8")
+        for index, (mode, writer, explicit, expected) in enumerate((
+                (None, False, False, None), (None, False, True, "refuse"),
+                ("opt_in", False, False, None), ("opt_in", False, True, "refuse"),
+                ("opt_in", True, False, None), ("opt_in", True, True, self.S_PROFILE))):
+            with self.subTest(mode=mode, writer=writer, explicit=explicit):
+                root = self.s_rollout_workspace(f"opt-in-{index}")
+                if mode is not None:
+                    self.s_rollout_control(root, mode, writer)
+                ref, digest = self.s_rollout_state(root, "opt-in", explicit=explicit)
+                if expected == "refuse":
+                    before = (root / ref).read_bytes()
+                    with self.assertRaises((CheckError, ValueError)):
+                        publish_checked(root, ref, digest)
+                    self.assertEqual((root / ref).read_bytes(), before)
+                    evidence = root / ".agents/orchestration/runtime/opt-in-evidence"
+                    self.assertTrue(all(p.name.startswith("core-publication-rejected-")
+                                        for p in evidence.glob("*")))
+                else:
+                    result = self.s_rollout_cli(root, ref, "bootstrap-publish",
+                                               "--expected-state-sha256", digest)
+                    self.assertEqual(result["project_knowledge"].get("contract_profile"), expected)
+
+    def test_s_rollout_closed_preserves_pins_and_live_writer(self):
+        from knowledge_bootstrap import publish_checked
+        root = self.s_rollout_workspace("drain")
+        ordinary_ref, ordinary_sha = self.s_rollout_state(root, "ordinary")
+        ordinary = publish_checked(root, ordinary_ref, ordinary_sha)["project_knowledge"]
+        ordinary_raw = (root / ordinary_ref).read_bytes()
+        control = self.s_rollout_control(root)
+        ref, digest = self.s_rollout_state(root, "drain")
+        self.s_rollout_cli(root, ref, "bootstrap-publish", "--expected-state-sha256", digest)
+        state, knowledge, retry = self.s_rollout_s(root, ref)
+        self.assertEqual(publish_checked(root, ordinary_ref,
+                         hashlib.sha256(ordinary_raw).hexdigest())["project_knowledge"], ordinary)
+        self.assertEqual((root / ordinary_ref).read_bytes(), ordinary_raw)
+        original = (root / ref).read_bytes()
+        self.s_rollout_control(root, "closed")
+        closed = control.read_bytes()
+        replay = publish_checked(root, ref, hashlib.sha256(original).hexdigest())
+        self.assertEqual(replay["project_knowledge"], knowledge)
+        self.assertEqual((root / ref).read_bytes(), original)
+        updated = self.s_rollout_live_update(root, ref,
+                    lambda candidate: candidate["metadata"]["additional_context"]["notes"].append("draining"))
+        self.assertIn("draining", updated["metadata"]["additional_context"]["notes"])
+        self.assertEqual(updated["execution"]["project_knowledge"], knowledge)
+        self.assertEqual((root / knowledge["retry_policy_ref"]["ref"]).read_bytes(), retry)
+        self.assertEqual(control.read_bytes(), closed)
+        fresh_ref, fresh_sha = self.s_rollout_state(root, "closed-explicit", explicit=True)
+        with self.assertRaises((CheckError, ValueError)):
+            publish_checked(root, fresh_ref, fresh_sha)
+        clean_ref, clean_sha = self.s_rollout_state(root, "closed-ordinary")
+        self.assertNotIn("contract_profile",
+                         publish_checked(root, clean_ref, clean_sha)["project_knowledge"])
+
+    def test_s_rollout_partial_retry_evidence_vetoes_same_id_after_close(self):
+        from unittest.mock import patch
+        from knowledge_bootstrap import publish_checked
+        root = self.s_rollout_workspace("partial")
+        self.s_rollout_control(root)
+        ref, digest = self.s_rollout_state(root, "partial")
+        before = (root / ref).read_bytes()
+        with patch("knowledge_bootstrap.replace_locked", side_effect=OSError("fixture interruption before CAS")):
+            with self.assertRaisesRegex(OSError, "fixture interruption"):
+                publish_checked(root, ref, digest)
+        retry_path = root / ".agents/orchestration/runtime/partial-evidence/core-retry-policy.json"
+        self.assertTrue(retry_path.is_file(), "interrupted default S must retain retry evidence")
+        retry = retry_path.read_bytes()
+        policy_path = retry_path.with_name("knowledge-policy.json")
+        policy = policy_path.read_bytes()
+        self.assertEqual((root / ref).read_bytes(), before)
+        self.s_rollout_control(root, "closed")
+        with self.assertRaisesRegex(CheckError, "(?i)retained retry policy"):
+            publish_checked(root, ref, digest)
+        self.assertEqual((root / ref).read_bytes(), before)
+        self.assertEqual(retry_path.read_bytes(), retry)
+        self.assertEqual(policy_path.read_bytes(), policy)
+        other_ref, other_sha = self.s_rollout_state(root, "distinct")
+        self.assertNotIn("contract_profile", publish_checked(root, other_ref, other_sha)["project_knowledge"])
+
+    def test_s_rollout_checked_retry_admission_and_control_drift(self):
+        from unittest.mock import patch
+        import knowledge_bootstrap as bootstrap
+        import check_knowledge_targets as targets
+        for fault in ("tracked-retry", "early-drift", "late-drift"):
+            with self.subTest(fault=fault):
+                root = self.s_rollout_workspace(fault)
+                self.s_rollout_control(root)
+                ref, digest = self.s_rollout_state(root, "race")
+                before = (root / ref).read_bytes()
+                retry_ref = ".agents/orchestration/runtime/race-evidence/core-retry-policy.json"
+                retry_path = root / retry_ref
+                if fault == "tracked-retry":
+                    retry_path.parent.mkdir()
+                    retry_path.write_bytes(b"tracked destination\n")
+                    subprocess.run(["git", "-C", str(root), "add", "-f", retry_ref], check=True)
+                ignored = targets.ignored_runtime_ref
+                temporary = bootstrap._temporary
+                retained = {}
+
+                def admission(*args, **kwargs):
+                    result = ignored(*args, **kwargs)
+                    if fault == "early-drift" and args[2].endswith("knowledge-policy.json"):
+                        self.s_rollout_control(root, "closed")
+                    return result
+
+                def stage(parent, data):
+                    if fault == "late-drift" and parent == (root / ref).parent and retry_path.exists():
+                        retained["retry"] = retry_path.read_bytes()
+                        retained["policy"] = retry_path.with_name("knowledge-policy.json").read_bytes()
+                        self.s_rollout_control(root, "closed")
+                    return temporary(parent, data)
+
+                with patch.object(targets, "ignored_runtime_ref", side_effect=admission), \
+                     patch.object(bootstrap, "_temporary", side_effect=stage):
+                    with self.assertRaises((CheckError, ValueError)):
+                        bootstrap.publish_checked(root, ref, digest)
+                self.assertEqual((root / ref).read_bytes(), before)
+                policy = retry_path.with_name("knowledge-policy.json")
+                if fault == "late-drift":
+                    self.assertTrue(retry_path.is_file(), "late refusal must preserve genuine S retry bytes")
+                    self.assertEqual(json.loads(retry_path.read_bytes())["workflow_id"], "race")
+                    self.assertEqual(retry_path.read_bytes(), retained["retry"])
+                    self.assertEqual(policy.read_bytes(), retained["policy"])
+                else:
+                    self.assertFalse(policy.exists())
+                    if fault == "tracked-retry":
+                        self.assertEqual(retry_path.read_bytes(), b"tracked destination\n")
+                    else:
+                        self.assertFalse(retry_path.exists())
+
+    def test_s_rollout_blocked_workflow_does_not_close_default(self):
+        from knowledge_transition import publish as transition_publish, build_decision
+        root = self.s_rollout_workspace("blocked")
+        control = self.s_rollout_control(root)
+        control_raw = control.read_bytes()
+        ref, digest = self.s_rollout_state(root, "blocked")
+        self.s_rollout_cli(root, ref, "bootstrap-publish", "--expected-state-sha256", digest)
+        _, knowledge, retry = self.s_rollout_s(root, ref)
+        blocker = {"reason": "fixture service unavailable", "resume_target": "REQUIREMENT_ANALYSIS"}
+        state = self.s_rollout_live_update(root, ref,
+                    lambda candidate: candidate["execution"].update(blocker=blocker))
+        decision = build_decision(root, state, "blocked", "BLOCKED",
+                    {"rationale": "fixture-local operational blocker", "evidence": [knowledge["policy"]]})
+        pointer = self.s_rollout_put(root, "blocked", "blocked-decision.json", decision)
+        result = transition_publish(root, ref, hashlib.sha256((root / ref).read_bytes()).hexdigest(),
+                                    {"event": "blocked", "target": "BLOCKED", "decision": pointer})
+        self.assertEqual(result["current_state"], "BLOCKED")
+        saved = json.loads((root / ref).read_bytes())
+        blocked_knowledge = saved["execution"]["project_knowledge"]
+        for key in ("contract_profile", "policy", "retry_policy", "retry_policy_ref"):
+            self.assertEqual(blocked_knowledge[key], knowledge[key])
+        self.assertEqual((root / knowledge["retry_policy_ref"]["ref"]).read_bytes(), retry)
+        self.assertEqual(control.read_bytes(), control_raw)
+        other_ref, _ = self.s_rollout_state(root, "after-blocked")
+        preview = self.s_rollout_cli(root, other_ref, "bootstrap")
+        self.assertEqual(preview["project_knowledge"].get("contract_profile"), self.S_PROFILE)
+        self.assertFalse(preview["transition_authorized"])
+
     def test_all_delivery_bootstrap_read_only(self):
         for name in ("wf_feature_development", "wf_bug_resolving", "wf_quick_update"):
             with self.subTest(name=name):

@@ -228,7 +228,7 @@ def build_decision(root,state,event,target,fields):
     if not requires_default(state) or state["current_state"] in TERMINAL:
         reject("Decision draft requires a live staged v6 delivery workflow")
     from workflow_definition import require_profile_writer
-    require_profile_writer(state["execution"]["project_knowledge"])
+    require_profile_writer(state["execution"]["project_knowledge"], root=root)
     _,guard=transition_edge(root,state,event,target)
     allowed={"rationale","evidence","plan_check","approval_ref","advisor_check",
              "advisor_concern_ids","advisor_decision","recovery_resolution","admission_refusal","entry_sequence","cancel_confirmation","operational_blocker"}
@@ -299,7 +299,7 @@ def proposal(root, state, request, *, audit=None):
         reject("Only live staged v6 delivery can publish")
     k = state["execution"]["project_knowledge"]
     from workflow_definition import require_profile_writer
-    require_profile_writer(k)
+    require_profile_writer(k, root=root)
     workflow = state["workflow_id"]
     from advisor_reconciliation_runtime import enrollment_errors
     advisor_issues = enrollment_errors(root, state)
@@ -598,7 +598,7 @@ def ordinary_update(root,state,request):
     if k.get("plan_control_window"):
         reject("Outstanding planner window blocks ordinary state mutation")
     from workflow_definition import require_profile_writer
-    require_profile_writer(k)
+    require_profile_writer(k, root=root)
     if s_profile(k):
         from knowledge_result_lineage import protect_index
         protect_index(root,state,updated)

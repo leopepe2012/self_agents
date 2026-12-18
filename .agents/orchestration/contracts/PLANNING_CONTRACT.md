@@ -432,7 +432,7 @@ baseline entries, changed files, and shared/staged revalidation are not eligible
 All mandatory units and their dependency closure must be satisfied before stage exit.
 Legacy plans without the declaration retain existing behavior. Unsupported explicit intent
 revisions, unapproved shared paths, and profiled execution fail closed. The one exception is
-a fresh checked plan on the S profile (`knowledge-core/flex-v2`, held; isolated fixtures only),
+a fresh checked plan on the S profile (`knowledge-core/flex-v2`, held as shipped; see the [authorized local trial](RUNTIME_APPENDIX_S.md#local-trial-and-drain)),
 whose unit, ordering, writer, debt and POST rules are the S unit decision table in
 [RUNTIME_CONTRACT](RUNTIME_APPENDIX_S.md#s-flexible-guard-profile-creation-disabled).
 

@@ -525,7 +525,7 @@ def main(argv: list[str] | None = None) -> int:
             # enrollment. Only the exact lock recovery path may enter it.
             routing_phase = ("core-recover-lock" if args.phase == "activation-publish"
                              and args.publish_operation == "recover-lock" else args.phase)
-            kind = phase_kind(state,routing_phase)
+            kind = phase_kind(state, routing_phase, root=root)
         except ValueError as exc:
             refuse(str(exc))
         if kind == "core":

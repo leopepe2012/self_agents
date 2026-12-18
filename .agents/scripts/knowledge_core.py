@@ -68,7 +68,7 @@ def context(root, state):
     policy = verify_default_policy(root, state)
     k = state["execution"]["project_knowledge"]
     from workflow_definition import require_profile_writer
-    require_profile_writer(k)
+    require_profile_writer(k, root=root)
     if "native_guard" in k or "native_adoption_ref" in k:
         reject("Core/native boundary owners must remain separate")
     if k.get("plan_control_window"):

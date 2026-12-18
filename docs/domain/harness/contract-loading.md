@@ -9,8 +9,9 @@ prove anyone read a file, or authorize a dispatch.
 ## Business rules and invariants
 
 - `s_validation` counts the guide, RUNTIME and `RUNTIME_APPENDIX_S.md` once each. The S appendix
-  replaces the two retired owners. Load it for an S pin or before explicit S selection, not for
-  ordinary delivery. Its creation hold applies independently of whether validation succeeds.
+  replaces the two retired owners. Load it with RUNTIME before any attempt with an S pin, an explicit
+  S request or a local `.s-rollout.local` control. This includes implicit `default` selection and
+  attempts that stay unprofiled. Validation does not lift the shipped S creation hold.
 
 - Register each required appendix under exactly one core. Keep it beside the core, with a single nonempty
   loading condition, one row in the guide's required-reading table and one whole-file link in its owner.
@@ -48,6 +49,8 @@ Other Markdown dialects, provider tokenization, installed runtime consumption an
 are outside this structural check.
 
 ## Change history
+
+- [Load S guidance for the local trial](../../../.agents/plans/2026-12-17-s-default-local-trial/).
 
 - [Consolidated the S loading condition and cold-read scenario](../../../.agents/plans/2026-12-16-retire-b-f/).
 

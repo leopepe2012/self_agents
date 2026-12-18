@@ -1,0 +1,19 @@
+# Local S trial checklist
+
+Proposed scope only. [Spec](spec.md) → [change map](implementation-plan.md) → [verification](verification-plan.md). A task's `paths` are the exhaustive writable delivery files, not the list of checks it can run. No runtime, operator-control, installed, Git or external mutations are authorized by this list.
+
+```json
+{
+ "planning_trace_version":1,
+ "tasks":[
+  {"id":"TASK-001","state":"PRE_IMPLEMENT_TESTING","role":"tester","dependencies":[],"change_refs":[],"verification_refs":[],"pre_obligation_refs":["PRE-O-001","PRE-O-002","PRE-O-003","PRE-O-004","PRE-O-005","PRE-O-006","PRE-O-007","PRE-O-008"],"paths":[".agents/tests/test_knowledge_bootstrap.py",".agents/tests/test_knowledge_core_task_guard.mjs",".agents/tests/test_contract_validators.py"]},
+  {"id":"TASK-002","state":"IMPLEMENTATION","role":"implementer","dependencies":["TASK-001"],"change_refs":["CHG-001","CHG-002","CHG-003"],"verification_refs":[],"pre_obligation_refs":[],"paths":[".agents/scripts/workflow_definition.py",".agents/scripts/knowledge_bootstrap.py",".agents/scripts/knowledge_runtime.py",".agents/scripts/knowledge_activation.py",".agents/scripts/knowledge_candidate_validation.py",".agents/scripts/knowledge_core.py",".agents/scripts/knowledge_transition.py",".agents/orchestration/ORCHESTRATOR.md",".agents/orchestration/contracts/RUNTIME_CONTRACT.md",".agents/orchestration/contracts/RUNTIME_APPENDIX_S.md",".agents/orchestration/contracts/RUNTIME_APPENDIX_HARNESS.md",".agents/orchestration/contracts/PLANNING_CONTRACT.md","docs/domain/harness/core-admission.md","docs/domain/harness/contract-loading.md"]},
+  {"id":"TASK-003","state":"TESTING","role":"tester","dependencies":["TASK-002"],"change_refs":[],"verification_refs":["VP-001","VP-002","VP-003","VP-004","VP-005","VP-006","VP-007","VP-008","VP-009","VP-010","VP-011","VP-012","VP-013","VP-014","VP-015"],"pre_obligation_refs":[],"paths":[".agents/tests/test_knowledge_bootstrap.py",".agents/tests/test_knowledge_core_task_guard.mjs",".agents/tests/test_contract_validators.py"]}
+ ]
+}
+```
+
+- [ ] **TASK-001 · REQ-001–004.** After recorded approvals and binding, one PRE tester adopts the retained 20261218b test delta in place: six `test_s_rollout_*` methods including the TESTING parity amendment and the `s_rollout:` native bind test. Extend only uncovered outcomes. Record fresh baseline results, executable identities and assertion reachability, including previously masked checks; distinguish feature reds from harness faults. No prior results count. No scaffolding. Preserve unrelated work.
+  - **PRE-O-008 / VP-012:** In `test_contract_validators.py` replace only the stale recovery pin with three appendix-only assertions for no rollback, no fabricated terminal/result/acceptance/refund and no implied stage/scope/retry permission. Use the exact patterns in [verification](verification-plan.md#execution-details). No contract re-addition, keyword weakening or unrelated pin fixes, including on TASK-003 retries.
+- [ ] **TASK-002 · REQ-001, 002, 004; preserve REQ-003.** After `baseline_ready`, reconcile the retained 13 files against CHG-001–003 in the designated writer: rooted selection and locked publication, root propagation across live gates, contracts and capability history. In the same dispatch update the additional `docs/domain/harness/contract-loading.md` path for local-control loading. Supply fresh compile evidence and documentation/comment coverage. Do not patch the guard, retry settings, deployment or this session.
+- [ ] **TASK-003 · REQ-001–004.** After passed compile and reconciled writer, verify final bytes under the orchestrator's selected scope. Distinguish PRE from POST and local evidence from release prerequisites. Return production failures to implementer and test faults to tester. Independent review follows successful mandatory testing; review never authorizes trial activation.
