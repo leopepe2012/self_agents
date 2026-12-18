@@ -36,7 +36,7 @@ def reject(code, message):
 
 
 def lifecycle_owner(root, workflow, boundary, k):
-    """Pinned native owner; S has no worktree occupant, so the session binding names it."""
+    """Resolve the native owner from the workflow's session binding."""
     owner = boundary.get("native_owner")
     if owner is None and s_profile(k):
         from knowledge_lifecycle import current_binding
@@ -50,8 +50,6 @@ def parent(root, state, *, outstanding=False):
     s = s_profile(k)
     if not (harness_profile(k) or s):
         reject("correction_ineligible", "Same-instance correction requires pinned harness or S profile")
-    import knowledge_worktree
-    knowledge_worktree.verify_identity(root, state)
     if k.get("correction_boundary") and not outstanding:
         reject("correction_held", "Outstanding correction stays held; use parent no-start/interrupted/partial recovery")
     if k.get("expected_review"):
@@ -330,7 +328,6 @@ def retain_preseal_failure(root, state, report, raw, expected_state_sha256):
                 return {"action": "inspect_sealed_redelivery", "delivery_revision": revision,
                         "retry_safe": False, "transition_authorized": False}
         return {"action": "reconcile_sealed_delivery", "retry_safe": False, "transition_authorized": False}
-    worktree.verify_identity(root, state)
     worktree.require_parent_idle(root, workflow)
     lifecycle = for_resolution(root, workflow, active, boundary, claim)
     if not lifecycle or lifecycle.get("status") != "completed":

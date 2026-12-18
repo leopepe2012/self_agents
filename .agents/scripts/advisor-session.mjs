@@ -64,7 +64,7 @@ function immutable(dir, name, value) {
   } finally { fs.unlinkSync(temp); }
   return { ref: file, sha256: digest(raw) };
 }
-export function selectionHead(root, session) {
+export function selectionHead(root, session, publishedCore=null) {
   let dir;
   try { dir = sessionDir(root, session); } catch (e) { if (e.code === 'ENOENT') return null; throw e; }
   const names = fs.readdirSync(dir).filter(n => /^selection-[0-9]{12}\.json$/.test(n)).sort();
@@ -77,6 +77,8 @@ export function selectionHead(root, session) {
         !['bind','detach'].includes(v.action) || !Array.isArray(v.bindings) || !v.bindings.length ||
         name !== `selection-${String(v.generation).padStart(12,'0')}.json`)
       throw Error('invalid_session_selection_chain');
+    if(publishedCore && v.action==='bind' && v.bindings.some(b=>b.side==='core' &&
+        b.identity===bindingIdentity('core',v.workflow_id,session))) publishedCore.add(v.workflow_id);
     previous = record;
   }
   return previous;
@@ -95,12 +97,20 @@ function bindingIntents(root, session) {
     return {id:name,value};
   }).filter(item=>!committed.has(item.id));
 }
-export function reserveBinding(root, sessionFile, workflow, side, expected) {
-  const identity=sessionIdentity(root,sessionFile),dir=sessionDir(root,identity.session_sha256,true);
-  for(const session of fs.readdirSync(workspaceDir(root)).filter(n=>SHA.test(n) && n!==identity.session_sha256))
+export function checkBindingSelection(root, sessionFile, workflow, expected) {
+  const identity=sessionIdentity(root,sessionFile);
+  let sessions;
+  try { sessions=fs.readdirSync(workspaceDir(root)); }
+  catch(error) { if(error.code!=='ENOENT') throw error; sessions=[]; }
+  for(const session of sessions.filter(n=>SHA.test(n) && n!==identity.session_sha256))
     if(bindingIntents(root,session).some(item=>item.value.workflow_id===workflow))
       throw Error('foreign_interrupted_binding_requires_original_recovery');
   if((selectionHead(root,identity.session_sha256)?.sha256??null)!==(expected??null)) throw Error('stale_session_selection');
+  return identity;
+}
+export function reserveBinding(root, sessionFile, workflow, side, expected) {
+  const identity=checkBindingSelection(root,sessionFile,workflow,expected);
+  const dir=sessionDir(root,identity.session_sha256,true);
   const value={contract:'session-binding-intent/v1',...identity,workflow_id:workflow,side,prior_sha256:expected??null};
   const id='binding-intent-'+digest(canonical(value))+'.json';
   immutable(dir,id,value);
@@ -299,13 +309,6 @@ function authoritativeSettlement(root, workflow) {
         ['outstanding_boundary','expected_review','dispatch_claim','partial_recovery','correction_boundary',
           'correction_claim','plan_control_window'].some(key=>k?.[key])) return false;
     const runtime=path.join(physical(root),'.agents/orchestration/runtime');
-    for(const name of ['.knowledge-core-worktree-lease.json','.knowledge-core-worktree-occupant.json']) {
-      const file=path.join(runtime,name);
-      if(fs.existsSync(file)) {
-        const owner=read(file).value.workflow_id;
-        if(!ID.test(owner??'') || owner===workflow) return false;
-      }
-    }
     if([workflow+'-bootstrap.lock',workflow+'-core-update.lock'].some(name=>fs.existsSync(path.join(runtime,name))) ||
         ['core-parent-live.json','core-delegated-writer-live.json'].some(name=>
           fs.existsSync(path.join(runtime,workflow+'-evidence',name)))) return false;

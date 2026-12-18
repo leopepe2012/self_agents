@@ -3,6 +3,17 @@ import copy
 import re
 from check_knowledge_targets import CheckError, digest_bytes, evidence_bytes
 
+# Public activation operations. recover-lock uses the OS guard directly and
+# therefore cannot leave a structured state_lock record of its own.
+PUBLISH_OPERATIONS=(
+    "amend-staging-schedule","correction-arm","correction-claim","correction-commit","uncorrectable",
+    "extend-retry-budget","record-correction-decision","replace-decision","index-result","finalize-return",
+    "record-indexed-hold","record-finalization-hold","request-stop","redeliver","reject-return",
+    "bind","arm","commit","review-arm","review-commit","no-start","interrupted","record-partial",
+    "recover-parent","recover-writer","recover-lease","recover-lock","recover-binding","recover-orphan-arm",
+    "enroll-recovery-authority","recover-owner","recover-owner-cleanup","claim","complete",
+)
+
 
 def validate_request(operation,request):
     """Check required fields before any keyed lookup or publication."""
@@ -13,7 +24,6 @@ def validate_request(operation,request):
         "activation-plan":{"scope_check":"EvidencePointer"},
         "activation-intent":{"plan_check":"EvidencePointer","baseline":"EvidencePointer"},
         "core-admission-refusal":{"dispatch":"EvidencePointer","allowed_paths":"path list"},
-        "recover-occupant":{"diagnostic":"EvidencePointer"},
         "core-correction-prepare":{"context_observation":"EvidencePointer","dispatch":"EvidencePointer"},
         "core-correction-resolve":{},
         "core-uncorrectable":{"reason":"nonblank string"},

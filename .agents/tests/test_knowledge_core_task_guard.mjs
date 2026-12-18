@@ -171,8 +171,12 @@ if cfg["mode"] == "enroll":
     preview = {}
     status_preview(linked, argparse.Namespace(policy_snapshot=None), preview)
     policy = write(linked, ".agents/orchestration/runtime/" + wf + "-evidence/knowledge-policy.json", preview["policy_snapshot"])
-    identity = worktree.identity_pointer(linked, wf)
-    worktree.enroll(linked, wf, identity)
+    git_dir = Path((linked / ".git").read_text().strip().removeprefix("gitdir: ")).resolve()
+    common_dir = (git_dir / (git_dir / "commondir").read_text().strip()).resolve()
+    identity = write(linked, ".agents/orchestration/runtime/" + wf + "-evidence/core-worktree-identity.json",
+                     {"worktree": str(linked.resolve()), "git_dir": str(git_dir), "common_dir": str(common_dir)})
+    write(linked, ".agents/orchestration/runtime/.knowledge-core-worktree-occupant.json",
+          {"workflow_id": wf, "identity": identity})
     initial_session = linked / "initial.jsonl"
     next_session = linked / "next.jsonl"
     for session in (initial_session, next_session):
@@ -310,27 +314,20 @@ function countSpawns(run) {
   }
 }
 
-test('VP-012 occupied linked worktree isolates foreign sessions and keeps read-only work', async t => {
+test('shared_checkout: unrelated main tasks and writes ignore another workflow checkout files', async t => {
   const {foreign, owner, linked} = occupiedLinkedFixture(t);
   const guard = createCoreTaskGuard();
-  const task = (agent, ctx) => guard.before({toolName:'task', toolCallId:'call-'+agent, input:{tasks:[{agent, task:'work'}]}}, ctx);
-  await t.test('owner thinker is admitted', () => assert.equal(task('thinker', owner), undefined));
-  for (const agent of ['thinker', 'uiux_designer']) {
-    await t.test(`foreign ${agent} remains allowed`, () => assert.equal(task(agent, foreign), undefined));
+  for (const ctx of [owner, foreign]) {
+    assert.equal(guard.before({toolName:'task', input:{agent:'thinker', task:'inspect'}}, ctx), undefined);
   }
-  await t.test('foreign read remains allowed', () => {
-    assert.equal(guard.guardWrite({toolName:'read', input:{path:path.join(linked, 'anchor.txt')}}, foreign), undefined);
-  });
   for (const agent of ['explorer', 'implementer']) {
-    await t.test(`foreign ${agent} is refused`, () => assert.match(task(agent, foreign)?.reason ?? '', /use a separate linked worktree/));
+    assert.equal(guard.before({toolName:'task', toolCallId:'independent-'+agent,
+      input:{agent, task:'independent work'}}, foreign), undefined);
   }
-  await t.test('foreign edit is refused', () => {
-    const verdict = guard.guardWrite({toolName:'edit', input:{path:path.join(linked, 'src/a.py')}}, foreign);
-    assert.match(verdict?.reason ?? '', /use a separate linked worktree/);
-  });
+  assert.equal(guard.guardWrite({toolName:'edit', input:{path:path.join(linked, 'src/a.py')}}, foreign), undefined);
 });
 
-test('D05 read-only mutation-guard bypass does not repair corrupt occupant or authorize writes', t => {
+test('shared_checkout: read-only bypass leaves corrupt checkout bytes and cannot edit binding authority', t => {
   const {linked,owner,f,put}=occupiedLinkedFixture(t);
   const guard=createCoreTaskGuard(()=>assert.fail('must not claim'));
   guard.bind(f.workflow,owner);
@@ -341,7 +338,7 @@ test('D05 read-only mutation-guard bypass does not repair corrupt occupant or au
   const thinker={toolName:'task',input:{agent:'thinker',task:'Inspect only'}};
   assert.equal(guard.guardWrite(thinker,owner),undefined);
   assert.equal(guard.before(thinker,owner),undefined);
-  assert.equal(guard.guardWrite({toolName:'edit',input:{path:'anchor.txt'}},owner).block,true);
+  assert.equal(guard.guardWrite({toolName:'edit',input:{path:f.bindingRef}},owner).block,true);
   assert.equal(fs.readFileSync(occupant,'utf8'),'{');
 });
 
@@ -415,20 +412,12 @@ test('VP-035 correction marker, child limits and lifecycle replay retain origina
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(linked,f.stateRef))).execution.project_knowledge.dispatch_claim,parentClaim);
 });
 
-test('VP-038 terminal release cannot select a foreign occupant or strand its own', t => {
+test('shared_checkout: terminal release leaves foreign checkout bytes untouched', t => {
   const {linked,owner,f,put,identity}=occupiedLinkedFixture(t);
   const occupantRef='.agents/orchestration/runtime/.knowledge-core-worktree-occupant.json';
   const occupantPath=path.join(linked,occupantRef);
-  const owned=fs.readFileSync(occupantPath);
-  let calls=0;
   const guard=createCoreTaskGuard(()=>assert.fail('must not claim'),()=>assert.fail('must not bootstrap'),
-    null,()=>{},(root,workflow,expected,diagnostic,operation)=>{
-      assert.equal(operation,'recover-occupant');
-      assert.equal(diagnostic.occupant.sha256,hash(owned));
-      assert.deepEqual(diagnostic.identity,identity);
-      calls++;
-      fs.unlinkSync(occupantPath);
-    });
+    null,()=>{},()=>assert.fail('checkout occupant recovery is retired'));
   guard.bind(f.workflow,owner);
   f.state.current_state='CANCELLED';f.state.status='cancelled';
   delete f.state.execution.project_knowledge.outstanding_boundary;
@@ -436,24 +425,20 @@ test('VP-038 terminal release cannot select a foreign occupant or strand its own
   fs.unlinkSync(path.join(linked,f.bindingRef));
   put(occupantRef,{workflow_id:'foreign',identity});
   const foreign=fs.readFileSync(occupantPath);
-  assert.throws(()=>guard.release(f.workflow,owner),/worktree_identity_mismatch/);
+  let released;
+  assert.doesNotThrow(()=>{released=guard.release(f.workflow,owner);},'foreign checkout bytes cannot veto terminal release');
+  assert.equal(released.status,'released');
   assert.deepEqual(fs.readFileSync(occupantPath),foreign);
-  assert.equal(calls,0);
-  fs.writeFileSync(occupantPath,owned);
-  assert.equal(guard.release(f.workflow,owner).status,'released');
-  assert.equal(calls,1);
-  assert.equal(fs.existsSync(occupantPath),false);
 });
 
-test('VP-039 occupied linked worktree preserves foreign-edited bytes', t => {
+test('shared_checkout: ordinary foreign edit admission preserves source bytes', t => {
   const {linked, foreign} = occupiedLinkedFixture(t);
   const source = path.join(linked, 'src/a.py');
   fs.mkdirSync(path.dirname(source), {recursive:true});
   fs.writeFileSync(source, 'original\n');
   const before = fs.readFileSync(source);
-  const result = createCoreTaskGuard().guardWrite({toolName:'edit', input:{path:source}}, foreign);
+  assert.equal(createCoreTaskGuard().guardWrite({toolName:'edit', input:{path:source}}, foreign), undefined);
   assert.deepEqual(fs.readFileSync(source), before);
-  assert.match(result?.reason ?? '', /use a separate linked worktree/);
 });
 
 test('core task consumes one claim independent of advisor ledger', t => {
@@ -675,10 +660,12 @@ test('explicit S profile accepted by the native guard only with its typed v2 ret
   assert.equal(guard.before(f.event,f.ctx,{commit:false}).block,true);
 });
 
-test('VP-024 guard accepts the harness raw profile with verified worktree identity', t => {
-  const {f,owner}=occupiedLinkedFixture(t);
+test('VP-024 guard admits legacy harness without checkout ownership', t => {
+  const {f,owner,linked}=occupiedLinkedFixture(t);
+  fs.unlinkSync(path.join(linked,'.agents/orchestration/runtime/.knowledge-core-worktree-occupant.json'));
+  fs.unlinkSync(path.join(linked,f.state.execution.project_knowledge.worktree_identity.ref));
   const guard=createCoreTaskGuard(()=>assert.fail('dry run must not claim'));
-  guard.bind(f.workflow,owner);
+  assert.doesNotThrow(()=>guard.bind(f.workflow,owner),'legacy identity absence cannot veto bind');
   assert.equal(guard.before(f.event,owner,{commit:false}),undefined);
 });
 
@@ -740,7 +727,7 @@ test('legacy binding reconstructs selection while an unrelated session remains u
   assert.equal(JSON.parse(result).blocked,true);
 });
 
-test('durable detach head clears reconstructed selection without removing binding', t => {
+test('shared_checkout: durable detach clears selection without excluding unrelated work or removing binding', t => {
   const f=fixture(t);
   const guard=createCoreTaskGuard(()=>assert.fail('must not claim'));
   const ordinary={...f.event,input:{agent:'implementer',task:'ordinary'}};
@@ -750,7 +737,8 @@ test('durable detach head clears reconstructed selection without removing bindin
   publishSelection(f.root,f.sessionFile,f.workflow,'detach',[proof],null);
   assert.equal(selectionHead(f.root,session.session_sha256).value.action,'detach');
   const reopened=createCoreTaskGuard(()=>assert.fail('must not claim'));
-  assert.match(reopened.before(ordinary,f.ctx)?.reason,/detached unresolved worktree/);
+  assert.equal(reopened.before(ordinary,f.ctx),undefined);
+  assert.equal(reopened.before(f.event,f.ctx)?.block,true);
   assert.equal(fs.existsSync(path.join(f.root,f.bindingRef)),true);
 });
 
@@ -812,7 +800,7 @@ test('invalid unrelated binding cannot reconstruct a selection for this session'
   assert.equal(guard.before({...f.event,input:{agent:'implementer',task:'ordinary'}},f.ctx),undefined);
 });
 
-test('missing binding retains durable selection until terminal release is proven', async t => {
+test('shared_checkout: missing binding ignores checkout files but retains terminal history audit', async t => {
   for (const condition of ['lease','occupant','failed history','verified release']) {
     await t.test(condition, t => {
       const f=fixture(t);
@@ -829,8 +817,8 @@ test('missing binding retains durable selection until terminal release is proven
       const reopened=createCoreTaskGuard(()=>assert.fail('must not claim'),undefined,undefined,audit);
       const ordinary={...f.event,input:{agent:'implementer',task:'ordinary'}};
       const result=reopened.before(ordinary,f.ctx);
-      if(condition==='verified release') assert.equal(result,undefined);
-      else assert.equal(result?.block,true);
+      if(condition==='failed history') assert.equal(result?.block,true);
+      else assert.equal(result,undefined);
     });
   }
 });
@@ -1647,30 +1635,151 @@ test('operator recovery command and records are agent-refused but compile-only c
   assert.equal(guard.guardWrite({toolName:'write',input:{path:record}},f.ctx)?.block,true);
 });
 
-const EXACT_FOREIGN = 'Knowledge core candidate: foreign or retired owner; use a separate linked worktree or authorized recovery';
-const EXACT_OCCUPIED = 'Knowledge core candidate: occupied worktree; use a separate linked worktree';
+test('shared_checkout: unselected and detached mains cannot write workflow authority but may edit source', async t => {
+  for (const mode of ['unselected', 'detached']) {
+    const f=fixture(t);
+    gitIgnoreRuntime(f);
+    const sessionFile=path.join(f.root,'unselected-main.jsonl');
+    fs.writeFileSync(sessionFile,'{}\n');
+    const ctx=mode==='detached'?f.ctx:{...f.ctx,sessionManager:{getSessionFile:()=>sessionFile}};
+    if(mode==='detached') {
+      const original=createCoreTaskGuard();
+      const proof=original.detachProof(f.workflow,f.ctx);
+      publishSelection(f.root,f.sessionFile,f.workflow,'detach',[proof],null);
+    }
+    const lifecycle=f.put('.agents/orchestration/runtime/'+f.workflow+'-evidence/core-lifecycle-'+f.boundary.sha256+'-started.json',
+      {contract:'knowledge-core-native-start/v1',child_id:'retained-child'});
+    const guard=createCoreTaskGuard(()=>assert.fail('unselected caller cannot claim'));
+    assert.equal(guard.guardWrite({toolName:'edit',input:{path:'src/unrelated.py'}},ctx),undefined);
+    for(const ref of [f.stateRef,f.bindingRef,lifecycle.ref]) await t.test(mode+' '+path.basename(ref),()=>{
+      const before=fs.readFileSync(path.join(f.root,ref));
+      const verdict=guard.guardWrite({toolName:'write',input:{path:ref}},ctx);
+      assert.equal(verdict?.block,true,ref);
+      assert.match(verdict.reason,/protected runtime write refused|guarded publication/);
+      assert.deepEqual(fs.readFileSync(path.join(f.root,ref)),before);
+    });
+  }
+});
 
-test('VP-010 unbound foreign session is refused by the occupant pre-check and read-only use stays allowed', t => {
+test('bind_takeover: active correction children stay scoped after restart without their original attachment', async t => {
+  const f=fixture(t);
+  gitIgnoreRuntime(f);
+  const prefix='.agents/orchestration/runtime/'+f.workflow+'-evidence/',k=f.state.execution.project_knowledge;
+  const parentClaim=f.put(prefix+'restart-parent-claim.json',{contract:'knowledge-core-dispatch-claim/v1',
+    workflow_id:f.workflow,boundary:f.boundary,dispatch_id:'d1',intent_digest:'a'.repeat(64)});
+  k.dispatch_claim=parentClaim;
+  const report=prefix+'restart-return.md';
+  const boundary=f.put(prefix+'restart-correction-boundary.json',{
+    contract:'knowledge-core-correction-boundary/v1',workflow_id:f.workflow,parent_boundary:f.boundary,
+    parent_claim:parentClaim,parent_dispatch_id:'d1',dispatch_id:'d1-c1',index:1,role:'implementer',
+    state:'IMPLEMENTATION',intent_digest:'a'.repeat(64),allowed_paths:[report],
+    native_owner:hash(Buffer.from(fs.realpathSync.native(f.sessionFile)))});
+  k.correction_boundary=boundary;
+  f.put(f.stateRef,f.state);
+  const initial=createCoreTaskGuard((root,workflow,expected,request)=>{
+    k.correction_claim=JSON.parse(fs.readFileSync(path.join(root,request.ref),'utf8')).claim;
+    f.put(f.stateRef,f.state);
+  });
+  const event={toolName:'task',toolCallId:'restart-correction',input:{tasks:[{
+    agent:'implementer',task:'KNOWLEDGE_CORE_CORRECTION d1 1 '+boundary.sha256}]}};
+  assert.equal(initial.before(event,f.ctx),undefined);
+  const sessionFile=path.join(f.root,'restart-correction.jsonl');
+  fs.writeFileSync(sessionFile,'{}\n');
+  initial.lifecycle({parentToolCallId:event.toolCallId,index:0,agent:'implementer',
+    id:'restart-correction-child',sessionFile,status:'started'});
+  const child={...f.ctx,agent:{kind:'sub',depth:1,id:'restart-correction-child',name:'implementer'},
+    sessionManager:{getSessionFile:()=>sessionFile}};
+  const otherWorkflow='wf-correction-independent',runtime='.agents/orchestration/runtime/';
+  const otherSession=path.join(f.root,'other-workflow-main.jsonl');
+  fs.writeFileSync(otherSession,'{}\n');
+  const otherState=structuredClone(f.state);
+  otherState.workflow_id=otherWorkflow;
+  delete otherState.history;
+  otherState.execution.project_knowledge={mode:'knowledge-v2',adoption_ref:'workflow-definition:6/default-knowledge-v2',
+    policy:f.put(runtime+otherWorkflow+'-evidence/knowledge-policy.json',{fixture:true})};
+  f.put(runtime+otherWorkflow+'.json',otherState);
+  f.put(runtime+otherWorkflow+'-evidence/core-session-binding.json',{
+    contract:'knowledge-core-session-binding/v1',workflow_id:otherWorkflow,state_ref:runtime+otherWorkflow+'.json',
+    workspace:fs.realpathSync(f.root),session_sha256:hash(Buffer.from(fs.realpathSync.native(otherSession)))});
+  const otherContext={...f.ctx,sessionManager:{getSessionFile:()=>otherSession}};
+  for(const mode of ['unattached','other workflow','original owner']) {
+    const restarted=createCoreTaskGuard(()=>assert.fail('nested correction cannot claim'));
+    if(mode==='other workflow') restarted.attach(otherContext);
+    if(mode==='original owner') restarted.attach(f.ctx);
+    await t.test(mode+' canonical artifact authority',()=>{
+      const verdict=restarted.guardWrite({toolName:'write',input:{path:report}},child);
+      if(mode==='original owner') assert.equal(verdict,undefined);
+      else {
+        assert.equal(verdict?.block,true);
+        assert.match(verdict.reason,/correction.*selected parent/i);
+      }
+    });
+    for(const operation of ['exec','outside write','nested task']) await t.test(mode+' '+operation,()=>{
+      const verdict=operation==='nested task'
+        ?restarted.before({toolName:'task',input:{agent:'thinker',task:'nested read-only escape'}},child)
+        :restarted.guardWrite(operation==='exec'
+          ?{toolName:'bash',input:{command:'echo forbidden'}}
+          :{toolName:'edit',input:{path:'src/outside-correction.py'}},child);
+      assert.equal(verdict?.block,true,mode+' '+operation);
+      assert.match(verdict.reason,/correction/i);
+    });
+  }
+  const missing={...child,sessionManager:{getSessionFile:()=>undefined}};
+  assert.equal(createCoreTaskGuard().guardWrite({toolName:'bash',input:{command:'echo forbidden'}},missing)?.block,true);
+});
+
+const EXACT_FOREIGN = 'Knowledge core candidate: foreign or retired owner; use knowledge_core_bind from an eligible main session';
+
+test('shared_checkout: two live workflows bind distinct actual main sessions in one checkout', t=>{
+  const {linked,owner,foreign,f,put}=occupiedLinkedFixture(t);
+  const other='wf-independent',dir='.agents/orchestration/runtime/';
+  const state=structuredClone(f.state);
+  state.workflow_id=other;
+  state.execution.project_knowledge={mode:'knowledge-v2',adoption_ref:'workflow-definition:6/default-knowledge-v2',
+    policy:put(dir+other+'-evidence/knowledge-policy.json',{fixture:true})};
+  delete state.history;
+  put(dir+other+'.json',state);
+  put(dir+other+'-evidence/core-session-binding.json',{
+    contract:'knowledge-core-session-binding/v1',workflow_id:other,state_ref:dir+other+'.json',
+    workspace:fs.realpathSync(linked),session_sha256:hash(Buffer.from(fs.realpathSync.native(foreign.sessionManager.getSessionFile())))
+  });
+  const first=createCoreTaskGuard(),second=createCoreTaskGuard();
+  assert.equal(first.bind(f.workflow,owner).status,'bound');
+  assert.equal(second.bind(other,foreign).status,'bound');
+  assert.equal(first.before(f.event,owner,{commit:false}),undefined);
+  assert.equal(second.guardWrite({toolName:'edit',input:{path:'independent.txt'}},foreign),undefined);
+  assert.throws(()=>first.bind(other,owner),/session_bound_to_other_workflow/);
+});
+
+test('shared_checkout: stale malformed and absent checkout controls do not veto bound task or write admission',t=>{
+  const {linked,owner,f}=occupiedLinkedFixture(t);
+  const guard=createCoreTaskGuard(()=>assert.fail('dry run must not claim'));
+  guard.bind(f.workflow,owner);
+  const refs=['.agents/orchestration/runtime/.knowledge-core-worktree-occupant.json',LEGACY_LEASE,
+    f.state.execution.project_knowledge.worktree_identity.ref];
+  for(const raw of [null,'{','{"workflow_id":"foreign"}']) {
+    for(const ref of refs) {
+      const target=path.join(linked,ref);
+      if(raw===null) fs.rmSync(target,{force:true}); else fs.writeFileSync(target,raw);
+    }
+    assert.equal(guard.before(f.event,owner,{commit:false}),undefined);
+    assert.equal(guard.guardWrite({toolName:'edit',input:{path:'src/a.py'}},owner),undefined);
+    for(const ref of refs) {
+      const target=path.join(linked,ref);
+      assert.equal(fs.existsSync(target)?fs.readFileSync(target,'utf8'):null,raw);
+    }
+  }
+});
+
+test('shared_checkout: unselected foreign session cannot claim another workflow but may edit independently', t => {
   const {linked, foreign, f} = occupiedLinkedFixture(t);
   const guard = createCoreTaskGuard(() => assert.fail('must not claim'));
   const before = fs.readFileSync(path.join(linked, f.stateRef));
-  const edit = guard.guardWrite({toolName:'edit', input:{path:path.join(linked,'src/a.py')}}, foreign);
+  assert.equal(guard.guardWrite({toolName:'edit', input:{path:path.join(linked,'src/a.py')}}, foreign), undefined);
   const marked = {toolName:'task', toolCallId:'foreign-call',
     input:{tasks:[{agent:'implementer', task:'Assignment\nKNOWLEDGE_CORE_BOUNDARY d1 '+f.boundary.sha256}]}};
-  const dry = guard.before(marked, foreign, {commit:false});
-  const commit = guard.before(marked, foreign);
-  const readWrite = guard.guardWrite({toolName:'read', input:{path:path.join(linked,'anchor.txt')}}, foreign);
-  const readBefore = guard.before({toolName:'read', toolCallId:'foreign-read',
-    input:{path:path.join(linked,'anchor.txt')}}, foreign);
-  const observed = JSON.stringify({edit, dry, commit, readWrite, readBefore});
-  assert.equal(edit?.block, true, 'foreign edit must be blocked: ' + observed);
-  assert.equal(edit.reason, EXACT_OCCUPIED, observed);
-  assert.equal(dry?.block, true, 'foreign marked task dry run must be blocked: ' + observed);
-  assert.equal(dry.reason, EXACT_OCCUPIED, observed);
-  assert.equal(commit?.block, true, 'foreign marked task must be blocked: ' + observed);
-  assert.equal(commit.reason, EXACT_OCCUPIED, observed);
-  assert.equal(readWrite, undefined, 'foreign read must stay allowed: ' + observed);
-  assert.equal(readBefore, undefined, 'foreign read must stay allowed: ' + observed);
+  assert.equal(guard.before(marked, foreign, {commit:false})?.block, true);
+  assert.equal(guard.before(marked, foreign)?.block, true);
   assert.deepEqual(fs.readFileSync(path.join(linked, f.stateRef)), before);
 });
 
@@ -1713,7 +1822,7 @@ test('one unselected event reconstructs the effective transferred owner', t => {
   assert.equal(observed.commit?.block,true);
 });
 
-test('VP-008 one task event admits the effective owner and verifies worktree once', t => {
+test('shared_checkout: one task event admits the effective owner without checkout verification', t => {
   const plain = occupiedLinkedFixture(t);
   const plainRunner = claimRunnerFor(plain.f);
   const plainGuard = createCoreTaskGuard(plainRunner);
@@ -1726,7 +1835,6 @@ test('VP-008 one task event admits the effective owner and verifies worktree onc
   assert.equal(plainCounts.write, undefined);
   assert.equal(plainCounts.dry, undefined);
   assert.equal(plainCounts.commit, undefined);
-  assert.equal(plainCounts.counts.git, 3);
   assert.equal(plainCounts.counts.python, 0);
   assert.equal(plainRunner.count(), 1);
 
@@ -1748,7 +1856,6 @@ test('VP-008 one task event admits the effective owner and verifies worktree onc
   assert.equal(counts.write, undefined);
   assert.equal(counts.dry, undefined);
   assert.equal(counts.commit, undefined);
-  assert.equal(counts.counts.git, 3);
   assert.equal(runner.count(), 1);
 });
 
@@ -1878,7 +1985,7 @@ test('terminal release audit is repeated after history evidence changes', t=>{
   assert.equal(guard.before(ordinary,f.ctx)?.block,true);
 });
 
-test('VP-009 the memo does not cross events, ignores changed bytes and never caches failures', t => {
+test('shared_checkout: changed state and binding authority are rechecked rather than cached', t => {
   const f = enrolledFixture(t);
   const runner = claimRunnerFor(f);
   const guard = createCoreTaskGuard(runner);
@@ -1888,10 +1995,8 @@ test('VP-009 the memo does not cross events, ignores changed bytes and never cac
   guard.bind(f.workflow, f.next);
   const pointer = f.readState().execution.project_knowledge.outstanding_boundary;
 
-  const first = countSpawns(() => guard.guardWrite({toolName:'bash', input:{command:'true'}}, f.next));
-  const second = countSpawns(() => guard.guardWrite({toolName:'bash', input:{command:'true'}}, f.next));
-  assert.equal(first.counts.git, 3);
-  assert.equal(second.counts.git, 3);
+  assert.equal(guard.guardWrite({toolName:'bash', input:{command:'true'}}, f.next), undefined);
+  assert.equal(guard.guardWrite({toolName:'bash', input:{command:'true'}}, f.next), undefined);
 
   const event = markedEvent(f, pointer, 'byte-call');
   assert.equal(guard.guardWrite(event, f.next), undefined);
@@ -1900,24 +2005,21 @@ test('VP-009 the memo does not cross events, ignores changed bytes and never cac
   f.writeState(changed);
   const recheck = countSpawns(() => ({verdict: guard.before(event, f.next, {commit:false})}));
   assert.equal(recheck.verdict, undefined);
-  assert.equal(recheck.counts.git, 3);
 
-  const occupantPath = path.join(f.root, '.agents/orchestration/runtime/.knowledge-core-worktree-occupant.json');
-  const occupant = fs.readFileSync(occupantPath);
-  const broken = JSON.parse(occupant.toString('utf8'));
-  broken.identity = {...broken.identity, sha256: '0'.repeat(64)};
-  fs.writeFileSync(occupantPath, canonical(broken));
+  const bindingPath = path.join(f.root, '.agents/orchestration/runtime/' + f.workflow + '-evidence/core-session-binding.json');
+  const binding = fs.readFileSync(bindingPath);
+  const broken = JSON.parse(binding.toString('utf8'));
+  broken.session_sha256 = 'f'.repeat(64);
+  fs.writeFileSync(bindingPath, canonical(broken));
   const failedEvent = markedEvent(f, pointer, 'failed-call');
   const firstTry = countSpawns(() => ({verdict: guard.guardWrite(failedEvent, f.next)}));
   assert.equal(firstTry.verdict?.block, true);
-  assert.match(firstTry.verdict.reason, /worktree_identity_mismatch/);
-  assert.equal(firstTry.counts.git, 3);
+  assert.match(firstTry.verdict.reason, /foreign or retired owner|binding|lineage/i);
   const secondTry = countSpawns(() => ({verdict: guard.before(failedEvent, f.next, {commit:false})}));
   assert.equal(secondTry.verdict?.block, true);
-  assert.match(secondTry.verdict.reason, /worktree_identity_mismatch/);
-  assert.equal(secondTry.counts.git, 3);
+  assert.match(secondTry.verdict.reason, /foreign or retired owner|binding|lineage/i);
   assert.equal(runner.count(), 0);
-  fs.writeFileSync(occupantPath, occupant);
+  fs.writeFileSync(bindingPath, binding);
 });
 
 test('VP-012 enrolled workflow without a retained binding is refused', t => {
@@ -2497,7 +2599,7 @@ test('s_native_correction: every invalid identity refuses without fallback, stat
   for (const [label, extra, expected] of [
       ['stale CAS', {state_sha256: 'f'.repeat(64)}, /Stale runtime state|stale|differs/i],
       ['foreign bound owner', {owner: 'e'.repeat(64)}, /differs from bound owner/],
-      ['conflicting admission', {value: {...value(), tool_call_id: 'other-call'}}, /Retained identity or occupant differs/]]) {
+      ['conflicting admission', {value: {...value(), tool_call_id: 'other-call'}}, /Retained evidence differs: .*admitted\.json/]]) {
     const result = admit(extra);
     assert.notEqual(result.status, 0, label);
     assert.match(result.stderr, expected, label);

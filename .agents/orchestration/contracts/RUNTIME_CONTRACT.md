@@ -458,7 +458,9 @@ Pruning is manual and opt-in. The orchestrator may suggest it only after termina
 
 For every new definition-6 feature, bug or quick-update delivery, before first task run OMP
 `knowledge_core_bind({workflow_id: '<id>'})`. Require `bound` or `already_bound` and persisted validation.
-The tool checks bootstrap and retains actual main-session/worktree binding independently of advisor enrollment.
+The tool checks bootstrap and retains actual main-session/workspace binding independently of advisor enrollment.
+For a stopped owner, use [confirmed takeover](./RUNTIME_APPENDIX_RECOVERY.md#confirmed-main-session-takeover)
+from an interactive main, not an automatic rebind. Checkpoint/enforce workflows cannot use this route.
 If unavailable, fail closed. Never substitute pilot or raw legacy checks. No native v6 subpilot, DIRECT or
 standalone review binding. Production adoption requires F05 installed acceptance and separate release approval.
 
@@ -473,7 +475,7 @@ completion and terminal fields together. Normal validation uses the same evidenc
 
 Use `tester_stage.py open|close` before arm and after claimed return respectively. Close requires the correct
 canonical slot and pins report bytes. Never steal bindings. `knowledge_core_release` requires verified
-terminal evidence and no retained lease.
+terminal evidence, idle workflow markers and no outstanding publication lock.
 
 Use the following phases with `python .agents/scripts/knowledge_runtime.py --root . --state <canonical-runtime-ref>`.
 Store each returned artifact as immutable exact bytes in the workflow evidence directory, and use pointers
@@ -734,10 +736,9 @@ without native evidence cannot attest installation. Historical audit checks nati
 result and retry order without Git replay. Live v6 validates durable binding and current core evidence.
 
 Authorized interruption records interrupted, never no-start or failed ordinary return. Consume one slot attempt
-and release lease after state CAS. No transition authority. Unknown/partial mutations, lost parent/writer
-markers and retained locks block for explicit recovery review. Never transfer automatically, recover by timeout
-or infer cessation from missing files or timeouts. Live transfer requires signed retirement or committed
-local operator recovery.
+without transition authority. Unknown/partial mutations, lost parent/writer markers and retained locks
+require explicit recovery review. Never infer cessation from missing files or timeouts. Live transfer
+requires signed retirement, committed local operator recovery or confirmed main-session takeover.
 
 Resolution publication retains content-addressed exact stage snapshots by reference. Audit copies, not mutable
 report slots. Retain immutable ordinary transition provenance: history prefix, ordinary decision, exact resolution,
@@ -750,7 +751,7 @@ terminal binding cleanup if resume is impossible. Completed native work missing 
 the same exact no-index/idle/baseline checks for interrupted recovery.
 
 Same-session callbacks may reconstruct correlation from immutable native admission and exact active claim
-and lease. Quarantine missing callbacks or unverified cessation. Never synthesize terminal events. Configure
+and owner. Hold missing callbacks or unverified cessation. Never synthesize terminal events. Configure
 Windows publication lock and native fixture tests separately. Pruning apply holds the publication guard
 through validation and deletion.
 
@@ -767,7 +768,7 @@ Ship compatible readers with writers. Before any local enrollment, quiesce incom
 every OMP session in the worktree to load the new guard; old readers intentionally fail closed on local-enrolled
 instances. Never auto-enroll or silently replace signed policy. Until the separate installed local-console
 acceptance row is PASS and release approved, offer local mode only on explicit user request, disclosing NOT
-RUN. No migration or retroactive authority. Rollback retains evidence and quarantines local
+RUN. No retroactive console enrollment. Rollback retains evidence and quarantines local
 instances rejected by older readers.
 
 ## Request diagnostics and publication safety
@@ -810,14 +811,16 @@ A same-state ordinary candidate pointer alone cannot prove later inclusion. Orph
 Hold without proven equivalence.
 
 **Worktree and tool admission.** Retain SHA-256 of the session-file realpath as session identity.
-No owner guesses. Without identity refuse protected/occupied writes, marked tasks, bind/release/lifecycle
-and operator-recovery executors. Pure reads stay lazy: skip this guard before occupant parsing, never
-independent access policy.
+Distinct workflows may share a primary or linked checkout, including after retained cancellation.
+Do not inspect or delete legacy checkout controls. Preserve original state pins, source edits and
+immutable evidence. Sharing provides neither isolation nor attribution. Keep one selection per session;
+without proven identity refuse protected writes, marked tasks, bind/release/lifecycle and operator
+recovery executors. Pure reads skip mutation checks, never independent access policy.
 
-For enrolled workflows resolve owners via Python lineage; hold on ambiguity. Recompute only their in-memory
-selection from the verified effective owner. Preserve original binding and transfer bytes. Live/cached bind,
-mutation/task admission and release reject foreign/retired enrolled or harness owners. Alternate Windows
-directory spelling requires actual filesystem identity and exact pin/occupant bytes.
+Resolve transferred owners from verified Python lineage. Reject retired sessions and stale children,
+including cached selections and late callbacks. Alternate Windows directory spellings require actual
+filesystem identity. Correction writes require selected or registered dispatch provenance, exact claim,
+admission and started child session; no nested execution or writes beyond allocated artifacts.
 Indexed-return diagnostics select ordinary reconciliation. Verify applicable protected S pins and original
 legacy alias evidence. Hold ambiguous/stale cases or use explicit quarantine-successor. Never automatically
 reindex, repin, delete, accept or redispatch.
@@ -825,11 +828,14 @@ reindex, repin, delete, accept or redispatch.
 **Owner/session reconciliation.** Keep signed and local cooperative enrollment distinct. Read-only
 `core-recovery-status.owner_recovery` reports verified effective owner/epoch, retired owners, latest retirement
 and enrolled route, not cessation or transfer permission. Require original binding for live enrolled provenance
-and applicable worktree verification. Refuse retirement on conflicting active boundaries, outstanding correction
-or stale epoch. For ambiguous operator-console publication validate committed lineage and closed resolutions,
-not pointer membership alone. Only exact latest committed retirement with unchanged boundary/history qualifies
-for locked cleanup. No automatic enrollment, takeover, retry, trust downgrade or advanced/foreign control
-cleanup. Hold/quarantine unenrolled loss or unsupported immutable lineage.
+and verify history and current epoch. Refuse conflicting boundaries, outstanding correction, indexed
+returns, stop or finalization holds and unsupported lineage. For eligible foreign ownership,
+`knowledge_core_bind` asks once whether the old session and all children have stopped. On yes, preserve
+partial edits and record interruption, not delivery. A first late binding pin is not console enrollment.
+Only the latest committed retirement at the unchanged frontier permits exact marker cleanup. Reconcile
+ambiguous publication from the durable lineage. Keep the aggregate baseline, approval and retry charges;
+the next authorized dispatch snapshots current bytes. Include retained changes in impact assessment.
+PRE cannot satisfy fresh final TESTING. No automatic dispatch, retry, release, scope change or transition.
 
 **Confirmed commit versus ambiguous failure.** Transition/ordinary, activation, bootstrap and owner publishers
 record exact candidate SHA only after shared replacement returns successfully. Subsequent exceptions report
@@ -861,7 +867,7 @@ rules above. Durable accounting requires separate review before automatic regene
 
 Activation plan/intent entrypoints validate shape once per direct or preflight request before semantic checks.
 Nested plan receipt revalidation remains a separate required request. Transition/ordinary publication requires
-pre-lock shape checks and independent publisher validation. Prepare still checks stage, owner, worktree,
+pre-lock shape checks and independent publisher validation. Prepare still checks stage, owner, Git safety,
 intent, schedule and history. Never cache mutable evidence digests or approval checks. Failed preview grants
 neither acceptance nor publication.
 
@@ -876,7 +882,7 @@ then preflight and publish under guard/CAS.
 ## Admission refusal and settled cancellation
 
 Bootstrap publication selects retry-policy path admission from initialized raw profile pins. Only pristine
-records consult enrollment switches. Replay verifies canonical state, policy, profile, worktree and required
+records consult enrollment switches. Replay verifies canonical state, policy, profile and required
 retry pin without re-enrollment or repinning. Follow the [S creation hold](./RUNTIME_APPENDIX_S.md#s-flexible-guard-profile-creation-disabled).
 Tester attempt/summary telemetry uses validated S reservations,
 not raw strings. Mixed/invalid profiles produce accounting errors, never legacy counts or execution decisions.
@@ -919,7 +925,8 @@ guards and [content controls](#content-controls-and-explicitly-approved-revision
 `core-admission-refusal` proposes an observation-bound refusal for the plan's eligible mutating stages/codes,
 not a synthetic result. Transition requires the original BLOCKED edge and an already recorded blocker. Native/uncertainty
 records are classified by contract and exact pointers, not only filenames. Under CAS, publication recomputes
-state/history/intent/tail, dispatch records, markers, external lock, orphan arms and worktree identity/occupant.
+state/history/intent/tail, dispatch records, markers, external lock, orphan arms and workspace digest.
+Legacy identity and occupant fields remain part of historical observation hashes only.
 Only its own exact `transition-publish` lock bytes with the held guard are excluded; any mismatch/uncertainty
 retains the boundary and names no-start/interrupted/partial recovery. Historical validation checks immutable
 hashes, the exact history index and no dispatch reuse, without replaying current Git. Non-cooperating writers
@@ -951,7 +958,7 @@ Resume uses the original existing BLOCKED resume edge and existing retry/return 
 have no corresponding direct resume edge; do not use this operational route for them. Use explicit idle user
 cancellation or existing recovery policy instead.
 
-**User cancellation at a settled core frontier (definition 6).** The three delivery state models allow `cancelled → CANCELLED` from PREPARE_CODEBASE, PRE_IMPLEMENT_TESTING, IMPLEMENTATION, TESTING, CODE_REVIEW and REMEDIATION. Only the orchestrator may propose it after an actual explicit user decision; never infer cancellation from an agent return, generic exit request, or timeout. Persist a separate `knowledge-core-user-cancellation/v1` JSON with exactly `contract`, `workflow_id`, `from_state`, `decision: "cancel"`, `state_sha256` (raw current runtime SHA-256), `history_digest` (canonical digest), `intent` (current pointer), `boundary_history_tail` (last pointer or empty list) and `user_message` (actual explicit confirmation). Put its exact immutable pointer in the ordinary decision's `cancel_confirmation` and `evidence`. Use guard `user_cancelled_at_idle_frontier`, the normal transition-publish CAS and current source digest. This records the user's decision through the cooperating orchestrator; it is not independent authentication of chat origin. The publisher refuses outstanding boundary/claim/correction/partial/planner work, live parent/writer, retained lease/bootstrap lock and stale confirmation; history replay verifies the exact retained decision/frontier without replaying Git. Cancellation preserves prior return/index/receipts and testing verdict, does not assert success, and does not roll back mutations. The original binding owner uses the existing verified terminal release protocol after cancellation. No force release, active-task cancellation or owner transfer is introduced; reconcile outstanding work or follow existing recovery policy first.
+**User cancellation at a settled core frontier (definition 6).** The three delivery state models allow `cancelled → CANCELLED` from PREPARE_CODEBASE, PRE_IMPLEMENT_TESTING, IMPLEMENTATION, TESTING, CODE_REVIEW and REMEDIATION. Only the orchestrator may propose it after an actual explicit user decision; never infer cancellation from an agent return, generic exit request, or timeout. Persist a separate `knowledge-core-user-cancellation/v1` JSON with exactly `contract`, `workflow_id`, `from_state`, `decision: "cancel"`, `state_sha256` (raw current runtime SHA-256), `history_digest` (canonical digest), `intent` (current pointer), `boundary_history_tail` (last pointer or empty list) and `user_message` (actual explicit confirmation). Put its exact immutable pointer in the ordinary decision's `cancel_confirmation` and `evidence`. Use guard `user_cancelled_at_idle_frontier`, the normal transition-publish CAS and current source digest. This records the user's decision through the cooperating orchestrator; it is not independent authentication of chat origin. The publisher refuses outstanding boundary/claim/correction/partial/planner work, live parent/writer, retained bootstrap lock and stale confirmation; history replay verifies the exact retained decision/frontier without replaying Git. Cancellation preserves prior return/index/receipts and testing verdict, does not assert success, and does not roll back mutations. The effective binding owner uses the existing verified terminal release protocol after cancellation. No force release, active-task cancellation or owner transfer is introduced; reconcile outstanding work or follow existing recovery policy first.
 
 Failed canonical unsealed PRE validation may expose `preseal_recovery` via `tester_stage.py close`.
 Retain identifiable original report/manifest bytes in immutable artifact storage only with exact current
@@ -996,7 +1003,7 @@ retirement or other lanes.
 
 **Audited indexed hold.** For an exact live unprofiled implementer boundary and current state digest,
 `activation-publish --publish-operation record-indexed-hold` accepts only `boundary` and nonblank `reason`.
-Under state lock check current claim/intent/owner/worktree. Retain no-clobber `knowledge-core-indexed-hold/v1`
+Under state lock check current claim/intent/owner and idle markers. Retain no-clobber `knowledge-core-indexed-hold/v1`
 with exact index rows, observed alias digests (not originals), native lifecycle, retained markers, delta
 paths or explicit unknown, pending obligations and declared reason. Exact repeats preserve state bytes.
 Changed inputs cannot replace the audit. Leave boundary and owner intact for exact original reconciliation.

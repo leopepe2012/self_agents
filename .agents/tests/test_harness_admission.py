@@ -10,6 +10,7 @@ import re
 import shutil
 import unittest
 from unittest.mock import patch
+from pathlib import Path
 
 from harness_evidence_fixture import (NativeEvidenceFixture, PREFIX, STATE_REF, WORKFLOW,
                                       OWNER, SCRIPTS, MODEL)
@@ -34,8 +35,12 @@ class HarnessAdmissionTests(NativeEvidenceFixture):
         model = ".agents/orchestration/wf_feature_development/state-model.md"
         (self.root / model).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(SCRIPTS.parents[1] / model, self.root / model)
-        identity = worktree.identity_pointer(self.root, WORKFLOW)
-        worktree.enroll(self.root, WORKFLOW, identity)
+        git_dir = Path((self.root / ".git").read_text().strip().removeprefix("gitdir: ")).resolve()
+        common_dir = (git_dir / (git_dir / "commondir").read_text().strip()).resolve()
+        identity = self.save(PREFIX + "core-worktree-identity.json",
+                             {"worktree": str(self.root.resolve()), "git_dir": str(git_dir), "common_dir": str(common_dir)})
+        self.save(".agents/orchestration/runtime/.knowledge-core-worktree-occupant.json",
+                  {"workflow_id": WORKFLOW, "identity": identity})
         self.intent = {"approval_ref": "fixture-approval", "planned_paths": [],
                        "staging_schedule": {"writer_dispatch_id": "W", "before_writer_dispatch_ids": ["P"]}}
         self.intent_ref = self.store("fixture-intent", self.intent)
@@ -570,6 +575,35 @@ class HarnessAdmissionTests(NativeEvidenceFixture):
         self.assert_code("core_admission_uncertain", verify_admission_refusal, self.root, state, ref, {})
         self.assertEqual((self.root / STATE_REF).read_bytes(), before)
 
+    def test_shared_checkout_admission_refusal_ignores_legacy_checkout_bytes(self):
+        self.record("T1", "failed")
+        self.record("T2", "failed")
+        request = self.request("T3")
+        state = self.state()
+        before = (self.root / STATE_REF).read_bytes()
+        for raw in (None, b"{", b'{"workflow_id":"foreign"}\n'):
+            with self.subTest(raw=raw):
+                for name in (worktree.OCCUPANT, worktree.REF):
+                    path = self.root / name
+                    if raw is None:
+                        path.unlink(missing_ok=True)
+                    else:
+                        path.write_bytes(raw)
+                ref = None
+                try:
+                    proposal = admission_refusal(self.root, state, request)
+                    ref = self.store("admission-refusal", proposal)
+                    verify_admission_refusal(self.root, state, ref, {})
+                except CheckError as exc:
+                    self.fail("legacy checkout bytes vetoed workflow admission evidence: " + str(exc))
+                finally:
+                    if ref is not None:
+                        (self.root / ref["ref"]).unlink()
+                self.assertEqual((self.root / STATE_REF).read_bytes(), before)
+                for name in (worktree.OCCUPANT, worktree.REF):
+                    path = self.root / name
+                    self.assertEqual(path.read_bytes() if path.exists() else None, raw)
+
     def test_vp006_state_and_evidence_uncertainty_matrix(self):
         # Every subcase starts from the same refused state; use real evidence
         # bytes and the real observation reader, not mocked certainty.
@@ -608,14 +642,6 @@ class HarnessAdmissionTests(NativeEvidenceFixture):
                                      self.root, state, ref, {})
                 finally:
                     path.unlink()
-        occupant = self.root / worktree.OCCUPANT
-        owned = occupant.read_bytes()
-        try:
-            occupant.write_bytes(worktree.occupant_bytes("foreign", self.knowledge()["worktree_identity"]))
-            with self.assertRaises(CheckError):
-                verify_admission_refusal(self.root, state, ref, {})
-        finally:
-            occupant.write_bytes(owned)
         for stage in ("CODE_REVIEW", "REMEDIATION"):
             with self.subTest(stage=stage):
                 altered = {**state, "current_state": stage}
@@ -724,14 +750,6 @@ class HarnessAdmissionTests(NativeEvidenceFixture):
                         self.assert_code("core_admission_uncertain",self.stage_publish,decision)
                 finally:
                     cleanup()
-        occupant=self.root/worktree.OCCUPANT
-        owned=occupant.read_bytes()
-        try:
-            occupant.write_bytes(worktree.occupant_bytes("foreign",self.knowledge()["worktree_identity"]))
-            self.assert_code("core_admission_uncertain",self.stage_publish,decision)
-        finally:
-            occupant.write_bytes(owned)
-            cleanup()
         # Change the held lock after the publisher captured its bytes. The
         # observer must refuse, not exclude it by the operation name alone.
         original=knowledge_transition.proposal

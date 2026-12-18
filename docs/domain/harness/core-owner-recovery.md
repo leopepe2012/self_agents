@@ -2,24 +2,27 @@
 
 ## Purpose
 
-Recover an explicitly enrolled workflow owner without rebinding silently or rewriting history. Keyless startup remains supported without enrollment. The normative operating procedure is [F03 recovery](../../../.agents/orchestration/contracts/RUNTIME_CONTRACT.md#f03-signed-and-local-cooperative-owner-recovery).
+Recover a stopped workflow owner without silent reassignment or rewritten history. See [confirmed bind and F03 recovery](../../../.agents/orchestration/contracts/RUNTIME_APPENDIX_RECOVERY.md#confirmed-main-session-takeover).
 
 ## Business rules and invariants
 
-- Enroll once, immediately after original bind: empty history, intent, boundaries and outputs, idle parent. Use the original per-workflow durable binding; current linked-worktree admission is governed by core admission, not a worktree-wide writer reservation. Signed mode needs the original public-key pin; local mode forbids any pin and requires an immutable per-workflow user trust-choice pointer. Never retrofit existing workflows.
-- `authority()` and signature verification stay signed-only for external retirement and the S infrastructure exemption. Shared lineage readers use `lineage_authority()`; mixed authority/record modes fail closed.
+- `knowledge_core_bind` assesses a foreign live owner without writes. Only an interactive main may confirm once that the old session and all children stopped. Decline, cancellation, missing UI, subagents and independent checkpoint/enforce refuse without takeover writes. Recheck the actual session, selection, state, owner, epoch, binding, observations and locks after confirmation.
+- Recover only exact attributable `-core-update.lock` and `-bootstrap.lock` records under the existing OS guard. Validate both before removal, retain diagnostics, compare bytes and reacquire the workflow lock. Never use age or PID. A stale control alone grants no authority.
+- Preserve original binding and key pins. Without authority, pin `knowledge-core-recovery-authority/bind-v1` at first confirmed transfer. Only the exact original-owner prefix from the retained pre-transfer state may lack epoch zero. Verify each `knowledge-core-bind-takeover/v1` confirmation independently in mixed histories. It is local testimony, never a signature, console declaration or proof of process termination.
+- Optional signed or console enrollment still requires pristine state immediately after bind. Signed mode requires a key pin; console mode forbids it and requires immutable per-workflow trust choice. `authority()` and the S infrastructure exemption remain signed-only.
 - Local records always carry `assurance: local_operator_cooperative`, `independently_attested: false`. The declaration retains the exact observation, original/current workspace snapshot, stop/no-restart assertions, reason, operator identity, timestamps, transcript and optional evidence. The commit pins that declaration.
 - Only a state-CAS-published `owner_transfers` pointer grants authority. No-clobber records written before a failed CAS are non-authoritative orphans, retained without automatic cleanup. Publication after CAS is committed even if cleanup fails; ambiguous outcomes require durable-state reconciliation.
 - Transfer order forbids reusing retired identities. Retained original binding and pre-retirement state snapshots anchor history, claim, intent, previous transfers and boundary prefix. Boundary `owner_epoch` equals the applicable transfer count.
-- Claimed recovery records only interrupted, consuming an attempt (S `not_delivered`), never success/no-start/native terminal or transition authority. Indexed ordinary returns require ordinary reconciliation. Mutation baselines must be restored exactly after preserving any observed delta; reviewer readiness must be unchanged.
-- Cleanup removes only exact recorded markers (and a retained lease if present) after CAS. `recover-owner-cleanup` requires the latest committed retirement and the unchanged history/boundary frontier, with no outstanding boundary, expected review or claim. A historical committed transfer does not authorize cleanup of current controls. Retired main sessions and children lose cooperating ownership rights.
+- Idle takeover adds no resolution. Close an armed mutation or review as `interrupted` (S `not_delivered`), consuming the attempt. Keep the actual claim or proven unclaimed state, native chain and sealed revision; link `takeover_cessation` on diagnostic and resolution. Never synthesize success, no-start or terminal. Indexed returns, unresolved correction, changed HEAD or review readiness and conflicting holds still block.
+- Only confirmed bind keeps partial edits in place. Retain the exact nonempty `partial_mutation` on both records. Preserve prior evidence and aggregate intent baseline; reconcile drift before continuing. The next authorized prepare snapshots current bytes. Include retained edits in impact and compile freshness, not the new child's authored delta. PRE does not replace final TESTING. Signed and console recovery still require restoration.
+- Cleanup removes only exact recorded writer then parent markers after CAS. Keep immutable reservations and terminals. Reopen as the new owner to finish interrupted cleanup or selection without another charge. `recover-owner-cleanup` requires the latest committed retirement and unchanged history/boundary frontier without active work. Retired sessions and children lose cooperating ownership rights.
+- Finish a committed takeover's cleanup and explicit bind before taking over another workflow. A prior detach or advisor-only selection does not clear unpublished core ownership. Recheck effective associations before confirmation and publication; a previously selected and deliberately detached workflow is not an unfinished bind.
 
 - The normal `core-recovery-status` owner view verifies original binding, authority and transfer chain; it distinguishes unenrolled, signed and local modes and reports effective owner/epoch, retired owners and latest retirement for enrolled workflows. Availability is not cessation proof or permission to transfer; the diagnostic is not retry-safe. A retained planner window blocks work. No planner registration or recovery route remains.
 - If publication outcome is ambiguous, `reconcile_retirement` verifies the exact state-published pointer against the retained chain and closed records. An absent pointer is not published; a committed pointer is not replayable. Cleanup eligibility is separate from publication status. The operator command may report committed with unknown cleanup state; if the workflow advanced, do not clean its current controls or roll back.
-- Historical owner audit verifies the actual authority and transfer bytes once per audit, checks each retained ordinary history prefix and boundary ordinal/epoch/owner, and never reuses this proof for live mutation. Native admission verifies the effective owner against the retained binding; a foreign/retired owner cannot reuse stale session selection. Worktree identity, current boundary owner/epoch, and unresolved correction/claim state are checked before transfer. Mutation recovery uses trusted controls at the original baseline frontier; review recovery requires equivalent retained reconciliation. See [core admission](./core-admission.md) for the shared guards.
+- Historical audit verifies authority bytes, transfer order, retained history prefixes and boundary ordinals, epochs and owners. Live admission independently verifies the effective owner against the original binding, never checkout identity. See [core admission](./core-admission.md).
 
-- `workflow_session_detach` changes session selection only. Original durable binding, effective owner/epoch, owner-transfer chain, claims, leases, partial recovery, pending reviewer and callback provenance remain authoritative. It never calls terminal release or signed/local recovery.
-- A committed external selection head prevents automatic resurrection after runtime writes/reopen; only an explicitly validated reselect can restore the original association. A corrupt advisor source proves no side. Unresolved detached work remains writer-excluded in this checkout, including old profiles without an occupant.
+- `workflow_session_detach` changes selection only. It preserves the binding, effective owner, transfers, claims, partial recovery, reviewer and callback provenance. Only an explicit validated reselect restores the association. A corrupt advisor source proves no side. Other workflows may share the checkout.
 - Original admitted core/native lifecycle may finish against its exact call and authority after detach; late advisor association must not target a successor or replace pending review. Leaving a session does not prove cessation, authorize an attempt, repair history or grant a new owner.
 
 - S settles verified nonexecution (signed infrastructure absence, or an exact claimed veto/no-start with unchanged workspace) once: only the execution reservation is released; the original dispatch and corrective-purpose charges (D, root/slot, workflow total) stay spent, and the replacement uses the infrastructure or no-start allowance, adding dispatch/execution and one workflow total but no new C/root correction round. A real rejected return or unverified absence is reconciled as an actual return; uncertain work stays reserved and never redispatches.
@@ -45,8 +48,7 @@ The console command uses `/dev/tty` or `CONIN$`/`CONOUT$`; stdin, argv, environm
 ## Known pitfalls
 
 - Do not retry an ambiguous publication before reading owner_transfers and the state SHA. Do not roll back a committed transfer or delete orphan evidence.
-- No timeout/PID-based takeover. Retained publication locks, bootstrap locks, foreign markers, native-terminal markers, partial recovery and advisor ownership require their exact separate routes.
-- Unenrolled loss, invalid immutable history and indexed-return deadlocks use quarantine-and-successor in a separate Git worktree, preserving original bytes. Moving a binding aside is non-canonical.
+- Foreign markers, uncertain controls, invalid history and indexed-return deadlocks cannot be fixed by moving a binding aside. Preserve original bytes; use the specific recovery route or separately approved succession.
 - Restart all OMP sessions and quiesce incompatible writers before local enrollment. Enrollment is never automatic; until separate installed acceptance PASS and release approval, offer it only on explicit user request with NOT RUN disclosed. Retired profiles cannot use these routes. Fixture checks do not certify installed consoles.
 
 ## Entry points
@@ -59,7 +61,7 @@ The console command uses `/dev/tty` or `CONIN$`/`CONOUT$`; stdin, argv, environm
 - `.agents/scripts/knowledge_core.py`: closed historical cessation validation and prepare owner_epoch.
 - `.agents/scripts/knowledge_provenance.py` and `knowledge_recovery.py`: retained intent/terminal owner audit.
 - `.agents/scripts/knowledge_request_validation.py` and `knowledge_infrastructure_evidence.py`: closed enrollment requests and signed-only S exemption.
-- S: `knowledge_correction_lineage.py` (replay), `knowledge_return_correction.py` (dormant-parent correction lifecycle) and `knowledge-core-task-guard.mjs` (`selectedCorrectionFor`).
+- `knowledge_correction_lineage.py` replays S corrections. `knowledge_return_correction.py` handles dormant-parent correction. In `knowledge-core-task-guard.mjs`, `correctionFor` checks the exact correction boundary, claim, admission, child ID and started session against the effective owner. Discovery alone restricts the child after restart; even a canonical artifact write requires the exact registered dispatch or the matching selected parent.
 
 ## Not yet surveyed
 
@@ -68,6 +70,8 @@ Installed operator-console acceptance, independent supervisor provisioning, othe
 Source-delta review at [`3d12569`](https://github.com/chiendao1808/self_agents/blob/3d12569c9918861fec68c4692475c36cda099a18/docs/domain/index.md): static review of changes to the indexed sources since the previous substantive document commit; no installed acceptance, test pass or release approval is inferred.
 
 ## Change history
+
+- [Confirmed session takeover and retained workspace baseline](../../../.agents/plans/2026-12-18-worktree-lock-removal/).
 
 - [Emergency snapshot inspection](../../../.agents/plans/2026-12-17-core-emergency-status/).
 

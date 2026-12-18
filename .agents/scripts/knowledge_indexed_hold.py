@@ -136,7 +136,6 @@ def observation(root,state,request,expected,*,include_snapshot=True,prepared_all
             or boundary["state"]!=state["current_state"] or boundary["role"]!=state.get("active_agent")
             or boundary["intent_digest"]!=k["intent"]["sha256"]):
         reject("Indexed hold boundary differs from current stage or intent")
-    worktree.verify_identity(root,state)
     worktree.require_parent_idle(root,workflow)
     closed(root,workflow,k)
     claim=require_claim(root,workflow,k,active,boundary)

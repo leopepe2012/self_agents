@@ -253,10 +253,10 @@ jobs:
         run: |
           log="$RUNNER_TEMP/worktree-canaries.log"
           PYTHONPATH=.agents/tests python -m unittest -v \
-            test_knowledge_worktree.HarnessOccupantTests.test_vp038_competing_process_cannot_take_held_occupant_guard \
+            test_knowledge_worktree.WorktreeLeaseTests.test_require_parent_idle_is_per_workflow \
             test_knowledge_worktree.SameDirectoryParityTests.test_vp016_matches_js_identity_rule \
             2>&1 | sed 's/\r$//' | tee "$log"
-          grep -Fxq 'test_vp038_competing_process_cannot_take_held_occupant_guard (test_knowledge_worktree.HarnessOccupantTests.test_vp038_competing_process_cannot_take_held_occupant_guard) ... ok' "$log"
+          grep -Fxq 'test_require_parent_idle_is_per_workflow (test_knowledge_worktree.WorktreeLeaseTests.test_require_parent_idle_is_per_workflow) ... ok' "$log"
           grep -Fxq 'test_vp016_matches_js_identity_rule (test_knowledge_worktree.SameDirectoryParityTests.test_vp016_matches_js_identity_rule) ... ok' "$log"
           grep -Exq 'Ran 2 tests in [0-9]+([.][0-9]+)?s' "$log"
           grep -Fxq 'OK' "$log"
@@ -268,11 +268,11 @@ jobs:
         shell: bash
         run: |
           log="$RUNNER_TEMP/native-publication-canary.log"
-          node --test --test-reporter=tap --test-name-pattern="^(s_native_publication: held guard refuses native start without fallback; released start, writer receipt and terminal link exactly|VP-024 guard accepts the harness raw profile with verified worktree identity)$" .agents/tests/test_knowledge_core_task_guard.mjs \
+          node --test --test-reporter=tap --test-name-pattern="^(s_native_publication: held guard refuses native start without fallback; released start, writer receipt and terminal link exactly|VP-024 guard admits legacy harness without checkout ownership)$" .agents/tests/test_knowledge_core_task_guard.mjs \
             2>&1 | sed 's/\r$//' | tee "$log"
           names=$(sed -nE 's/^ok [0-9]+ - //p' "$log")
           grep -Fxq 's_native_publication: held guard refuses native start without fallback; released start, writer receipt and terminal link exactly' <<< "$names"
-          grep -Fxq 'VP-024 guard accepts the harness raw profile with verified worktree identity' <<< "$names"
+          grep -Fxq 'VP-024 guard admits legacy harness without checkout ownership' <<< "$names"
           grep -Fxq '# pass 2' "$log"
           grep -Fxq '# fail 0' "$log"
           grep -Fxq '# skipped 0' "$log"

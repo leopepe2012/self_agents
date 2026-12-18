@@ -230,7 +230,7 @@ def phase_kind(state, phase):
             raise ValueError("Core phase requires default v6 delivery; native and legacy ownership are separate")
         if not terminal:
             require_profile_writer(state.get("execution",{}).get("project_knowledge",{}))
-        if terminal and phase not in ("core-history","core-recover-lock","core-recover-binding","core-recover-occupant","activation-publish"):
+        if terminal and phase not in ("core-history","core-recover-lock","core-recover-binding","activation-publish"):
             raise ValueError("Historical state is read-only")
         return kind
     if kind == "core":

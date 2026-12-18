@@ -178,10 +178,6 @@ def propose(root, ref, state):
         pointer = k["policy"]
         outcome = "already_initialized"
     else:
-        # Fresh enrollment cannot absorb an explicitly retained cancellation
-        # delta into a successor's initial baseline, including legacy profiles.
-        import knowledge_worktree
-        knowledge_worktree.require_no_retained_cancellation(root, workflow)
         # No registry inspection for disabled mode; no disk writes.
         status = {}
         status_preview(root, argparse.Namespace(policy_snapshot=None), status)
@@ -205,13 +201,6 @@ def propose(root, ref, state):
                 reject("Existing retry policy differs; review partial bootstrap")
         elif read_optional_bytes(root,retry_policy_ref(workflow)) is not None:
             reject("Retained retry policy prevents fallback enrollment")
-    from workflow_definition import HARNESS_CONTRACT_PROFILE
-    if profile == HARNESS_CONTRACT_PROFILE:
-        import knowledge_worktree
-        current_identity = knowledge_worktree.identity_pointer(root, workflow)
-        if identity is not None and identity != current_identity:
-            raise CheckError("worktree_identity_mismatch", "Bootstrap worktree identity changed")
-        identity = current_identity
     from advisor_reconciliation_runtime import bootstrap_enrollment
     advisor_publications = bootstrap_enrollment(root, state)
     # Native journal is never created or accepted by the core bootstrap.
@@ -264,13 +253,7 @@ def publish(root, ref, expected_state_sha256):
         read_expected_state(root, ref, expected_state_sha256)
         proposal = propose(root, ref, state)
         if proposal["outcome"] == "already_initialized":
-            if proposal["project_knowledge"].get("worktree_identity") is not None:
-                import knowledge_worktree
-                knowledge_worktree.verify_identity(root, state)
             return proposal
-        if proposal["project_knowledge"].get("worktree_identity") is not None:
-            import knowledge_worktree
-            knowledge_worktree.enroll(root, workflow, proposal["project_knowledge"]["worktree_identity"])
         pointer = proposal["project_knowledge"]["policy"]
         raw = proposal["policy_bytes"].encode("utf-8")
         target = root / pointer["ref"]

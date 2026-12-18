@@ -70,7 +70,6 @@ class WorktreeLeaseTests(unittest.TestCase):
         self.assertFalse((self.root / lease.REF).exists())
 
 
-@unittest.skipUnless(default_live_enabled(), "Harness occupant tests require active v6")
 class HarnessOccupantTests(unittest.TestCase):
     """Exercise the real shared guard and exact owner checks without a live OMP session."""
     def setUp(self):
@@ -90,8 +89,14 @@ class HarnessOccupantTests(unittest.TestCase):
         self.runtime.mkdir(parents=True)
 
     def state_for(self, workflow):
-        identity = lease.identity_pointer(self.root, workflow)
-        lease.enroll(self.root, workflow, identity)
+        folder = self.runtime / (workflow + "-evidence")
+        folder.mkdir(parents=True, exist_ok=True)
+        git_dir = Path((self.root / ".git").read_text().strip().removeprefix("gitdir: ")).resolve()
+        common_dir = (git_dir / (git_dir / "commondir").read_text().strip()).resolve()
+        raw = canonical_bytes({"worktree": str(self.root.resolve()), "git_dir": str(git_dir), "common_dir": str(common_dir)})
+        identity_path = folder / "core-worktree-identity.json"
+        identity_path.write_bytes(raw)
+        identity = {"ref": identity_path.relative_to(self.root).as_posix(), "sha256": digest_bytes(raw)}
         state = {"workflow_id": workflow, "current_state": "COMPLETED",
                  "workflow_definition_version": 6, "workflow_name": "wf_feature_development",
                  "execution": {"project_knowledge": {"contract_profile": "knowledge-core/harness-v1",
@@ -113,119 +118,24 @@ class HarnessOccupantTests(unittest.TestCase):
         (self.root / ref).write_bytes(raw)
         return {"diagnostic": {"ref": ref, "sha256": digest_bytes(raw)}}
 
-    def test_foreign_occupant_refused_after_terminal_cleanup_crash(self):
-        from knowledge_recovery_control import retained_binding, recover_binding
-        first = self.state_for("w1")
-        first_pin = lease.expected_occupant(self.root, first)
-        binding = self.save_binding("w1")
-        before = binding.read_bytes()
-        ref = ".agents/orchestration/runtime/w1.json"
-        expected = digest_bytes((self.root / ref).read_bytes())
-        with patch("knowledge_recovery_control.historical"):
-            diagnostic = retained_binding(self.root, first, {})["diagnostic"]
-            request = self.save_diagnostic("w1", diagnostic)
-            # Simulate the crash after occupant unlink but before binding unlink.
-            lease.remove_occupant(self.root, first_pin)
-            second = self.state_for("w2")
-            second_pin = lease.expected_occupant(self.root, second)
-            with self.assertRaisesRegex(CheckError, "occupant replaced"):
-                retained_binding(self.root, first, {})
-            with self.assertRaisesRegex(CheckError, "occupant replaced"):
-                recover_binding(self.root, ref, expected, request)
-            self.assertEqual(binding.read_bytes(), before)
-            self.assertEqual(lease.occupant_pointer(self.root), second_pin)
-
-            # A retained diagnostic naming the successor is not cleanup authority,
-            # even after the original binding has disappeared.
-            binding.unlink()
-            request = self.save_diagnostic("w1", {**diagnostic, "occupant": second_pin})
-            with self.assertRaisesRegex(CheckError, "does not identify"):
-                recover_binding(self.root, ref, expected, request)
-            self.assertEqual(lease.occupant_pointer(self.root), second_pin)
-
-    def test_exact_binding_recovery_is_idempotent(self):
+    def test_shared_checkout_exact_binding_recovery_is_idempotent(self):
         from knowledge_recovery_control import retained_binding, recover_binding
         state = self.state_for("w1")
         binding = self.save_binding("w1")
         ref = ".agents/orchestration/runtime/w1.json"
         expected = digest_bytes((self.root / ref).read_bytes())
+        occupant = self.runtime / ".knowledge-core-worktree-occupant.json"
+        occupant.write_bytes(b"{foreign legacy bytes")
+        before = occupant.read_bytes()
         with patch("knowledge_recovery_control.historical"):
-            request = self.save_diagnostic("w1", retained_binding(self.root, state, {})["diagnostic"])
-            self.assertEqual(recover_binding(self.root, ref, expected, request)["outcome"], "binding_recovered")
-            self.assertFalse(binding.exists())
-            self.assertIsNone(lease.occupant_pointer(self.root))
-            self.assertEqual(recover_binding(self.root, ref, expected, request)["outcome"], "binding_already_recovered")
-
-    def test_retained_cancellation_refuses_same_worktree_successor_after_release(self):
-        state = self.state_for("w1")
-        original_pin = lease.expected_occupant(self.root, state)
-        resolution_ref = ".agents/orchestration/runtime/w1-evidence/retained-resolution.json"
-        raw = canonical_bytes({"outcome": "interrupted",
-                               "retained_disposition": {"ref": "retained.json", "sha256": "a"*64}})
-        (self.root / resolution_ref).write_bytes(raw)
-        state["current_state"] = "CANCELLED"
-        state["status"] = "cancelled"
-        state["execution"]["project_knowledge"]["boundary_history"] = [
-            {"ref": resolution_ref, "sha256": digest_bytes(raw)}]
-        state_path = self.runtime / "w1.json"
-        state_path.write_bytes(canonical_bytes(state))
-        before = state_path.read_bytes()
-        lease.remove_occupant(self.root, original_pin)
-        self.assertIsNone(lease.occupant_pointer(self.root))
-        with self.assertRaisesRegex(CheckError, "Worktree quarantined by retained cancellation"):
-            lease.enroll(self.root, "w2", lease.identity_pointer(self.root, "w2"))
-        self.assertEqual(state_path.read_bytes(), before)
-        self.assertEqual((self.root / resolution_ref).read_bytes(), raw)
-        self.assertIsNone(lease.occupant_pointer(self.root))
-        self.assertFalse((self.runtime / "w2-evidence").exists())
-
-    def test_vp038_competing_process_cannot_take_held_occupant_guard(self):
-        import sys
-        from runtime_state_publication import publication_guard
-        state = self.state_for("w1")
-        pin = lease.expected_occupant(self.root, state)
-        scripts = str(Path(lease.__file__).parent)
-        code = """
-import sys
-from pathlib import Path
-sys.path.insert(0, sys.argv[1])
-from knowledge_worktree import enroll, identity_pointer
-root = Path(sys.argv[2])
-try:
-    enroll(root, "w2", identity_pointer(root, "w2"))
-except FileExistsError:
-    sys.exit(73)
-sys.exit(0)
-"""
-        with publication_guard(self.root / lease.OCCUPANT):
-            proc = subprocess.run([sys.executable, "-c", code, scripts, str(self.root)],
-                                  capture_output=True, text=True, timeout=30)
-            self.assertEqual(proc.returncode, 73, proc.stdout + proc.stderr)
-            self.assertEqual(lease.occupant_pointer(self.root), pin)
-        self.assertTrue(lease.remove_occupant(self.root, pin))
-        proc = subprocess.run([sys.executable, "-c", code, scripts, str(self.root)],
-                              capture_output=True, text=True, timeout=30)
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertEqual(lease.occupant_pointer(self.root)["sha256"],
-                         digest_bytes(lease.occupant_bytes("w2", lease.identity_pointer(self.root, "w2"))))
-
-    def test_shared_guard_excludes_enrollment_and_cleanup(self):
-        from runtime_state_publication import publication_guard
-        state = self.state_for("w1")
-        pin = lease.expected_occupant(self.root, state)
-        with publication_guard(self.root / lease.OCCUPANT):
-            with self.assertRaises(FileExistsError):
-                lease.remove_occupant(self.root, pin)
-            with self.assertRaises(FileExistsError):
-                lease.enroll(self.root, "w2", lease.identity_pointer(self.root, "w2"))
-        self.assertEqual(lease.occupant_pointer(self.root), pin)
-        self.assertTrue(lease.remove_occupant(self.root, pin))
-        self.assertFalse(lease.remove_occupant(self.root, pin))
-        second = self.state_for("w2")
-        with self.assertRaisesRegex(CheckError, "occupant replaced"):
-            lease.remove_occupant(self.root, pin)
-        self.assertEqual(lease.occupant_pointer(self.root), lease.expected_occupant(self.root, second))
-
+            try:
+                request = self.save_diagnostic("w1", retained_binding(self.root, state, {})["diagnostic"])
+                self.assertEqual(recover_binding(self.root, ref, expected, request)["outcome"], "binding_recovered")
+                self.assertFalse(binding.exists())
+                self.assertEqual(recover_binding(self.root, ref, expected, request)["outcome"], "binding_already_recovered")
+            except CheckError as exc:
+                self.fail("legacy checkout bytes vetoed exact binding cleanup: " + str(exc))
+        self.assertEqual(occupant.read_bytes(), before)
 
 class OrdinaryIndexTests(unittest.TestCase):
     def test_acceptance_requires_unique_matching_index_and_report(self):

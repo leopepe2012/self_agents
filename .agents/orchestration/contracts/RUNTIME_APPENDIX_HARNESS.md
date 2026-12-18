@@ -1,6 +1,6 @@
 # Runtime — Harness
 
-**Loading condition:** Pinned Harness, proposed admission or occupancy, observation or correction.
+**Loading condition:** Pinned Harness, proposed admission, observation or correction.
 
 Orchestrator only. Apply with [RUNTIME](./RUNTIME_CONTRACT.md). No fresh enrollment. Harness correction limits
 do not apply to S.
@@ -9,14 +9,15 @@ do not apply to S.
 
 `knowledge-core/harness-v1` is a separate raw profile, distinct from [S](./RUNTIME_APPENDIX_S.md#s-flexible-guard-profile-creation-disabled). `HARNESS_ENROLLMENT_ENABLED` remains false. Fresh workflows stay unprofiled. Existing pinned harness instances continue every prepare/arm/claim/resolve/commit/correction/refusal/transition/complete/release/recovery operation when enrollment is off. R0 readers/diagnostics are staged only: installed acceptance/restart (TASK-013) and explicit default activation/restart (TASK-017) need separate authorization. Rollback switches enrollment off and drains/releases existing instances before downgrading below this reader. Never delete old evidence to downgrade.
 
-Harness bootstrap requires a linked worktree and no other nonterminal runtime of any kind. Under the state
-lock it writes exact immutable Git identity, creates the exclusive occupant, then CAS-publishes the fragment.
-Crash after identity/occupant is resumed by the same pristine workflow and identical bytes; pristine reservation
-has no cancellation or timeout takeover. Bind, prepare and settlement recheck identity/occupant. Release
-compares exact diagnostic-pinned bytes, removes occupant then binding, and tolerates already absent expected
-records; replaced occupants refuse without deletion. Terminal no-binding cleanup uses `core-recover-occupant`.
-Non-owners keep reads and thinker/UIUX tasks, not writes or other tasks. Apply core worktree and tool
-admission for session identity.
+Independent workflows may share a primary or linked Git checkout. Bootstrap and replay use workflow locks,
+not linked topology, occupancy scans or cancellation quarantine. Preserve legacy state pins and evidence;
+never consult, replace or delete a checkout occupant, lease or Git identity file for admission or release.
+A cancelled workflow's edits remain in the tree. Sharing does not isolate concurrent edits or establish attribution.
+
+One main session selects one workflow. Bind and terminal release verify the actual session and effective
+owner; see [confirmed takeover](./RUNTIME_APPENDIX_RECOVERY.md#confirmed-main-session-takeover).
+Route corrections by selected parent or registered dispatch, exact boundary, claim, admission and started
+child identity. Ambiguity, nested execution and writes outside the correction allocation refuse.
 
 Harness POST tester attempt 2 may use an unreserved ID only in TESTING after an accepted designated writer
 preceding a genuine failed ordinary return under the same slot/intent/role/state. Enabled nonempty harness

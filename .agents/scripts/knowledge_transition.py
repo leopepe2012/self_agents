@@ -268,10 +268,8 @@ def settled_frontier(root,state, *, own_lock=None, guard=None):
                                   "plan_control_window","partial_recovery","correction_boundary","correction_claim")):
         reject("Idle stop requires settled core work")
     worktree.require_parent_idle(root,workflow)
-    if (optional_regular_path(root,worktree.REF) is not None
-            or optional_regular_path(root,f".agents/orchestration/runtime/{workflow}-bootstrap.lock") is not None):
-        reject("Idle stop requires no retained worktree lease or bootstrap lock")
-    worktree.verify_identity(root,state)
+    if optional_regular_path(root,f".agents/orchestration/runtime/{workflow}-bootstrap.lock") is not None:
+        reject("Idle stop requires no retained bootstrap lock")
     closed(root,workflow,k)
     from knowledge_recovery import s_idle_evidence
     s_idle_evidence(root,state,own_lock=own_lock,guard=guard)

@@ -483,9 +483,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--state", required=True)
     parser.add_argument("--core-request",help="immutable request/source evidence; use core-request-build and core-request-preflight for non-authorizing previews")
     parser.add_argument("--expected-state-sha256", type=sha_arg,help="exact canonical state preimage; conflict requires reload/reconciliation, not blind retry")
-    parser.add_argument("--publish-operation", choices=("amend-staging-schedule", "correction-arm", "correction-claim", "correction-commit", "uncorrectable", "recover-occupant", "extend-retry-budget", "record-correction-decision", "replace-decision", "index-result", "finalize-return", "record-indexed-hold", "record-finalization-hold", "request-stop", "redeliver", "reject-return", "bind", "arm", "commit", "review-arm", "review-commit", "no-start", "interrupted", "record-partial", "recover-parent", "recover-writer", "recover-lease", "recover-lock", "recover-binding", "recover-orphan-arm", "enroll-recovery-authority", "recover-owner", "recover-owner-cleanup", "claim", "complete"))
+    from knowledge_request_validation import PUBLISH_OPERATIONS
+    parser.add_argument("--publish-operation", choices=PUBLISH_OPERATIONS)
     parser.add_argument("--phase", choices=("bootstrap", "bootstrap-publish", "scope-plan", "plan", "preflight", "result", "review", "complete", "verify", "native-enrollment-check",
-                                         "core-correction-prepare", "core-correction-resolve", "core-uncorrectable", "core-admission-refusal", "core-recover-occupant", "core-prepare", "core-arm", "core-resolve", "core-commit",
+                                         "core-correction-prepare", "core-correction-resolve", "core-uncorrectable", "core-admission-refusal", "core-prepare", "core-arm", "core-resolve", "core-commit",
                                          "core-review-prepare", "core-review-arm", "core-review-resolve",
                                          "core-review-commit", "core-complete", "core-no-start", "core-recovery-status", "core-interrupted", "core-record-partial", "core-recover-parent", "core-recover-writer", "core-recover-lock", "core-recover-binding", "core-recover-orphan-arm", "core-observe-owner-recovery", "core-history", "core-reject-return", "core-request-build", "core-request-preflight", "activation-plan", "activation-intent", "activation-publish", "transition-publish", "ordinary-publish"), required=True)
     parser.add_argument("--preflight-operation",choices=("transition-publish","ordinary-publish","activation-plan","activation-intent","core-prepare","core-review-prepare","amend-staging-schedule","finalize-return","record-correction-decision","replace-decision","extend-retry-budget"))
@@ -536,7 +537,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.state != f".agents/orchestration/runtime/{workflow}.json":
                 refuse("Core operation requires canonical state reference")
             journal(root,state)
-        if kind == "core" and args.phase == "activation-publish" and state.get("current_state") in TERMINAL and args.publish_operation not in ("recover-lock","recover-binding","recover-occupant"):
+        if kind == "core" and args.phase == "activation-publish" and state.get("current_state") in TERMINAL and args.publish_operation not in ("recover-lock","recover-binding"):
             refuse("Historical state is read-only except exact control cleanup")
         if args.phase != "scope-plan" and (args.control_path or args.staging_ref or args.verification_revision):
             refuse("Scope arguments apply only to staged scope-plan")
@@ -687,10 +688,6 @@ def main(argv: list[str] | None = None) -> int:
                 elif args.phase=="core-admission-refusal":
                     from knowledge_recovery import admission_refusal
                     output.update(admission_refusal(root,state,request))
-                    operation=None
-                elif args.phase=="core-recover-occupant":
-                    from knowledge_worktree import recover_occupant
-                    output.update(recover_occupant(root,state,request))
                     operation=None
                 elif args.phase=="core-reject-return":
                     from knowledge_return_rejection import proposal

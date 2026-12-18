@@ -350,7 +350,6 @@ def bind_checked(root, state, request):
     from knowledge_request_validation import validate_request
     validate_request("activation-intent",request)
     k, workflow = candidate(root, state)
-    worktree.verify_identity(root, state)
     if state["current_state"] not in PLAN_STATES:
         reject("Binding requires planning/approval state")
     if k.get("outstanding_boundary") or k.get("expected_review") or k.get("dispatch_claim") or k.get("plan_control_window"):
@@ -736,18 +735,6 @@ def publish_update(root, state_ref, expected_sha, operation, request):
         if operation in ("recover-owner","recover-owner-cleanup"):
             from knowledge_owner_recovery import publish
             return publish(root,state_ref,expected_sha,operation,request)
-        if operation == "recover-occupant":
-            state = strict_json(read_expected_state(root,state_ref,expected_sha),state_ref,"activation_integration_invalid")
-            if state_ref != f".agents/orchestration/runtime/{state.get('workflow_id')}.json":
-                reject("Expected canonical state reference")
-            ignored_runtime_ref(root,state["workflow_id"],state_ref)
-            with state_lock(root/state_ref,expected_sha,operation=operation):
-                proposal = worktree.recover_occupant(root,state,request)
-                if "diagnostic" not in request:
-                    reject("Persist occupant recovery diagnostic before publication")
-                removed = worktree.remove_occupant(root,proposal["diagnostic"]["occupant"])
-                return {"outcome":"occupant_recovered" if removed else "occupant_already_recovered",
-                        "diagnostic":request["diagnostic"],"transition_authorized":False}
         if operation in ("recover-lock","recover-binding"):
             from knowledge_recovery_control import recover_lock,recover_binding
             return {"recover-lock":recover_lock,"recover-binding":recover_binding}[operation](root,state_ref,expected_sha,request)

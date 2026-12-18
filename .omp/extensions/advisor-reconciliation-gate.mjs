@@ -117,13 +117,13 @@ export default function advisorReconciliationGate(pi) {
   if (typeof pi.registerTool === 'function' && pi.zod) {
     pi.registerTool({
       name: 'knowledge_core_bind', label: 'Bind Knowledge Core Workflow',
-      description: 'Initialize and bind this actual main session to a fresh staged v6 delivery workflow before its first child. Independent of advisor checkpoint.',
+      description: 'Bind this main session to a staged v6 delivery workflow. To take over, confirm in the UI that the old session and all its children have stopped. Partial edits are kept. No checkpoint/enforce takeover.',
       loadMode: 'essential', approval: 'exec',
       parameters: pi.zod.object({workflow_id:pi.zod.string().regex(/^[A-Za-z0-9_-]{1,80}$/)}),
       async execute(_id,params,signal,_onUpdate,ctx) {
         try {
           if (signal?.aborted) throw new Error('cancelled');
-          const value=coreTask.bind(params?.workflow_id,ctx);
+          const value=await coreTask.interactiveBind(params?.workflow_id,ctx,signal);
           return {content:[{type:'text',text:JSON.stringify(value)}],details:value};
         } catch(error) {
           return {isError:true,content:[{type:'text',text:'knowledge_core_bind: '+error.message}]};
@@ -135,7 +135,7 @@ export default function advisorReconciliationGate(pi) {
   if (typeof pi.registerTool === 'function' && pi.zod) {
     pi.registerTool({
       name:'knowledge_core_release',label:'Release Knowledge Core Binding',
-      description:'Release only this main session binding after verified terminal core history and no unresolved lease. Does not erase evidence.',
+      description:'Release only this main session binding after verified terminal core history and no unresolved workflow controls. Does not erase evidence.',
       loadMode:'essential',approval:'exec',
       parameters:pi.zod.object({workflow_id:pi.zod.string().regex(/^[A-Za-z0-9_-]{1,80}$/)}),
       async execute(_id,params,signal,_onUpdate,ctx) {

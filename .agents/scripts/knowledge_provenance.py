@@ -326,7 +326,14 @@ def verify(root,state,intents,intent_refs,ordered,records,*,effective=None):
             from knowledge_owner_recovery import lineage_authority,transfers
             chain=transfers(root,workflow,k,historical=True)
             epoch=value.get("owner_epoch")
-            if type(epoch) is not int or not 0<=epoch<=len(chain) or value["native_owner"]!=(chain[epoch-1][1]["new_owner"] if epoch else lineage_authority(root,workflow,k,historical=True)["initial_owner"]):
+            if "owner_epoch" not in value:
+                from knowledge_owner_recovery import pre_pin_owner
+                expected=pre_pin_owner(root,workflow,k,"intent_provenance",ref,historical=True)
+            elif type(epoch) is int and 0<=epoch<=len(chain):
+                expected=chain[epoch-1][1]["new_owner"] if epoch else lineage_authority(root,workflow,k,historical=True)["initial_owner"]
+            else:
+                reject("Invalid historical intent ownership epoch")
+            if value["native_owner"]!=expected:
                 reject("Historical intent owner differs from recovery epoch")
         values[digest]=value
         prior=value

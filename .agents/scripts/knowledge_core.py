@@ -166,6 +166,12 @@ def _closed(root, workflow, k, *, historical=False):
             read(normalized_ordinary["ordinary_snapshot"] if normalized_ordinary else entry["diagnostic"])
         if "infrastructure_evidence" in entry and (not profiled or entry["outcome"]!="interrupted"):
             reject("Infrastructure evidence requires an S interrupted resolution")
+        cessation=("external_cessation","operator_cessation","takeover_cessation")
+        takeover=entry.get("takeover_cessation") is not None
+        if "partial_mutation" in entry and not takeover:
+            reject("Continuation delta requires confirmed takeover")
+        if takeover and any(key in entry for key in ("partial_recovery","retained_disposition","infrastructure_evidence")):
+            reject("Takeover cannot claim restoration, cancellation or infrastructure absence")
         if entry.get("partial_recovery") is not None and entry["outcome"]!="interrupted":
             reject("Partial mutation cannot be attached to an ordinary/no-start resolution")
         if entry.get("retained_disposition") is not None and entry["outcome"]!="interrupted":
@@ -194,13 +200,13 @@ def _closed(root, workflow, k, *, historical=False):
                     or diagnostic.get("workflow_id")!=workflow or diagnostic.get("boundary")!=entry["boundary"]
                     or diagnostic.get("dispatch_id")!=boundary["dispatch_id"]
                     or diagnostic.get("native_lifecycle")!=entry.get("native_lifecycle")
-                    or (not entry.get("external_cessation") and not entry.get("operator_cessation") and (entry.get("native_lifecycle") or {}).get("status") not in ("completed","failed","aborted"))
+                    or (not any(entry.get(key) for key in cessation) and (entry.get("native_lifecycle") or {}).get("status") not in ("completed","failed","aborted"))
                     or diagnostic.get("outcome")!="interrupted"
-                    or entry.get("claim") is None
+                    or (entry.get("claim") is None and not takeover)
                     or any(entry.get(field) is not None for field in ("receipt","return","acceptance"))):
                 reject("Invalid interrupted execution diagnostic")
-            if (diagnostic.get("external_cessation")!=entry.get("external_cessation")
-                    or diagnostic.get("operator_cessation")!=entry.get("operator_cessation")):
+            if (any(diagnostic.get(key)!=entry.get(key) for key in (*cessation,"partial_mutation"))
+                    or (takeover and ("restored_baseline" in diagnostic or "restored_baseline" in entry))):
                 reject("Interrupted cessation evidence differs")
             if ("infrastructure_evidence" in diagnostic)!=("infrastructure_evidence" in entry) or diagnostic.get("infrastructure_evidence")!=entry.get("infrastructure_evidence"):
                 reject("Interrupted infrastructure evidence differs")
@@ -214,7 +220,7 @@ def _closed(root, workflow, k, *, historical=False):
                         reject("Only tester interruption can retain a sealed delivery")
                     retained=delivery_chain(root,workflow,boundary,revision,historical=historical)[-1][1]
                     if (retained["boundary"]!=entry["boundary"] or retained["claim"]!=entry["claim"]
-                            or diagnostic.get("restored_baseline")!=boundary["baseline"]
+                            or (not takeover and diagnostic.get("restored_baseline")!=boundary["baseline"])
                             or not isinstance(diagnostic.get("return_unavailable_reason"),str)
                             or not diagnostic["return_unavailable_reason"].strip()):
                         reject("Interrupted delivery recovery differs from original claim or restoration")
@@ -264,7 +270,7 @@ def _closed(root, workflow, k, *, historical=False):
                 reject("Historical dispatch claim differs from resolution")
         if boundary.get("native_owner") is not None and entry.get("claim") is not None and entry.get("native_lifecycle") is None:
             reject("Bound historical claim lacks native lifecycle")
-        if entry.get("external_cessation") is not None or entry.get("operator_cessation") is not None:
+        if any(entry.get(key) is not None for key in cessation):
             if entry["outcome"]!="interrupted" or entry.get("partial_recovery") is not None:
                 reject("External cessation cannot establish ordinary/no-start result")
             from knowledge_owner_recovery import verify_abandoned
@@ -960,7 +966,6 @@ def prepare(root, state, request, *, review=False):
     from knowledge_recovery import require_unfenced
     require_unfenced(root,workflow)
     worktree.require_parent_idle(root,workflow)
-    worktree.verify_identity(root, state)
     if k.get("outstanding_boundary") is not None or k.get("expected_review") is not None or k.get("dispatch_claim") is not None:
         reject("Outstanding boundary or dispatch claim must be resolved first")
     records = closed(root, workflow, k)
@@ -1410,7 +1415,7 @@ def resolve(root,state,request,*,review=False,normalize=False):
             corrected_selection(root, workflow, lineage, resolution["boundary"], selected)
         proposal["resolution"]["context_observation"] = observation
     elif s_profile(k):
-        # Native S lineage: verified child identity and corrected selection, never a forged Harness occupant.
+        # Native S lineage requires verified child identity and corrected selection.
         from knowledge_return_correction import verify_lineage, verified_selection
         resolved = proposal["resolution"]
         lineage = k.get("correction_lineage", {}).get(resolved["dispatch_id"], [])
@@ -1444,7 +1449,6 @@ def resolve(root,state,request,*,review=False,normalize=False):
 
 def _resolve(root, state, request, *, review=False, normalize=False):
     k, intent, workflow = context(root, state)
-    worktree.verify_identity(root, state)
     worktree.require_parent_idle(root,workflow)
     closed(root, workflow, k)
     key = "expected_review" if review else "outstanding_boundary"
@@ -1703,7 +1707,6 @@ def verify_finalization_before_cas(root,state,request,proposal,expected_sha):
     closed(root,workflow,proposal["project_knowledge"])
     _live_authority(root, state, intent, boundary=boundary,
                     refusal="Finalization owner or intent provenance changed before CAS")
-    worktree.verify_identity(root,state)
     worktree.require_parent_idle(root,workflow)
     if for_resolution(root,workflow,active,boundary,claim)!=resolution.get("native_lifecycle"):
         reject("Finalization lifecycle changed before CAS")
@@ -1726,7 +1729,6 @@ def finalize_return(root, state, request, *, expected_sha):
     k, intent, workflow = context(root, state)
     if ("context_observation" in request)!=harness_profile(k):
         reject("Finalization context observation requires the pinned harness profile")
-    worktree.verify_identity(root, state)
     worktree.require_parent_idle(root, workflow)
     if k.get("outstanding_boundary") and k.get("expected_review"):
         reject("Ambiguous outstanding finalization boundaries")

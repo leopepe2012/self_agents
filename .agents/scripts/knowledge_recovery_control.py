@@ -13,17 +13,17 @@ from knowledge_bootstrap import _sync_dir
 from knowledge_core import pointer,context,prepare,REVIEW,same_reconciliation
 from knowledge_lifecycle import binding_ref,current_binding,inspect_lifecycle
 from knowledge_recovery import historical
+from knowledge_request_validation import PUBLISH_OPERATIONS
 from workflow_definition import requires_default,TERMINAL
 from runtime_state_publication import (LOCK_CONTRACT,lock_path,guard_path,
     publication_guard,state_lock,check_expected,read_expected_state)
 import knowledge_worktree as worktree
 
 PREFIX=".agents/orchestration/runtime/"
-OPERATIONS={"bind","arm","review-arm","claim","commit","review-commit","complete","request-stop","finalize-return","record-indexed-hold","record-finalization-hold",
-            "no-start","interrupted","record-partial","recover-parent","recover-writer",
-            "recover-lease","recover-orphan-arm","recover-binding","bootstrap-publish",
-            "transition-publish","ordinary-publish","tester-stage","enroll-recovery-authority","recover-owner","recover-owner-cleanup",
-            "recover-occupant","correction-arm","correction-claim","correction-commit","uncorrectable"}
+OPERATIONS=(set(PUBLISH_OPERATIONS)-{"recover-lock"}) | {
+    "bootstrap-publish","transition-publish","ordinary-publish","tester-stage","bind-takeover",
+    "recover-occupant",  # Historical structured lock only; not a dispatchable operation.
+}
 
 
 def reject(message):
@@ -48,32 +48,82 @@ def control_ref(root,target):
     return ref
 
 
-def lock_observation(root,state,guard):
+def validate_lock_record(value,state_name,guard,*,bootstrap):
+    if (not isinstance(value,dict) or set(value)!={"contract","state_name","expected_state_sha256",
+            "operation","boundary","guard_token","token"}
+            or value["contract"]!=LOCK_CONTRACT or value["state_name"]!=state_name
+            or not isinstance(guard,str) or not re.fullmatch(r"[0-9a-f]{32}",guard)
+            or not isinstance(value["operation"],str) or value["operation"] not in OPERATIONS
+            or value["guard_token"]!=guard
+            or (bootstrap and value["operation"]!="bootstrap-publish")
+            or not isinstance(value["expected_state_sha256"],str)
+            or not re.fullmatch(r"[0-9a-f]{64}",value["expected_state_sha256"])
+            or not isinstance(value["token"],str) or not re.fullmatch(r"[0-9a-f]{32}",value["token"])):
+        reject("Unattributable/legacy publication lock; retain for offline review")
+
+
+def lock_observation(root,state,guard,*,bootstrap=False):
     workflow,ref,target=identity(root,state)
     raw=evidence_bytes(root,ref)
     if strict_json(raw,ref,"core_control_recovery_invalid")!=state:
         reject("Runtime state changed during lock recovery")
-    lock_ref=control_ref(root,lock_path(target))
+    lock_ref=control_ref(root,target.with_name(workflow+"-bootstrap.lock") if bootstrap else lock_path(target))
     lock_raw=evidence_bytes(root,lock_ref)
     value=strict_json(lock_raw,lock_ref,"core_control_recovery_invalid")
-    if (not isinstance(value,dict) or set(value)!={"contract","state_name","expected_state_sha256",
-            "operation","boundary","guard_token","token"}
-            or value["contract"]!=LOCK_CONTRACT or value["state_name"]!=target.name
-            or value["operation"] not in OPERATIONS or value["guard_token"]!=guard
-            or not re.fullmatch(r"[0-9a-f]{64}",value["expected_state_sha256"])
-            or not re.fullmatch(r"[0-9a-f]{32}",value["token"])):
-        reject("Unattributable/legacy publication lock; retain for offline review")
+    validate_lock_record(value,target.name,guard,bootstrap=bootstrap)
     if "project_knowledge" not in state.get("execution", {}):
         if value["operation"] != "bootstrap-publish":
             reject("Unenrolled state permits only exact bootstrap publication lock recovery")
         from knowledge_bootstrap import verify_initial
         verify_initial(root, ref, state)
-    lease=None
-    if optional_regular_path(root,worktree.REF) is not None:
-        lease={"ref":worktree.REF,"sha256":digest_bytes(evidence_bytes(root,worktree.REF))}
     return {"contract":"knowledge-core-lock-recovery/v1","workflow_id":workflow,
             "state_sha256":digest_bytes(raw),"lock":{"ref":lock_ref,"sha256":digest_bytes(lock_raw)},
-            "record":value,"lease":lease}
+            "record":value}
+
+
+def takeover_locks(root,state,*,confirmed=None,committed=None):
+    """Observe both names together; only a matching confirmation permits removal."""
+    workflow,ref,target=identity(root,state)
+    paths=(lock_path(target),target.with_name(workflow+"-bootstrap.lock"))
+    if not any(optional_regular_path(root,p.relative_to(root).as_posix()) for p in paths):
+        if confirmed:
+            reject("Retained lock disappeared during confirmation")
+        return []
+    control_ref(root,guard_path(target))
+    with publication_guard(target,create=False) as guard:
+        observed=[]
+        for bootstrap,path in enumerate(paths):
+            if optional_regular_path(root,path.relative_to(root).as_posix()) is None:
+                continue
+            diagnostic=lock_observation(root,state,guard,bootstrap=bootstrap)
+            record=diagnostic["record"]
+            if committed is not None:
+                # The original CAS used the preimage. A subsequent cleanup
+                # locks the unchanged committed state without a boundary.
+                original=(record["operation"]=="bind-takeover"
+                          and record["expected_state_sha256"]==committed["state_sha256"]
+                          and record["boundary"]==committed["boundary"])
+                cleanup=(record["operation"]=="recover-owner-cleanup"
+                         and record["expected_state_sha256"]==diagnostic["state_sha256"]
+                         and record["boundary"] is None)
+                if bootstrap or not (original or cleanup):
+                    reject("Retained lock is not the committed takeover or its cleanup")
+            elif record["expected_state_sha256"]!=diagnostic["state_sha256"]:
+                reject("Retained publication lock differs from current state")
+            observed.append(diagnostic)
+        if confirmed is None and committed is None:
+            return observed
+        if committed is None and observed!=confirmed:
+            reject("Retained publication controls changed during confirmation")
+        from knowledge_provenance import store
+        refs=[store(root,workflow,"owner-lock",d) for d in observed]
+        for d in observed:
+            check_expected(target,d["state_sha256"])
+            lock=d["lock"]
+            evidence_bytes(root,lock["ref"],lock["sha256"])
+            (root/lock["ref"]).unlink()
+            _sync_dir(target.parent)
+        return refs
 
 
 def retained_lock(root,state,request):
@@ -174,22 +224,8 @@ def retained_binding(root,state,request,*,under_lock=False):
                 "state_sha256":digest_bytes(evidence_bytes(root,ref)),
                 "binding":{"ref":binding_ref(root,workflow),"sha256":digest_bytes(evidence_bytes(root,binding_ref(root,workflow)))},
                 "owner":binding["session_sha256"]}
-    from workflow_definition import harness_profile
-    is_harness = harness_profile(state["execution"]["project_knowledge"])
-    if is_harness:
-        diagnostic["occupant"] = worktree.owned_occupant(root, state)
-    if "diagnostic" in request:
-        persisted = pointer(root,workflow,request["diagnostic"])
-        comparable = dict(diagnostic)
-        if is_harness and comparable.get("occupant") is None and persisted.get("occupant") is not None:
-            if persisted["occupant"] != worktree.expected_occupant(root, state):
-                raise CheckError("occupant_replaced", "Recovery diagnostic does not identify this workflow's occupant")
-            comparable["occupant"] = persisted["occupant"]
-        if comparable != persisted:
-            if diagnostic.get("occupant") != persisted.get("occupant"):
-                raise CheckError("occupant_replaced", "Worktree occupant replaced; nothing deleted")
-            reject("Binding recovery diagnostic differs from exact terminal binding")
-        diagnostic = persisted
+    if "diagnostic" in request and pointer(root,workflow,request["diagnostic"]) != diagnostic:
+        reject("Binding recovery diagnostic differs from exact terminal binding")
     return {"diagnostic":diagnostic,"transition_authorized":False}
 
 
@@ -205,18 +241,10 @@ def recover_binding(root,state_ref,expected,request):
             if (state["current_state"] not in TERMINAL or persisted.get("contract")!="knowledge-core-binding-recovery/v1"
                     or persisted.get("workflow_id")!=workflow or persisted.get("state_sha256")!=expected):
                 reject("Binding recovery diagnostic differs from terminal state")
-            from workflow_definition import harness_profile
-            if persisted.get("occupant") is not None:
-                if (not harness_profile(state["execution"]["project_knowledge"])
-                        or persisted["occupant"] != worktree.expected_occupant(root, state)):
-                    raise CheckError("occupant_replaced", "Recovery diagnostic does not identify this workflow's occupant")
-                worktree.remove_occupant(root,persisted["occupant"])
             return {"outcome":"binding_already_recovered","diagnostic":request["diagnostic"],"transition_authorized":False}
         result=retained_binding(root,state,request,under_lock=True)
         binding=result["diagnostic"]["binding"]
         evidence_bytes(root,binding["ref"],binding["sha256"])
-        if result["diagnostic"].get("occupant") is not None:
-            worktree.remove_occupant(root,result["diagnostic"]["occupant"])
         (root/binding["ref"]).unlink()
         _sync_dir(target.parent)
         return {"outcome":"binding_recovered","diagnostic":request["diagnostic"],

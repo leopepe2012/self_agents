@@ -307,6 +307,291 @@ class OperatorConsoleTests(unittest.TestCase):
         self.assertEqual((w.state_bytes(), w.raw(BINDING)), (state, binding))
 
 
+def registered_bind(case, w, *, answer=True, session=None, has_ui=True, kind="main", mutation=None, aborted=False, after_cas=None):
+    """Exercise the registered host tool, not a console or a handwritten recovery request."""
+    script = """
+import fs from 'node:fs';
+import path from 'node:path';
+import cp from 'node:child_process';
+import {syncBuiltinESMExports} from 'node:module';
+import {fileURLToPath} from 'node:url';
+const [extension,root,workflow,session,optionsJSON]=process.argv.slice(2);
+const options=JSON.parse(optionsJSON), tools=[];
+const scripts=fileURLToPath(new URL('../../.agents/scripts/',extension));
+const spawn=cp.spawnSync;
+// Route the real Python publisher to this checkout, without adding scripts to the observed fixture tree.
+cp.spawnSync=(command,args,opts={})=>{
+  if(/^python(?:3)?(?:\\.exe)?$/.test(command)) {
+    args=['-B',...args.map(arg=>typeof arg==='string'&&arg.startsWith('.agents/scripts/')
+      ?path.join(scripts,arg.slice('.agents/scripts/'.length)):arg)];
+    opts={...opts,env:{...process.env,...opts.env,PYTHONPATH:scripts}};
+    if(options.after_cas && args.includes('-c')) {
+      const fault="import os,json;from pathlib import Path;import knowledge_owner_recovery as recovery\\ndef crash_after_cas(root,state,k,record):\\n if "+JSON.stringify(options.after_cas)+"=='replace':\\n  marker=next(m for m in record['markers'] if m['ref'].endswith('core-parent-live.json'))\\n  (root/marker['ref']).write_bytes(b'foreign replacement after CAS')\\n os._exit(79)\\nrecovery.cleanup=crash_after_cas\\n";
+      const code=args.indexOf('-c');
+      args[code+1]=fault+args[code+1];
+    }
+    if(options.s_writer) {
+      const code=args.indexOf('-c'),script=args.findIndex(arg=>arg.endsWith('.py'));
+      if(code!==-1) {
+        args[code+1]='import workflow_definition;workflow_definition.S_PROFILE_WRITER_ENABLED=True;'+args[code+1];
+      } else if(script!==-1) {
+        args=['-B','-c',"import runpy,sys;import workflow_definition;workflow_definition.S_PROFILE_WRITER_ENABLED=True;script=sys.argv.pop(1);runpy.run_path(script,run_name='__main__')",...args.slice(script)];
+      }
+    }
+  }
+  return spawn(command,args,opts);
+};
+syncBuiltinESMExports();
+const {default:gate}=await import(extension);
+gate({zod:{object:shape=>({shape}),string:()=>({regex:pattern=>({pattern})})},
+  on:()=>{},events:{on:()=>{}},registerTool:tool=>tools.push(tool)});
+const prompts=[],signal={aborted:options.aborted};
+const ctx={cwd:root,agent:{kind:options.kind},hasUI:options.hasUI,
+  sessionManager:{getSessionFile:()=>session},
+  ui:{confirm:async (...args)=>{
+    prompts.push(args);
+    if(options.mutation) {
+      const target=path.join(root,options.mutation.ref);
+      fs.writeFileSync(target,options.mutation.raw);
+    }
+    if(options.answer==='abort') signal.aborted=true;
+    return options.answer==='abort' ? true : options.answer;
+  }}};
+const result=await tools.find(t=>t.name==='knowledge_core_bind')
+  .execute('takeover-call',{workflow_id:workflow},signal,()=>{},ctx);
+console.log(JSON.stringify({result,prompts}));
+"""
+    proc = subprocess.run(["node", "--input-type=module", "-", (REPO_ROOT / ".omp/extensions/advisor-reconciliation-gate.mjs").as_uri(),
+        str(w.root), w.workflow, str(session or w.new_session),
+        json.dumps({"answer": answer, "hasUI": has_ui, "kind": kind, "mutation": mutation, "aborted": aborted,
+                    "s_writer": importlib.import_module("workflow_definition").S_PROFILE_WRITER_ENABLED,
+                    "after_cas": after_cas})],
+        input=script, text=True, capture_output=True, encoding="utf-8", timeout=30)
+    case.assertEqual(proc.returncode, 0, proc.stderr)
+    return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
+def reopened_mutation(case, w, source):
+    script = """
+import {pathToFileURL} from 'node:url';
+const [module,root,session,source]=process.argv.slice(2);
+const {createCoreTaskGuard}=await import(pathToFileURL(module).href);
+const ctx={cwd:root,agent:{kind:'main'},sessionManager:{getSessionFile:()=>session}};
+const guard=createCoreTaskGuard();
+let attachError=null;
+try {guard.attach(ctx);} catch(error) {attachError=error.message;}
+const verdict=guard.guardWrite({toolName:'edit',input:{path:source}},ctx);
+console.log(JSON.stringify({verdict:verdict??null,attachError}));
+"""
+    proc = subprocess.run(["node", "--input-type=module", "-",
+        str(REPO_ROOT / ".agents/scripts/knowledge-core-task-guard.mjs"), str(w.root),
+        str(w.new_session), source], input=script, text=True, capture_output=True, encoding="utf-8", timeout=30)
+    case.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+    return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
+def checkout_inventory(root):
+    return {p.relative_to(root).as_posix(): p.read_bytes()
+            for p in root.rglob("*") if p.is_file() and ".git" not in p.relative_to(root).parts}
+
+
+class BindTakeoverTests(unittest.TestCase):
+    def test_bind_takeover_late_pin_preserves_binding_and_replays_effective_owner(self):
+        w = BoundWorkflow(self)
+        binding, history = w.raw(BINDING), w.load()["history"]
+        result = registered_bind(self, w)
+        self.assertFalse(result["result"].get("isError"), result)
+        self.assertEqual(len(result["prompts"]), 1)
+        prompt = " ".join(map(str, result["prompts"][0]))
+        self.assertIn(w.workflow, prompt)
+        self.assertRegex(prompt, "(?i)old session.*children.*stopped")
+        self.assertRegex(prompt, "(?i)partial.*kept")
+        state = w.load()
+        k = state["execution"]["project_knowledge"]
+        self.assertEqual(w.raw(BINDING), binding)
+        self.assertEqual(state["history"], history)
+        self.assertEqual(len(k["owner_transfers"]), 1)
+        self.assertIn("recovery_authority", k)
+        self.assertEqual(current_binding(w.root, w.workflow)["session_sha256"], w.new_owner)
+        again = registered_bind(self, w)
+        self.assertFalse(again["result"].get("isError"), again)
+        self.assertEqual(again["prompts"], [])
+        self.assertEqual(len(w.load()["execution"]["project_knowledge"]["owner_transfers"]), 1)
+        retired = registered_bind(self, w, session=w.old_session, answer=False)
+        self.assertTrue(retired["result"].get("isError"), retired)
+        self.assertEqual(current_binding(w.root, w.workflow)["session_sha256"], w.new_owner)
+
+    def test_bind_takeover_retired_owner_refuses_before_confirmation(self):
+        w = BoundWorkflow(self)
+        self.assertFalse(registered_bind(self, w)["result"].get("isError"))
+        before = checkout_inventory(w.root)
+        retired = registered_bind(self, w, session=w.old_session, answer=True)
+        self.assertTrue(retired["result"].get("isError"), retired)
+        self.assertEqual(retired["prompts"], [])
+        self.assertEqual(checkout_inventory(w.root), before)
+        self.assertEqual(current_binding(w.root, w.workflow)["session_sha256"], w.new_owner)
+
+    def test_bind_takeover_detached_unselected_transfer_blocks_second_workflow_until_rebind(self):
+        from types import SimpleNamespace
+        w = BoundWorkflow(self)
+        def workflow(name, owner):
+            policy = w.save(RUNTIME + name + "-evidence/knowledge-policy.json",
+                            json.loads(w.raw(w.load()["execution"]["project_knowledge"]["policy"]["ref"])))
+            state = {**w.load(), "workflow_id": name,
+                     "execution": {"project_knowledge": fragment(policy)}}
+            w.save(RUNTIME + name + ".json", state)
+            w.save(RUNTIME + name + "-evidence/core-session-binding.json", {
+                "contract": "knowledge-core-session-binding/v1", "workflow_id": name,
+                "state_ref": RUNTIME + name + ".json", "workspace": str(w.root.resolve()),
+                "session_sha256": owner})
+        detached, second = "detached-before-takeover", "second-takeover"
+        workflow(detached, w.new_owner)
+        second_owner = w.root / "second-original-main.jsonl"
+        second_owner.write_bytes(b"{}\n")
+        workflow(second, session_digest(second_owner))
+        script = """
+import {pathToFileURL} from 'node:url';
+const [scripts,root,session,workflow]=process.argv.slice(2);
+const {createCoreTaskGuard}=await import(pathToFileURL(scripts+'/knowledge-core-task-guard.mjs').href);
+const {publishSelection}=await import(pathToFileURL(scripts+'/advisor-session.mjs').href);
+const ctx={cwd:root,agent:{kind:'main'},sessionManager:{getSessionFile:()=>session}};
+const proof=createCoreTaskGuard().detachProof(workflow,ctx);
+console.log(JSON.stringify(publishSelection(root,session,workflow,'detach',[proof],null)));
+"""
+        detached_result = subprocess.run(["node", "--input-type=module", "-", str(SCRIPTS),
+            str(w.root), str(w.new_session), detached], input=script, capture_output=True,
+            text=True, encoding="utf-8", timeout=30)
+        self.assertEqual(detached_result.returncode, 0, detached_result.stdout + detached_result.stderr)
+        self.assertEqual(json.loads(detached_result.stdout)["action"], "detach")
+        crashed = registered_bind(self, w, after_cas="exit")
+        self.assertTrue(crashed["result"].get("isError"), crashed)
+        self.assertEqual(len(w.load()["execution"]["project_knowledge"]["owner_transfers"]), 1)
+        before = checkout_inventory(w.root)
+        other = SimpleNamespace(root=w.root, workflow=second, new_session=w.new_session)
+        refused = registered_bind(self, other, answer=True)
+        self.assertTrue(refused["result"].get("isError"), refused)
+        self.assertRegex(refused["result"]["content"][0]["text"],
+                         "committed takeover requires cleanup and explicit rebind")
+        self.assertEqual(checkout_inventory(w.root), before)
+        rebound = registered_bind(self, w)
+        self.assertFalse(rebound["result"].get("isError"), rebound)
+        self.assertEqual(rebound["prompts"], [])
+        self.assertEqual(len(w.load()["execution"]["project_knowledge"]["owner_transfers"]), 1)
+        self.assertEqual(current_binding(w.root, w.workflow)["session_sha256"], w.new_owner)
+
+    def test_bind_takeover_recovers_retained_return_and_index_publisher_locks(self):
+        from runtime_state_publication import publication_guard, LOCK_CONTRACT
+        for operation in ("reject-return", "index-result"):
+            with self.subTest(operation=operation):
+                w = BoundWorkflow(self)
+                target = w.root / w.state_ref
+                lock = target.with_name(w.workflow + "-core-update.lock")
+                with publication_guard(target) as token:
+                    lock.write_bytes(canonical_bytes({"contract": LOCK_CONTRACT, "state_name": target.name,
+                        "expected_state_sha256": sha256(w.state_bytes()), "operation": operation,
+                        "boundary": None, "guard_token": token, "token": "b"*32}))
+                result = registered_bind(self, w)
+                self.assertFalse(result["result"].get("isError"), result)
+                self.assertEqual(len(result["prompts"]), 1)
+                self.assertFalse(lock.exists())
+                self.assertEqual(current_binding(w.root, w.workflow)["session_sha256"], w.new_owner)
+
+    def test_bind_takeover_refusals_leave_exact_inventory_unchanged(self):
+        for label, options in (
+                ("decline", {"answer": False}), ("dismiss", {"answer": None}),
+                ("abort during prompt", {"answer": "abort"}), ("already aborted", {"aborted": True}),
+                ("missing UI", {"has_ui": False}), ("subagent", {"kind": "sub"})):
+            with self.subTest(label=label):
+                w = BoundWorkflow(self)
+                shutil.copytree(SCRIPTS, w.root / ".agents/scripts", ignore=shutil.ignore_patterns("__pycache__"))
+                before = checkout_inventory(w.root)
+                result = registered_bind(self, w, **options)
+                self.assertTrue(result["result"].get("isError"), result)
+                self.assertEqual(checkout_inventory(w.root), before)
+                self.assertEqual(len(result["prompts"]), 1 if label in ("decline", "dismiss", "abort during prompt") else 0)
+
+    def test_bind_takeover_recovers_both_attributable_lock_names(self):
+        from runtime_state_publication import publication_guard, LOCK_CONTRACT
+        w = BoundWorkflow(self)
+        state_path = w.root / w.state_ref
+        locks = []
+        with publication_guard(state_path) as token:
+            for suffix, operation in (("-core-update.lock", "arm"), ("-bootstrap.lock", "bootstrap-publish")):
+                target = state_path.with_name(w.workflow + suffix)
+                target.write_bytes(canonical_bytes({"contract": LOCK_CONTRACT, "state_name": state_path.name,
+                    "expected_state_sha256": sha256(w.state_bytes()), "operation": operation,
+                    "boundary": None, "guard_token": token, "token": "b"*32}))
+                locks.append(target)
+        foreign = state_path.with_name("other-core-update.lock")
+        foreign.write_bytes(b"foreign workflow lock\n")
+        result = registered_bind(self, w)
+        self.assertFalse(result["result"].get("isError"), result)
+        self.assertEqual(len(result["prompts"]), 1)
+        for target in locks:
+            self.assertFalse(target.exists(), target.name)
+        self.assertEqual(foreign.read_bytes(), b"foreign workflow lock\n")
+        self.assertEqual(current_binding(w.root, w.workflow)["session_sha256"], w.new_owner)
+
+    def test_bind_takeover_held_guard_refuses_without_touching_controls(self):
+        from runtime_state_publication import publication_guard
+        w = BoundWorkflow(self)
+        shutil.copytree(SCRIPTS, w.root / ".agents/scripts", ignore=shutil.ignore_patterns("__pycache__"))
+        with publication_guard(w.root / w.state_ref):
+            pass
+        before = checkout_inventory(w.root)
+        with publication_guard(w.root / w.state_ref):
+            result = registered_bind(self, w)
+            self.assertTrue(result["result"].get("isError"), result)
+        self.assertEqual(checkout_inventory(w.root), before)
+        self.assertEqual(current_binding(w.root, w.workflow)["session_sha256"], w.old_owner)
+
+    def test_bind_takeover_replaced_lock_during_confirmation_is_retained(self):
+        from runtime_state_publication import publication_guard, LOCK_CONTRACT
+        w = BoundWorkflow(self)
+        target = w.root / f"{RUNTIME}{w.workflow}-bootstrap.lock"
+        with publication_guard(w.root / w.state_ref) as token:
+            target.write_bytes(canonical_bytes({"contract": LOCK_CONTRACT, "state_name": w.workflow + ".json",
+                "expected_state_sha256": sha256(w.state_bytes()), "operation": "bootstrap-publish",
+                "boundary": None, "guard_token": token, "token": "b"*32}))
+        state = w.state_bytes()
+        result = registered_bind(self, w, mutation={"ref": target.relative_to(w.root).as_posix(), "raw": "replacement"})
+        self.assertEqual(len(result["prompts"]), 1)
+        self.assertTrue(result["result"].get("isError"), result)
+        self.assertEqual(target.read_bytes(), b"replacement")
+        self.assertEqual(w.state_bytes(), state)
+        self.assertEqual(current_binding(w.root, w.workflow)["session_sha256"], w.old_owner)
+
+    def test_bind_takeover_foreign_or_wrong_guard_lock_never_deletes_either_name(self):
+        from runtime_state_publication import publication_guard, LOCK_CONTRACT
+        for field, value in (("state_name", "foreign.json"), ("guard_token", "0"*32),
+                             ("operation", "not-bootstrap")):
+            with self.subTest(field=field):
+                w = BoundWorkflow(self)
+                shutil.copytree(SCRIPTS, w.root / ".agents/scripts", ignore=shutil.ignore_patterns("__pycache__"))
+                with publication_guard(w.root / w.state_ref) as token:
+                    for suffix, operation in (("-core-update.lock", "arm"), ("-bootstrap.lock", "bootstrap-publish")):
+                        record = {"contract": LOCK_CONTRACT, "state_name": w.workflow + ".json",
+                            "expected_state_sha256": sha256(w.state_bytes()), "operation": operation,
+                            "boundary": None, "guard_token": token, "token": "b"*32}
+                        if suffix == "-bootstrap.lock":
+                            record[field] = value
+                        (w.root / f"{RUNTIME}{w.workflow}{suffix}").write_bytes(canonical_bytes(record))
+                before = checkout_inventory(w.root)
+                result = registered_bind(self, w)
+                self.assertTrue(result["result"].get("isError"), result)
+                self.assertEqual(checkout_inventory(w.root), before)
+
+    def test_bind_takeover_malformed_lock_is_not_deleted(self):
+        w = BoundWorkflow(self)
+        target = w.root / f"{RUNTIME}{w.workflow}-bootstrap.lock"
+        target.write_bytes(b"{")
+        shutil.copytree(SCRIPTS, w.root / ".agents/scripts", ignore=shutil.ignore_patterns("__pycache__"))
+        before = checkout_inventory(w.root)
+        result = registered_bind(self, w)
+        self.assertTrue(result["result"].get("isError"), result)
+        self.assertEqual(checkout_inventory(w.root), before)
+
+
 class IdleTransferTests(unittest.TestCase):
     """PRE-O-006 (REQ-005, REQ-006, VP-005)."""
 

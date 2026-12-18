@@ -10,7 +10,7 @@ Separate leaving a workflow session from changing workflow authority, and separa
 
 - `workflow_session_detach` is main-only and uses canonical actual workspace/session identity: one native physical-path policy (case aliases and 8.3 names resolved), shared with the core guard, for selection, inventory, binding and lifecycle. Prove core and advisor associations separately, then commit one external selection generation. Never release or transfer an owner, clear a lease/claim/pending reviewer, erase history or infer a match from broken bytes.
 - Selection generations live under the workspace/session SHA-256 namespace in `.advisor-sessions`, outside workflow evidence. No-clobber publication, exclusive selection lock, previous digest and reread distinguish precommit failure from committed confirmation. Binding intents prevent partial publication from becoming implicit legacy selection. Stale detach cannot clear a later explicit bind.
-- Historical ledger discovery is not active selection. Reopen/admission/auto-bind and callbacks consult the durable head. Automatic runtime writes cannot resurrect a detached workflow; explicit reselect still verifies original authority and occupancy. Unresolved detached work excludes another writer in the same physical checkout, even without a Harness occupant.
+- Historical ledger discovery is not active selection. Reopen/admission/auto-bind and callbacks consult the durable head. Automatic runtime writes cannot resurrect a detached workflow. Explicit reselect verifies effective authority. Unresolved work, locks, markers and terminal audits constrain that workflow, not other workflows in the checkout. Ignore checkout controls. Core bind cannot transfer checkpoint/enforce ownership because the advisor ledger has no corresponding transfer.
 - D1–D5/D5b warn and record without advisor veto. Invalid/ambiguous sources grant no binding or ownership and remain byte-identical. Independent core preliminary/native/committed admission still runs, with one actual core claim on an allowed route. Unsafe reviewer/inventory updates are skipped, not independent native/core lifecycle.
 - Every warning occurrence is immutable `advisor-warning/v1`, with bounded reason, actual actor/call/lifecycle correlation and evidence fingerprints or explicit unavailable values. Unknown child ancestry remains unassigned; a corrupt ledger never establishes attribution. Store failure reports `not_persisted` and reopen-loss risk without blocking otherwise permitted work. No truncating ring buffer, transcript bodies or secret-bearing exception payloads belong in this journal.
 - Raw `check` still detects missing proof. A known-source checkpoint pass is not exhaustive coverage; enforce always retains `omp_runtime_certification_not_implemented`. No field or user choice certifies that gap.
@@ -57,6 +57,8 @@ A ledger cannot reliably journal its own corruption or failed write. Independent
 Installed OMP notification delivery, interactive/headless continuation, restart behavior, Windows/Linux process-barrier races and matching-revision CI remain independent acceptance work. This capability does not implement enforce certification, general deferral, extra retry budget, new recovery authority, automatic checkout provisioning or historical backfill.
 
 ## Change history
+
+- [Workflow-scoped settlement and takeover limits](../../../.agents/plans/2026-12-18-worktree-lock-removal/).
 
 - [Distinguished provisional S candidates from native inventory](../../../.agents/plans/2026-12-16-retire-b-f/).
 

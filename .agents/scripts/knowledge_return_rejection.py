@@ -376,7 +376,7 @@ def verify(root,workflow,boundary,resolution,*,historical=False):
     if (not is_rejected(resolution) or resolution.get("outcome")!="failed"
             or any(resolution.get(key) is not None for key in
                    ("receipt","return","acceptance","completed_review_cycle","review_report","result_candidate",
-                    "partial_recovery","external_cessation"))
+                    "partial_recovery","partial_mutation","external_cessation","operator_cessation","takeover_cessation"))
             or not resolution.get("claim") or (resolution.get("native_lifecycle") or {}).get("status") not in ("completed","failed","aborted")):
         reject("Rejected resolution cannot contain ordinary accepted evidence")
     d=read(resolution["diagnostic"])

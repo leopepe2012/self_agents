@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 from unittest.mock import patch
+from pathlib import Path
 
 from harness_evidence_fixture import (NativeEvidenceFixture, PREFIX, STATE_REF, WORKFLOW, OWNER, SCRIPTS)
 from workflow_definition import default_live_enabled
@@ -44,8 +45,12 @@ class CorrectionLifecycleTests(NativeEvidenceFixture):
         self.corrected = (self.header + "    - artifact_id: PRE-O-020\n      requirement_or_case_ids: [REQ-012, VP-031]\n"
                           "      observation: expected_red\n  blockers: []\n\x60\x60\x60\n").encode()
         self.save(self.report, self.original)
-        identity = worktree.identity_pointer(self.root, WORKFLOW)
-        worktree.enroll(self.root, WORKFLOW, identity)
+        git_dir = Path((self.root / ".git").read_text().strip().removeprefix("gitdir: ")).resolve()
+        common_dir = (git_dir / (git_dir / "commondir").read_text().strip()).resolve()
+        identity = self.save(PREFIX + "core-worktree-identity.json",
+                             {"worktree": str(self.root.resolve()), "git_dir": str(git_dir), "common_dir": str(common_dir)})
+        self.save(".agents/orchestration/runtime/.knowledge-core-worktree-occupant.json",
+                  {"workflow_id": WORKFLOW, "identity": identity})
         baseline = self.store("fixture-parent-baseline", capture_v2_baseline(self.root))
         self.parent_boundary = {"contract": "knowledge-core-boundary/v1", "workflow_id": WORKFLOW,
             "dispatch_id": "tester-1", "dispatch": self.dispatch("tester-1"),
@@ -116,6 +121,18 @@ class CorrectionLifecycleTests(NativeEvidenceFixture):
         self.assertNotIn("correction_claim", self.knowledge())
         self.assert_parent_held()
         return value, ref
+
+    def test_shared_checkout_correction_preserves_legacy_checkout_bytes(self):
+        legacy = (worktree.OCCUPANT, worktree.REF, PREFIX + "core-worktree-identity.json")
+        for ref in legacy:
+            self.save(ref, b"{legacy checkout bytes")
+        before = {ref: (self.root / ref).read_bytes() for ref in legacy}
+        try:
+            self.test_vp031_format_only_pre_correction_retains_original_and_parent()
+        except CheckError as exc:
+            self.fail("legacy checkout bytes vetoed correction: " + str(exc))
+        for ref, raw in before.items():
+            self.assertEqual((self.root / ref).read_bytes(), raw)
 
     def test_vp031_format_only_pre_correction_retains_original_and_parent(self):
         with self.assertRaises(CheckError):
@@ -377,8 +394,12 @@ class OrdinaryReturnCorrectionTests(NativeEvidenceFixture):
         from test_check_result_contract import REPO_ROOT, DATA_REL, build_dispatch, build_result, build_evidence
         from harness_evidence_fixture import MODEL
         shutil.copytree(REPO_ROOT / DATA_REL, self.root / DATA_REL, dirs_exist_ok=True)
-        identity = worktree.identity_pointer(self.root, WORKFLOW)
-        worktree.enroll(self.root, WORKFLOW, identity)
+        git_dir = Path((self.root / ".git").read_text().strip().removeprefix("gitdir: ")).resolve()
+        common_dir = (git_dir / (git_dir / "commondir").read_text().strip()).resolve()
+        identity = self.save(PREFIX + "core-worktree-identity.json",
+                             {"worktree": str(self.root.resolve()), "git_dir": str(git_dir), "common_dir": str(common_dir)})
+        self.save(".agents/orchestration/runtime/.knowledge-core-worktree-occupant.json",
+                  {"workflow_id": WORKFLOW, "identity": identity})
         baseline = self.store("parent-baseline", capture_v2_baseline(self.root))
         did = "impl-1"
         dispatch = self.store("ordinary-dispatch", build_dispatch(workflow_id=WORKFLOW, dispatch_id=did,

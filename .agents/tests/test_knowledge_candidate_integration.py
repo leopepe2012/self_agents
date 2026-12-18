@@ -4825,6 +4825,298 @@ class CandidateIntegrationTests(unittest.TestCase):
         with s_writer_enabled():
             self.run_stages(lifecycle=True, active_v6=True, s_profile=True, s_limits={}, s_deferral=True)
 
+    def test_bind_takeover_idle_late_history_preserves_prior_evidence(self):
+        from test_knowledge_operator_recovery import BoundWorkflow, registered_bind, current_binding, BINDING
+        w = BoundWorkflow(self, history=True)
+        prior = {p.name: p.read_bytes() for p in (w.root / w.folder).iterdir()}
+        binding = w.raw(BINDING)
+        result = registered_bind(self, w)
+        self.assertFalse(result["result"].get("isError"), result)
+        self.assertEqual(len(result["prompts"]), 1)
+        self.assertEqual(w.load()["history"], [{"sequence": 1}])
+        self.assertEqual(w.raw(BINDING), binding)
+        for name, raw in prior.items():
+            self.assertEqual((w.root / w.folder / name).read_bytes(), raw)
+        self.assertEqual(current_binding(w.root, w.workflow)["session_sha256"], w.new_owner)
+
+    def test_bind_takeover_real_epochless_history_late_pin_replays(self):
+        from test_knowledge_operator_recovery import registered_bind, session_digest
+        from knowledge_lifecycle import current_binding, binding_ref
+        fx = SLifecycle(self, "s_pre_open_testing")
+        state = fx.state()
+        before = fx.state_bytes()
+        prior = {p.relative_to(fx.root).as_posix(): p.read_bytes()
+                 for p in (fx.root / fx.folder).iterdir() if p.is_file()}
+        original_binding = (fx.root / binding_ref(fx.root, fx.workflow)).read_bytes()
+        fx.new_session = fx.root.parent / (fx.root.name + "-next-main.jsonl")
+        fx.new_session.write_bytes(b"{}\n")
+        self.addCleanup(fx.new_session.unlink, missing_ok=True)
+        result = registered_bind(self, fx)
+        self.assertFalse(result["result"].get("isError"), result)
+        self.assertEqual(len(result["prompts"]), 1)
+        self.assertEqual(fx.state()["history"], state["history"])
+        self.assertEqual(fx.knowledge()["boundary_history"], state["execution"]["project_knowledge"]["boundary_history"])
+        self.assertNotEqual(fx.state_bytes(), before)
+        self.assertEqual((fx.root / binding_ref(fx.root, fx.workflow)).read_bytes(), original_binding)
+        for ref, raw in prior.items():
+            self.assertEqual((fx.root / ref).read_bytes(), raw)
+        self.assertEqual(current_binding(fx.root, fx.workflow)["session_sha256"], session_digest(fx.new_session))
+        from knowledge_core import closed
+        self.assertEqual(len(closed(fx.root, fx.workflow, fx.knowledge())), len(state["execution"]["project_knowledge"]["boundary_history"]))
+
+    def test_bind_takeover_second_owner_chain_replays_and_historical_corruption_refuses(self):
+        from test_knowledge_operator_recovery import registered_bind, session_digest
+        from knowledge_lifecycle import current_binding, binding_ref
+        from knowledge_core import closed
+        from knowledge_owner_recovery import verify_historical_owner_epochs
+        fx = SLifecycle(self, "s_pre_open_testing")
+        original = fx.state()
+        fx.new_session = fx.root.parent / (fx.root.name + "-second-owner.jsonl")
+        third = fx.root.parent / (fx.root.name + "-third-owner.jsonl")
+        for session in (fx.new_session, third):
+            session.write_bytes(b"{}\n")
+            self.addCleanup(session.unlink, missing_ok=True)
+        for session in (fx.new_session, third):
+            result = registered_bind(self, fx, session=session)
+            self.assertFalse(result["result"].get("isError"), result)
+            self.assertEqual(len(result["prompts"]), 1)
+        k = fx.knowledge()
+        self.assertEqual(len(k["owner_transfers"]), 2)
+        self.assertEqual(current_binding(fx.root, fx.workflow)["session_sha256"], session_digest(third))
+        self.assertEqual(k["boundary_history"], original["execution"]["project_knowledge"]["boundary_history"])
+        records = closed(fx.root, fx.workflow, k, historical=True)
+        self.assertEqual(len(records), len(k["boundary_history"]))
+        verify_historical_owner_epochs(fx.root, fx.state(), records)
+        latest = fx.root / k["owner_transfers"][-1]["ref"]
+        raw = latest.read_bytes()
+        for field, value in (("previous_transfer", {"ref": "foreign", "sha256": "0"*64}),
+                             ("lease", {"ref": "foreign", "sha256": "0"*64})):
+            with self.subTest(corruption=field):
+                broken = json.loads(raw)
+                broken[field] = value
+                broken_raw = canonical_bytes(broken)
+                latest.write_bytes(broken_raw)
+                altered = copy.deepcopy(k)
+                altered["owner_transfers"][-1]["sha256"] = sha256(broken_raw)
+                try:
+                    altered_state = fx.state()
+                    altered_state["execution"]["project_knowledge"] = altered
+                    with self.assertRaises((CheckError, ValueError)):
+                        verified = closed(fx.root, fx.workflow, altered, historical=True)
+                        verify_historical_owner_epochs(fx.root, altered_state, verified)
+                finally:
+                    latest.write_bytes(raw)
+        resolution = json.loads((fx.root / k["boundary_history"][0]["ref"]).read_bytes())
+        historical_boundary = fx.root / resolution["boundary"]["ref"]
+        saved = historical_boundary.read_bytes()
+        try:
+            altered = json.loads(saved)
+            altered["owner_epoch"] = 2
+            historical_boundary.write_bytes(canonical_bytes(altered))
+            with self.assertRaises((CheckError, ValueError)):
+                closed(fx.root, fx.workflow, k, historical=True)
+        finally:
+            historical_boundary.write_bytes(saved)
+        binding = fx.root / binding_ref(fx.root, fx.workflow)
+        saved = binding.read_bytes()
+        try:
+            altered = json.loads(saved)
+            altered["session_sha256"] = "f"*64
+            binding.write_bytes(canonical_bytes(altered))
+            with self.assertRaises((CheckError, ValueError)):
+                current_binding(fx.root, fx.workflow)
+        finally:
+            binding.write_bytes(saved)
+        self.assertEqual(current_binding(fx.root, fx.workflow)["session_sha256"], session_digest(third))
+
+    def test_bind_takeover_interrupted_mutation_keeps_observed_tree(self):
+        from test_knowledge_operator_recovery import registered_bind, session_digest
+        fx = SLifecycle(self, "s_sealed_testing")
+        state = fx.state()
+        k = state["execution"]["project_knowledge"]
+        active = k["outstanding_boundary"]
+        boundary = json.loads((fx.root / active["ref"]).read_bytes())
+        # Retain the real sealed S tester boundary and earlier PRE evidence, but no indexed return.
+        state["metadata"]["raw_context"]["agent_outputs"] = [
+            row for row in state["metadata"]["raw_context"]["agent_outputs"]
+            if row.get("dispatch_id") != boundary["dispatch_id"]]
+        (fx.root / fx.state_ref).write_bytes(canonical_bytes(state))
+        fx.new_session = fx.root.parent / (fx.root.name + "-new-main.jsonl")
+        fx.new_session.write_bytes(b"{}\n")
+        self.addCleanup(fx.new_session.unlink, missing_ok=True)
+        report = fx.root / state["artifacts"]["test_report"]
+        before_report = report.read_bytes()
+        pre_report = fx.root / state["artifacts"]["pre_test_report"]
+        before_pre = pre_report.read_bytes()
+        dirty = fx.root / "tests/test_refund.py"
+        dirty.write_bytes(dirty.read_bytes() + b"\n# unfinished changes remain\n")
+        dirty_bytes = dirty.read_bytes()
+        before_history = list(k["boundary_history"])
+        result = registered_bind(self, fx)
+        self.assertFalse(result["result"].get("isError"), result)
+        self.assertEqual(dirty.read_bytes(), dirty_bytes)
+        self.assertEqual(report.read_bytes(), before_report)
+        self.assertEqual(pre_report.read_bytes(), before_pre)
+        after = fx.knowledge()
+        self.assertNotIn("outstanding_boundary", after)
+        self.assertNotIn("dispatch_claim", after)
+        self.assertEqual(after["boundary_history"][:-1], before_history)
+        resolution = json.loads((fx.root / after["boundary_history"][-1]["ref"]).read_bytes())
+        self.assertEqual(resolution["outcome"], "interrupted")
+        self.assertIn("takeover_cessation", resolution)
+        self.assertIsNone(resolution["receipt"])
+        self.assertIsNone(resolution["acceptance"])
+        self.assertIn("partial_mutation", resolution)
+        from knowledge_lifecycle import current_binding
+        self.assertEqual(current_binding(fx.root, fx.workflow)["session_sha256"], session_digest(fx.new_session))
+        from knowledge_core import closed
+        _, entry = closed(fx.root, fx.workflow, after)[-1]
+        self.assertEqual(entry["outcome"], "interrupted")
+        records = closed(fx.root, fx.workflow, after)
+        self.assertFalse(any(b["state"] == "TESTING" and e["outcome"] == "accepted" for b, e in records))
+        from knowledge_core import require_open_tester
+        with self.assertRaisesRegex(CheckError, "live opened phase"):
+            require_open_tester(fx.root, fx.state(), records)
+        with s_writer_enabled():
+            opened = subprocess.run([sys.executable, str(REPO_ROOT / ".agents/scripts/tester_stage.py"),
+                "open", "--root", str(fx.root), "--workflow-id", fx.workflow, "--case-id", "VP-001",
+                "--requirement-id", "REQ-001", "--testing-source-state", state["testing"]["source_state"],
+                "--report", state["artifacts"]["implementation_report"]],
+                capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(opened.returncode, 0, opened.stdout + opened.stderr)
+        fresh_state = fx.state()
+        token = fresh_state["execution"]["dispatch_return"]["cycle_token"]
+        self.assertNotEqual(token, json.loads(before_report)["cycle_token"])
+        from knowledge_stage_evidence import validate_tester_delivery
+        with self.assertRaisesRegex(CheckError, "cycle token"):
+            validate_tester_delivery(fx.root, fresh_state, before_report)
+        with self.assertRaises(CheckError):
+            validate_tester_delivery(fx.root, fresh_state, before_pre)
+        fresh = json.loads(before_report)
+        fresh["cycle_token"] = token
+        evidence = fx.save("takeover-fresh-check.json", {"cycle_token": token,
+            "observed_verification_sha256": sha256(dirty.read_bytes()), "result": "fixture passed"})
+        for row in fresh["case_results"]:
+            row.update(evidence_mode="executed", evidence_refs=[evidence["ref"]])
+        dependencies = validate_tester_delivery(fx.root, fresh_state, canonical_bytes(fresh))
+        self.assertEqual(dependencies["report_evidence"], [evidence])
+        self.assertEqual(dirty.read_bytes(), dirty_bytes)
+
+    def test_bind_takeover_started_mutation_keeps_delta_cleans_markers_and_prepares_current_tree(self):
+        self.run_stages(lifecycle=True, preparation=True, owner_recovery="bind_takeover", active_v6=True, local_operator=True)
+
+    def test_bind_takeover_process_loss_after_cas_rebind_cleans_and_selects_once(self):
+        self.run_stages(lifecycle=True, preparation=True, owner_recovery="bind_takeover_crash", active_v6=True, local_operator=True)
+
+    def test_bind_takeover_foreign_marker_after_cas_is_never_deleted(self):
+        self.run_stages(lifecycle=True, preparation=True, owner_recovery="bind_takeover_replace", active_v6=True, local_operator=True)
+
+    def test_bind_takeover_interrupted_cleanup_lock_is_recovered_by_next_rebind(self):
+        self.run_stages(lifecycle=True, preparation=True, owner_recovery="bind_takeover_resume_crash",
+                        active_v6=True, local_operator=True)
+
+    def test_bind_takeover_epoch_order_uses_valid_retained_records(self):
+        self.run_stages(lifecycle=True, preparation=True, owner_recovery="bind_takeover_epoch_order",
+                        active_v6=True, local_operator=True)
+
+    def test_bind_takeover_signed_legacy_lease_hash_validation(self):
+        self.run_stages(lifecycle=True, preparation=True, owner_recovery="started",
+                        active_v6=True, legacy_signed_lease=True)
+
+    def test_bind_takeover_add_change_remove_preserves_exact_current_tree(self):
+        self.run_stages(lifecycle=True, preparation=True, owner_recovery="bind_takeover_matrix", active_v6=True, local_operator=True)
+
+    def test_bind_takeover_unclaimed_review_and_conflict_matrix(self):
+        from test_knowledge_operator_recovery import registered_bind, checkout_inventory
+        from knowledge_core import closed
+        for scenario in ("unclaimed", "review", "indexed_return", "changed_head"):
+            with self.subTest(scenario=scenario):
+                if scenario == "review":
+                    root = Path(tempfile.mkdtemp(prefix="takeover-review-"))
+                    self.addCleanup(remove_git_dir, root)
+                    shutil.copytree(core_lifecycle_captures()["armed_code_review"], root, dirs_exist_ok=True)
+                    binding = root / ".agents/orchestration/runtime/.knowledge-core-session-binding.json"
+                    original = json.loads(binding.read_bytes())
+                    original["workspace"] = str(root.resolve())
+                    binding.write_bytes(canonical_bytes(original))
+                    fx = SLifecycle(self, root=root)
+                else:
+                    fx = SLifecycle(self, "s_armed_implementation")
+                state = fx.state()
+                k = state["execution"]["project_knowledge"]
+                active = k.get("outstanding_boundary") or k["expected_review"]
+                boundary = json.loads((fx.root / active["ref"]).read_bytes())
+                self.assertNotIn("dispatch_claim", k)
+                fx.new_session = fx.root.parent / (fx.root.name + "-takeover-main.jsonl")
+                fx.new_session.write_bytes(b"{}\n")
+                self.addCleanup(fx.new_session.unlink, missing_ok=True)
+                if scenario == "indexed_return":
+                    state["metadata"]["raw_context"]["agent_outputs"].append(
+                        {"dispatch_id": boundary["dispatch_id"]})
+                    (fx.root / fx.state_ref).write_bytes(canonical_bytes(state))
+                elif scenario == "changed_head":
+                    subprocess.run(["git", "commit", "--allow-empty", "-qm", "fixture changed HEAD"],
+                                   cwd=fx.root, check=True, capture_output=True)
+                before = checkout_inventory(fx.root)
+                result = registered_bind(self, fx)
+                if scenario in ("indexed_return", "changed_head"):
+                    self.assertTrue(result["result"].get("isError"), result)
+                    self.assertEqual(result["prompts"], [])
+                    self.assertRegex(result["result"]["content"][0]["text"],
+                                     "Indexed ordinary return" if scenario == "indexed_return" else "Git HEAD changed")
+                    self.assertEqual(checkout_inventory(fx.root), before)
+                else:
+                    self.assertFalse(result["result"].get("isError"), result)
+                    self.assertEqual(len(result["prompts"]), 1)
+                    _, entry = closed(fx.root, fx.workflow, fx.knowledge())[-1]
+                    self.assertEqual(entry["outcome"], "interrupted")
+                    self.assertIsNone(entry["claim"])
+                    self.assertIsNone(entry["acceptance"])
+                    self.assertNotIn("partial_mutation", entry)
+
+    def test_shared_checkout_detached_advisor_settlement_ignores_checkout_controls_not_live_controls(self):
+        captures = core_lifecycle_captures()
+        root = Path(tempfile.mkdtemp(prefix="advisor-settlement-"))
+        self.addCleanup(remove_git_dir, root)
+        shutil.copytree(captures["terminal_completed"], root, dirs_exist_ok=True)
+        shutil.copytree(REPO_ROOT / ".agents/scripts", root / ".agents/scripts",
+                        ignore=shutil.ignore_patterns("__pycache__"), dirs_exist_ok=True)
+        session = root.parent / (root.name + "-main.jsonl")
+        session.write_bytes(b"{}\n")
+        self.addCleanup(session.unlink, missing_ok=True)
+        script = r"""
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import cp from 'node:child_process';
+const [root,session,module,workflow]=process.argv.slice(1);
+const {publishSelection,detachedHolds}=await import(module);
+const validation=cp.spawnSync('python',['.agents/scripts/validate_runtime_state.py','--state',
+  '.agents/orchestration/runtime/'+workflow+'.json'],{cwd:root,encoding:'utf8'});
+assert.equal(validation.status,0,validation.stdout+validation.stderr);
+publishSelection(root,session,workflow,'detach',[{side:'advisor',identity:'a'.repeat(64)}],null);
+const runtime=path.join(root,'.agents/orchestration/runtime');
+assert.deepEqual(detachedHolds(root),[]);
+const files=['.knowledge-core-worktree-occupant.json','.knowledge-core-worktree-lease.json'];
+for(const name of files) fs.writeFileSync(path.join(runtime,name),'malformed legacy bytes');
+assert.deepEqual(detachedHolds(root),[]);
+for(const name of [workflow+'-bootstrap.lock',workflow+'-core-update.lock',
+                  workflow+'-evidence/core-parent-live.json',workflow+'-evidence/core-delegated-writer-live.json']) {
+  const file=path.join(runtime,name);
+  fs.writeFileSync(file,'retained live control');
+  assert.deepEqual(detachedHolds(root),[workflow],name);
+  assert.equal(fs.readFileSync(file,'utf8'),'retained live control');
+  fs.unlinkSync(file);
+  assert.deepEqual(detachedHolds(root),[]);
+}
+for(const name of files) assert.equal(fs.readFileSync(path.join(runtime,name),'utf8'),'malformed legacy bytes');
+console.log('advisor settlement and four independent live-control refusals passed');
+"""
+        result = subprocess.run(["node", "--input-type=module", "-e", script, str(root), str(session),
+            (REPO_ROOT / ".agents/scripts/advisor-session.mjs").as_uri(), WORKFLOW_ID],
+            text=True, capture_output=True, encoding="utf-8", timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_external_owner_retirement_partial_mutation_and_crash_cleanup(self):
         self.run_stages(lifecycle=True,preparation=True,owner_recovery="started",active_v6=True)
 
@@ -4908,8 +5200,7 @@ class CandidateIntegrationTests(unittest.TestCase):
         status = {}
         status_preview(root, argparse.Namespace(policy_snapshot=None), status)
         policy = save(folder+"knowledge-policy.json", status["policy_snapshot"])
-        identity = worktree.identity_pointer(root, workflow)
-        worktree.enroll(root, workflow, identity)
+        identity = save(folder + "core-worktree-identity.json", {"legacy": True})
         state = {"workflow_id": workflow, "workflow_name": "wf_feature_development",
                  "workflow_definition_version": 6, "current_state": "PLAN_REVIEW",
                  "artifacts": {"implementation_plan": plan,
@@ -5051,6 +5342,137 @@ class CandidateIntegrationTests(unittest.TestCase):
         new_session=root.parent/"local-new-main.jsonl"  # outside the workspace so it is no baseline delta
         new_session.write_text("{}\n")
         new_owner=session_digest(new_session)
+        if status.startswith("bind_takeover"):
+            from types import SimpleNamespace
+            from test_knowledge_operator_recovery import registered_bind, checkout_inventory, reopened_mutation
+            from knowledge_core import prepare, closed, controls_for_state
+            from check_knowledge_targets import capture_v2_baseline
+            w = SimpleNamespace(root=root, workflow=workflow, new_session=new_session)
+            parent_bytes = (root / parent["ref"]).read_bytes()
+            foreign = json.loads(parent_bytes)
+            foreign["claim"] = {"ref": "foreign", "sha256": "c"*64}
+            (root / parent["ref"]).write_bytes(canonical_bytes(foreign))
+            inventory = checkout_inventory(root)
+            refused = registered_bind(self, w)
+            self.assertTrue(refused["result"].get("isError"), refused)
+            self.assertEqual(checkout_inventory(root), inventory)
+            (root / parent["ref"]).write_bytes(parent_bytes)
+            ws.write(source, "unfinished takeover mutation\n")
+            source_bytes = (root / source).read_bytes()
+            matrix = status == "bind_takeover_matrix"
+            extra, removed = "src/refund/takeover_extra.py", "src/misc/c.py"
+            if matrix:
+                ws.write(extra, "retained new file\n")
+                (root / removed).unlink()
+            history = list(persisted["history"])
+            approval = copy.deepcopy(persisted["approval"])
+            binding = current_binding(root, workflow, raw=True)
+            fault = "exit" if status in ("bind_takeover_crash", "bind_takeover_resume_crash") else "replace" if status == "bind_takeover_replace" else None
+            result = registered_bind(self, w, after_cas=fault)
+            if fault:
+                self.assertTrue(result["result"].get("isError"), result)
+                committed = json.loads((root / state_ref).read_bytes())["execution"]["project_knowledge"]
+                self.assertEqual(len(committed["owner_transfers"]), 1)
+                self.assertTrue((root / parent["ref"]).exists())
+                self.assertTrue((root / worker["ref"]).exists())
+                if status != "bind_takeover_resume_crash":
+                    mutation = reopened_mutation(self, w, source)
+                    self.assertTrue(mutation["verdict"] and mutation["verdict"].get("block"), mutation)
+                    self.assertRegex(mutation["verdict"]["reason"], "(?i)takeover.*explicit rebind")
+                if status == "bind_takeover_resume_crash":
+                    current_state = (root / state_ref).read_bytes()
+                    crashed = registered_bind(self, w, after_cas="exit")
+                    self.assertTrue(crashed["result"].get("isError"), crashed)
+                    self.assertEqual((root / state_ref).read_bytes(), current_state)
+                    lock = root / (".agents/orchestration/runtime/" + workflow + "-core-update.lock")
+                    retained = json.loads(lock.read_bytes())
+                    self.assertEqual(retained["operation"], "recover-owner-cleanup")
+                    self.assertEqual(retained["expected_state_sha256"], sha256(current_state))
+                    self.assertIsNone(retained["boundary"])
+                if fault == "replace":
+                    foreign_bytes = (root / parent["ref"]).read_bytes()
+                    self.assertEqual(foreign_bytes, b"foreign replacement after CAS")
+                    refused = registered_bind(self, w)
+                    self.assertTrue(refused["result"].get("isError"), refused)
+                    self.assertEqual((root / parent["ref"]).read_bytes(), foreign_bytes)
+                    self.assertTrue((root / worker["ref"]).exists())
+                    (root / parent["ref"]).write_bytes(parent_bytes)
+                    mutation = reopened_mutation(self, w, source)
+                    self.assertTrue(mutation["verdict"] and mutation["verdict"].get("block"), mutation)
+                result = registered_bind(self, w)
+                self.assertEqual(result["prompts"], [])
+            else:
+                self.assertEqual(len(result["prompts"]), 1)
+            self.assertFalse(result["result"].get("isError"), result)
+            persisted = json.loads((root / state_ref).read_bytes())
+            k = persisted["execution"]["project_knowledge"]
+            self.assertEqual((root / source).read_bytes(), source_bytes)
+            self.assertEqual(persisted["history"], history)
+            self.assertEqual(persisted["approval"], approval)
+            self.assertEqual(current_binding(root, workflow, raw=True), binding)
+            self.assertEqual(current_binding(root, workflow)["session_sha256"], new_owner)
+            self.assertFalse((root / parent["ref"]).exists())
+            self.assertFalse((root / worker["ref"]).exists())
+            if fault:
+                self.assertIsNone(reopened_mutation(self, w, source)["verdict"])
+            self.assertFalse((root / lifecycle_ref(workflow, active, "terminal")).exists())
+            resolution = json.loads((root / k["boundary_history"][-1]["ref"]).read_bytes())
+            self.assertEqual(resolution["outcome"], "interrupted")
+            self.assertIn("takeover_cessation", resolution)
+            self.assertIn("partial_mutation", resolution)
+            self.assertIsNone(resolution["return"])
+            self.assertIsNone(resolution["acceptance"])
+            self.assertEqual(k["results"], [])
+            self.assertNotIn("partial_recovery", k)
+            if matrix:
+                self.assertEqual((root / extra).read_bytes(), b"retained new file\n")
+                self.assertFalse((root / removed).exists())
+                partial = json.loads((root / resolution["partial_mutation"]["ref"]).read_bytes())
+                self.assertEqual(partial["changed_paths"], sorted([source, extra, removed]))
+            closed(root, workflow, k)
+            retry = copy.deepcopy(dispatch)
+            retry["dispatch_id"] = "bind-takeover-retry"
+            retry_request = {"dispatch": save(folder+"bind-retry-dispatch.json", retry),
+                             "allowed_paths": [source]}
+            prepared = prepare(root, persisted, retry_request)
+            next_boundary = prepared["boundary"]
+            self.assertEqual(next_boundary["native_owner"], new_owner)
+            self.assertEqual(next_boundary["owner_epoch"], 1)
+            self.assertEqual(prepared["baseline"], capture_v2_baseline(
+                root, controls=controls_for_state(root, persisted)))
+            self.assertEqual(prepared["baseline"]["entries"][source]["sha256"], sha256(source_bytes))
+            again = registered_bind(self, w)
+            self.assertFalse(again["result"].get("isError"), again)
+            self.assertEqual(again["prompts"], [])
+            self.assertEqual(len(json.loads((root / state_ref).read_bytes())["execution"]["project_knowledge"]["owner_transfers"]), 1)
+            if status == "bind_takeover_epoch_order":
+                from knowledge_recovery import no_start
+                from knowledge_owner_recovery import verify_historical_owner_epochs
+                for name in ("baseline", "preflight"):
+                    retry_request[name] = save(folder+"epoch-order-"+name+".json", prepared[name])
+                boundary = {**next_boundary, **{name: retry_request[name] for name in ("baseline", "preflight")}}
+                retry_active = save(folder+"epoch-order-boundary.json", boundary)
+                retry_request["boundary"] = retry_active
+                publish_update(root, state_ref, sha256((root / state_ref).read_bytes()), "arm", retry_request)
+                armed_state = json.loads((root / state_ref).read_bytes())
+                diagnostic = save(folder+"epoch-order-no-start.json", {
+                    "contract": "knowledge-core-no-start/v1", "workflow_id": workflow,
+                    "boundary": retry_active, "dispatch_id": retry["dispatch_id"],
+                    "outcome": "not_started", "source": "cooperating-dispatch-owner",
+                    "reason": "Fixture deliberately never dispatched this arm"})
+                resolution = save(folder+"epoch-order-resolution.json",
+                    no_start(root, armed_state, {"diagnostic": diagnostic})["resolution"])
+                publish_update(root, state_ref, sha256((root / state_ref).read_bytes()), "no-start",
+                               {"diagnostic": diagnostic, "resolution": resolution})
+                audited_state = json.loads((root / state_ref).read_bytes())
+                records = closed(root, workflow, audited_state["execution"]["project_knowledge"], historical=True)
+                self.assertEqual([b["owner_epoch"] for b, _ in records], [0, 1])
+                verify_historical_owner_epochs(root, audited_state, records)
+                before = checkout_inventory(root)
+                with self.assertRaisesRegex(CheckError, "Boundary owner epoch differs from retained transfer order"):
+                    verify_historical_owner_epochs(root, audited_state, list(reversed(records)))
+                self.assertEqual(checkout_inventory(root), before)
+            return {"persisted": persisted}
         def run(console,*extra,command="recover"):
             module=operator_module(self)
             out=io.StringIO()
@@ -5442,7 +5864,7 @@ class CandidateIntegrationTests(unittest.TestCase):
     def run_stages(self, *, lifecycle, preparation=False, remediation=None, workflow_name="wf_feature_development", advisor_only=False,
                    resume=False, revision=False, expand_scope=False,recovery_cancel=False,owner_recovery=False,active_v6=False,supplied_plan=False,capture=None,reject_review=False,reject_mutation=False,reject_artifact=False,sealed_recovery=False,shared_workspace=None,incident_close=False,local_operator=False,schedule_retry=False,blocker_preflight=False,index_refusal=False,foreign_scope=False,s_session=None,s_guard=False,s_infrastructure=False,
                    harness_lifecycle=False,harness_post_retry=False,harness_indexed_uncorrectable=False,
-                   harness_correction_exhausted=False,full_matrix=False,open_capture=None,implementation_refusal_stop=False,idle_cancel_stage=None,idle_operational_stage=None,revision_debt_probe=False,closure_unindexed=False,stop_fence=False,stop_claimed=False,stop_native_terminal=False,stop_indexed=False,stop_partial=False,logical_staging=False,unit_revision=False,tester_facade=False,legacy_tester_seal=False,planning_trace=False,trace_units=False,remediation_units=False,verification_reapproval=False,capture_post_revision=False,capture_pre_revision=False,s_profile=False,s_limits=None,s_correct=False,s_prelude=None,s_replace=False,s_deferral=False,publisher_s2=None):
+                   harness_correction_exhausted=False,full_matrix=False,open_capture=None,implementation_refusal_stop=False,idle_cancel_stage=None,idle_operational_stage=None,revision_debt_probe=False,closure_unindexed=False,stop_fence=False,stop_claimed=False,stop_native_terminal=False,stop_indexed=False,stop_partial=False,logical_staging=False,unit_revision=False,tester_facade=False,legacy_tester_seal=False,planning_trace=False,trace_units=False,remediation_units=False,verification_reapproval=False,capture_post_revision=False,capture_pre_revision=False,s_profile=False,s_limits=None,s_correct=False,s_prelude=None,s_replace=False,s_deferral=False,publisher_s2=None,legacy_signed_lease=False):
         protected_delivery = s_profile  # S delivery is protected indexed delivery with tester open/abandon.
         if s_profile:
             # Isolated S: genuine bootstrap on the v2 profile (fixture writer switch only); the profile alone selects it.
@@ -5505,6 +5927,8 @@ class CandidateIntegrationTests(unittest.TestCase):
             self.assertTrue(capture=="greenfield" and logical_staging and remediation=="production"
                             and expand_scope and not remediation_units and not planning_trace)
         staged_sources=([expanded_source] if logical_staging else [])+([later_source] if logical_staging=="same_side" else [])
+        if owner_recovery == "bind_takeover_matrix":
+            staged_sources += ["src/misc/c.py", "src/refund/takeover_extra.py"]
         verification = "tests/test_refund.py"
         plan_text="# fixture change\nREQ-001 VP-001 TASK-001\n"
         knowledge_paths=[]
@@ -5663,8 +6087,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                               "approved_scope": [source]+staged_sources+knowledge_paths, "approved_verification_scope": [verification]},
                  "execution": {"project_knowledge": s_knowledge if s_profile else fragment(policy)}}
         if harness_lifecycle:
-            identity = harness_worktree.identity_pointer(root, workflow)
-            harness_worktree.enroll(root, workflow, identity)
+            identity = save(folder + "core-worktree-identity.json", {"legacy": True})
             state["execution"]["project_knowledge"] = fragment(policy,
                 profile="knowledge-core/harness-v1", worktree_identity=identity)
         if lifecycle:
@@ -6672,7 +7095,6 @@ class CandidateIntegrationTests(unittest.TestCase):
             expected=sha256((root/state_ref).read_bytes())
             diagnostic=save(folder+"pre-exhaust-terminal-recovery.json",retained_binding(root,persisted,{})["diagnostic"])
             self.assertEqual(recover_binding(root,state_ref,expected,{"diagnostic":diagnostic})["outcome"],"binding_recovered")
-            self.assertIsNone(harness_worktree.occupant_pointer(root))
             self.assertEqual(sha256((root/state_ref).read_bytes()),expected)
             self.assertEqual(historical(root,persisted)["resolution_count"],1)
 
@@ -7051,6 +7473,14 @@ class CandidateIntegrationTests(unittest.TestCase):
                     active = save(prefix+"boundary.json", boundary)
                     request["boundary"] = active
                     armed = publish_update(root, state_ref, before["sha256"], "review-arm" if review else "arm", request)
+                    if open_capture is not None:
+                        extra = {"role": agent, "dispatch": did, "boundary": active,
+                                 "scope": request.get("allowed_paths", [])}
+                        if s_guard:
+                            extra["transcript"] = _b64(native_transcript(
+                                "read" if review else "write",
+                                verification if agent == "tester" else source)).decode()
+                        open_capture("armed", stage, root, extra)
                     if s_replace and stage == "IMPLEMENTATION":
                         # Original targeted dispatch is reserved: one workflow total, one root round, slot C, D and E.
                         orig_slot = boundary["slot_id"]
@@ -7206,11 +7636,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                         self.assertEqual(persisted["status"],"cancelled")
                         self.assertEqual(historical(root,persisted)["resolution_count"],2)
                         return
-                    if open_capture is not None and s_guard:
-                        open_capture("armed", stage, root, {  # genuine armed, unclaimed boundary
-                            "role": agent, "dispatch": did, "boundary": active, "scope": request.get("allowed_paths", []),
-                            "transcript": _b64(native_transcript(
-                                "read" if review else "write", verification if agent == "tester" else source)).decode()})
                     if s_guard:
                         claim = None  # the real guard publishes the claim with the native admission below
                     else:
@@ -7426,11 +7851,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                                 self.assertEqual((root/state_ref).read_bytes(),terminal_bytes)
                                 self.assertIsNone(current_binding(root,workflow))
                                 self.assertEqual(source_path.read_bytes(),changed_bytes)
-                                # CR-02: release does not authorize a new baseline
-                                # in this worktree, even after binding cleanup.
-                                from knowledge_worktree import require_no_retained_cancellation
-                                with self.assertRaisesRegex(CheckError,"Worktree quarantined by retained cancellation"):
-                                    require_no_retained_cancellation(root,"successor")
                                 self.assertEqual((root/state_ref).read_bytes(),terminal_bytes)
                                 self.assertEqual(source_path.read_bytes(),changed_bytes)
                                 return
@@ -7622,6 +8042,8 @@ class CandidateIntegrationTests(unittest.TestCase):
                             state_ref=state_ref,active=active,claim=claim,did=did,agent=agent,stage=stage,
                             source=source,dispatch=dispatch,status=owner_recovery)
                         persisted=family["persisted"]
+                        if owner_recovery.startswith("bind_takeover"):
+                            return
                         ordinary=copy.deepcopy(persisted)
                         ordinary["execution"]["blocker"]={"resume_target":stage,"reason":"local operator recovery fixture"}
                         ordinary_update(ordinary,"local-owner-recovery-blocker")
@@ -7704,6 +8126,28 @@ class CandidateIntegrationTests(unittest.TestCase):
                         self.assertEqual(value["external_cessation"],proof)
                         self.assertIsNone(value["return"])
                         self.assertEqual(k["results"],[])
+                        if legacy_signed_lease:
+                            from knowledge_owner_recovery import retirement, verify_abandoned
+                            import knowledge_worktree as legacy_worktree
+                            legacy = {**statement, "lease": {
+                                "ref": legacy_worktree.REF,
+                                "sha256": sha256(canonical_bytes(legacy_worktree.identity(workflow, active)))}}
+                            for label, lease in (("valid", legacy["lease"]),
+                                                 ("wrong hash", {**legacy["lease"], "sha256": "0"*64})):
+                                with self.subTest(legacy_signed_lease=label):
+                                    signed_value = save(folder+"legacy-lease-"+label.replace(" ", "-")+".json",
+                                                        sign({**legacy, "lease": lease}))
+                                    legacy_k = copy.deepcopy(k)
+                                    legacy_k["owner_transfers"] = [signed_value]
+                                    legacy_entry = {**value, "external_cessation": signed_value}
+                                    retained = retirement(root, workflow, legacy_k, signed_value, historical=True)
+                                    self.assertEqual(retained["contract"], "knowledge-core-owner-retirement/v1")
+                                    self.assertEqual(retained["lease"], lease)
+                                    if label == "valid":
+                                        verify_abandoned(root, workflow, legacy_k, boundary, legacy_entry, historical=True)
+                                    else:
+                                        with self.assertRaisesRegex(CheckError, "Signed retirement lease differs from original boundary"):
+                                            verify_abandoned(root, workflow, legacy_k, boundary, legacy_entry, historical=True)
                         idle={**observe(root,persisted,{"new_owner":"f"*64}),"reason":"fixture idle owner retirement",
                               "cessation_evidence":[external],"all_execution_stopped":True,"restart_prevented":True}
                         recycled=save(folder+"recycled-owner.json",sign({**idle,"new_owner":old}))
@@ -8009,7 +8453,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                         expected=sha256((root/state_ref).read_bytes())
                         diagnostic=save(prefix+"terminal-recovery.json",retained_binding(root,persisted,{})["diagnostic"])
                         self.assertEqual(recover_binding(root,state_ref,expected,{"diagnostic":diagnostic})["outcome"],"binding_recovered")
-                        self.assertIsNone(harness_worktree.occupant_pointer(root))
                         return
                     if (harness_lifecycle and not harness_post_retry and closure_unindexed!="default" and stage=="IMPLEMENTATION") or (
                             s_profile and s_correct in ("IMPLEMENTATION","CODE_REVIEW") and stage==s_correct):
@@ -9398,7 +9841,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                             expected=sha256((root/state_ref).read_bytes())
                             diagnostic=save(folder+"exhausted-terminal-recovery.json",retained_binding(root,persisted,{})["diagnostic"])
                             self.assertEqual(recover_binding(root,state_ref,expected,{"diagnostic":diagnostic})["outcome"],"binding_recovered")
-                            self.assertIsNone(harness_worktree.occupant_pointer(root))
                             self.assertEqual(sha256((root/state_ref).read_bytes()),expected)
                             self.assertEqual(historical(root,persisted)["resolution_count"],4)
                             return
@@ -9881,52 +10323,23 @@ class CandidateIntegrationTests(unittest.TestCase):
                     result=recover_binding(root,state_ref,expected,{"diagnostic":diagnostic})
                     self.assertEqual(result["outcome"],"binding_recovered")
                 else:
-                    # Rehearse a terminal instance with binding already absent
-                    # but exact occupant retained. The state was completed by
-                    # actual transition CAS, not by changing a status label.
+                    # Binding absence cannot replace the independent terminal-history audit.
                     from knowledge_lifecycle import binding_ref
                     (root/binding_ref(root,workflow)).unlink()
-                    owned=(root/harness_worktree.OCCUPANT).read_bytes()
-                    def occupant_cli(phase, request, *, publish=False):
-                        args=[sys.executable,str(REPO_ROOT/".agents/scripts/knowledge_runtime.py"),
-                              "--root",str(root),"--state",state_ref,"--phase",phase,
-                              "--core-request",request["ref"]]
-                        if publish:
-                            args+=["--publish-operation","recover-occupant",
-                                   "--expected-state-sha256",expected]
-                        proc=subprocess.run(args,capture_output=True,text=True,encoding="utf-8",timeout=60)
-                        return proc.returncode,json.loads(proc.stdout)
-                    preview=save(folder+"terminal-occupant-preview.json",{})
-                    code,value=occupant_cli("core-recover-occupant",preview)
-                    self.assertEqual(code,0,value)
-                    diagnostic=save(folder+"terminal-occupant-diagnostic.json",value["diagnostic"])
-                    request=save(folder+"terminal-occupant-request.json",{"diagnostic":diagnostic})
-                    # Audit again at publication, not just at preview.
                     proof=root/persisted["execution"]["project_knowledge"]["transition_provenance"][-1]["ref"]
                     proof_bytes=proof.read_bytes()
                     try:
                         proof.write_bytes(b"tampered terminal provenance")
-                        self.assertNotEqual(occupant_cli("activation-publish",request,publish=True)[0],0)
-                        self.assertEqual((root/harness_worktree.OCCUPANT).read_bytes(),owned)
+                        with self.assertRaises(CheckError):
+                            historical(root,persisted)
                     finally:
                         proof.write_bytes(proof_bytes)
-                    try:
-                        foreign=harness_worktree.occupant_bytes("foreign",persisted["execution"]["project_knowledge"]["worktree_identity"])
-                        (root/harness_worktree.OCCUPANT).write_bytes(foreign)
-                        self.assertNotEqual(occupant_cli("activation-publish",request,publish=True)[0],0)
-                        self.assertEqual((root/harness_worktree.OCCUPANT).read_bytes(),foreign)
-                    finally:
-                        (root/harness_worktree.OCCUPANT).write_bytes(owned)
-                    for outcome in ("occupant_recovered","occupant_already_recovered"):
-                        code,value=occupant_cli("activation-publish",request,publish=True)
-                        self.assertEqual(code,0,value)
-                        self.assertEqual(value["outcome"],outcome)
-                        self.assertFalse(value["transition_authorized"])
-                        self.assertEqual(sha256((root/state_ref).read_bytes()),expected)
+                    self.assertEqual(sha256((root/state_ref).read_bytes()),expected)
                 self.assertIsNone(current_binding(root,workflow))
-                self.assertIsNone(harness_worktree.occupant_pointer(root))
                 self.assertEqual(sha256((root/state_ref).read_bytes()),expected)
                 self.assertEqual(historical(root,persisted)["resolution_count"],expected_count)
+        if lifecycle and open_capture is not None:
+            open_capture("terminal", persisted["current_state"], root)
 
 _CORE_CAPTURES = {}
 S_NATIVE_MANIFEST = {}

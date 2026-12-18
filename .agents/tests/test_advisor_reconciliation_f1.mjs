@@ -7,6 +7,49 @@ import { test } from 'node:test';
 import advisorReconciliationGate from '../../.omp/extensions/advisor-reconciliation-gate.mjs';
 import { findBoundLedger, loadLedger } from '../scripts/advisor-reconciliation-core.mjs';
 import { sessionIdentity, sessionInventory } from '../scripts/advisor-session.mjs';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const REPO = fileURLToPath(new URL('../../', import.meta.url));
+
+function takeoverFixture(t) {
+  const f = setup(t, {mode:'observe', workflowId:'wf-demo-1', withAdvisor:false});
+  const source = `
+import sys, shutil, json, hashlib, os, unittest
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[1])/".agents/tests"))
+from test_knowledge_operator_recovery import BoundWorkflow, SCRIPTS, canonical_bytes
+w=BoundWorkflow(unittest.TestCase())
+target=Path(sys.argv[2])
+shutil.copytree(w.root,target,dirs_exist_ok=True)
+shutil.copytree(SCRIPTS,target/".agents/scripts",ignore=shutil.ignore_patterns("__pycache__"))
+binding=target/".agents/orchestration/runtime/.knowledge-core-session-binding.json"
+value=json.loads(binding.read_bytes())
+value["workspace"]=str(target.resolve())
+value["session_sha256"]=hashlib.sha256(os.path.realpath(sys.argv[3]).encode()).hexdigest()
+binding.write_bytes(canonical_bytes(value))
+`;
+  execFileSync('python', ['-c',source,REPO,f.root,f.mainFile], {cwd:REPO,encoding:'utf8'});
+  const nextFile=path.join(f.sessions,'next-main.jsonl');
+  fs.writeFileSync(nextFile,'{}\n');
+  const prompts=[];
+  const next={...f.context,hasUI:true,sessionManager:{getSessionFile:()=>nextFile},
+    ui:{confirm:async (...args)=>{prompts.push(args);return true;}}};
+  const tool=f.registered.find(tool=>tool.name==='knowledge_core_bind');
+  const call=(ctx=next,signal)=>tool.execute('takeover',{workflow_id:f.workflowId},signal,()=>{},ctx);
+  const inventory=()=>{
+    const files={};
+    const visit=dir=>{for(const name of fs.readdirSync(dir)) {
+      if(name==='.git') continue;
+      const absolute=path.join(dir,name),stat=fs.statSync(absolute);
+      if(stat.isDirectory()) visit(absolute);
+      else files[path.relative(f.root,absolute)]=fs.readFileSync(absolute).toString('base64');
+    }};
+    visit(f.root);
+    return files;
+  };
+  return {...f,next,nextFile,prompts,tool,call,inventory};
+}
 
 function setup(t, { mode = 'checkpoint', workflowId = 'F1_WF', withAdvisor = true } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'advisor-f1-'));
@@ -108,6 +151,88 @@ test('F1 preserves its essential role-bound bootstrap alongside native and core 
   assert.equal(tools.get('knowledge_core_bind').approval, 'exec');
   assert.equal(fs.existsSync(f.ledgerFile), false, 'tool registration must be side-effect free');
   assert.equal(fs.existsSync(path.join(f.root, '.agents/orchestration/runtime/.knowledge-core-session-binding.json')), false);
+});
+
+test('bind_takeover: one affirmative host confirmation transfers ownership and reopens idempotently', async t => {
+  const f=takeoverFixture(t), original=fs.readFileSync(path.join(f.root,'.agents/orchestration/runtime/.knowledge-core-session-binding.json'));
+  const response=await f.call();
+  assert.equal(response.isError,undefined,JSON.stringify(response));
+  assert.equal(f.prompts.length,1);
+  const text=f.prompts[0].join(' ');
+  assert.match(text,new RegExp(f.workflowId));
+  assert.match(text,/old session.*children.*stopped/i);
+  assert.match(text,/partial.*kept/i);
+  assert.deepEqual(fs.readFileSync(path.join(f.root,'.agents/orchestration/runtime/.knowledge-core-session-binding.json')),original);
+  assert.equal(JSON.parse(fs.readFileSync(f.runtimeFile)).execution.project_knowledge.owner_transfers.length,1);
+  assert.equal((await f.call()).isError,undefined);
+  assert.equal(f.prompts.length,1);
+  const reopened=setup(t,{mode:'observe',workflowId:'unused',withAdvisor:false});
+  const tool=reopened.registered.find(tool=>tool.name==='knowledge_core_bind');
+  assert.equal((await tool.execute('reopen',{workflow_id:f.workflowId},undefined,()=>{},f.next)).isError,undefined);
+  assert.equal(f.prompts.length,1);
+});
+
+test('bind_takeover: declined dismissed aborted and unsupported callers write nothing', async t => {
+  for(const mode of ['no','dismiss','abort','missing UI','sub','checkpoint','enforce']) {
+    await t.test(mode,async t=>{
+      const f=takeoverFixture(t);
+      const signal={aborted:false};
+      f.next.ui.confirm=async (...args)=>{
+        f.prompts.push(args);
+        if(mode==='abort') signal.aborted=true;
+        return mode==='dismiss'?undefined:mode==='abort';
+      };
+      if(mode==='missing UI') f.next.hasUI=false;
+      if(mode==='sub') f.next.agent={kind:'sub'};
+      if(['checkpoint','enforce'].includes(mode)) {
+        const state=JSON.parse(fs.readFileSync(f.runtimeFile));
+        state.execution.advisor_reconciliation={mode,ledger_ref:f.ledgerRef};
+        fs.writeFileSync(f.runtimeFile,JSON.stringify(state));
+      }
+      const before=f.inventory();
+      const result=await f.call(f.next,signal);
+      assert.equal(result.isError,true,JSON.stringify(result));
+      assert.deepEqual(f.inventory(),before);
+      assert.equal(f.prompts.length,['no','dismiss','abort'].includes(mode)?1:0);
+    });
+  }
+});
+
+test('bind_takeover: changed owner during confirmation refuses without selection or evidence writes', async t=>{
+  const f=takeoverFixture(t);
+  const binding=path.join(f.root,'.agents/orchestration/runtime/.knowledge-core-session-binding.json');
+  let changed;
+  f.next.ui.confirm=async (...args)=>{
+    f.prompts.push(args);
+    const value=JSON.parse(fs.readFileSync(binding));
+    value.session_sha256='f'.repeat(64);
+    fs.writeFileSync(binding,JSON.stringify(value));
+    changed=f.inventory();
+    return true;
+  };
+  const result=await f.call();
+  assert.equal(f.prompts.length,1);
+  assert.equal(result.isError,true,JSON.stringify(result));
+  assert.deepEqual(f.inventory(),changed);
+});
+
+test('bind_takeover: fresh and same owner binds never prompt and schema stays workflow-only', async t=>{
+  const f=takeoverFixture(t);
+  assert.deepEqual(Object.keys(f.tool.parameters.shape),['workflow_id']);
+  fs.unlinkSync(path.join(f.root,'.agents/orchestration/runtime/.knowledge-core-session-binding.json'));
+  assert.equal((await f.call({...f.context,hasUI:true,ui:f.next.ui})).isError,undefined);
+  assert.equal(f.prompts.length,0);
+  assert.equal((await f.call({...f.context,hasUI:true,ui:f.next.ui})).isError,undefined);
+  assert.equal(f.prompts.length,0);
+});
+
+test('bind_takeover: published description explains stopped-session confirmation and kept edits',t=>{
+  const f=setup(t),tool=f.registered.find(t=>t.name==='knowledge_core_bind');
+  assert.deepEqual(Object.keys(tool.parameters.shape),['workflow_id']);
+  assert.match(tool.description,/take.?over/i);
+  assert.match(tool.description,/confirm/i);
+  assert.match(tool.description,/children.*stop|stop.*children/i);
+  assert.match(tool.description,/partial|edits/i);
 });
 
 test('core binding tool refuses legacy workflows and non-main sessions without advisor enrollment', async t => {

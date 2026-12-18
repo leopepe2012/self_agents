@@ -78,7 +78,6 @@ def record_stop_fence(root,state,request,*,expected):
             or boundary.get("intent_digest")!=k["intent"]["sha256"]
             or boundary.get("role")!=state["active_agent"]):
         reject("Stop boundary differs from current state, role or intent")
-    worktree.verify_identity(root,state)
     closed(root,workflow,k)
     provenance,owner=check_live(root,state,intent)
     binding=current_binding(root,workflow)
@@ -306,12 +305,12 @@ def recovery_status(root,state):
               if ownership["mode"]==LOCAL else
               "Resume exact original/effective session or use existing independently signed retirement."
               if ownership["mode"]=="signed" else
-              "Resume exact original session; unenrolled loss requires quarantine-and-successor if original session cannot resume. Never retrofit enrollment.")
+              "Resume the effective session or use interactive knowledge_core_bind after the old session and all children stop. Partial edits are kept; checkpoint/enforce cannot transfer.")
     result["external_recovery_available"]=ownership["external_recovery_available"] or ownership["local_recovery_available"]
     if s_profile(k):
         from knowledge_retry_policy import verified_state_view
         result["retry_accounting"]=verified_state_view(root,state)
-        result["retry_classification"]={"infrastructure_exemption_available":bool(k.get("recovery_authority")),
+        result["retry_classification"]={"infrastructure_exemption_available":ownership["external_recovery_available"],
                                         "infrastructure_source":"independent_signed_observer",
                                         "unknown_failure":"execution_charge",
                                         "verified_native_veto":"no_start",
@@ -663,7 +662,7 @@ def verify_retained_workspace(root,state):
     """Release cannot silently abandon a changed retained delta."""
     k=state["execution"]["project_knowledge"]
     workflow=state["workflow_id"]
-    # Existing terminal binding/occupant recovery also supports legacy
+    # Existing terminal binding recovery also supports legacy
     # states with no core boundary history. Historical verification has
     # already checked them; do not require new resolution fields there.
     if not k.get("boundary_history"):
@@ -713,18 +712,27 @@ def partial_mutation(root,state,request):
     before=pointer(root,workflow,b["baseline"])
     if observed["head"]!=before["head"]:
         reject("Partial mutation capture requires unchanged Git HEAD")
+    diagnostic=partial_observation(root,workflow,b,active,claim,status["native_lifecycle"],observed,controls)
+    if not diagnostic:
+        reject("Partial mutation capture requires exact nonempty current delta")
+    if "diagnostic" in request and pointer(root,workflow,request["diagnostic"])!=diagnostic:
+        reject("Partial mutation diagnostic differs from actual capture")
+    return {"diagnostic":diagnostic,"transition_authorized":False}
+
+
+def partial_observation(root,workflow,b,active,claim,lifecycle,observed,controls):
+    before=pointer(root,workflow,b["baseline"])
     changed=sorted(changed_paths_v2(root,b["baseline"]["ref"],controls=controls))
     delta=sorted(path for path in set(before["entries"])|set(observed["entries"])
                  if path not in before["entries"] or path not in observed["entries"]
                  or before["entries"][path]!=observed["entries"][path])
-    if not changed or changed!=delta:
-        reject("Partial mutation capture requires exact nonempty current delta")
-    diagnostic={"contract":"knowledge-core-partial-mutation/v1","workflow_id":workflow,
-                "boundary":active,"claim":claim,"native_lifecycle":status["native_lifecycle"],
-                "baseline":b["baseline"],"observed_snapshot":observed,"changed_paths":changed}
-    if "diagnostic" in request and pointer(root,workflow,request["diagnostic"])!=diagnostic:
-        reject("Partial mutation diagnostic differs from actual capture")
-    return {"diagnostic":diagnostic,"transition_authorized":False}
+    if observed["head"]!=before["head"] or changed!=delta:
+        reject("Partial mutation capture differs from current tree or original HEAD")
+    if not changed:
+        return None
+    return {"contract":"knowledge-core-partial-mutation/v1","workflow_id":workflow,
+            "boundary":active,"claim":claim,"native_lifecycle":lifecycle,
+            "baseline":b["baseline"],"observed_snapshot":observed,"changed_paths":changed}
 
 
 def commit_partial(root,state,request):
@@ -1394,7 +1402,7 @@ def s_idle_evidence(root, state, *, own_lock=None, guard=None):
                                   owner=boundary.get("native_owner"))
         if resolution.get("native_lifecycle") is not None and chain != resolution["native_lifecycle"]:
             reject("Closed native lifecycle differs during S idle proof")
-        if chain["status"] not in ("unclaimed", "completed", "failed", "aborted", "vetoed"):
+        if not resolution.get("takeover_cessation") and chain["status"] not in ("unclaimed", "completed", "failed", "aborted", "vetoed"):
             reject("Unsettled historical native lifecycle")
         for name in ("admission", "started", "terminal", "veto"):
             remember(chain.get(name))
@@ -1408,6 +1416,8 @@ def s_idle_evidence(root, state, *, own_lock=None, guard=None):
     files = {}
     directory = root / prefix
     for path in directory.rglob("*"):
+        if path == directory / "core-worktree-identity.json":
+            continue
         info = path.lstat()
         if path.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400:
             reject("Unsafe link in S authority evidence")
@@ -1440,18 +1450,22 @@ def s_idle_evidence(root, state, *, own_lock=None, guard=None):
             if boundaries.get(ref) != sha:
                 reject("Orphan or aliased armed boundary blocks S idle proof")
         elif contract == "knowledge-core-delegated-writer/v1":
+            claim = value.get("claim")
+            digest = claim.get("sha256") if isinstance(claim, dict) else None
+            pair = claims.get(digest) if isinstance(digest, str) else None
+            if not pair:
+                reject("Unterminated reservation or unmatched writer terminal")
             if set(value) != {"contract", "workflow_id", "parent_id", "child_id", "parent_tool_call_id", "claim", "allowed_paths"}:
                 reject("Malformed writer reservation")
             expected_ref = prefix + "core-writer-" + digest_bytes(value["child_id"].encode()) + ".json"
-            pair = claims.get(value.get("claim", {}).get("sha256"))
-            if ref != expected_ref or value.get("workflow_id") != workflow or not pair or pair[1].get("claim") != value["claim"]:
+            if ref != expected_ref or value.get("workflow_id") != workflow or pair[1].get("claim") != claim:
                 reject("Orphan delegated writer reservation")
             chain = pair[1].get("native_lifecycle") or {}
             start = pointer(root, workflow, chain["started"]) if chain.get("started") else None
             if (not start or start["child_id"] != value["parent_id"]
                     or not set(value["allowed_paths"]) <= set(pair[0].get("allowed_paths", []))):
                 reject("Delegated reservation differs from closed parent")
-            reservations[sha] = (ref, value)
+            reservations[sha] = (ref, value, pair[1])
         elif contract == "knowledge-core-writer-terminal/v1":
             marker = value.get("marker", {})
             if (ref != prefix + "core-writer-terminal-" + marker.get("sha256", "") + ".json"
@@ -1465,9 +1479,15 @@ def s_idle_evidence(root, state, *, own_lock=None, guard=None):
         elif (authority_name or contract in ("knowledge-core-parent/v1", "knowledge-core-claim-rejection/v1",
                                              "knowledge-core-lifecycle-rejection/v1", "knowledge-core-partial/v1")):
             reject("Unresolved S execution evidence")
-    if set(reservations) != set(terminals):
-        reject("Unterminated reservation or unmatched writer terminal")
-    for sha, (ref, reservation) in reservations.items():
+    if not terminals.keys() <= reservations.keys():
+        reject("Unmatched writer terminal")
+    for sha, (ref, reservation, resolution) in reservations.items():
+        if sha not in terminals:
+            # Confirmed cessation covers the stopped parent's children, not a
+            # synthetic terminal. The immutable reservation remains auditable.
+            if resolution.get("takeover_cessation"):
+                continue
+            reject("Unterminated reservation or unmatched writer terminal")
         terminal = terminals[sha]
         if terminal["marker"] != {"ref": ref, "sha256": sha} or terminal["reservation"] != reservation:
             reject("Writer terminal does not match exact reservation")
@@ -1485,13 +1505,14 @@ def s_idle_evidence(root, state, *, own_lock=None, guard=None):
 def admission_observation(root, state, did, *, excluded=(), own_lock=None, guard=None):
     """Observe uncertainty before reproducing an error; an error is not no-start proof."""
     from check_knowledge_targets import canonical_digest, capture_v2_baseline, read_optional_bytes
-    from knowledge_worktree import occupant_pointer
     workflow = state["workflow_id"]
     k = state["execution"]["project_knowledge"]
     prefix = f".agents/orchestration/runtime/{workflow}-evidence/"
     excluded = {(p["ref"], p["sha256"]) for p in excluded}
     files = {}
     for path in (root / prefix).rglob("*"):
+        if path == root / prefix / "core-worktree-identity.json":
+            continue
         if path.is_symlink():
             raise CheckError("core_admission_uncertain", "Symlink evidence is uncertain; retain bytes for partial or quarantine-successor recovery")
         if not path.is_file():
@@ -1546,8 +1567,6 @@ def admission_observation(root, state, did, *, excluded=(), own_lock=None, guard
             raw_lock = None
     closed_ids = [pointer(root, workflow, pointer(root, workflow, p)["boundary"])["dispatch_id"]
                   for p in k.get("boundary_history", [])]
-    identity = k.get("worktree_identity")
-    identity_digest = None if identity is None else digest_bytes(evidence_bytes(root, identity["ref"]))
     return {"outstanding_boundary": k.get("outstanding_boundary"), "expected_review": k.get("expected_review"),
             "claim": k.get("dispatch_claim"), "closed_dispatch_ids": closed_ids,
             "result_index": [row for row in state.get("metadata", {}).get("raw_context", {}).get("agent_outputs", [])
@@ -1555,7 +1574,6 @@ def admission_observation(root, state, did, *, excluded=(), own_lock=None, guard
             "records": records, "markers": markers,
             "publication_lock": None if raw_lock is None else digest_bytes(raw_lock),
             "orphan_arm": [ref for ref in files if "orphan-arm" in ref],
-            "identity_sha256": identity_digest, "occupant": occupant_pointer(root),
             "workspace_digest": canonical_digest(capture_v2_baseline(root))}
 
 

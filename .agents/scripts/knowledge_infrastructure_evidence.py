@@ -31,7 +31,8 @@ def verify(root, workflow, k, boundary, resolution, *, historical=False, live=Fa
             or not resolution.get("claim") or not boundary.get("native_owner")
             or chain.get("status") not in ("failed","aborted")
             or any(resolution.get(key) is not None for key in
-                   ("return","receipt","acceptance","delivery_revision","partial_recovery","external_cessation","operator_cessation"))):
+                   ("return","receipt","acceptance","delivery_revision","partial_recovery","partial_mutation",
+                    "external_cessation","operator_cessation","takeover_cessation"))):
         reject("Infrastructure exemption requires failed native execution without task result or mutation")
     verify_retained(root,workflow,resolution["boundary"],boundary,resolution["claim"],chain,historical=historical)
     owner=pointer(root,workflow,chain["admission"],historical=historical)

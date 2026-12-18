@@ -1,8 +1,8 @@
-"""Signed external and explicitly enrolled local cooperative owner recovery.
+"""Signed external, enrolled console and confirmed main-session owner recovery.
 
 Local operator assertions are unauthenticated, not independent attestation or
 host fencing. Same-OS processes can forge declarations or bypass cooperating
-guards. Keyless startup needs no enrollment; unenrolled loss is quarantine-only.
+guards. Interactive takeover can pin the original binding at first transfer.
 The signed authority accessor remains exclusive to external evidence.
 """
 from __future__ import annotations
@@ -12,6 +12,7 @@ import json
 import os
 import re
 import subprocess
+from datetime import datetime, timezone
 from pathlib import Path
 
 from check_knowledge_targets import (CheckError, canonical_digest, digest_bytes,
@@ -33,6 +34,14 @@ LOCAL_AUTHORITY="knowledge-core-recovery-authority/local-operator-v1"
 DECLARATION="knowledge-core-operator-retirement/v1"
 COMMIT="knowledge-core-operator-commit/v1"
 _OPERATOR_COMMIT=object()
+BIND_AUTHORITY="knowledge-core-recovery-authority/bind-v1"
+TAKEOVER="knowledge-core-bind-takeover/v1"
+BIND_MODE="local_bind_confirmation"
+CESSATION=("operator_cessation","external_cessation","takeover_cessation")
+
+
+def takeover_prompt(workflow):
+    return f"Take over workflow {workflow}? Confirm the old session and all its children have stopped. Partial edits will be kept."
 
 
 def reject(message):
@@ -111,6 +120,16 @@ def lineage_authority(root,workflow,k,*,historical=False):
     value=pointer(root,workflow,ref,historical=historical)
     if value.get("contract")=="knowledge-core-recovery-authority/v1":
         return authority(root,workflow,k,historical=historical)
+    if value.get("contract")==BIND_AUTHORITY:
+        record=read_snapshot(root,workflow,"binding",value["binding_sha256"],historical=historical)
+        if (not k.get("owner_transfers") or value!={"contract":BIND_AUTHORITY,"workflow_id":workflow,
+                "initial_owner":record.get("session_sha256"),"binding_sha256":value["binding_sha256"],
+                "mode":BIND_MODE,"prompt":takeover_prompt(workflow)}
+                or record.get("contract")!="knowledge-core-session-binding/v1"
+                or record.get("workflow_id")!=workflow or record.get("state_ref")!=ROOT+workflow+".json"
+                or not SHA.fullmatch(value["initial_owner"])):
+            reject("Invalid late binding authority")
+        return value
     if (set(value)!={"contract","workflow_id","initial_owner","binding_sha256","mode","trust_choice"}
             or value.get("contract")!=LOCAL_AUTHORITY or value.get("workflow_id")!=workflow
             or value.get("mode")!=LOCAL
@@ -177,9 +196,47 @@ def local_declaration(root,workflow,k,ref,*,historical=False):
 
 def retirement(root,workflow,k,ref,*,historical=False):
     a=lineage_authority(root,workflow,k,historical=historical)
+    record=pointer(root,workflow,ref,historical=historical)
+    # A bind declaration can follow signed or console transfers. It is never
+    # independent attestation and cannot authorize either of those protocols.
+    if record.get("contract")==TAKEOVER:
+        keys={"contract","workflow_id","authority","binding_sha256","previous_transfer","old_owner","new_owner",
+              "state_sha256","history_digest","history_count","boundary_count","intent","boundary","claim",
+              "native_lifecycle","markers","observed_snapshot","assurance","independently_attested","prompt",
+              "confirmed","confirmed_at","lock_diagnostics"}
+        if (set(record)!=keys or record["workflow_id"]!=workflow or record["authority"]!=k["recovery_authority"]
+                or record["binding_sha256"]!=a["binding_sha256"] or record["assurance"]!=BIND_MODE
+                or record["independently_attested"] is not False or record["confirmed"] is not True
+                or record["prompt"]!=takeover_prompt(workflow)
+                or not isinstance(record["confirmed_at"],str) or not record["confirmed_at"].strip()
+                or any(type(record[n]) is not int or record[n]<0 for n in ("history_count","boundary_count"))
+                or any(not SHA.fullmatch(record[n]) for n in ("old_owner","new_owner","state_sha256","history_digest"))
+                or not isinstance(record["markers"],list) or not isinstance(record["lock_diagnostics"],list)):
+            reject("Invalid interactive owner retirement")
+        from knowledge_recovery_control import validate_lock_record
+        locks=set()
+        guard=None
+        for diagnostic in record["lock_diagnostics"]:
+            d=pointer(root,workflow,diagnostic,historical=historical)
+            if (not isinstance(d,dict) or d.get("contract")!="knowledge-core-lock-recovery/v1"
+                    or not isinstance(d.get("record"),dict) or not isinstance(d.get("lock"),dict)
+                    or not isinstance(d["lock"].get("ref"),str)
+                    or not isinstance(d["lock"].get("sha256"),str)):
+                reject("Malformed takeover lock evidence")
+            name=d["lock"]["ref"]
+            if guard is None:
+                guard=d["record"].get("guard_token")
+            validate_lock_record(d["record"],workflow+".json",guard,bootstrap=name.endswith("-bootstrap.lock"))
+            if (d.get("workflow_id")!=workflow
+                    or d.get("state_sha256")!=record["state_sha256"] or name in locks
+                    or name not in (ROOT+workflow+"-core-update.lock",ROOT+workflow+"-bootstrap.lock")
+                    or not SHA.fullmatch(d["lock"]["sha256"])
+                    or d["record"]["expected_state_sha256"]!=record["state_sha256"]):
+                reject("Foreign or repeated takeover lock evidence")
+            locks.add(name)
+        return record
     if a["contract"]!=LOCAL_AUTHORITY:
         return signed(root,workflow,k,ref,historical=historical)
-    record=pointer(root,workflow,ref,historical=historical)
     if (not isinstance(record,dict) or set(record)!={"contract","workflow_id","authority","declaration",
             "assurance","independently_attested","transcript","committed_at"}
             or record.get("contract")!=COMMIT or record.get("workflow_id")!=workflow
@@ -243,7 +300,9 @@ def transfers(root,workflow,k,*,historical=False):
             reject("Retained pre-retirement state identity differs")
         prior_k=prior_state["execution"]["project_knowledge"]
         prior_history=prior_state.get("history",[])
-        if (prior_k.get("recovery_authority")!=k["recovery_authority"]
+        late=not prefix and a["contract"]==BIND_AUTHORITY
+        if ((late and ("recovery_authority" in prior_k or v["contract"]!=TAKEOVER))
+                or (not late and prior_k.get("recovery_authority")!=k["recovery_authority"])
                 or prior_k.get("owner_transfers",[])!=prefix
                 or prior_k.get("boundary_history",[])!=history[:count]
                 or prior_k.get("intent")!=v["intent"]
@@ -259,18 +318,21 @@ def transfers(root,workflow,k,*,historical=False):
             if count>=len(history):
                 reject("Owner retirement has no retained interrupted resolution")
             e=pointer(root,workflow,history[count],historical=historical)
-            field="operator_cessation" if a["contract"]==LOCAL_AUTHORITY else "external_cessation"
-            other="external_cessation" if field=="operator_cessation" else "operator_cessation"
-            if (e.get(field)!=ref or e.get(other) is not None or e.get("boundary")!=v["boundary"]
+            field=cessation_field(v)
+            if (e.get(field)!=ref or any(e.get(n) is not None for n in CESSATION if n!=field) or e.get("boundary")!=v["boundary"]
                     or e.get("claim")!=v["claim"] or e.get("outcome")!="interrupted"):
                 reject("Owner retirement does not close its exact claim")
             from knowledge_delivery_revision import current_revision
             b=pointer(root,workflow,v["boundary"],historical=historical)
+            verify_abandoned(root,workflow,k,b,e,historical=historical,retained=v)
+            if prior_k.get("partial_recovery"):
+                from knowledge_recovery import validate_partial
+                validate_partial(root,workflow,b,e,prior_k["partial_recovery"],historical=historical)
             if current_revision(root,prior_state,v["boundary"],b,historical=historical)!=e.get("delivery_revision"):
                 reject("Retirement resolution differs from signed pre-retirement delivery revision")
             end=count+1
         else:
-            if any(v[n] is not None for n in ("claim","native_lifecycle","lease","observed_snapshot")) or v["markers"]:
+            if any(v.get(n) is not None for n in ("claim","native_lifecycle","lease","observed_snapshot")) or v["markers"]:
                 reject("Idle owner retirement contains execution evidence")
             end=count
         result.append((ref,v,end))
@@ -288,10 +350,7 @@ def effective_owner(root,workflow,k,record):
             reject("Owner transfers lack original recovery authority")
         return record["session_sha256"]
     a=lineage_authority(root,workflow,k)
-    local=a["contract"]==LOCAL_AUTHORITY
-    if (a["initial_owner"]!=record["session_sha256"] or a["binding_sha256"]!=digest_bytes(evidence_bytes(root,binding_ref(root,workflow)))
-            or ("recovery_public_key_sha256" in record if local else
-                record.get("recovery_public_key_sha256")!=digest_bytes(a["public_key"].encode("utf-8")))):
+    if (a["initial_owner"]!=record["session_sha256"] or a["binding_sha256"]!=digest_bytes(evidence_bytes(root,binding_ref(root,workflow)))):
         reject("Recovery authority differs from original durable binding")
     return chain[-1][1]["new_owner"] if chain else a["initial_owner"]
 
@@ -314,11 +373,11 @@ def owner_status(root, state):
     owner = effective_owner(root, workflow, k, record)
     chain = transfers(root, workflow, k)
     local = a["contract"] == LOCAL_AUTHORITY
-    return {"mode": LOCAL if local else "signed",
+    return {"mode": a.get("mode","signed"),
             "owner_epoch": len(chain), "binding_owner": owner,
             "retired_owners": [v["old_owner"] for _, v, _ in chain],
             "latest_retirement": chain[-1][0] if chain else None,
-            "external_recovery_available": not local,
+            "external_recovery_available": a["contract"]=="knowledge-core-recovery-authority/v1",
             "local_recovery_available": local, "retry_safe": False,
             "independently_attested": False}
 
@@ -365,6 +424,19 @@ def owner_for_boundary(root,workflow,k,epoch,ordinal,*,historical=False):
     return _owner_at_verified_epoch(chain,initial,epoch,ordinal)
 
 
+def pre_pin_owner(root,workflow,k,collection,ref,*,historical=False):
+    """Epoch-less records are valid only inside the immutable pre-pin prefix."""
+    a=lineage_authority(root,workflow,k,historical=historical)
+    if a["contract"]!=BIND_AUTHORITY:
+        reject("Missing ownership epoch outside late pin")
+    first=retirement(root,workflow,k,k["owner_transfers"][0],historical=historical)
+    prior=read_snapshot(root,workflow,"state",first["state_sha256"],historical=historical)
+    prefix=prior["execution"]["project_knowledge"].get(collection,[])
+    if ref not in prefix or k.get(collection,[])[:len(prefix)]!=prefix:
+        reject("Epoch-less evidence is not in the original owner prefix")
+    return a["initial_owner"]
+
+
 def verify_historical_owner_epochs(root,state,records):
     """One read-only audit pass, with no reusable or caller-supplied proof.
 
@@ -384,7 +456,12 @@ def verify_historical_owner_epochs(root,state,records):
         if v["history_count"]>len(history) or canonical_digest(history[:v["history_count"]])!=v["history_digest"]:
             reject("Historical owner transfer differs from ordinary history prefix")
     for ordinal,(b,_) in enumerate(records):
-        expected=_owner_at_verified_epoch(chain,authority_value["initial_owner"],b.get("owner_epoch"),ordinal)
+        epoch=b.get("owner_epoch")
+        if ("owner_epoch" not in b and authority_value["contract"]==BIND_AUTHORITY
+                and chain and ordinal<chain[0][2]):
+            # transfers() proved both the closed prefix and any interrupted arm.
+            epoch=0
+        expected=_owner_at_verified_epoch(chain,authority_value["initial_owner"],epoch,ordinal)
         if b.get("native_owner")!=expected:
             reject("Historical boundary owner differs from recovery epoch")
 
@@ -463,7 +540,6 @@ def validate_markers(root,workflow,active,claim,chain,owner,markers,*,historical
                     or not isinstance(v.get("allowed_paths"),list) or not set(v["allowed_paths"])<=set(b["allowed_paths"])):
                 reject("Retained writer differs from exact claim and scope")
 
-    
 
 def marker_observation(root,workflow,active,claim,chain,owner):
     result=[]
@@ -479,13 +555,13 @@ def marker_observation(root,workflow,active,claim,chain,owner):
     return result
 
 
-def observe(root,state,request,*,_locked=False):
+def observe(root,state,request,*,_locked=False,_bind=False):
     workflow=state["workflow_id"]
     if not requires_default(state) or state["current_state"] in TERMINAL:
         reject("Owner recovery requires live staged v6")
     verify_default_policy(root,state)
     k=state["execution"]["project_knowledge"]
-    a=lineage_authority(root,workflow,k)
+    a=None if _bind and "recovery_authority" not in k else lineage_authority(root,workflow,k)
     raw=raw_binding(root,workflow)
     if raw is None:
         reject("Original binding missing")
@@ -495,40 +571,49 @@ def observe(root,state,request,*,_locked=False):
         reject("Expected distinct actual new main session path digest")
     if state["execution"].get("advisor_reconciliation",{}).get("mode") in ("checkpoint","enforce"):
         reject("Independent advisor session recovery must be resolved separately")
-    if optional_regular_path(root,ROOT+workflow+"-bootstrap.lock") is not None:
+    if _bind:
+        from knowledge_recovery import require_unfenced
+        require_unfenced(root,workflow)
+        if state.get("status")!="running":
+            reject("Takeover requires a running workflow")
+    if (not _bind or _locked) and optional_regular_path(root,ROOT+workflow+"-bootstrap.lock") is not None:
         reject("Retained bootstrap lock requires separate recovery")
-    if not _locked and optional_regular_path(root,ROOT+workflow+"-core-update.lock") is not None:
+    if not _bind and not _locked and optional_regular_path(root,ROOT+workflow+"-core-update.lock") is not None:
         reject("Retained publication lock requires core-recover-lock")
     closed(root,workflow,k)
     from knowledge_finalization import require_unprepared
     require_unprepared(root,state,"owner retirement")
     if k.get("plan_control_window"):
         reject("Resolve exact planner window before owner transfer")
-    if k.get("partial_recovery"):
+    if k.get("partial_recovery") and not (_bind and k.get("outstanding_boundary")):
         reject("Resolve previously recorded partial recovery before owner transfer")
     if k.get("correction_boundary") or k.get("correction_claim"):
         reject("Resolve exact outstanding correction before owner transfer")
     if k.get("outstanding_boundary") and k.get("expected_review"):
         reject("Ambiguous outstanding owner boundaries")
-    worktree.verify_identity(root,state)
     active=k.get("outstanding_boundary") or k.get("expected_review")
     claim=k.get("dispatch_claim")
     chain=None
-    lease=None
     snapshot=None
     if active:
         k,intent,workflow=context(root,state)
         b=pointer(root,workflow,active)
         from knowledge_delivery_revision import current_revision
         current_revision(root,state,active,b)
-        require_claim(root,workflow,k,active,b)
+        if not _bind or claim is not None:
+            require_claim(root,workflow,k,active,b)
+        if _bind:
+            from knowledge_indexed_hold import load_hold
+            if load_hold(root,workflow,active) or b["intent_digest"]!=k["intent"]["sha256"]:
+                reject("Outstanding indexed hold or changed intent blocks takeover")
+        epoch=len(k.get("owner_transfers",[])) if a else None
         if (b["native_owner"]!=old or b["state"]!=state["current_state"] or b["role"]!=state["active_agent"]
-                or b.get("owner_epoch")!=len(k.get("owner_transfers",[]))):
+                or b.get("owner_epoch")!=epoch):
             reject("Outstanding boundary differs from current owner epoch/stage")
         chain=inspect_lifecycle(root,workflow,active,b,claim,owner=old)
-        if chain["status"] not in UNKNOWN:
+        if chain["status"] not in UNKNOWN and not (_bind and claim is None and chain["status"]=="unclaimed"):
             reject("Use ordinary native veto recovery for known no-start")
-        if a["contract"]==LOCAL_AUTHORITY and chain.get("terminal") and any(
+        if not _bind and a["contract"]==LOCAL_AUTHORITY and chain.get("terminal") and any(
                 optional_regular_path(root,ROOT+workflow+"-evidence/"+name) is not None
                 for name in ("core-parent-live.json","core-delegated-writer-live.json")):
             reject("Native-terminal parent/writer marker requires core-recover-parent or core-recover-writer")
@@ -557,27 +642,34 @@ def observe(root,state,request,*,_locked=False):
         reject("State changed during recovery observation")
     history=state.get("history",[])
     return {"contract":"knowledge-core-owner-retirement/v1","workflow_id":workflow,
-            "authority":k["recovery_authority"],"binding_sha256":a["binding_sha256"],
+            "authority":k.get("recovery_authority"),"binding_sha256":digest_bytes(evidence_bytes(root,binding_ref(root,workflow))),
             "previous_transfer":(k.get("owner_transfers") or [None])[-1],
             "old_owner":old,"new_owner":new,"state_sha256":digest_bytes(raw_state),
             "history_digest":canonical_digest(history),"history_count":len(history),
             "boundary_count":len(k.get("boundary_history",[])),"intent":k.get("intent"),
             "boundary":active,"claim":claim,"native_lifecycle":chain,"markers":markers,
-            "lease":lease,"observed_snapshot":snapshot}
+            "lease":None,"observed_snapshot":snapshot}
 
 
-def verify_abandoned(root,workflow,k,b,e,*,historical=False):
-    if e.get("external_cessation") is not None and e.get("operator_cessation") is not None:
+def cessation_field(v):
+    if v["contract"]==TAKEOVER:
+        return "takeover_cessation"
+    return "operator_cessation" if v["contract"]==DECLARATION else "external_cessation"
+
+
+def verify_abandoned(root,workflow,k,b,e,*,historical=False,retained=None):
+    fields=[key for key in CESSATION if e.get(key) is not None]
+    if len(fields)!=1:
         reject("Mixed cessation authority")
-    field="operator_cessation" if e.get("operator_cessation") is not None else "external_cessation"
-    ref=e[field]
-    a=lineage_authority(root,workflow,k,historical=historical)
-    if (field=="operator_cessation")!=(a["contract"]==LOCAL_AUTHORITY):
+    ref=e[fields[0]]
+    v=retained or retirement(root,workflow,k,ref,historical=historical)
+    takeover=v["contract"]==TAKEOVER
+    if fields[0]!=cessation_field(v):
         reject("Cessation authority mode differs")
-    v=retirement(root,workflow,k,ref,historical=historical)
     if (ref not in k.get("owner_transfers",[]) or v["boundary"]!=e["boundary"] or v["claim"]!=e["claim"]
             or v["old_owner"]!=b.get("native_owner") or v["native_lifecycle"]!=e["native_lifecycle"]
-            or e["native_lifecycle"]["status"] not in UNKNOWN):
+            or (e["native_lifecycle"]["status"] not in UNKNOWN
+                and not (takeover and e["claim"] is None and e["native_lifecycle"]=={"status":"unclaimed"}))):
         reject("External cessation differs from exact abandoned boundary")
     if v["intent"] is None or v["intent"]["sha256"]!=b["intent_digest"] or v["history_count"]<b["entry_sequence"]:
         reject("Signed retirement differs from original intent or stage")
@@ -593,7 +685,14 @@ def verify_abandoned(root,workflow,k,b,e,*,historical=False):
         snapshot=v["observed_snapshot"]
         if not isinstance(snapshot,dict) or set(snapshot)!=set(before) or snapshot["head"]!=before["head"] or snapshot["contract"]!=before["contract"] or not isinstance(snapshot["entries"],dict):
             reject("Signed partial mutation differs from original baseline")
-    elif v["observed_snapshot"] is not None:
+        if takeover and snapshot!=before:
+            from knowledge_recovery import validate_partial
+            partial=validate_partial(root,workflow,b,e,e["partial_mutation"],historical=historical)
+            if partial["observed_snapshot"]!=snapshot:
+                reject("Takeover delta does not match retirement")
+        elif "partial_mutation" in e:
+            reject("Unexpected takeover delta")
+    elif v["observed_snapshot"] is not None or "partial_mutation" in e:
         reject("Reviewer retirement cannot claim mutation snapshot")
 
 
@@ -604,6 +703,12 @@ def cleanup(root,state,k,v):
     allowed={ROOT+workflow+"-evidence/"+n for n in ("core-parent-live.json","core-delegated-writer-live.json")}
     if any(m.get("ref") not in allowed for m in v["markers"]):
         reject("Signed cleanup contains foreign marker path")
+    observed={m["ref"]:m for m in v["markers"]}
+    for ref in allowed:
+        if optional_regular_path(root,ref) is not None:
+            if ref not in observed:
+                reject("Unobserved live marker blocks owner cleanup")
+            evidence_bytes(root,ref,observed[ref]["sha256"])
     for marker in reversed(v["markers"]):
         ref=marker["ref"]
         if optional_regular_path(root,ref) is not None:
@@ -612,14 +717,69 @@ def cleanup(root,state,k,v):
                 reject("Retired marker changed")
             (root/ref).unlink()
             _sync_dir((root/ref).parent)
-    if v["lease"] is not None and optional_regular_path(root,worktree.REF) is not None:
-        evidence_bytes(root,worktree.REF,v["lease"]["sha256"])
-        (root/worktree.REF).unlink()
-        _sync_dir((root/worktree.REF).parent)
+
+
+def interactive_bind(root,workflow,session,expected,*,confirmation=None,resume=False):
+    """Internal host bridge. Only a digest crosses the UI wait, never proposed state."""
+    from knowledge_recovery_control import takeover_locks
+    from check_knowledge_targets import evidence_membership_pass, valid_workflow_id
+    valid_workflow_id(workflow)
+    ref=ROOT+workflow+".json"
+    ignored_runtime_ref(root,workflow,ref)
+    state=strict_json(read_expected_state(root,ref,expected),ref,"core_owner_recovery_invalid")
+    if state.get("workflow_id")!=workflow:
+        reject("Foreign workflow state")
+    k=state["execution"]["project_knowledge"]
+    with evidence_membership_pass():
+        if resume:
+            chain=transfers(root,workflow,k)
+            if not chain or chain[-1][1]["contract"]!=TAKEOVER:
+                reject("No confirmed takeover to finish")
+            latest,v,end=chain[-1]
+            if (session!=v["new_owner"] or effective_owner(root,workflow,k,raw_binding(root,workflow))!=session
+                    or len(k.get("boundary_history",[]))!=end or len(state["history"])!=v["history_count"]
+                    or canonical_digest(state["history"])!=v["history_digest"]
+                    or any(k.get(n) for n in ("outstanding_boundary","expected_review","dispatch_claim",
+                                              "correction_boundary","correction_claim","partial_recovery"))):
+                reject("Owner or frontier changed since takeover")
+            takeover_locks(root,state,committed=v)
+            return publish(root,ref,expected,"recover-owner-cleanup",{"retirement":latest})
+        request={"new_owner":session}
+        observation=observe(root,state,request,_bind=True)
+        locks=takeover_locks(root,state)
+        digest=canonical_digest([observation,locks])
+        if confirmation is None:
+            return {"prompt":takeover_prompt(workflow),"digest":digest}
+        if confirmation!=digest:
+            reject("Owner, lifecycle, workspace or controls changed during confirmation")
+        diagnostics=takeover_locks(root,state,confirmed=locks)
+        try:
+            return publish(root,ref,expected,"bind-takeover",request,_bind=(observation,diagnostics))
+        except (CheckError,OSError,ValueError,TypeError,KeyError,AttributeError) as exc:
+            committed=getattr(exc,"committed_state_sha256",None)
+            if not committed:
+                raise
+            return {"publication_status":"committed","state_sha256":committed,
+                    "new_owner":session,"cleanup_pending":True}
+
+
+def confirmed_retirement(root,workflow,updated,observation,diagnostics):
+    v=dict(observation)
+    v.pop("lease")
+    if not v["authority"]:
+        binding=evidence_bytes(root,binding_ref(root,workflow),v["binding_sha256"])
+        retain_snapshot(root,workflow,"binding",binding)
+        authority_value={"contract":BIND_AUTHORITY,"workflow_id":workflow,"initial_owner":v["old_owner"],
+                         "binding_sha256":v["binding_sha256"],"mode":BIND_MODE,"prompt":takeover_prompt(workflow)}
+        v["authority"]=updated["recovery_authority"]=store(root,workflow,"recovery-authority",authority_value)
+    v.update(contract=TAKEOVER,assurance=BIND_MODE,independently_attested=False,
+             prompt=takeover_prompt(workflow),confirmed=True,confirmed_at=datetime.now(timezone.utc).isoformat(),
+             lock_diagnostics=diagnostics)
+    return v
 
 
 @observe_state_commit
-def publish(root,state_ref,expected,operation,request,*,_operator=None):
+def publish(root,state_ref,expected,operation,request,*,_operator=None,_bind=None):
     raw=read_expected_state(root,state_ref,expected)
     state=strict_json(raw,state_ref,"core_owner_recovery_invalid")
     workflow=state["workflow_id"]
@@ -627,7 +787,9 @@ def publish(root,state_ref,expected,operation,request,*,_operator=None):
         reject("Expected canonical state")
     ignored_runtime_ref(root,workflow,state_ref)
     target=root/state_ref
-    with state_lock(target,expected,operation=operation):
+    if (operation=="bind-takeover")!=(_bind is not None):
+        reject("Interactive takeover requires a fresh host observation")
+    with state_lock(target,expected,operation=operation,boundary=_bind[0]["boundary"] if _bind else None):
         k=state["execution"]["project_knowledge"]
         if not requires_default(state) or state["current_state"] in TERMINAL:
             reject("Owner recovery requires live staged v6")
@@ -645,39 +807,63 @@ def publish(root,state_ref,expected,operation,request,*,_operator=None):
                 reject("Workflow advanced since owner retirement")
             cleanup(root,state,k,v)
             return {"outcome":"owner_recovery_cleanup","transition_authorized":False}
-        a=lineage_authority(root,workflow,k)
-        local=a["contract"]==LOCAL_AUTHORITY
-        if local and _operator is not _OPERATOR_COMMIT:
-            reject("Local mode requires the operator console command")
-        v=retirement(root,workflow,k,request["retirement"])
-        field="operator_cessation" if local else "external_cessation"
-        observation=observe(root,state,{"new_owner":v["new_owner"]},_locked=True)
-        # Retain the observed delta, but require the exact original baseline now.
-        if v["boundary"] is not None:
-            b=pointer(root,workflow,v["boundary"])
-            if b["contract"]==MUTATION:
-                if observation["observed_snapshot"]!=pointer(root,workflow,b["baseline"]):
-                    reject("Owner retirement requires exact original baseline restoration")
-                observation["observed_snapshot"]=v["observed_snapshot"]
-        if any(v[key]!=(DECLARATION if local and key=="contract" else value) for key,value in observation.items()):
-            reject("Retirement differs from actual state, owner, lease or lifecycle")
         updated=copy.deepcopy(k)
-        updated.setdefault("owner_transfers",[]).append(request["retirement"])
+        if _bind:
+            observation=observe(root,state,request,_locked=True,_bind=True)
+            if observation!=_bind[0]:
+                reject("Takeover observation changed before publication")
+            v=confirmed_retirement(root,workflow,updated,observation,_bind[1])
+            retirement_ref=store(root,workflow,"owner-takeover",v)
+        else:
+            a=lineage_authority(root,workflow,k)
+            local=a["contract"]==LOCAL_AUTHORITY
+            if local and _operator is not _OPERATOR_COMMIT:
+                reject("Local mode requires the operator console command")
+            retirement_ref=request["retirement"]
+            v=retirement(root,workflow,k,retirement_ref)
+            if v["contract"]==TAKEOVER:
+                reject("A retained bind confirmation cannot authorize recover-owner")
+            observation=observe(root,state,{"new_owner":v["new_owner"]},_locked=True)
+            if v["boundary"] is not None:
+                b=pointer(root,workflow,v["boundary"])
+                if b["contract"]==MUTATION:
+                    if observation["observed_snapshot"]!=pointer(root,workflow,b["baseline"]):
+                        reject("Owner retirement requires exact original baseline restoration")
+                    observation["observed_snapshot"]=v["observed_snapshot"]
+            if any(v[key]!=(DECLARATION if local and key=="contract" else value) for key,value in observation.items()):
+                reject("Retirement differs from actual state, owner, lease or lifecycle")
+        field=cessation_field(v)
+        updated.setdefault("owner_transfers",[]).append(retirement_ref)
         if v["boundary"] is not None:
             b=pointer(root,workflow,v["boundary"])
             diag={"contract":"knowledge-core-interrupted/v1","workflow_id":workflow,"boundary":v["boundary"],
                   "dispatch_id":b["dispatch_id"],"outcome":"interrupted","native_lifecycle":v["native_lifecycle"],
-                  field:request["retirement"]}
+                  field:retirement_ref}
+            if _bind and b["contract"]==MUTATION:
+                from knowledge_recovery import partial_observation, validate_partial
+                from knowledge_core import trusted_controls
+                controls=trusted_controls(root,pointer(root,workflow,v["intent"]))
+                partial=partial_observation(root,workflow,b,v["boundary"],v["claim"],
+                                            v["native_lifecycle"],v["observed_snapshot"],controls)
+                previous=updated.pop("partial_recovery",None)
+                saved=validate_partial(root,workflow,b,v,previous) if previous else None
+                if partial:
+                    diag["partial_mutation"]=previous if saved==partial else store(root,workflow,"owner-partial",partial)
             from knowledge_delivery_revision import current_revision
             revision=current_revision(root,state,v["boundary"],b)
             if revision:
-                diag.update(delivery_revision=revision,restored_baseline=b["baseline"],
-                            return_unavailable_reason=("Local operator" if local else "Signed owner")+" cessation without indexed ordinary return: "+v["reason"])
+                if _bind:
+                    diag.update(delivery_revision=revision,return_unavailable_reason="Confirmed takeover without indexed ordinary return")
+                else:
+                    diag.update(delivery_revision=revision,restored_baseline=b["baseline"],
+                                return_unavailable_reason=("Local operator" if local else "Signed owner")+" cessation without indexed ordinary return: "+v["reason"])
             d=store(root,workflow,"owner-interrupted",diag)
             resolution={"contract":RESOLUTION,"workflow_id":workflow,"dispatch_id":b["dispatch_id"],
                         "boundary":v["boundary"],"outcome":"interrupted","diagnostic":d,
                         "receipt":None,"return":None,"acceptance":None,"claim":v["claim"],
-                        "native_lifecycle":v["native_lifecycle"],field:request["retirement"]}
+                        "native_lifecycle":v["native_lifecycle"],field:retirement_ref}
+            if "partial_mutation" in diag:
+                resolution["partial_mutation"]=diag["partial_mutation"]
             from workflow_definition import s_profile
             if s_profile(k):
                 from knowledge_return_rejection import RESOLUTION_V2
@@ -685,13 +871,20 @@ def publish(root,state_ref,expected,operation,request,*,_operator=None):
                 if revision:
                     resolution["delivery_revision"]=revision
             updated.setdefault("boundary_history",[]).append(store(root,workflow,"owner-resolution",resolution))
-            updated["outstanding_boundary"]=updated["expected_review"]=None
+            if _bind:
+                updated.pop("outstanding_boundary" if b["contract"]==MUTATION else "expected_review",None)
+            else:
+                updated["outstanding_boundary"]=updated["expected_review"]=None
             updated["review"]=updated["completion"]=None
             updated.pop("dispatch_claim",None)
         retain_snapshot(root,workflow,"state",raw)
-        transfers(root,workflow,updated)
-        closed(root,workflow,updated)
+        records=closed(root,workflow,updated)
         state["execution"]["project_knowledge"]=updated
+        verify_historical_owner_epochs(root,state,records)
+        if _bind:
+            evidence_bytes(root,binding_ref(root,workflow),v["binding_sha256"])
+            if marker_observation(root,workflow,v["boundary"],v["claim"],v["native_lifecycle"] or {},v["old_owner"])!=v["markers"]:
+                reject("Live markers changed before takeover CAS")
         committed_bytes=canonical_bytes(state)
         temp=_temporary(target.parent,committed_bytes)
         try:

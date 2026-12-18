@@ -16,9 +16,9 @@ enrolled unresolved reviewer checkpoint.
 
 A crash after native terminal publication but before deleting the matching parent marker can be recovered
 with `core-recover-parent` (empty request proposes diagnostic), then `activation-publish --publish-operation recover-parent`
-with the exact persisted diagnostic pointer. The operation checks current active claim/lease and the marker
+with the exact persisted diagnostic pointer. The operation checks the active claim and the marker
 against the immutable native admission/start/terminal chain, refuses a retained delegated writer, and removes
-only the matching parent marker under the state lock. It does not release the lease or consume the claim.
+only the matching parent marker under the state lock. It does not consume the claim.
 Observed lifecycle rejection diagnostics remain unlinked retained evidence, never authority. Other retained-marker/lock
 recovery still requires explicit evidence and review.
 
@@ -34,11 +34,57 @@ receipt); absence or a later external veto is not evidence. Use empty request to
 persist it, propose resolution, then CAS publish `no-start`. `core-recover-writer` proposes exact recovery
 diagnostic only when the parent is terminal and an independent matching writer-terminal receipt supersedes
 the retained reservation; publish `recover-writer` under the state lock with the persisted diagnostic. This
-clears only the reservation, never the lease or claim. Recovery status includes unreconciled paths for mutation
+clears only the reservation, never the claim. Recovery status includes unreconciled paths for mutation
 boundaries. Publication rejection diagnostics are observations only. Unknown execution, partial mutations,
 orphan locks and foreign live sessions remain fail-closed; no force release or automated rollback.
 
-Staged F03 explicit recovery: `core-record-partial` proposes immutable terminal failed/aborted mutation capture (original baseline, current path/mode/hash snapshot, delta, claim/native chain); `activation-publish record-partial` pins it under the exact lease without changing workflow state. Operator preserves needed content separately and explicitly restores the original workspace baseline; `core-interrupted` then verifies exact original capture before resolution and retains the partial diagnostic in history. No automatic rollback, no success or retry reset. `core-recover-lock` proposes exact structured publication-record/state/lease observation only when the same OS advisory guard is acquirable; `activation-publish recover-lock` rechecks and deletes only the original lock. `core-recover-orphan-arm` and `recover-orphan-arm` require that diagnostic, unchanged pre-CAS state, exact unclaimed lease/boundary, no indexed/native execution and recomputed baseline/readiness; release that unpublished lease only. `core-recover-binding` / `recover-binding` require verified terminal historical state, free lease, idle markers, and exact binding/owner/state digest, and remove only that binding under shared guard. Normal bound-owner release uses the same publisher. Live stale sessions must resume the original session or obtain a committed signed retirement or local operator recovery; do not silently rebind. Legacy empty/unsafe guards and missing/contradictory execution evidence remain fail-closed. Persistent guard files are not pruning residue. This is cooperating runtime integrity, not installed or cryptographic attestation.
+For ordinary interruption, `core-record-partial` proposes an immutable terminal mutation capture;
+`activation-publish record-partial` pins it to the exact claim. Preserve content separately and restore
+the original baseline before `core-interrupted`. This restoration rule does not apply to confirmed takeover.
+`core-recover-lock` and `activation-publish recover-lock` require an acquirable OS guard and exact structured
+state/lock diagnostic. Orphan-arm reconciliation requires an unchanged pre-CAS state, unclaimed boundary,
+no native or indexed execution and recomputed baseline/readiness. `core-recover-binding` / `recover-binding`
+verify terminal history, idle markers, publication controls and exact binding/owner/state digest under guard.
+Only that binding is removed. Never prune persistent guards or consult legacy checkout files.
+
+### Confirmed main session takeover
+
+Call `knowledge_core_bind` with only `workflow_id` from the replacement interactive main. Fresh and
+same-owner binds do not prompt. For an eligible foreign live v6 owner, confirm once that the old session
+and **all its children have stopped**. Partial edits will be kept. Decline, dismissal, cancellation,
+missing UI, subagents and checkpoint/enforce refuse without takeover writes. The advisor ledger has no
+corresponding transfer. Neither exec approval nor a model-supplied flag is confirmation. This is local
+testimony, not independent attestation, process termination, restart prevention or a sandbox.
+
+Recheck actual session-file realpath digest, selection, policy, original binding, state, effective owner,
+epoch and observed evidence after the prompt. Stop fences, correction or planner work, indexed returns,
+prepared finalization, changed HEAD, changed review readiness and contradictory provenance still block.
+The same yes may recover only this workflow's exact `-core-update.lock` and `-bootstrap.lock` under its
+existing OS publication guard. Validate both before removal: ignored regular untracked paths, structured
+operation, state name and digest, guard token and unchanged bytes. The bootstrap name requires
+`bootstrap-publish`. Retain diagnostics. Never infer safety from age/PID or force held, foreign, malformed
+or replaced controls. Reacquire the normal state lock; removal alone does not change ownership.
+
+Keep original binding bytes, including any key pin. If no authority exists, pin the original binding and
+owner as `knowledge-core-recovery-authority/bind-v1` in the same CAS. Preserve enrolled authority and
+verify each signed, console or `knowledge-core-bind-takeover/v1` record by its own contract. Only the
+original owner's exact pre-pin prefix can omit epoch zero. Append one transfer; never reuse a retired
+identity. Idle transfer adds no boundary history. Close an ordinary arm as `interrupted` with matching
+`takeover_cessation`, actual claim (null only for proven unclaimed work), lifecycle and sealed tester
+revision if present. S records `not_delivered`. Do not fabricate a terminal, result, acceptance or refund.
+
+Retain the observed baseline-relative additions, changes and removals as `partial_mutation` on diagnostic
+and resolution when nonempty. Earlier matching partial evidence survives in the pre-CAS snapshot. No
+restore hold or rollback. The orchestrator reconciles drift and chooses the next authorized action.
+`core-prepare` snapshots current bytes, not a replacement aggregate intent baseline. Include retained edits
+in impact and compile freshness, not the next child's authored delta. PRE stays spec-first; verify the
+post-takeover tree in final TESTING. No stage, scope or retry permission is implied.
+
+Before CAS the old owner remains authoritative. After CAS only the new owner can proceed. Remove exact
+observed singular writer then parent markers; keep immutable child receipts. On lost acknowledgment or
+pending cleanup re-read the committed lineage and repeat bind as the new owner at the unchanged frontier.
+Never transfer or charge again. Replaced controls block attachment. Quiesce older sessions and reload
+matching Python and JS readers together; retain compatible readers and all evidence on rollback.
 
 ### F03 signed and local cooperative owner recovery
 
@@ -46,13 +92,13 @@ Keyless startup is the supported default, requiring no provisioning or enrollmen
 before original bind, the operator may supply `KNOWLEDGE_CORE_RECOVERY_PUBLIC_KEY` (base64 Ed25519 DER SPKI);
 the binding pins its SHA-256. Before any transition, intent, boundary history or output, publish `enroll-recovery-authority`
 with `{"public_key":"<same public key>"}`. No private key or signing service belongs in the workspace. A
-key pin always means signed-only.
+key pin excludes console enrollment; interactive cessation does not use the key or count as a signature.
 
 Fresh keyless bindings can instead explicitly enroll with `{"mode":"local_operator_cooperative","trust_choice":<immutable evidence pointer>}`
-under normal CAS while the worktree is free, parent idle and original binding present. The per-workflow recorded
+under normal CAS with the parent idle and original binding present. The per-workflow recorded
 choice must have `answer.recovery_mode: local_operator_cooperative` and nonblank `accepted_assurance_limit`;
 its pointer is audit provenance, not authentication. No mixed, repeated, late or retroactive enrollment.
-Unenrolled instances remain quarantine-only without blocking startup.
+Confirmed bind is a separate route, not retroactive signed or console enrollment.
 
 For signed mode, independently stop and prevent restart of the original main, children and detached writers
 and retain independent source evidence. Compute the new actual main identity as SHA-256 of its session-file
@@ -63,7 +109,7 @@ and signs the exact JSON bytes outside the harness with Ed25519. Persist `{"stat
 publish `recover-owner` with its `retirement` pointer. Never ask an agent to sign or invent cessation evidence.
 Signature verification authenticates that declaration, not the process tree or user identity.
 
-For local mode, start the replacement OMP session and attempt bind; its refusal reports `requesting_session_sha256=<digest>`.
+For console mode, compute the replacement main session digest as above.
 In the operator's own terminal run `python .agents/scripts/knowledge_operator_recovery.py status --root . --workflow <id> [--new-owner <digest>]`,
 then `recover --root . --workflow <id> --new-owner <digest> [--evidence <path> ...]`. Console input comes
 only from `/dev/tty` or Windows `CONIN$`/`CONOUT$`, never stdin, argv, environment, JSON or tool grants.
@@ -86,14 +132,14 @@ baseline. One state CAS appends `owner_transfers`; claimed work records only `in
 slot attempt (S `not_delivered`), never success/no-start/native terminal or transition authority. Idle transfer
 changes no workflow history. Signed lineage uses the signed envelope and `external_cessation`; local lineage
 uses `knowledge-core-operator-commit/v1` pinning `knowledge-core-operator-retirement/v1` and `operator_cessation`.
-Local authority has distinct contract `knowledge-core-recovery-authority/local-operator-v1`; mixed lineages
-fail closed. Retired owners lose admission, mutation and bind; their children lose live-parent ownership.
+Local authority has distinct contract `knowledge-core-recovery-authority/local-operator-v1`; signed and
+console proofs are not interchangeable. Retired owners and children lose their former authority.
 New boundaries carry `owner_epoch = len(owner_transfers)`.
 
 Records are no-clobber and precede CAS; only the state-published pointer grants authority. A pre-CAS refusal/conflict
 leaves unreferenced orphans, unchanged effective owner and surviving-process output listing orphan paths.
 Never automatically remove orphans. After CAS the transfer is committed, never reported unchanged or rolled
-back. Cleanup removes only the exact retained markers/lease; re-read state and replay `recover-owner-cleanup`
+back. Cleanup removes only exact retained markers; re-read state and replay `recover-owner-cleanup`
 with the latest committed pointer and current SHA after a crash or cleanup failure. Ambiguous publication
 is reported unknown: reconcile durable `owner_transfers` and state SHA before retry or cleanup. No cross-file
 atomicity is promised. Retain original `core-owner-binding-<sha>.bin`, `core-owner-state-<sha>.bin` and operator
@@ -102,16 +148,11 @@ prefixes without rewriting bytes.
 
 #### Legacy and historical disposition
 
-Classify read-only using `core-recovery-status`, `core-history` and operator `status`. Idle enrolled workflows
-may transfer. Claimed enrolled work without an indexed return may transfer after exact baseline restoration
-(review readiness unchanged), retaining any observed delta first. Indexed ordinary returns require ordinary
-reconciliation by the original session, otherwise quarantine-and-successor. Known native veto uses `core-no-start`;
-retained publication locks use `core-recover-lock`; exact native-terminal parent/writer markers use `core-recover-parent`/`core-recover-writer`.
-Foreign markers remain blockers. Retained bootstrap lock, planner window, partial_recovery and advisor checkpoint/enforce
-are typed blockers. A retained planner window has no recovery operation. Use only established routes for the others.
-
-Unenrolled legacy, indexed-return deadlocks (archive A), invalid immutable historical decisions (archive
-B) and retained bootstrap locks use **quarantine-and-successor**: leave binding, state, evidence and worktree
-bytes untouched; start a successor in a separate Git worktree and record a `legacy-disposition` note. Never
+Classify read-only using `core-recovery-status`, `core-history` and operator `status`. Use `core-no-start`
+for a known veto and ordinary reconciliation for indexed returns. A retained planner window has no recovery
+operation. Never bypass foreign markers, unverifiable locks or the independent advisor protocol.
+For unrecoverable indexed-return deadlocks (archive A) and invalid immutable historical decisions (archive
+B), use **quarantine-and-successor**: preserve binding, state, evidence and workspace bytes; separately
+approve a successor, isolating it when necessary, and record a `legacy-disposition` note. Never
 rehash history, synthesize a transition or label the original repaired/completed. Archive A's moved-aside
 binding was a historical non-canonical operator action, not a supported recovery.

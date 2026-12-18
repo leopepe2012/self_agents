@@ -753,7 +753,12 @@ def read_chain(root,state,*,historical=False):
         if k.get("recovery_authority"):
             from knowledge_owner_recovery import owner_for_boundary
             epoch=owner.get("owner_epoch")
-            if type(epoch) is not int or owner_for_boundary(root,workflow,k,epoch,count)!=owner["native_owner"]:
+            if "owner_epoch" not in owner:
+                from knowledge_owner_recovery import pre_pin_owner
+                expected=pre_pin_owner(root,workflow,k,"staging_amendments",ref,historical=historical)
+            else:
+                expected=owner_for_boundary(root,workflow,k,epoch,count,historical=historical)
+            if expected!=owner["native_owner"]:
                 reject("Amendment owner epoch differs from retained authority")
         else:
             provenances=[pointer(root,workflow,p,historical=historical) for p in k.get("intent_provenance",[])]

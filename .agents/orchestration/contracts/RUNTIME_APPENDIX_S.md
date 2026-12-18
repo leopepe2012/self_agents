@@ -79,7 +79,9 @@ For a sealed tester boundary without an indexed ordinary return, `core-interrupt
 
 `not_delivered` refers only to the ordinary return, not the report seal. Resolve valid ordinary
 returns normally. Use exact rejection for invalid returns. Never bypass an indexed result with interruption.
-A seal cannot prove native cessation. Without native terminal, owner retirement requires either:
+A seal cannot prove native cessation. The separate [confirmed bind](./RUNTIME_APPENDIX_RECOVERY.md#confirmed-main-session-takeover)
+retains the revision, reason and observed delta without restoration, result acceptance or retry credit.
+Otherwise, without native terminal, owner retirement requires either:
 
 - Pre-provisioned signed authority with independent cessation and restart-prevention assertion.
 - A committed, explicitly enrolled local operator declaration.
@@ -87,8 +89,8 @@ A seal cannot prove native cessation. Without native terminal, owner retirement 
 Both require exact retained pre-retirement state, no indexed result and restored baseline.
 The state SHA binds the revision without changing the signed retirement format. Outside committed
 recovery routes, keep the no-start veto and refuse unknown lifecycle. `recover-lease` checks the
-exact latest committed boundary and releases only its matching lease. Repeated cleanup on an
-already-free worktree preserves state bytes. Owner cleanup remains replayable in either mode.
+exact latest committed boundary in history; it neither reads nor removes a checkout lease.
+Owner cleanup remains replayable at the exact unchanged frontier.
 Foreign identity, missing retained bytes, unresolved mutation, integrity or advisor obligations
 gain no automatic recovery.
 
@@ -206,7 +208,7 @@ dependencies and the single designated writer covers every knowledge document an
 | TESTING retry after the accepted writer (same entry), genuine failed tester | Qualified POST retry; writer dispatch derived from the verified prefix | T or C | Same predecessor and authority checks at prepare, claim and replay; rejected, abandoned or recovery-only predecessor refused |
 | Real `production_failure` re-entry | New IMPLEMENTATION entry; a still-current shared predecessor completion carries only when every shared successor opted in (`allow_dependency_revalidation`), staged or not, and the re-entry is proven (aggregate, failed tester and transition pointers; an unstaged plan adds no writer or debt proof); without opt-in a shared owner reruns fresh and nothing carries, but once a successor has edited the shared path that owner can neither rerun nor reclaim it (no backward transfer), so recovery needs an authorized alternative | C + D/E in the new entry slot | Debt-free aggregate and writer pinned when staged; repair that supersedes an allocated dependent or later frontier refused; edit `repair` follows the verified entry, not the carry |
 | Crash before arm / armed without settlement / prepared journal / after CAS | Reprepare / recover exact reservation and lifecycle / journal only / return committed result | None new | Never redispatch on uncertainty |
-| Concurrent edit, duplicate or changed lease, pin, seal or approval | Stop; reload and reconcile | Keep reservation | Same ID and digest replays; conflict refuses |
+| Concurrent edit, duplicate or changed claim, pin, seal or approval | Stop; reload and reconcile | Keep reservation | Same ID and digest replays; conflict refuses |
 | Concurrent unit edit, duplicate request or changed request | Stop; an unrelated edit or uncertain recovery never overwritten | Keep reservation | Committed duplicate inert; changed request or history refuses |
 | Unknown lifecycle, unprovable provenance or irreplayable replacement | No correction, defer or advancement; safe recovery, cancel when settled, detach/isolate | No refund | Preserve bytes and owner |
 
