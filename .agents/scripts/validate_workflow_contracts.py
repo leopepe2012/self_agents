@@ -931,7 +931,7 @@ def validate_contract_links(documents: dict[Path, str], required: set[str]) -> N
     reported = set()
     readers = list(ORCHESTRATION_DIR.glob("wf_*/*.md")) + list(directory.glob("*.md"))
     for folder in (".agents/agent_instructions", ".agents/skills", ".omp/agents",
-                   ".codex/agents", ".claude/agents", "docs/domain"):
+                   ".codex/agents", ".claude/agents", ".agents/maintenance", "docs/domain"):
         readers.extend((ROOT / folder).rglob("*.md"))
     for path in readers:
         if path not in documents:
