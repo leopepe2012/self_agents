@@ -49,7 +49,8 @@ class ContractValidatorTests(unittest.TestCase):
             target = root / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             if source.is_dir():
-                shutil.copytree(source, target)
+                # Live workflow runtime/evidence is not contract content and can exceed Windows path limits.
+                shutil.copytree(source, target, ignore=shutil.ignore_patterns("runtime"))
             else:
                 shutil.copy2(source, target)
 
