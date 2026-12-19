@@ -153,6 +153,8 @@ def load_state(root: Path, workflow_id: str) -> tuple[Path, dict[str, Any], str]
         raise Refusal(f"cannot parse runtime state: {exc}") from exc
     if not isinstance(state, dict):
         raise Refusal("runtime state must be a JSON object")
+    if __name__ == "__main__" and requires_default(state):
+        raise Refusal("Use the main host tester-stage operation for v6 stage changes")
     return state_path, state, hashlib.sha256(raw).hexdigest()
 
 
@@ -575,16 +577,18 @@ def verify_candidate_stage(root, state, *, opening, explicit):
         raise Refusal(str(exc)) from exc
 
 
-def s_open_frontier(root, state):
+def s_open_frontier(root, state, *, retained=None):
     from knowledge_core import context
     from knowledge_provenance import check_live
     from check_knowledge_targets import canonical_digest
     k, intent, _ = context(root, state)
-    provenance, owner = check_live(root, state, intent)
+    from knowledge_operations import authorization
+    provenance = check_live(root, state, intent)
     return {"entry_sequence": len(state["history"]), "history_digest": canonical_digest(state["history"]),
             "intent": k["intent"], "intent_provenance": provenance, "plan_check": k["plan_check"],
-            "approval": copy.deepcopy(state["approval"]), "native_owner": owner,
-            "owner_epoch": len(k.get("owner_transfers", []))}
+            "approval": copy.deepcopy(state["approval"]),
+            "authorization": (retained["authorization"] if retained is not None else
+                              authorization(root, state["workflow_id"], "tester-stage"))}
 
 
 def _abandonment_snapshots(workflow, returned, *, legacy_phase=None):
@@ -631,9 +635,11 @@ def validate_abandonments(root, state, records=None, *, historical=False):
     opened = k.get("tester_open")
     if opened is not None:
         fields = {"entry_sequence", "history_digest", "intent", "intent_provenance", "plan_check",
-                  "approval", "native_owner", "owner_epoch"}
+                  "approval", "authorization"}
         if not isinstance(opened,dict) or set(opened) != fields:
             raise ValueError("Malformed S open frontier")
+        from knowledge_operations import verify_authorization
+        verify_authorization(state["workflow_id"], opened["authorization"])
         entry = opened["entry_sequence"]
         if (type(entry) is not int or not 0 < entry <= len(state["history"])
                 or opened["history_digest"] != canonical_digest(state["history"][:entry])
@@ -689,18 +695,13 @@ def validate_abandonments(root, state, records=None, *, historical=False):
             raise ValueError("Abandonment frontier differs from retained provenance")
         provenance = pointer(root, state["workflow_id"], frontier["intent_provenance"], historical=historical)
         from knowledge_provenance import scope_identity
-        owner = provenance.get("native_owner")
-        epoch = 0
-        if k.get("recovery_authority"):
-            from knowledge_owner_recovery import owner_for_boundary
-            epoch = frontier.get("owner_epoch")
-            owner = owner_for_boundary(root,state["workflow_id"],k,epoch,count,historical=historical)
+        from knowledge_operations import verify_authorization
+        verify_authorization(state["workflow_id"], frontier.get("authorization"))
         if (provenance.get("intent") != frontier["intent"] or provenance.get("plan_check") != frontier["plan_check"]
                 or provenance.get("contract_profile") != k["contract_profile"]
                 or scope_identity(provenance["approval"]) != scope_identity(frontier["approval"])
                 or provenance["approval"].get("knowledge_approval_ref") != frontier["approval"].get("knowledge_approval_ref")
-                or provenance.get("entry_sequence", entry + 1) > entry
-                or frontier.get("native_owner") != owner or frontier.get("owner_epoch") != epoch):
+                or provenance.get("entry_sequence", entry + 1) > entry):
             raise ValueError("Retired authority differs from original approval")
         from knowledge_core import logical_slot
         logical_slot({**state, "current_state": row["phase"], "history": state["history"][:entry]},
@@ -737,7 +738,7 @@ def abandon_candidate(root, state, expected_sha, token, *, own_lock=None, guard=
     validate_abandonments(root, state)
     returned = block(state, "dispatch_return")
     clock = block(state, "stage_clock")
-    frontier = s_open_frontier(root, state)
+    frontier = s_open_frontier(root, state, retained=k.get("tester_open"))
     if (not token or returned.get("cycle_token") != token or returned.get("status") != "waiting"
             or returned.get("triage") != [] or clock.get("state") != phase or clock.get("returned_at") is not None
             or clock.get("checked_at") is not None or clock.get("escalations") != []
@@ -787,7 +788,7 @@ def abandon_stage(args):
                 and state["current_state"] == rows[-1]["phase"]
                 and len(state["history"]) == rows[-1]["entry_sequence"]
                 and len(state["execution"]["project_knowledge"].get("boundary_history",[])) == rows[-1]["boundary_count"]
-                and s_open_frontier(root,state) == rows[-1]["frontier"]):
+                and s_open_frontier(root,state,retained=rows[-1]["frontier"]) == rows[-1]["frontier"]):
             from knowledge_transition import settled_frontier
             settled_frontier(root, state)
             output.update(valid=True, outcome="already_abandoned", next_operation="open_or_explicit_cancel")

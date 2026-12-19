@@ -4,9 +4,28 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
-import { newLedger, registerInventory, collect, markAcceptedReview, saveLedger, loadLedger, recordNativeDispatches, recordNativeChildLifecycle } from '../scripts/advisor-reconciliation-core.mjs';
-import { transcriptDriftIssues, completionVerdict, workspaceFingerprint, completionAssessment, approvedCompletionItems } from '../scripts/advisor-reconciliation-enforcement.mjs';
-import { recordWarning, sessionInventory, sessionIdentity } from '../scripts/advisor-session.mjs';
+import * as advisorCore from '../scripts/advisor-reconciliation-core.mjs';
+import * as advisorEnforcement from '../scripts/advisor-reconciliation-enforcement.mjs';
+import * as advisorSession from '../scripts/advisor-session.mjs';
+const requireExport = (module, name) => (...args) => {
+  if (typeof module[name] !== 'function') throw new Error(`${name} unavailable`);
+  return module[name](...args);
+};
+const newLedger = requireExport(advisorCore, 'newLedger');
+const registerInventory = requireExport(advisorCore, 'registerInventory');
+const collect = requireExport(advisorCore, 'collect');
+const markAcceptedReview = requireExport(advisorCore, 'markAcceptedReview');
+const saveLedger = requireExport(advisorCore, 'saveLedger');
+const loadLedger = requireExport(advisorCore, 'loadLedger');
+const recordNativeDispatches = requireExport(advisorCore, 'recordNativeDispatches');
+const recordNativeChildLifecycle = requireExport(advisorCore, 'recordNativeChildLifecycle');
+const transcriptDriftIssues = requireExport(advisorEnforcement, 'transcriptDriftIssues');
+const completionVerdict = requireExport(advisorEnforcement, 'completionVerdict');
+const workspaceFingerprint = requireExport(advisorEnforcement, 'workspaceFingerprint');
+const completionAssessment = requireExport(advisorEnforcement, 'completionAssessment');
+const approvedCompletionItems = requireExport(advisorEnforcement, 'approvedCompletionItems');
+const recordWarning = requireExport(advisorSession, 'recordWarning');
+const workflowInventory = requireExport(advisorSession, 'workflowInventory');
 import crypto from 'node:crypto';
 import advisorReconciliationGate from '../../.omp/extensions/advisor-reconciliation-gate.mjs';
 import { run } from '../scripts/advisor-reconcile.mjs';
@@ -55,7 +74,7 @@ test('observe and unenrolled assessments surface real warnings without checkpoin
   }
   f.runtime.execution.advisor_reconciliation={mode:'observe'};
   fs.writeFileSync(f.runtimePath,JSON.stringify(f.runtime));
-  const warning=recordWarning(f.root,f.mainSession,{workflow_id:f.workflowId,category:'D1',
+  const warning=recordWarning(f.root,{workflow_id:f.workflowId,category:'D1',
     reason:'actual_diagnostic',correlation:{call_id:'observe-warning'}});
   const assessment=completionAssessment(f.root,f.workflowId);
   assert.ok(assessment.items.some(item=>item.id===warning.occurrence_id && item.kind==='warning'));
@@ -89,9 +108,9 @@ test('user acknowledgement settles exact warning while repair evidence alone doe
   const f=fixture(t);
   f.runtime.execution.advisor_reconciliation.mode='observe';
   fs.writeFileSync(f.runtimePath,JSON.stringify(f.runtime));
-  const warning=recordWarning(f.root,f.mainSession,{workflow_id:f.workflowId,category:'D1',
+  const warning=recordWarning(f.root,{workflow_id:f.workflowId,category:'D1',
     reason:'repair_required',correlation:{call_id:'resolution-test'}});
-  const original=sessionInventory(f.root,{workflow_id:f.workflowId}).records.find(r=>r.occurrence_id===warning.occurrence_id);
+  const original=workflowInventory(f.root,f.workflowId).records.find(r=>r.occurrence_id===warning.occurrence_id);
   const ref=`.agents/orchestration/runtime/${f.workflowId}-evidence/repair.json`;
   fs.writeFileSync(path.join(f.root,ref),JSON.stringify({contract:'advisor-warning-repair-evidence/v1',
     workflow_id:f.workflowId,occurrence_id:warning.occurrence_id,warning_sha256:original.record_sha256}));
@@ -99,8 +118,7 @@ test('user acknowledgement settles exact warning while repair evidence alone doe
   const item=assessment.items.find(i=>i.id===warning.occurrence_id);
   assert.ok(item);
   const {pointer}=decisionFixture(f,item,assessment);
-  run(['session-answer','--root',f.root,'--workflow-id',f.workflowId,'--session-sha256',
-    sessionIdentity(f.root,f.mainSession).session_sha256,'--decision',pointer.ref]);
+  run(['workflow-answer','--root',f.root,'--workflow-id',f.workflowId,'--decision',pointer.ref]);
   const settled=completionAssessment(f.root,f.workflowId);
   assert.ok(settled.settled_warnings.some(w=>w.occurrence_id===warning.occurrence_id && w.basis==='user_acknowledgement'));
   assert.ok(!settled.items.some(i=>i.id===warning.occurrence_id));
@@ -109,14 +127,14 @@ test('user acknowledgement settles exact warning while repair evidence alone doe
   const reopened=completionAssessment(f.root,f.workflowId).items.find(i=>i.id===warning.occurrence_id);
   assert.ok(reopened);
   assert.notEqual(reopened.key,item.key);
-  assert.deepEqual(sessionInventory(f.root,{workflow_id:f.workflowId}).records.find(r=>r.occurrence_id===warning.occurrence_id),original);
+  assert.deepEqual(workflowInventory(f.root,f.workflowId).records.find(r=>r.occurrence_id===warning.occurrence_id),original);
 });
 
 test('observe assessments retain D2 D3 and D5 warnings', t => {
   const f=fixture(t);
   f.runtime.execution.advisor_reconciliation.mode='observe';
   fs.writeFileSync(f.runtimePath,JSON.stringify(f.runtime));
-  const warnings=['D2','D3','D5'].map(category=>recordWarning(f.root,f.mainSession,
+  const warnings=['D2','D3','D5'].map(category=>recordWarning(f.root,
     {workflow_id:f.workflowId,category,reason:'unresolved',correlation:{call_id:`observe-${category}`}}));
   const assessment=completionAssessment(f.root,f.workflowId);
   assert.equal(assessment.decision_required,true);
@@ -127,7 +145,7 @@ test('mixed acknowledgement and defer and forged approvals are refused', t => {
   const f=fixture(t);
   f.runtime.execution.advisor_reconciliation.mode='observe';
   fs.writeFileSync(f.runtimePath,JSON.stringify(f.runtime));
-  const warning=recordWarning(f.root,f.mainSession,{workflow_id:f.workflowId,category:'D1',reason:'unresolved'});
+  const warning=recordWarning(f.root,{workflow_id:f.workflowId,category:'D1',reason:'unresolved'});
   const assessment=completionAssessment(f.root,f.workflowId);
   const item=assessment.items.find(i=>i.id===warning.occurrence_id);
   const valid=decisionFixture(f,item,assessment);
@@ -153,7 +171,7 @@ test('D4 lifecycle warning settles only after matching terminal child evidence',
   const f=fixture(t);
   f.runtime.execution.advisor_reconciliation.mode='observe';
   fs.writeFileSync(f.runtimePath,JSON.stringify(f.runtime));
-  const warning=recordWarning(f.root,f.mainSession,{workflow_id:f.workflowId,category:'D4',
+  const warning=recordWarning(f.root,{workflow_id:f.workflowId,category:'D4',
     reason:'late_or_unpersisted_lifecycle_not_associated',
     correlation:{call_id:'late-call',child_id:'child-1',index:0}});
   assert.ok(completionAssessment(f.root,f.workflowId).items.some(i=>i.id===warning.occurrence_id));
@@ -342,6 +360,32 @@ test('session_stop never collects or writes for running and observe-only workflo
   fs.writeFileSync(f.runtimePath,JSON.stringify(f.runtime));
   assert.equal(await events.get('session_stop')({},ctx), undefined);
   assert.deepEqual(fs.readFileSync(ledgerFile), before);
+});
+
+test('p1-v010: checkpoint assessment and decisions resolve by workflow ID without session binding', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ar-p1-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const workflowId = 'P1_BATCH_C';
+  const runtimeDir = path.join(root, '.agents', 'orchestration', 'runtime');
+  const evidenceDir = path.join(runtimeDir, `${workflowId}-evidence`);
+  fs.mkdirSync(evidenceDir, { recursive: true });
+  const ledgerRef = `.agents/orchestration/runtime/${workflowId}-evidence/advisor-concerns.json`;
+  const runtime = {
+    workflow_id: workflowId, workflow_name: 'wf_quick_update', workflow_definition_version: 6,
+    current_state: 'CODE_REVIEW', active_agent: 'code_reviewer', status: 'running',
+    approval: { status: 'approved' }, history: [], artifacts: {},
+    metadata: { raw_context: { agent_outputs: [] } },
+    execution: { review_cycle: 0, advisor_reconciliation: { mode: 'checkpoint', ledger_ref: ledgerRef } }
+  };
+  fs.writeFileSync(path.join(runtimeDir, `${workflowId}.json`), JSON.stringify(runtime));
+  saveLedger(root, newLedger(workflowId));
+  const ledgerFile = path.join(root, ledgerRef);
+  const before = fs.readFileSync(ledgerFile);
+  const assessment = completionAssessment(root, workflowId);
+  assert.equal(assessment.workflow_id, workflowId);
+  assert.equal(assessment.completion_profile, null);
+  assert.deepEqual(fs.readFileSync(ledgerFile), before,
+    'workflow-scoped assessment must be read-only and need no main-session selection');
 });
 
 test('terminal enforcement rejects missing one-shot review event receipt', t => {

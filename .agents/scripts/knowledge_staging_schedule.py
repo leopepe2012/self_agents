@@ -10,7 +10,7 @@ CONTRACT="knowledge-staging-amendment/v1"
 APPROVAL="knowledge-staging-amendment-approval/v1"
 FIELDS={"contract","workflow_id","intent","prior_schedule_digest","new_schedule",
         "previous_amendment","after_boundary_count","boundary_prefix_digest",
-        "entry_sequence","history_digest","owner","reason","approval"}
+        "entry_sequence","history_digest","intent_provenance","authorization","reason","approval"}
 
 
 def reject(message):
@@ -746,24 +746,12 @@ def read_chain(root,state,*,historical=False):
             reject("Amendment cannot authorize a boundary in the past")
         if not isinstance(value["reason"],str) or not value["reason"].strip():
             reject("Explicit amendment reason required")
-        owner=value["owner"]
-        if (not isinstance(owner,dict) or set(owner) not in ({"native_owner"},{"native_owner","owner_epoch"})
-                or not isinstance(owner.get("native_owner"),str) or not re.fullmatch(r"[0-9a-f]{64}",owner["native_owner"])):
-            reject("Amendment requires recorded cooperating native owner")
-        if k.get("recovery_authority"):
-            from knowledge_owner_recovery import owner_for_boundary
-            epoch=owner.get("owner_epoch")
-            if "owner_epoch" not in owner:
-                from knowledge_owner_recovery import pre_pin_owner
-                expected=pre_pin_owner(root,workflow,k,"staging_amendments",ref,historical=historical)
-            else:
-                expected=owner_for_boundary(root,workflow,k,epoch,count,historical=historical)
-            if expected!=owner["native_owner"]:
-                reject("Amendment owner epoch differs from retained authority")
-        else:
-            provenances=[pointer(root,workflow,p,historical=historical) for p in k.get("intent_provenance",[])]
-            if not any(p.get("intent")==value["intent"] and p.get("native_owner")==owner["native_owner"] for p in provenances):
-                reject("Amendment owner differs from intent provenance")
+        from knowledge_operations import verify_authorization
+        verify_authorization(workflow, value["authorization"])
+        provenance=value["intent_provenance"]
+        if (provenance not in k.get("intent_provenance",[])
+                or pointer(root,workflow,provenance,historical=historical).get("intent")!=value["intent"]):
+            reject("Amendment differs from approved intent provenance")
         approval=pointer(root,workflow,value["approval"],historical=historical)
         body={key:item for key,item in value.items() if key!="approval"}
         if (not isinstance(approval,dict) or set(approval)!={"contract","confirmed","approval_ref","amendment"}
@@ -797,7 +785,8 @@ def effective_schedule(root,state,intent,*,intent_ref=None,frontier=None,entry_s
 
 def proposal(root,state,request):
     from knowledge_core import context,pointer
-    from knowledge_lifecycle import current_binding
+    from knowledge_operations import authorization
+    from knowledge_provenance import check_live
     from knowledge_worktree import require_parent_idle
     from knowledge_request_validation import validate_request
     validate_request("amend-staging-schedule",request)
@@ -808,17 +797,12 @@ def proposal(root,state,request):
     if any(k.get(key) for key in ("outstanding_boundary","expected_review","dispatch_claim","plan_control_window",
                                   "partial_recovery","correction_boundary","correction_claim")):
         reject("Amendment requires a settled idle pre-writer frontier")
-    binding=current_binding(root,workflow)
-    if binding is None:
-        reject("Amendment requires current cooperating native owner")
     value=pointer(root,workflow,request["amendment"])
-    owner={"native_owner":binding["session_sha256"]}
-    if k.get("recovery_authority"):
-        owner["owner_epoch"]=len(k.get("owner_transfers",[]))
-    if (value.get("intent")!=k["intent"] or value.get("owner")!=owner
+    if (value.get("intent")!=k["intent"] or value.get("intent_provenance")!=check_live(root,state,intent)
+            or value.get("authorization")!=authorization(root,workflow,"amend-staging-schedule")
             or value.get("after_boundary_count")!=len(k.get("boundary_history",[]))
             or value.get("entry_sequence")!=len(state.get("history",[]))):
-        reject("Amendment must bind current intent, native owner and exact frontier")
+        reject("Amendment must bind current intent, operation and exact frontier")
     updated=deepcopy(k)
     updated.setdefault("staging_amendments",[]).append(request["amendment"])
     read_chain(root,{**state,"execution":{**state["execution"],"project_knowledge":updated}})

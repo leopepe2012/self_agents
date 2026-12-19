@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { completionVerdict, checkpointVerdict, completionAssessment, validateRetainedAssessment, transcriptDriftIssues, workspaceFingerprint } from './advisor-reconciliation-enforcement.mjs';
-import { sessionInventory, recordAnswer, digest } from './advisor-session.mjs';
+import { workflowInventory, recordAnswer, digest } from './advisor-session.mjs';
 import { advisorReportRef, writeAdvisorReconciliationHtmlReport, writeAdvisorReconciliationMarkdownReport } from './advisor-reconciliation-report.mjs';
 import {
   assess, collect, loadLedger, registerInventory, saveLedger,
@@ -12,7 +12,7 @@ import {
   syncAcceptedDispatchHints, applyConcernDisposition, unresolvedConcerns
 } from './advisor-reconciliation-core.mjs';
 
-const commands = ['register', 'sync-dispatches', 'reconcile', 'review', 'decide', 'collect', 'check', 'summary', 'report', 'session-inventory', 'session-answer', 'completion-assessment', 'validate-completion-assessment'];
+const commands = ['register', 'sync-dispatches', 'reconcile', 'review', 'decide', 'collect', 'check', 'summary', 'report', 'workflow-inventory', 'workflow-answer', 'completion-assessment', 'validate-completion-assessment'];
 export function run(argv) {
   const [command, ...args] = argv;
   const flags = {};
@@ -25,17 +25,16 @@ export function run(argv) {
   if (!commands.includes(command)) throw new Error(`usage: advisor-reconcile.mjs ${commands.join('|')} --root PATH --workflow-id ID`);
   if (!flags.root) throw new Error('--root required');
   const root = path.resolve(flags.root);
-  if(command==='session-inventory') {
-    if(!flags['session-sha256'] && flags.unassigned!=='true') throw Error('--session-sha256 or --unassigned true required');
-    return sessionInventory(root,{session_sha256:flags['session-sha256']??null,unassigned:flags.unassigned==='true'});
-  }
+  if(flags['session-sha256']) throw Error('use a workflow ID instead');
+  if(command==='workflow-inventory' && flags.unassigned==='true') return workflowInventory(root,null);
   if(!flags['workflow-id']) throw Error('--workflow-id required');
+  if(command==='workflow-inventory') return workflowInventory(root,flags['workflow-id']);
   if(command==='validate-completion-assessment') {
     const value=JSON.parse(fs.readFileSync(0,'utf8'));
     if(value.assessment?.workflow_id!==flags['workflow-id']) throw Error('retained_workflow_mismatch');
     return validateRetainedAssessment(root,value);
   }
-  if(command==='completion-assessment' || command==='session-answer') {
+  if(command==='completion-assessment' || command==='workflow-answer') {
     let decision_pointer=null;
     if(flags.decision) {
       const ref=flags.decision, prefix=`.agents/orchestration/runtime/${flags['workflow-id']}-evidence/`;
@@ -43,11 +42,9 @@ export function run(argv) {
         throw Error('workflow_local_decision_required');
       decision_pointer={ref,sha256:digest(fs.readFileSync(path.resolve(root,ref)))};
     }
-    const value=completionAssessment(root,flags['workflow-id'],
-      {session_sha256:flags['session-sha256']??null,decision_pointer});
-    if(command==='completion-assessment') return value;
-    if(!decision_pointer || !value.answered_keys.length) throw Error('verified_individual_answers_required');
-    return recordAnswer(root,flags['session-sha256'],flags['workflow-id'],decision_pointer);
+    if(command==='completion-assessment') return completionAssessment(root,flags['workflow-id'],{decision_pointer});
+    completionAssessment(root,flags['workflow-id'],{decision_pointer,requireAnswer:true});
+    return recordAnswer(root,flags['workflow-id'],decision_pointer);
   }
   if (command !== 'report' && flags.format !== undefined)
     throw new Error('--format is supported only for report');

@@ -732,12 +732,9 @@ def extend_retry_budget(root, state, request, *, preview=False):
 def publish_update(root, state_ref, expected_sha, operation, request):
     """Preserve a rejection diagnostic without granting retry or transition authority."""
     try:
-        if operation in ("recover-owner","recover-owner-cleanup"):
-            from knowledge_owner_recovery import publish
-            return publish(root,state_ref,expected_sha,operation,request)
-        if operation in ("recover-lock","recover-binding"):
-            from knowledge_recovery_control import recover_lock,recover_binding
-            return {"recover-lock":recover_lock,"recover-binding":recover_binding}[operation](root,state_ref,expected_sha,request)
+        if operation == "recover-lock":
+            from knowledge_recovery_control import recover_lock
+            return recover_lock(root,state_ref,expected_sha,request)
         result = _publish_update(root,state_ref,expected_sha,operation,request)
         refusal = result.get("refusal") if isinstance(result, dict) else None
         if refusal is None:
@@ -767,7 +764,6 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
     target = root / state_ref
     with state_lock(target, expected_sha,operation=operation,boundary=request.get("boundary")) as guard:
         read_expected_state(root, state_ref, expected_sha)
-        from knowledge_owner_recovery import enroll
         from knowledge_result_lineage import ingest
         from knowledge_core import finalize_return
         from knowledge_delivery_revision import redeliver
@@ -787,7 +783,6 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
             "index-result": ingest,
             "finalize-return": lambda r,s,q: finalize_return(r,s,q,expected_sha=expected_sha),
             "redeliver": redeliver,
-            "enroll-recovery-authority": enroll,
             "bind": bind_fragment,
             "claim": claim_dispatch,
             "complete": completion_fragment,
@@ -854,6 +849,8 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
             if cycle != state["execution"]["review_cycle"] + 1:
                 reject("Review completion must advance the dispatch cycle exactly once")
             state["execution"]["review_cycle"] = cycle
+        from knowledge_operations import link_result
+        link_result(root, state, proposal)
         committed_bytes=canonical_bytes(state)
         temp = _temporary(target.parent, committed_bytes)
         try:
@@ -867,6 +864,9 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
                 fresh=interrupted(root,strict_json(original,state_ref,"activation_integration_invalid"),request)
                 if fresh.get("resolution")!=pointer(root,workflow,request["resolution"]):
                     reject("Retained cancellation changed before state CAS")
+            if operation == "bind":
+                from knowledge_operations import publish_approval
+                publish_approval(root, state, plan=pointer(root, workflow, request["plan_check"]))
             replace_locked(temp, target, expected_sha)
             _sync_dir(target.parent)
         finally:

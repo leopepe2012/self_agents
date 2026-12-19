@@ -9,6 +9,205 @@ from runtime_state_publication import (digest, state_lock, replace_locked, publi
                                        read_expected_state, StateConflictError, observe_state_commit)
 
 
+class OperationsHost:
+    """In-process main/child adapter for the planned knowledge_operations facade."""
+
+    def __init__(self, root, *, actor=None, host_pid=4242, rows=None, rows_error=None):
+        self.root = Path(root)
+        self._actor = dict(actor) if actor is not None else {"kind": "main"}
+        self._pid = int(host_pid)
+        self._rows = rows if rows is not None else [
+            {"ProcessId": self._pid, "ParentProcessId": 1, "CreationDate": "1000"}
+        ]
+        self._rows_error = rows_error
+
+    def actor(self):
+        return dict(self._actor)
+
+    def host_pid(self):
+        return self._pid
+
+    def rows(self):
+        if self._rows_error is not None:
+            raise self._rows_error
+        value = self._rows() if callable(self._rows) else self._rows
+        return [dict(row) for row in value]
+
+    def set_rows(self, rows):
+        self._rows = rows
+        self._rows_error = None
+
+    def set_rows_error(self, error):
+        self._rows_error = error
+
+    def decision(self, ptr):
+        import hashlib
+        import json
+        target = self.root / ptr["ref"]
+        raw = target.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != ptr["sha256"]:
+            raise RuntimeError("decision evidence digest differs")
+        return json.loads(raw.decode("utf-8"))
+
+
+def require_operations_module(case):
+    import importlib
+    import importlib.util
+    spec = importlib.util.find_spec("knowledge_operations")
+    case.assertIsNotNone(
+        spec,
+        "planned_missing_contract: approved knowledge_operations inspect/submit/operation facade is missing",
+    )
+    module = importlib.import_module("knowledge_operations")
+    for name in ("inspect", "submit", "operation", "OperationError"):
+        case.assertTrue(hasattr(module, name), f"knowledge_operations.{name} must be available")
+    return module
+
+
+def pointer_file(root, ref, value):
+    from knowledge_bootstrap import canonical_bytes
+    from check_knowledge_targets import digest_bytes
+    raw = canonical_bytes(value)
+    target = Path(root) / ref
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(raw)
+    return {"ref": ref, "sha256": digest_bytes(raw)}
+
+
+def business_state_fingerprint(root, state_ref):
+    """Business fields that a refusal must never advance or charge."""
+    import copy
+    import json
+    state = json.loads((Path(root) / state_ref).read_text(encoding="utf-8"))
+    execution = state.get("execution") or {}
+    knowledge = execution.get("project_knowledge") or {}
+
+    def counters(value):
+        if not isinstance(value, dict):
+            return {}
+        return {key: copy.deepcopy(item) for key, item in value.items()
+                if any(word in key.lower() for word in
+                       ("spend", "budget", "slot", "attempt", "charge", "reservation", "retry"))
+                and "operation" not in key.lower()}
+
+    return {
+        "current_state": state.get("current_state"),
+        "approval": copy.deepcopy(state.get("approval")),
+        "retry_count": execution.get("retry_count"),
+        "review_cycle": execution.get("review_cycle"),
+        "history_length": len(state.get("history") or []),
+        "history": copy.deepcopy(state.get("history")),
+        "outstanding": {key: copy.deepcopy(knowledge.get(key)) for key in
+                        ("outstanding_boundary", "expected_review", "dispatch_claim")},
+        "counters": {
+            "state": counters(state),
+            "execution": counters(execution),
+            "project_knowledge": counters(knowledge),
+            "testing": counters(state.get("testing")),
+        },
+    }
+
+
+def armed_operations_fixture(case, capture="armed_implementation"):
+    import shutil
+    import subprocess
+    import tempfile
+    from test_knowledge_candidate_integration import core_lifecycle_captures, remove_git_dir
+    captures = core_lifecycle_captures()
+    root = Path(tempfile.mkdtemp(prefix="p1-operations-"))
+    case.addCleanup(remove_git_dir, root)
+    shutil.copytree(captures[capture], root, dirs_exist_ok=True)
+    runtime = root / ".agents" / "orchestration" / "runtime"
+    states = [path for path in runtime.glob("*.json") if not path.name.startswith(".")]
+    case.assertEqual(len(states), 1, f"expected one workflow state in capture: {states}")
+    state_ref = states[0].relative_to(root).as_posix()
+    workflow = states[0].stem
+    for relative in (".knowledge-core-session-binding.json",
+                     f"{workflow}-evidence/core-session-binding.json"):
+        (runtime / relative).unlink(missing_ok=True)
+    for key, value in (("user.name", "Fixture"), ("user.email", "fixture@example.invalid"),
+                       ("commit.gpgsign", "false")):
+        subprocess.run(["git", "config", key, value], cwd=root, check=True,
+                       capture_output=True, text=True, encoding="utf-8")
+    return root, workflow, state_ref
+
+
+def claim_payload_for_state(root, workflow, state_ref):
+    import json
+    import uuid
+    state = json.loads((Path(root) / state_ref).read_text(encoding="utf-8"))
+    k = state["execution"]["project_knowledge"]
+    active = k.get("outstanding_boundary") or k.get("expected_review")
+    if active is None:
+        raise AssertionError("fixture state has no armed boundary")
+    boundary = json.loads((Path(root) / active["ref"]).read_text(encoding="utf-8"))
+    claim_ref = (f".agents/orchestration/runtime/{workflow}-evidence/"
+                 f"p1-claim-{uuid.uuid4().hex}.json")
+    claim = pointer_file(root, claim_ref, {
+        "contract": "knowledge-core-dispatch-claim/v1", "workflow_id": workflow,
+        "boundary": active, "dispatch_id": boundary["dispatch_id"],
+        "intent_digest": boundary["intent_digest"],
+    })
+    return {"boundary": active, "claim": claim}, boundary
+
+
+def claim_open_attempt(case, module, root, workflow, state_ref, host=None, operation_id=None):
+    import uuid
+    host = host or OperationsHost(root)
+    before = module.inspect(root, workflow, host=host)
+    payload, boundary = claim_payload_for_state(root, workflow, state_ref)
+    operation_id = operation_id or f"{workflow}:claim-{uuid.uuid4().hex[:10]}"
+    response = module.submit(root, workflow, before["revision"], operation_id,
+                             "claim", payload, host=host)
+    case.assertEqual(response["status"], "committed")
+    case.assertEqual(response["result"]["outcome"], "claimed")
+    return {"host": host, "before": before, "payload": payload, "boundary": boundary,
+            "operation_id": operation_id, "response": response,
+            "attempt_id": response["result"]["attempt_id"]}
+
+
+def decision_file(root, workflow, attempt_id, matches, name=None):
+    import uuid
+    ref = (f".agents/orchestration/runtime/{workflow}-evidence/"
+           f"p1-decision-{name or uuid.uuid4().hex}.json")
+    return pointer_file(root, ref, {
+        "workflow_id": workflow, "attempt_id": attempt_id,
+        "decision": "proceed", "matches": matches,
+    })
+
+
+def drive_omp_hook(root, session_file, *, lifecycle):
+    import json
+    import subprocess
+    extension = Path(__file__).resolve().parents[2] / ".omp" / "extensions" / "advisor-reconciliation-gate.mjs"
+    script = r"""
+import fs from 'node:fs';
+import { pathToFileURL } from 'node:url';
+const [extension, root, session, configJSON] = process.argv.slice(2);
+const config = JSON.parse(configJSON);
+const { default: gate } = await import(pathToFileURL(extension).href);
+const hooks = new Map(), events = new Map();
+gate({ on: (name, callback) => hooks.set(name, callback),
+       events: { on: (name, callback) => events.set(name, callback) } });
+const ctx = { cwd: root, agent: { kind: 'main' },
+              sessionManager: { getSessionFile: () => session } };
+if (typeof hooks.get('session_start') === 'function') await hooks.get('session_start')({}, ctx);
+const handler = events.get('task:subagent:lifecycle');
+if (typeof handler !== 'function') { console.log(JSON.stringify({ handled: false })); process.exit(0); }
+await handler(config.lifecycle);
+console.log(JSON.stringify({ handled: true }));
+"""
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-", str(extension), str(root), str(session_file),
+         json.dumps({"lifecycle": lifecycle})],
+        input=script, text=True, capture_output=True, encoding="utf-8", timeout=120,
+    )
+    if proc.returncode != 0:
+        raise AssertionError(proc.stderr or proc.stdout)
+    lines = [line for line in proc.stdout.strip().splitlines() if line.strip()]
+    return json.loads(lines[-1]) if lines else {"handled": False}
+
+
 class StatePublicationTests(unittest.TestCase):
     def test_failure_outcome_is_conservative(self):
         cases = [
@@ -189,14 +388,14 @@ class StatePublicationTests(unittest.TestCase):
             target.parent.mkdir(parents=True)
             state={"workflow_id":"w","current_state":"TESTING","testing":{"cycle":1},
                    "approval":{"status":"approved"},"metadata":{"updated_at":"old"},
-                   "execution":{"project_knowledge":{"owner_transfers":[]}}}
+                   "execution":{"project_knowledge":{"boundary_history":[]}}}
             original=canonical_bytes(state)
             old=digest(original)
             for changed in (
                     {**state,"current_state":"IMPLEMENTATION"},
                     {**state,"testing":{"cycle":2}},
                     {**state,"approval":{"status":"pending"}},
-                    {**state,"execution":{"project_knowledge":{"owner_transfers":[{"ref":"new"}]}}}):
+                    {**state,"execution":{"project_knowledge":{"boundary_history":[{"ref":"new"}]}}}):
                 with self.subTest(changed=changed):
                     raw=canonical_bytes(changed)
                     target.write_bytes(raw)
@@ -322,6 +521,861 @@ class StatePublicationTests(unittest.TestCase):
                     replace_locked(staged, target, digest(b"old"))
                 self.assertEqual(conflict.exception.observed_state_sha256,digest(b"intervening"))
             self.assertEqual(target.read_bytes(), b"intervening")
+
+
+    def test_p1_v003_competing_claims_serialize_and_lookup_conflicts_and_stale(self):
+        import hashlib
+        import json
+        import threading
+        module = require_operations_module(self)
+        operation_error = module.OperationError
+        root, workflow, state_ref = armed_operations_fixture(self)
+        host = OperationsHost(root)
+        initial_bytes = (root / state_ref).read_bytes()
+        initial = module.inspect(root, workflow, host=host)
+        self.assertEqual(initial["workflow_id"], workflow)
+        self.assertEqual(initial["revision"], hashlib.sha256(initial_bytes).hexdigest())
+        self.assertEqual(initial["phase"], json.loads(initial_bytes)["current_state"])
+        for key in ("attempts", "outstanding_attempt_ids", "blockers", "allowed_actions"):
+            self.assertIn(key, initial)
+        self.assertIsInstance(initial["attempts"], list)
+        self.assertIsInstance(initial["outstanding_attempt_ids"], list)
+        self.assertEqual((root / state_ref).read_bytes(), initial_bytes)
+
+        payload, boundary = claim_payload_for_state(root, workflow, state_ref)
+        revision = initial["revision"]
+        barrier = threading.Barrier(2, timeout=30)
+        results = []
+        lock = threading.Lock()
+
+        def compete(operation_id):
+            adapter = OperationsHost(root)
+
+            def observer(name, _operation_id):
+                if name == "before_guard":
+                    barrier.wait()
+
+            try:
+                value = module.submit(root, workflow, revision, operation_id, "claim", payload,
+                                      host=adapter, on_event=observer)
+                with lock:
+                    results.append(("ok", operation_id, value))
+            except BaseException as error:
+                with lock:
+                    results.append(("err", operation_id, error))
+
+        threads = [threading.Thread(target=compete, args=(f"{workflow}:op-{suffix}",))
+                   for suffix in ("a", "b")]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=60)
+        self.assertFalse(any(thread.is_alive() for thread in threads), "submit barrier deadlocked")
+        self.assertEqual(len(results), 2)
+        successes = [entry for entry in results if entry[0] == "ok"]
+        failures = [entry for entry in results if entry[0] == "err"]
+        self.assertEqual(len(successes), 1, results)
+        self.assertEqual(len(failures), 1, results)
+        _, winner_id, committed = successes[0]
+        _, loser_id, stale = failures[0]
+        self.assertIsInstance(stale, operation_error)
+        self.assertEqual(stale.code, "stale_revision")
+        self.assertEqual(stale.operation_id, loser_id)
+        self.assertEqual(stale.expected_revision, revision)
+        self.assertEqual(stale.actual_revision, committed["revision"])
+        self.assertEqual(committed["workflow_id"], workflow)
+        self.assertEqual(committed["operation_id"], winner_id)
+        self.assertEqual(committed["action"], "claim")
+        self.assertEqual(committed["status"], "committed")
+        self.assertNotEqual(committed["revision"], revision)
+        self.assertEqual(committed["result"]["outcome"], "claimed")
+        self.assertEqual(committed["result"]["dispatch_id"], boundary["dispatch_id"])
+        attempt_id = committed["result"]["attempt_id"]
+        self.assertTrue(attempt_id)
+
+        after = module.inspect(root, workflow, host=OperationsHost(root))
+        self.assertEqual(after["revision"], committed["revision"])
+        self.assertEqual(after["outstanding_attempt_ids"], [attempt_id])
+        new_attempts = [attempt for attempt in after["attempts"]
+                        if attempt["attempt_id"] == attempt_id]
+        self.assertEqual(len(new_attempts), 1)
+        self.assertEqual(new_attempts[0]["status"], "open")
+        self.assertTrue(new_attempts[0]["outstanding"])
+        for key in ("workflow_id", "dispatch_id", "slot_id", "attempt_id", "operation_id",
+                    "boundary", "claim", "role", "phase", "approval_ref", "host",
+                    "workspace", "baseline", "child_id", "terminal", "late_events",
+                    "probe"):
+            self.assertIn(key, new_attempts[0])
+        self.assertEqual(new_attempts[0]["operation_id"], winner_id)
+        settled_attempt_ids = after["outstanding_attempt_ids"]
+        business_before = business_state_fingerprint(root, state_ref)
+
+        replayed = module.submit(root, workflow, revision, winner_id, "claim", payload,
+                                 host=OperationsHost(root))
+        self.assertEqual(replayed["status"], "committed")
+        self.assertEqual(replayed["revision"], committed["revision"])
+        self.assertEqual(replayed["result"], committed["result"])
+        looked_up = module.operation(root, winner_id, host=OperationsHost(root))
+        self.assertEqual(looked_up["status"], "committed")
+        self.assertEqual(looked_up["revision"], committed["revision"])
+        self.assertEqual(looked_up["result"], committed["result"])
+
+        changed = {"boundary": payload["boundary"],
+                   "claim": {**payload["claim"], "sha256": "0" * 64}}
+        with self.assertRaises(operation_error) as conflict:
+            module.submit(root, workflow, revision, winner_id, "claim", changed,
+                          host=OperationsHost(root))
+        self.assertEqual(conflict.exception.code, "operation_conflict")
+        self.assertEqual(conflict.exception.operation_id, winner_id)
+        with self.assertRaises(operation_error) as stale_new:
+            module.submit(root, workflow, revision, f"{workflow}:stale-new", "claim", payload,
+                          host=OperationsHost(root))
+        self.assertEqual(stale_new.exception.code, "stale_revision")
+        self.assertEqual(stale_new.exception.operation_id, f"{workflow}:stale-new")
+        with self.assertRaises(operation_error) as missing:
+            module.operation(root, f"{workflow}:missing", host=OperationsHost(root))
+        self.assertEqual(missing.exception.code, "operation_not_found")
+        self.assertEqual(missing.exception.operation_id, f"{workflow}:missing")
+        with self.assertRaises(operation_error) as invalid:
+            module.submit(root, workflow, committed["revision"], f"{workflow}:invalid",
+                          "not-a-published-action", {}, host=OperationsHost(root))
+        self.assertEqual(invalid.exception.code, "invalid_request")
+        unauthorized = OperationsHost(root, actor={"kind": "sub", "role": "tester",
+                                                   "child_id": "child-1"})
+        with self.assertRaises(operation_error) as denied:
+            module.inspect(root, workflow, host=unauthorized)
+        self.assertEqual(denied.exception.code, "not_authorized")
+        final_view = module.inspect(root, workflow, host=OperationsHost(root))
+        self.assertEqual(final_view["outstanding_attempt_ids"], settled_attempt_ids)
+        self.assertEqual(final_view["phase"], after["phase"])
+        self.assertEqual(len([attempt for attempt in final_view["attempts"]
+                              if attempt["attempt_id"] == attempt_id]), 1)
+        self.assertEqual(business_state_fingerprint(root, state_ref), business_before)
+
+    def test_p1_v003_host_bridge_non_server_invocations_refuse_without_mutation(self):
+        import json
+        import subprocess
+        runtime_script = Path(__file__).resolve().parents[1] / "scripts" / "knowledge_runtime.py"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            state_ref = ".agents/orchestration/runtime/WF.json"
+            state = {
+                "workflow_id": "WF", "workflow_name": "wf_quick_update",
+                "workflow_definition_version": 6, "status": "running",
+                "current_state": "IMPLEMENTATION", "active_agent": "implementer",
+                "approval": {
+                    "required": True, "status": "approved",
+                    "knowledge_approval_ref": "user-approval:fixture",
+                    "approved_scope": ["src/a.py"], "approved_verification_scope": [],
+                    "approved_remediation_scope": [],
+                    "approved_remediation_verification_scope": [],
+                },
+                "execution": {
+                    "retry_count": 0, "review_cycle": 0,
+                    "project_knowledge": {
+                        "attempts": [], "slot_spend": {}, "boundary_history": [],
+                        "outstanding_boundary": None, "expected_review": None,
+                        "dispatch_claim": None,
+                    },
+                },
+                "testing": {"attempts": []}, "history": [],
+            }
+            target = root / state_ref
+            target.parent.mkdir(parents=True)
+            target.write_text(json.dumps(state), encoding="utf-8")
+            expected = business_state_fingerprint(root, state_ref)
+            forged = {
+                "capability": "a" * 64, "root": str(root),
+                "actor": {"kind": "main"}, "method": "submit",
+                "params": {"workflow_id": "WF"},
+                "decision": {"pointer": {"ref": "forged.json", "sha256": "0" * 64},
+                             "value": {"decision": "proceed"}},
+            }
+            for argv, diagnostic in (
+                ([], "required"),
+                (["--state", state_ref, "--phase", "verify", "--host-operation"],
+                 "unrecognized arguments"),
+            ):
+                with self.subTest(argv=argv):
+                    proc = subprocess.run(
+                        [sys.executable, str(runtime_script), *argv], cwd=root,
+                        input=json.dumps(forged) + "\n", capture_output=True,
+                        text=True, encoding="utf-8", timeout=60)
+                    self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+                    output = json.loads(proc.stdout)
+                    self.assertIs(output["state_mutated"], False)
+                    finding = output["findings"][0]
+                    self.assertEqual(finding["code"], "input_unreadable")
+                    self.assertIn(diagnostic, finding["detail"])
+                    self.assertEqual(business_state_fingerprint(root, state_ref), expected)
+
+    def test_p1_v003_host_bridge_server_lock_capability_and_cooperative_limit(self):
+        import json
+        import os
+        import subprocess
+        import time
+        runtime_script = Path(__file__).resolve().parents[1] / "scripts" / "knowledge_runtime.py"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+
+            def start_server():
+                return subprocess.Popen(
+                    [sys.executable, str(runtime_script), "--host-server"], cwd=root,
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    text=True, encoding="utf-8")
+
+            first = start_server()
+            helper = None
+            try:
+                first.stdin.write("a" * 64 + "\n")
+                first.stdin.flush()
+                ready = json.loads(first.stdout.readline())
+                self.assertIs(ready.get("ready"), True, ready)
+                self.assertEqual(ready["host"]["pid"], os.getpid())
+                self.assertIsInstance(ready["host"]["start_utc_ticks"], str)
+
+                second = start_server()
+                out, _ = second.communicate("b" * 64 + "\n", timeout=30)
+                second.stdout.close()
+                second.stderr.close()
+                self.assertEqual(second.returncode, 2, out)
+                refused = json.loads(out.strip().splitlines()[-1])["error"]
+                self.assertEqual(refused["code"], "host_busy")
+                self.assertIn("already has a server", refused["message"])
+                self.assertIsNone(refused["operation_id"])
+                self.assertIsNone(refused["expected_revision"])
+                self.assertIsNone(refused["actual_revision"])
+                self.assertEqual(refused["details"], {})
+                self.assertIsNone(first.poll())
+
+                # Known cooperative-model limit: the private channel guarantees
+                # integrity, not launcher authentication, so a separately launched
+                # server with its own pipe/capability is accepted under its own host PID.
+                with tempfile.TemporaryDirectory() as sync_directory:
+                    sync = Path(sync_directory)
+                    ready_path, release_path, exit_path = (
+                        sync / "ready.json", sync / "release", sync / "exit.json")
+                    helper_code = r"""
+import hashlib, json, os, subprocess, sys, time
+script, root, ready_file, release_file, exit_file = sys.argv[1:6]
+capability = hashlib.sha256(os.urandom(32)).hexdigest()
+child = subprocess.Popen([sys.executable, script, "--host-server"], cwd=root,
+    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
+try:
+    child.stdin.write(capability + "\n"); child.stdin.flush()
+    line = child.stdout.readline().strip()
+    with open(ready_file + ".tmp", "w", encoding="utf-8") as stream:
+        json.dump({"ready": json.loads(line), "pid": os.getpid()}, stream)
+    os.replace(ready_file + ".tmp", ready_file)
+    deadline = time.monotonic() + 30
+    while not os.path.exists(release_file) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    child.stdin.close()
+    code = child.wait(timeout=30)
+    stdout, stderr = child.stdout.read(), child.stderr.read()
+    with open(exit_file + ".tmp", "w", encoding="utf-8") as stream:
+        json.dump({"returncode": code, "stdout": stdout, "stderr": stderr}, stream)
+    os.replace(exit_file + ".tmp", exit_file)
+except Exception as error:
+    child.kill()
+    with open(exit_file + ".tmp", "w", encoding="utf-8") as stream:
+        json.dump({"error": repr(error)}, stream)
+    os.replace(exit_file + ".tmp", exit_file)
+"""
+                    helper = subprocess.Popen(
+                        [sys.executable, "-c", helper_code, str(runtime_script), str(root),
+                         str(ready_path), str(release_path), str(exit_path)],
+                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                        stderr=subprocess.PIPE, text=True, encoding="utf-8")
+                    deadline = time.monotonic() + 30
+                    while not ready_path.exists() and time.monotonic() < deadline:
+                        if helper.poll() is not None:
+                            self.fail(helper.stderr.read())
+                        time.sleep(0.05)
+                    self.assertTrue(ready_path.exists(), "separate host server did not become ready")
+                    helper_ready = json.loads(ready_path.read_text(encoding="utf-8"))
+                    self.assertIs(helper_ready["ready"]["ready"], True, helper_ready)
+                    self.assertEqual(helper_ready["ready"]["host"]["pid"], helper_ready["pid"])
+                    self.assertNotEqual(helper_ready["pid"], os.getpid())
+                    self.assertIsNone(first.poll())
+                    release_path.write_text("release", encoding="utf-8")
+                    self.assertEqual(helper.wait(timeout=30), 0)
+                    helper_result = json.loads(exit_path.read_text(encoding="utf-8"))
+                    self.assertEqual(helper_result["returncode"], 0, helper_result)
+
+                for wrong in ("0" * 64, "1" * 64):
+                    request = {
+                        "capability": wrong, "root": str(root),
+                        "actor": {"kind": "main"}, "method": "inspect",
+                        "params": {"workflow_id": "WF"},
+                    }
+                    first.stdin.write(json.dumps(request) + "\n")
+                    first.stdin.flush()
+                    error = json.loads(first.stdout.readline())["error"]
+                    self.assertEqual(error["code"], "not_authorized")
+                    self.assertIsNone(error["operation_id"])
+                    self.assertIsNone(error["expected_revision"])
+                    self.assertIsNone(error["actual_revision"])
+                    self.assertEqual(error["details"], {})
+                    self.assertIsNone(first.poll())
+                first.stdin.close()
+                self.assertEqual(first.wait(timeout=30), 0)
+                self.assertEqual(first.stderr.read(), "")
+            finally:
+                if helper is not None:
+                    if helper.poll() is None:
+                        helper.kill()
+                        helper.wait(timeout=30)
+                    if helper.stderr is not None and not helper.stderr.closed:
+                        helper.stderr.close()
+                if first.poll() is None:
+                    first.kill()
+                    first.wait(timeout=30)
+                for stream in (first.stdin, first.stdout, first.stderr):
+                    if stream is not None and not stream.closed:
+                        stream.close()
+
+    def test_p1_v003_after_commit_lost_reply_replays_without_duplicate_attempt(self):
+        import hashlib
+        module = require_operations_module(self)
+        root, workflow, state_ref = armed_operations_fixture(self)
+        host = OperationsHost(root)
+        initial = module.inspect(root, workflow, host=host)
+        payload, boundary = claim_payload_for_state(root, workflow, state_ref)
+        operation_id = f"{workflow}:lost-reply"
+
+        class LostReply(Exception):
+            pass
+
+        def lose_after_commit(name, _operation_id):
+            if name == "after_commit":
+                raise LostReply("reply lost after durable commit")
+
+        with self.assertRaises(LostReply):
+            module.submit(root, workflow, initial["revision"], operation_id, "claim", payload,
+                          host=host, on_event=lose_after_commit)
+        reopened = OperationsHost(root)
+        looked_up = module.operation(root, operation_id, host=reopened)
+        self.assertEqual(looked_up["status"], "committed")
+        self.assertEqual(looked_up["action"], "claim")
+        self.assertEqual(looked_up["result"]["outcome"], "claimed")
+        attempt_id = looked_up["result"]["attempt_id"]
+        self.assertTrue(attempt_id)
+        self.assertEqual(hashlib.sha256((root / state_ref).read_bytes()).hexdigest(),
+                         looked_up["revision"])
+        replayed = module.submit(root, workflow, initial["revision"], operation_id, "claim",
+                                 payload, host=reopened)
+        self.assertEqual(replayed["status"], "committed")
+        self.assertEqual(replayed["revision"], looked_up["revision"])
+        self.assertEqual(replayed["result"], looked_up["result"])
+        inspected = module.inspect(root, workflow, host=OperationsHost(root))
+        self.assertEqual(inspected["outstanding_attempt_ids"], [attempt_id])
+        matching = [attempt for attempt in inspected["attempts"]
+                    if attempt["attempt_id"] == attempt_id]
+        self.assertEqual(len(matching), 1)
+        self.assertEqual(matching[0]["dispatch_id"], boundary["dispatch_id"])
+        import knowledge_process
+        self.assertEqual(matching[0]["host"], {
+            "pid": 4242, "start_utc_ticks": "1000",
+            "domain": knowledge_process.observation_domain()})
+        self.assertEqual(hashlib.sha256((root / state_ref).read_bytes()).hexdigest(),
+                         looked_up["revision"])
+
+    def test_p1_v009_pending_reconcile_snapshot_blocks_other_actions_until_exact_recovery(self):
+        import json
+        import subprocess
+        import uuid
+        from knowledge_lifecycle import lifecycle_ref
+        module = require_operations_module(self)
+        root, workflow, state_ref = armed_operations_fixture(self)
+        host = OperationsHost(root)
+        opened = claim_open_attempt(self, module, root, workflow, state_ref, host=host)
+        attempt_id, boundary = opened["attempt_id"], opened["boundary"]
+        evidence_prefix = f".agents/orchestration/runtime/{workflow}-evidence/"
+        sessions = tempfile.TemporaryDirectory()
+        self.addCleanup(sessions.cleanup)
+        main_session = Path(sessions.name) / "main.jsonl"
+        child_session = Path(sessions.name) / "pending-child.jsonl"
+        main_session.write_text("{}\n", encoding="utf-8")
+        child_session.write_text("{}\n", encoding="utf-8")
+        pointer_file(
+            root, lifecycle_ref(workflow, opened["payload"]["boundary"], "admitted"),
+            {"contract": "knowledge-core-native-admission/v1", "workflow_id": workflow,
+             "boundary": opened["payload"]["boundary"], "claim": opened["payload"]["claim"],
+             "dispatch_id": boundary["dispatch_id"], "role": boundary["role"],
+             "state": boundary["state"], "attempt_id": boundary["attempt_id"],
+             "tool_call_id": "pending-call", "index": 0})
+        started = drive_omp_hook(root, main_session, lifecycle={
+            "parentToolCallId": "pending-call", "index": 0, "agent": boundary["role"],
+            "id": "pending-child", "sessionFile": str(child_session), "status": "started",
+        })
+        self.assertTrue(started["handled"], started)
+
+        def git(path, *args):
+            result = subprocess.run(["git", *args], cwd=path, capture_output=True,
+                                    text=True, encoding="utf-8", check=True)
+            return result.stdout.strip()
+
+        workspace = Path(opened["response"]["result"]["workspace"])
+        base_oid = git(workspace, "rev-parse", "HEAD")
+        workspace_record = {
+            "attempt_id": attempt_id, "path": str(workspace),
+            "branch_ref": git(workspace, "symbolic-ref", "-q", "HEAD"),
+            "target_ref": git(root, "symbolic-ref", "-q", "HEAD"),
+            "base_oid": base_oid,
+        }
+        changed_path = boundary["allowed_paths"][0]
+        changed = workspace / changed_path
+        changed.parent.mkdir(parents=True, exist_ok=True)
+        changed.write_bytes(b"pending reconciliation fixture\n")
+        finished = drive_omp_hook(root, main_session, lifecycle={
+            "parentToolCallId": "pending-call", "index": 0, "agent": boundary["role"],
+            "id": "pending-child", "sessionFile": str(child_session), "status": "completed",
+        })
+        self.assertTrue(finished["handled"], finished)
+        import knowledge_snapshot
+        snapshot = knowledge_snapshot.freeze(root, workspace_record)["snapshot"]
+        view = module.inspect(root, workflow, host=host)
+        pending_id = f"{workflow}:pending-integrate-{uuid.uuid4().hex[:8]}"
+        payload = {"attempt_id": attempt_id, "oid": snapshot["oid"],
+                   "expected_old_oid": base_oid, "decision": "integrate"}
+        scripts_dir = Path(__file__).resolve().parents[1] / "scripts"
+        crash_script = r"""
+import json, os, sys
+from pathlib import Path
+scripts, root, workflow, revision, operation_id, attempt_id, oid, old_oid = sys.argv[1:9]
+sys.path.insert(0, scripts)
+import knowledge_operations as operations
+class Host:
+    def actor(self): return {"kind": "main"}
+    def host_pid(self): return os.getpid()
+    def rows(self): return []
+    def decision(self, ptr): return None
+original = operations.snapshot.integrate
+def crash(root_value, snapshot_value, scope, role, expected_old_oid, *, on_event=None):
+    def relay(name, aid):
+        if on_event is not None:
+            on_event(name, aid)
+        if name == "after_ref_cas":
+            os._exit(17)
+    return original(root_value, snapshot_value, scope, role, expected_old_oid, on_event=relay)
+operations.snapshot.integrate = crash
+operations.submit(Path(root), workflow, revision, operation_id, "reconcile-snapshot",
+                  {"attempt_id": attempt_id, "oid": oid, "expected_old_oid": old_oid,
+                   "decision": "integrate"}, host=Host())
+"""
+        crashed = subprocess.run(
+            [sys.executable, "-c", crash_script, str(scripts_dir), str(root), workflow,
+             view["revision"], pending_id, attempt_id, snapshot["oid"], base_oid],
+            capture_output=True, text=True, encoding="utf-8", timeout=120)
+        self.assertEqual(crashed.returncode, 17, crashed.stdout + crashed.stderr)
+
+        crash_view = module.inspect(root, workflow, host=host)
+        self.assertIn("pending:" + pending_id, crash_view["blockers"])
+        self.assertIn("publication_lock", crash_view["blockers"])
+        self.assertEqual(crash_view["allowed_actions"], ["recover-lock"])
+        from knowledge_recovery_control import retained_lock
+        state_now = json.loads((root / state_ref).read_text(encoding="utf-8"))
+        diagnostic = retained_lock(root, state_now, {})["diagnostic"]
+        diagnostic_ptr = pointer_file(
+            root, evidence_prefix + f"p1-pending-lock-{uuid.uuid4().hex}.json", diagnostic)
+        recovered = module.submit(
+            root, workflow, crash_view["revision"], f"{workflow}:recover-pending-lock",
+            "recover-lock", {"diagnostic": diagnostic_ptr}, host=host)
+        self.assertEqual(recovered["status"], "committed")
+        pending_view = module.inspect(root, workflow, host=host)
+        self.assertIn("pending:" + pending_id, pending_view["blockers"])
+        self.assertEqual(pending_view["allowed_actions"], ["reconcile-snapshot"])
+        pending_operation = module.operation(root, pending_id, host=host)
+        self.assertEqual(pending_operation["status"], "pending")
+        self.assertEqual(pending_operation["result"],
+                         {"attempt_id": attempt_id, "effect": "reconcile-snapshot"})
+
+        completion = pointer_file(
+            root, evidence_prefix + f"p1-pending-completion-{uuid.uuid4().hex}.json",
+            {"fixture": "pending completion refusal"})
+        decision = pointer_file(
+            root, evidence_prefix + f"p1-pending-decision-{uuid.uuid4().hex}.json",
+            {"fixture": "pending transition refusal"})
+        for action, refusal_payload in (
+            ("reconcile-snapshot", {**payload, "decision": "reject"}),
+            ("complete", {"completion": completion}),
+            ("transition-publish", {"event": "implementation_ready", "target": "TESTING",
+                                    "decision": decision}),
+        ):
+            with self.subTest(action=action):
+                before = business_state_fingerprint(root, state_ref)
+                with self.assertRaises(module.OperationError) as refused:
+                    module.submit(
+                        root, workflow, pending_view["revision"],
+                        f"{workflow}:pending-refuse-{action}-{uuid.uuid4().hex[:8]}",
+                        action, refusal_payload, host=host)
+                error = refused.exception
+                self.assertEqual(error.code, "integration_pending")
+                self.assertEqual(error.details, {})
+                self.assertEqual(error.expected_revision, pending_view["revision"])
+                self.assertEqual(error.actual_revision, pending_view["revision"])
+                self.assertEqual(business_state_fingerprint(root, state_ref), before)
+                still = module.inspect(root, workflow, host=host)
+                self.assertIn("pending:" + pending_id, still["blockers"])
+                self.assertEqual(still["allowed_actions"], ["reconcile-snapshot"])
+
+    def test_p1_v009_public_host_ordinary_publish_commits_planned_bytes_and_claims_first_writer(self):
+        import argparse
+        import copy
+        import hashlib
+        import json
+        import re
+        import shutil
+        import subprocess
+
+        from check_knowledge_targets import capture_v2_baseline, make_scope_check, status_preview
+        from knowledge_activation import bind_checked, plan_check
+        from knowledge_bootstrap import canonical_bytes, fragment
+        from knowledge_core import CLAIM, prepare
+        from knowledge_transition import build_decision, model
+        from test_check_knowledge_targets import Workspace, REPO_ROOT
+        from test_check_result_contract import DATA_REL, GATE, build_dispatch
+        from test_knowledge_candidate_integration import run_tester_stage
+
+        operations = require_operations_module(self)
+        workflow_name = "wf_quick_update"
+        workflow = "p1-plan-publish"
+        workflow_states, edges = model(REPO_ROOT, workflow_name)
+        ws = Workspace(self, index=False)
+        root = ws.root
+        for key, value in (("user.name", "Fixture"), ("user.email", "fixture@example.invalid"),
+                           ("commit.gpgsign", "false")):
+            subprocess.run(["git", "config", key, value], cwd=root, check=True, capture_output=True)
+        with (root / ".git/info/exclude").open("a", encoding="utf-8") as handle:
+            handle.write("\n.agents/orchestration/runtime/\n")
+        shutil.copytree(REPO_ROOT / ".agents/orchestration" / workflow_name,
+                        root / ".agents/orchestration" / workflow_name)
+        shutil.copy2(REPO_ROOT / ".agents/orchestration/runtime-state.common.schema.json",
+                     root / ".agents/orchestration/runtime-state.common.schema.json")
+        shutil.copytree(REPO_ROOT / DATA_REL, root / DATA_REL)
+        (root / GATE).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO_ROOT / GATE, root / GATE)
+        ws.write(".agents/project-knowledge.json", '{"mode":"disabled"}')
+        dirty_rel = ".omp/config.yml"
+        dirty_base = b"model: fixture\n"
+        dirty_bytes = b"model: fixture\n# unrelated local edit stays byte-identical\n"
+        ws.write(dirty_rel, dirty_base.decode("utf-8"))
+        ws.commit("fixture base")
+
+        def git(path, *arguments):
+            result = subprocess.run(["git", *arguments], cwd=path, capture_output=True,
+                                    text=True, encoding="utf-8")
+            if result.returncode != 0:
+                raise AssertionError(f"git {' '.join(arguments)} failed: {result.stdout}{result.stderr}")
+            return result.stdout.strip()
+
+        base_oid = git(root, "rev-parse", "HEAD")
+        target_ref = git(root, "symbolic-ref", "-q", "HEAD")
+        (root / dirty_rel).write_bytes(dirty_bytes)
+        folder = f".agents/orchestration/runtime/{workflow}-evidence/"
+        plan_paths = [
+            ".agents/plans/e2e/implementation.md",
+            ".agents/plans/e2e/spec.md",
+            ".agents/plans/e2e/tasks.md",
+            ".agents/plans/e2e/verification_plan.md",
+        ]
+        plan_payloads = {
+            plan_paths[0]: b"# e2e implementation plan\nREQ-001 VP-001 TASK-001\n",
+            plan_paths[1]: b"# e2e spec\nREQ-001\n",
+            plan_paths[2]: b"# e2e tasks\nTASK-001\n",
+            plan_paths[3]: b"# e2e verification plan\nVP-001\n",
+        }
+        for path, payload in plan_payloads.items():
+            target = root / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(payload)
+        status = {}
+        status_preview(root, argparse.Namespace(policy_snapshot=None), status)
+        policy = pointer_file(root, folder + "knowledge-policy.json", status["policy_snapshot"])
+        artifacts = {
+            "implementation_plan": plan_paths[0],
+            "spec": plan_paths[1],
+            "tasks": plan_paths[2],
+            "verification_plan": plan_paths[3],
+            "implementation_report": ".agents/plans/e2e/implementation-report.md",
+            "pre_test_execution_plan": folder + "pre-plan.json",
+            "test_execution_plan": folder + "test-plan.json",
+        }
+        pointer_file(root, folder + "pre-baseline.json", [])
+        pointer_file(root, folder + "pre-plan.json", {
+            "verification_plan_ref": artifacts["verification_plan"],
+            "source_snapshot_ref": folder + "pre-baseline.json",
+            "obligations": [{"requirement_or_case_ids": ["REQ-001", "VP-001"],
+                             "expected_result": "fixture"}]})
+        pointer_file(root, folder + "test-plan.json", {
+            "selected_cases": {"direct": ["VP-001"], "impacted_regression": [], "conditional": []},
+            "unresolved_cases": [], "source_change_ref": artifacts["implementation_report"]})
+        source, verification = "src/refund/new.py", "tests/test_e2e_plan.py"
+        approval_base = {
+            "status": "not_required", "required": False,
+            "knowledge_approval_ref": "fixture-approval",
+            "approved_scope": [source], "approved_verification_scope": [verification],
+        }
+        planning = "QUICK_PLANNING"
+        model_text = (root / ".agents/orchestration" / workflow_name / "state-model.md").read_text(
+            encoding="utf-8")
+        state = json.loads(re.search(
+            r"## Runtime state template[\s\S]*?```json\n([\s\S]*?)\n```", model_text).group(1))
+        state.update(workflow_id=workflow, workflow_definition_version=6, status="running",
+                     current_state=planning, active_agent=workflow_states[planning][0])
+        state["metadata"]["updated_at"] = "2026-10-24T12:00:00+00:00"
+        state["execution"]["project_knowledge"] = fragment(policy)
+        state["artifacts"].update(artifacts)
+        state["approval"].update(approval_base)
+        state_ref = f".agents/orchestration/runtime/{workflow}.json"
+        (root / state_ref).write_bytes(canonical_bytes(state))
+        scope = pointer_file(root, folder + "scope.json", make_scope_check(
+            root, workflow, plan_paths[0], policy["sha256"], [source, verification],
+            artifacts, [plan_paths[0]], None))
+        semantic = plan_check(root, state, {"scope_check": scope})
+        self.assertEqual(semantic["outcome"], "not_enabled", semantic)
+        self.assertEqual(semantic["findings"], [])
+        checked = pointer_file(root, folder + "plan-check.json", semantic)
+        event = next(edge[1] for edge in edges
+                     if edge[0] == planning and edge[3] == "PLAN_REVIEW")
+        decision = pointer_file(root, folder + "plan-review-decision.json", build_decision(
+            root, state, event, "PLAN_REVIEW",
+            {"rationale": "fixture reviewed planner-written plan files",
+             "evidence": [checked], "plan_check": checked}))
+        host = OperationsHost(root)
+        view = operations.inspect(root, workflow, host=host)
+        moved = operations.submit(root, workflow, view["revision"], f"{workflow}:plan-review",
+                                  "transition-publish",
+                                  {"event": event, "target": "PLAN_REVIEW", "decision": decision},
+                                  host=host)
+        self.assertEqual(moved["status"], "committed")
+        self.assertEqual(json.loads((root / state_ref).read_text(encoding="utf-8"))["current_state"],
+                         "PLAN_REVIEW")
+
+        manifest = [{"path": path, "sha256": hashlib.sha256(plan_payloads[path]).hexdigest()}
+                    for path in plan_paths]
+        approval_update = {**approval_base, "status": "approved", "required": True,
+                           "knowledge_approval_ref": "user-approval:e2e-plan"}
+        for label, entries, expected_missing in (
+                ("missing-manifest", None, sorted(plan_paths)),
+                ("incomplete-manifest", manifest[:3], [plan_paths[3]])):
+            state_before = json.loads((root / state_ref).read_text(encoding="utf-8"))
+            candidate = copy.deepcopy(state_before)
+            candidate["approval"].update(approval_update)
+            candidate["approval"].pop("approved_plan_artifacts", None)
+            if entries is not None:
+                candidate["approval"]["approved_plan_artifacts"] = entries
+            candidate_ptr = pointer_file(root, folder + f"approval-{label}.json", candidate)
+            current = operations.inspect(root, workflow, host=OperationsHost(root))
+            with self.assertRaises(operations.OperationError) as refused:
+                operations.submit(root, workflow, current["revision"],
+                                  f"{workflow}:approve-{label}", "ordinary-publish",
+                                  {"candidate": candidate_ptr}, host=OperationsHost(root))
+            error = refused.exception
+            self.assertEqual(error.code, "invalid_plan_artifacts", str(error))
+            self.assertEqual(error.details,
+                             {"missing_paths": expected_missing, "extra_paths": []})
+            after = json.loads((root / state_ref).read_text(encoding="utf-8"))
+            self.assertEqual(after["current_state"], "PLAN_REVIEW")
+            self.assertEqual(after["approval"], state_before["approval"])
+            self.assertNotIn("approved_plan_artifacts", after["approval"])
+            self.assertEqual(git(root, "rev-parse", "HEAD"), base_oid)
+            self.assertEqual((root / dirty_rel).read_bytes(), dirty_bytes)
+            for path, payload in plan_payloads.items():
+                self.assertEqual((root / path).read_bytes(), payload)
+
+        state_before = json.loads((root / state_ref).read_text(encoding="utf-8"))
+        candidate = copy.deepcopy(state_before)
+        candidate["approval"].update(approval_update)
+        candidate["approval"]["approved_plan_artifacts"] = manifest
+        candidate_ptr = pointer_file(root, folder + "approval-complete.json", candidate)
+        current = operations.inspect(root, workflow, host=OperationsHost(root))
+        approved = operations.submit(
+            root, workflow, current["revision"], f"{workflow}:approve-complete",
+            "ordinary-publish", {"candidate": candidate_ptr}, host=OperationsHost(root))
+        self.assertEqual(approved["status"], "committed")
+        self.assertEqual(approved["action"], "ordinary-publish")
+        published_state = json.loads((root / state_ref).read_text(encoding="utf-8"))
+        self.assertEqual(published_state["current_state"], "PLAN_REVIEW")
+        self.assertEqual(published_state["approval"]["status"], "approved")
+        self.assertEqual(published_state["approval"]["approved_plan_artifacts"], manifest)
+        published_oid = git(root, "rev-parse", "HEAD")
+        self.assertNotEqual(published_oid, base_oid)
+        self.assertEqual(git(root, "rev-parse", "HEAD^"), base_oid)
+        committed_paths = git(root, "diff-tree", "--no-commit-id", "--name-only", "-r",
+                              base_oid, published_oid).splitlines()
+        self.assertEqual(set(committed_paths), set(plan_paths))
+        self.assertEqual(len(committed_paths), 4)
+        for path, payload in plan_payloads.items():
+            blob = subprocess.run(["git", "cat-file", "blob", f"{published_oid}:{path}"],
+                                  cwd=root, capture_output=True, check=True).stdout
+            self.assertEqual(blob, payload)
+            self.assertEqual((root / path).read_bytes(), payload)
+        self.assertEqual((root / dirty_rel).read_bytes(), dirty_bytes)
+        status_lines = git(root, "status", "--porcelain", "--untracked-files=all").splitlines()
+        self.assertEqual(status_lines, [f"M {dirty_rel}"])
+
+        baseline = pointer_file(root, folder + "e2e-baseline.json", capture_v2_baseline(root))
+        bind_request = {"plan_check": checked, "baseline": baseline}
+        intent = bind_checked(root, published_state, bind_request)
+        self.assertEqual(intent["findings"], [])
+        self.assertIn("knowledge_intent", intent)
+        bind_request["intent"] = pointer_file(root, folder + "e2e-intent.json",
+                                              intent["knowledge_intent"])
+        current = operations.inspect(root, workflow, host=OperationsHost(root))
+        bound = operations.submit(root, workflow, current["revision"], f"{workflow}:bind",
+                                  "bind", bind_request, host=OperationsHost(root))
+        self.assertEqual(bound["status"], "committed")
+        bound_state = json.loads((root / state_ref).read_text(encoding="utf-8"))
+        self.assertEqual(git(root, "rev-parse", "HEAD"), published_oid)
+        approved_decision = pointer_file(root, folder + "approved-decision.json", build_decision(
+            root, bound_state, "approved", "PRE_IMPLEMENT_TESTING",
+            {"rationale": "fixture approved plan review", "evidence": [checked],
+             "approval_ref": bound_state["approval"]["knowledge_approval_ref"]}))
+        current = operations.inspect(root, workflow, host=OperationsHost(root))
+        transitioned = operations.submit(
+            root, workflow, current["revision"], f"{workflow}:approved", "transition-publish",
+            {"event": "approved", "target": "PRE_IMPLEMENT_TESTING",
+             "decision": approved_decision}, host=OperationsHost(root))
+        self.assertEqual(transitioned["status"], "committed")
+        self.assertEqual(json.loads((root / state_ref).read_text(encoding="utf-8"))["current_state"],
+                         "PRE_IMPLEMENT_TESTING")
+
+        code, stdout, stderr = run_tester_stage([
+            "open", "--root", str(root), "--workflow-id", workflow,
+            "--case-id", "VP-001", "--requirement-id", "REQ-001"])
+        self.assertEqual(code, 0, stdout + stderr)
+        opened_state = json.loads((root / state_ref).read_text(encoding="utf-8"))
+        dispatch = build_dispatch(
+            workflow_id=workflow, dispatch_id="pre_implement_testing-1-1",
+            current_state="PRE_IMPLEMENT_TESTING", agent="tester", variant="tester.pre",
+            allowed_events=["baseline_ready", "pre_testing_blocked"],
+            mutation_boundary={"ownership": "test_only", "write_intent": "test_artifacts",
+                               "baseline_required": True})
+        dispatch["agent_config"]["repository_root"] = str(root)
+        dispatch_ptr = pointer_file(root, folder + "pre-dispatch.json", dispatch)
+        allowed_paths = [verification]
+        proposal = prepare(root, opened_state, {"dispatch": dispatch_ptr, "allowed_paths": allowed_paths})
+        preflight = pointer_file(root, folder + "pre-preflight.json", proposal["preflight"])
+        dispatch_baseline = pointer_file(root, folder + "pre-baseline-v2.json", proposal["baseline"])
+        boundary = copy.deepcopy(proposal["boundary"])
+        boundary.update(baseline=dispatch_baseline, preflight=preflight)
+        boundary_ptr = pointer_file(root, folder + "pre-boundary.json", boundary)
+        arm_request = {"dispatch": dispatch_ptr, "allowed_paths": allowed_paths,
+                       "boundary": boundary_ptr, "baseline": dispatch_baseline,
+                       "preflight": preflight}
+        current = operations.inspect(root, workflow, host=OperationsHost(root))
+        armed = operations.submit(root, workflow, current["revision"], f"{workflow}:arm-first-writer",
+                                  "arm", arm_request, host=OperationsHost(root))
+        self.assertEqual(armed["status"], "committed")
+        claim_ptr = pointer_file(root, folder + "pre-claim.json", {
+            "contract": CLAIM, "workflow_id": workflow, "boundary": boundary_ptr,
+            "dispatch_id": boundary["dispatch_id"], "intent_digest": boundary["intent_digest"]})
+        current = operations.inspect(root, workflow, host=OperationsHost(root))
+        claimed = operations.submit(root, workflow, current["revision"], f"{workflow}:claim-first-writer",
+                                    "claim", {"boundary": boundary_ptr, "claim": claim_ptr},
+                                    host=OperationsHost(root))
+        self.assertEqual(claimed["status"], "committed")
+        self.assertEqual(claimed["result"]["outcome"], "claimed")
+        workspace = Path(claimed["result"]["workspace"])
+        self.assertTrue(workspace.is_absolute())
+        self.assertTrue(workspace.is_dir())
+        self.assertNotEqual(workspace.resolve(), root.resolve())
+        self.assertEqual(git(workspace, "rev-parse", "HEAD"), published_oid)
+        branch = git(workspace, "symbolic-ref", "-q", "HEAD")
+        self.assertTrue(branch.startswith("refs/heads/knowledge-attempt/"), branch)
+        for path, payload in plan_payloads.items():
+            self.assertEqual((workspace / path).read_bytes(), payload)
+        self.assertEqual((root / dirty_rel).read_bytes(), dirty_bytes)
+        self.assertEqual(git(root, "rev-parse", "HEAD"), published_oid)
+        self.assertEqual(git(root, "rev-parse", target_ref), published_oid)
+        self.assertIn(workspace.resolve().as_posix(), git(root, "worktree", "list", "--porcelain"))
+
+    def test_p1_v009_lost_ack_keeps_committed_bytes_and_requires_reconciliation(self):
+        outcome = failure_operation_outcome(
+            "input_unreadable", publication_attempted=True,
+            committed_sha="a" * 64, cleanup_failed=True,
+        )
+        self.assertEqual(outcome["publication_outcome"], "committed")
+        self.assertEqual(outcome["cleanup_outcome"], "failed")
+        self.assertEqual(outcome["action"], "reconcile_committed_publication")
+        self.assertFalse(outcome["retry_safe"])
+
+    def test_p1_v003_host_create_workflow_and_evidence_reserved_contracts(self):
+        import json
+        import os
+        import shutil
+        import subprocess
+        from unittest.mock import patch
+        from knowledge_bootstrap import canonical_bytes
+        repo = Path(__file__).resolve().parents[2]
+        root = Path(tempfile.mkdtemp(prefix="host-create-")).resolve()
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True, capture_output=True)
+        exclude = root / ".git/info/exclude"
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        exclude.write_text(".agents/orchestration/runtime/\n", encoding="utf-8")
+        shutil.copytree(repo / ".agents/orchestration", root / ".agents/orchestration",
+                        ignore=shutil.ignore_patterns("runtime"))
+        module = require_operations_module(self)
+        capability = "a" * 64
+        actor = {"kind": "main"}
+        def serve(method, params):
+            envelope = {"capability": capability, "root": str(root), "actor": actor,
+                        "method": method, "params": params}
+            return module._serve_request(root, {"pid": os.getpid()}, capability.encode(),
+                                         json.dumps(envelope).encode())
+        token = "0123456789abcdef0123456789abcdef"
+        with patch.object(module.secrets, "token_hex", return_value=token):
+            created = serve("create-workflow", {"workflow_name": "wf_quick_update"})["result"]
+            self.assertEqual(created["workflow_id"], "wf_quick_update-" + token)
+            runtime = root / ".agents/orchestration/runtime"
+            state_path = runtime / (created["workflow_id"] + ".json")
+            self.assertTrue(state_path.is_file())
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertEqual(state["workflow_id"], created["workflow_id"])
+            self.assertEqual(state["workflow_definition_version"], 6)
+            self.assertEqual(state["status"], "running")
+            self.assertEqual(state["history"], [])
+            with self.assertRaises(module.OperationError) as existing:
+                serve("create-workflow", {"workflow_name": "wf_quick_update"})
+            self.assertEqual(existing.exception.code, "operation_conflict")
+        workflow = created["workflow_id"]
+        evidence = serve("put-evidence", {
+            "workflow_id": workflow, "name_hint": "notes.json",
+            "content": {"note": "ok"}})["result"]
+        self.assertTrue(evidence["ref"].startswith(
+            f".agents/orchestration/runtime/{workflow}-evidence/"))
+        raw = (root / evidence["ref"]).read_bytes()
+        self.assertEqual(raw, canonical_bytes({"note": "ok"}))
+        replay = serve("put-evidence", {
+            "workflow_id": workflow, "name_hint": "notes.json",
+            "content": {"note": "ok"}})["result"]
+        self.assertEqual(replay, evidence)
+        text = serve("put-evidence", {
+            "workflow_id": workflow, "name_hint": "notes.md",
+            "content_text": "hello\n"})["result"]
+        self.assertEqual((root / text["ref"]).read_bytes(), b"hello\n")
+        with self.assertRaises(module.OperationError) as both:
+            serve("put-evidence", {
+                "workflow_id": workflow, "name_hint": "both.md",
+                "content": {"a": 1}, "content_text": "both"})
+        self.assertEqual(both.exception.code, "invalid_request")
+        for content in ({"decision": "proceed", "matches": ["123"]},
+                        {"contract": "knowledge-host-decision/v1", "decision": "proceed",
+                         "matches": ["123"]}):
+            with self.assertRaises(module.OperationError) as reserved:
+                serve("put-evidence", {
+                    "workflow_id": workflow, "name_hint": "decision.json",
+                    "content": content})
+            self.assertEqual(reserved.exception.code, "not_authorized")
+        with self.assertRaises(module.OperationError) as malformed:
+            serve("record-decision", {
+                "workflow_id": workflow, "kind": "interrupted",
+                "subject": {"attempt_id": "not-an-attempt"},
+                "value": {"decision": "proceed", "matches": []}})
+        self.assertEqual(malformed.exception.code, "invalid_request")
 
 
 if __name__ == "__main__":

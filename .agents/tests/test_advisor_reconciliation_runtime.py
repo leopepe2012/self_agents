@@ -5,7 +5,7 @@ import shutil
 import json
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from advisor_reconciliation_runtime import advisor_reconciliation_errors
+from advisor_reconciliation_runtime import advisor_reconciliation_errors, bootstrap_enrollment, enrollment_errors
 
 
 class RuntimeIntegrationTests(unittest.TestCase):
@@ -68,6 +68,24 @@ class RuntimeIntegrationTests(unittest.TestCase):
             root = Path(temporary)
             self.assertIn('shared enforcement CLI unavailable', ' '.join(advisor_reconciliation_errors(root, state)))
 
+    def test_p1_v010_checkpoint_is_workflow_scoped_and_enforce_is_retired(self):
+        ref = '.agents/orchestration/runtime/WF_A-evidence/advisor-concerns.json'
+        base = {'workflow_id': 'WF_A', 'workflow_name': 'wf_quick_update',
+                'workflow_definition_version': 6, 'status': 'running',
+                'current_state': 'QUICK_ANALYSIS', 'active_agent': 'req_analyzer',
+                'history': [], 'previous_state': None,
+                'metadata': {'raw_context': {'agent_outputs': []}}}
+        checkpoint = {**base, 'execution': {'advisor_reconciliation': {
+            'mode': 'checkpoint', 'ledger_ref': ref, 'completion_profile': 'advisor-completion/v1'}}}
+        self.assertEqual(enrollment_errors(Path('.'), checkpoint, allow_pristine=True), [])
+        enforce = {**base, 'execution': {'advisor_reconciliation': {
+            'mode': 'enforce', 'ledger_ref': ref, 'completion_profile': 'advisor-completion/v1'}}}
+        problems = enrollment_errors(Path('.'), enforce, allow_pristine=True)
+        self.assertTrue(problems, 'fresh advisor enrollment must not offer an enforce entry')
+        self.assertRegex(' '.join(problems), r'enforce|checkpoint|retired|unsupported|mode')
+        with tempfile.TemporaryDirectory() as temporary:
+            with self.assertRaises(ValueError):
+                bootstrap_enrollment(Path(temporary), enforce)
     def test_no_unsafe_workflow_id(self):
         state = {'workflow_id': '../escape', 'execution': {'advisor_reconciliation': {'mode': 'observe'}}}
         self.assertIn('safe ledger identity', ' '.join(advisor_reconciliation_errors(Path('.'), state)))

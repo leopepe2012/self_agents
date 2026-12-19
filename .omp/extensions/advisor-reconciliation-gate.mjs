@@ -1,454 +1,298 @@
-/** V3.1 Stage 3 — one reviewer marker, one existing ledger, two narrow runtime guards.
- * No periodic transcript collection, independent workflow engine or broad shell parsing. */
-import path from 'node:path';
+/** OMP adapter. Only the main factory opens the private host channel. The
+ * capability protects that channel; it does not authenticate other launchers. */
 import fs from 'node:fs';
-import { bindingIdentity, digest, sessionIdentity, selectionHead, selectionRequest, publishSelection,
-  recordWarning, retryWarnings, sessionInventory, recordQuestion } from '../../.agents/scripts/advisor-session.mjs';
+import path from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { attachedCoreRoot, createCoreTaskGuard, workflowIds } from '../../.agents/scripts/knowledge-core-task-guard.mjs';
 import { createKnowledgeGuard } from '../../.agents/scripts/knowledge-native-guard.mjs';
-import { createCoreTaskGuard } from '../../.agents/scripts/knowledge-core-task-guard.mjs';
-import {
-  bindCheckpointMainSession, findBoundLedger, findBoundChildLedger, loadWorkflowRuntime,
-  recordNativeDispatches, recordNativeChildLifecycle, recordReviewerLifecycle, saveLedger,
-  discoverSessionLedgers, loadLedger, ledgerPath
-} from '../../.agents/scripts/advisor-reconciliation-core.mjs';
-import {
-  advisorEnrollmentIssues, completionAssessment, dispatchCheckpointVerdict
-} from '../../.agents/scripts/advisor-reconciliation-enforcement.mjs';
+import { recordWarning, retryWarnings, recordQuestion, workflowInventory } from '../../.agents/scripts/advisor-session.mjs';
+import { findBoundChildLedger, loadLedger, ledgerPath, loadWorkflowRuntime, saveLedger, recordNativeDispatches,
+  recordNativeChildLifecycle, recordReviewerLifecycle } from '../../.agents/scripts/advisor-reconciliation-core.mjs';
+import { completionAssessment, dispatchCheckpointVerdict, advisorEnrollmentIssues } from '../../.agents/scripts/advisor-reconciliation-enforcement.mjs';
 
-const REVIEW_STATES = new Set(['CODE_REVIEW', 'DIFF_REVIEW', 'RE_REVIEW']);
-const targetsReviewer = input => input?.agent === 'code_reviewer' ||
-  (Array.isArray(input?.tasks) && input.tasks.some(task => task?.agent === 'code_reviewer'));
-const onlyReviewer = input => input?.agent === 'code_reviewer' ||
-  (Array.isArray(input?.tasks) && input.tasks.length &&
-    input.tasks.every(task => task?.agent === 'code_reviewer'));
+const script=fileURLToPath(new URL('../../.agents/scripts/knowledge_runtime.py',import.meta.url));
+const reviewStates=new Set(['CODE_REVIEW','DIFF_REVIEW','RE_REVIEW']);
+const failure=message=>({block:true,reason:`${message}; inspect the workflow before retrying.`});
+const toolResult=(details,isError=false)=>({details,content:[{type:'text',text:JSON.stringify(details)}],...(isError?{isError:true}:{})});
 
-function savedRuntimeId(root, rawPath) {
-  if (typeof rawPath !== 'string' || !rawPath.trim()) return null;
-  const rel = path.relative(path.resolve(root), path.resolve(root, rawPath)).replaceAll('\\', '/');
-  const match = /^\.agents\/orchestration\/runtime\/([A-Za-z0-9_-]{1,80})\.json$/.exec(rel);
-  return match?.[1] || null;
+function openChannel(root) {
+  const capability=randomBytes(32).toString('hex');
+  const child=spawn('python',['-u',script,'--host-server'],{cwd:root,windowsHide:true,stdio:['pipe','pipe','ignore']});
+  const queue=[];
+  const exited=new Promise(resolve=>child.once('close',resolve));
+  let closed=false;
+  const disconnect=()=>{
+    closed=true;
+    for(const entry of queue.splice(0)) entry.reject(Error('Host channel unavailable; inspect operation status, never repeat a launch'));
+    child.stdin.destroy();
+  };
+  child.once('error',disconnect);
+  child.once('exit',disconnect);
+  child.stdin.on('error',disconnect);
+  child.stdout.on('error',disconnect);
+  const lines=createInterface({input:child.stdout,crlfDelay:Infinity});
+  lines.on('close',disconnect);
+  lines.on('line',line=>{
+    let reply;
+    try { reply=JSON.parse(line); } catch { disconnect(); return; }
+    const entry=queue.shift();
+    if(!entry) { disconnect(); return; }
+    if(reply.error) entry.reject(Object.assign(Error(reply.error.message),{detail:reply.error}));
+    else entry.resolve(reply);
+    // An idle adapter must not keep a departing host alive. EOF releases the
+    // per-host lock. Never auto-reconnect after an uncertain publication.
+    if(!queue.length) child.stdout.unref?.();
+  });
+  child.unref(); child.stdin.unref?.();
+  function exchange(line) {
+    return new Promise((resolve,reject)=>{
+      if(closed) throw Error('Host channel closed; restart the host and inspect outstanding work');
+      child.stdout.ref?.();
+      queue.push({resolve,reject});
+      child.stdin.write(line+'\n');
+    });
+  }
+  const ready=exchange(capability).then(reply=>{
+    if(reply.ready!==true || reply.host?.pid!==process.pid || !reply.host.start_utc_ticks) {
+      disconnect(); throw Error('Host identity unavailable');
+    }
+  });
+  async function request(method,params,privateFields={}) {
+    await ready;
+    return exchange(JSON.stringify({capability,root,actor:{kind:'main'},method,params,...privateFields}));
+  }
+  function close() {
+    child.ref();
+    child.stdin.end();
+    return exited;
+  }
+  return {root,ready,request,close};
+}
+
+// Consent must originate in the actual host UI, not a flag in the model payload.
+// The publisher re-probes and compares the retained decision under exclusion.
+async function interruptedRequest(ctx,host,params,signal) {
+  const {workflow_id,operation_id,expected_revision,payload}=params;
+  if(!payload?.attempt_id || payload.consent!=null || Object.keys(payload).some(k=>!['attempt_id','consent'].includes(k)))
+    throw Error('Supply attempt_id only. The host obtains consent directly from the user.');
+  const {attempt_id}=payload;
+  let consent=null, fresh=false;
+  // Re-submit known IDs for public fingerprint comparison. The publisher
+  // restores its own recorded decision on replay, including prior refusals.
+  try { await host.request('operation',{operation_id}); }
+  catch(error) {
+    if(error.detail?.code==='operation_not_found') fresh=true;
+    else if(error.detail?.operation_id!==operation_id) throw error;
+  }
+  if(fresh) {
+    const {result:view}=await host.request('inspect',{workflow_id});
+    const probe=view.attempts.find(a=>a.attempt_id===attempt_id && a.outstanding && !a.terminal)?.probe;
+    const matches=probe?.scan?.matches;
+    if(view.revision===expected_revision && matches?.length) {
+      if(!ctx.hasUI || typeof ctx.ui?.confirm!=='function') throw Error('Stop the listed descendants or retry from an interactive main host after inspecting the workflow.');
+      if(signal?.aborted || await ctx.ui.confirm('Proceed despite possible live descendants?',
+          JSON.stringify({workflow_id,attempt_id,matches})+'\nProceeding does not stop any process.')!==true || signal?.aborted)
+        throw Error('Interruption not confirmed. Stop the listed processes and inspect again.');
+      consent=(await host.request('record-decision',{workflow_id,kind:'interrupted',subject:{attempt_id},
+        value:{decision:'proceed',matches}})).result;
+    }
+  }
+  return {...params,payload:{attempt_id,consent}};
+}
+
+function enrolled(root) {
+  const result=[];
+  for(const id of workflowIds(root)) {
+    if(!fs.existsSync(ledgerPath(root,id))) continue;
+    const runtime=loadWorkflowRuntime(root,id);
+    const block=runtime.execution?.advisor_reconciliation;
+    if(block?.mode==='checkpoint' && block.ledger_ref===`.agents/orchestration/runtime/${id}-evidence/advisor-concerns.json` ||
+       !runtime.workflow_definition_version && !block) result.push(runtime);
+  }
+  return result;
 }
 
 export default function advisorReconciliationGate(pi) {
-  // Main and verified nested child tool calls share one bounded correlation map.
-  const taskCalls = new Map();
-  const visible = (ctx, value) => {
-    const text = JSON.stringify(value);
-    // No interactive wait or stop veto. Installed visibility is a deployment gate.
-    try {
-      if (typeof ctx?.ui?.notify === 'function') { ctx.ui.notify(text, 'warning'); return; }
-    } catch { /* Fall back to the structured headless sink, never veto a task. */ }
-    try { console.warn('advisor-reconciliation: ' + text); } catch { /* Durable/in-process inventory remains available. */ }
-  };
-  const actionableInventory=(ctx,inventory)=>{
-    const assessments=new Map();
-    return {...inventory,records:inventory.records.filter(record=>{
-      if(record.contract!=='advisor-pending-question/v1' || !record.workflow_id) return true;
-      if(!assessments.has(record.workflow_id))
-        assessments.set(record.workflow_id,completionAssessment(ctx.cwd,record.workflow_id));
-      const current=assessments.get(record.workflow_id);
-      return record.assessment.unanswered_keys.some(key=>current.unanswered_keys.includes(key));
-    })};
-  };
-  const warn = (ctx, event, fields) => {
-    const value = recordWarning(ctx.cwd, ctx.sessionManager?.getSessionFile?.(), {
-      ...fields, actor: {kind:ctx.agent.kind,id:ctx.agent.id??null},
-      correlation:{call_id:event?.toolCallId??event?.parentToolCallId??null,
-        child_id:event?.id??null,index:event?.index??null,lifecycle:event?.status??'attempted'}
-    });
-    visible(ctx, value);
-    return value;
-  };
-
-  // F1: explicit, session-authenticated bootstrap for workflow JSON persisted via
-  // bash/Python/MCP. An LLM supplies only workflow_id, never a session file/path.
-  // This lives in the existing extension and reuses its native write/edit binder.
-  if (typeof pi.registerTool === 'function' && pi.zod) {
-    pi.registerTool({
-      name: 'advisor_checkpoint_bind',
-      label: 'Bind Advisor Checkpoint',
-      description: 'Bind this main OMP session to an existing checkpoint-enabled managed workflow. Call after persisting its runtime JSON and before the first child dispatch. Idempotent; does not scan transcripts.',
-      loadMode: 'essential',
-      approval: 'exec',
-      parameters: pi.zod.object({
-        workflow_id: pi.zod.string().regex(/^[A-Za-z0-9_-]{1,80}$/)
-      }),
-      async execute(_id, params, signal, _onUpdate, ctx) {
-        const fail = message => ({
-          isError: true,
-          content: [{ type: 'text', text: `advisor_checkpoint_bind: ${message}` }]
-        });
-        if (signal?.aborted) return fail('cancelled');
-        if (ctx?.agent?.kind !== 'main' || !ctx.cwd)
-          return fail('main OMP session context required');
-        const sessionFile = ctx.sessionManager?.getSessionFile?.();
-        if (!sessionFile) return fail('native_main_session_file_unavailable');
-        try {
-          coreTask.detachProof(params?.workflow_id,ctx);
-          const enrollment=advisorEnrollmentIssues(ctx.cwd,loadWorkflowRuntime(ctx.cwd,params?.workflow_id));
-          if(enrollment.length) throw Error(enrollment.join(','));
-          const result = bindCheckpointMainSession(ctx.cwd, params?.workflow_id, sessionFile);
-          if (!['bound', 'already_bound'].includes(result.status))
-            return fail('workflow_not_checkpoint_enabled: opt in in the persisted runtime before binding');
-          const value = { status: result.status, workflow_id: result.workflow_id };
-          return {
-            content: [{ type: 'text', text: JSON.stringify(value) }],
-            details: value
-          };
-        } catch (error) {
-          return fail(error?.message || 'binding_unavailable');
-        }
-      }
-    });
+  const core=createCoreTaskGuard(), pilot=createKnowledgeGuard(pi), tasks=new Map();
+  let channel;
+  function main(ctx) {
+    if(ctx?.agent?.kind!=='main') throw Error('Use the actual main host');
+    const root=attachedCoreRoot(ctx);
+    if(!channel) {
+      channel=openChannel(root);
+      core.attach(ctx,channel.request);
+    }
+    if(root!==channel.root) throw Error('Use the checkout that started this host');
+    return channel;
   }
-
-  const knowledge = createKnowledgeGuard(pi);
-  const coreTask = createCoreTaskGuard();
-  pi.on('session_start', (_event,ctx) => {
-    coreTask.attach(ctx);
-    if(ctx?.agent?.kind!=='main' || !ctx.cwd || !ctx.sessionManager?.getSessionFile?.()) return;
-    try {
-      const session=sessionIdentity(ctx.cwd,ctx.sessionManager.getSessionFile());
-      retryWarnings(ctx.cwd);
-      const inventory=actionableInventory(ctx,sessionInventory(ctx.cwd,{session_sha256:session.session_sha256}));
+  const visible=(ctx,value)=>{
+    const text=JSON.stringify(value);
+    if(ctx.ui?.notify) ctx.ui.notify(text,'warning'); else console.warn('advisor-reconciliation: '+text);
+  };
+  function warn(ctx,event,category,reason,workflow_id,details) {
+    const value=recordWarning(ctx.cwd,{category,reason,workflow_id,evidence:details,
+      actor:{kind:ctx.agent.kind,id:ctx.agent.id??null},correlation:{call_id:event.toolCallId??event.parentToolCallId??null,
+        child_id:event.id??null,index:event.index??null,lifecycle:event.status??'attempted'}});
+    visible(ctx,value);
+  }
+  pi.on('session_start',async (_event,ctx)=>{
+    if(ctx?.agent?.kind!=='main') return;
+    await main(ctx).ready;
+    retryWarnings(ctx.cwd);
+    for(const runtime of enrolled(ctx.cwd)) {
+      const inventory=workflowInventory(ctx.cwd,runtime.workflow_id);
       if(inventory.records.length || inventory.diagnostics.length) visible(ctx,inventory);
-    } catch { visible(ctx,{status:'session_inventory_unavailable'}); }
+    }
   });
-  if (typeof pi.registerTool === 'function' && pi.zod) {
-    pi.registerTool({
-      name: 'knowledge_core_bind', label: 'Bind Knowledge Core Workflow',
-      description: 'Bind this main session to a staged v6 delivery workflow. To take over, confirm in the UI that the old session and all its children have stopped. Partial edits are kept. No checkpoint/enforce takeover.',
-      loadMode: 'essential', approval: 'exec',
-      parameters: pi.zod.object({workflow_id:pi.zod.string().regex(/^[A-Za-z0-9_-]{1,80}$/)}),
-      async execute(_id,params,signal,_onUpdate,ctx) {
-        try {
-          if (signal?.aborted) throw new Error('cancelled');
-          const value=await coreTask.interactiveBind(params?.workflow_id,ctx,signal);
-          return {content:[{type:'text',text:JSON.stringify(value)}],details:value};
-        } catch(error) {
-          return {isError:true,content:[{type:'text',text:'knowledge_core_bind: '+error.message}]};
-        }
-      }
-    });
+  pi.on('session_shutdown',(_event,ctx)=>{
+    if(ctx?.agent?.kind!=='main') return;
+    const previous=channel;
+    channel=undefined;
+    core.shutdown();
+    return previous?.close();
+  });
+  const z=pi.zod;
+  if(z && pi.registerTool) {
+    const workflow_id=z.string().regex(/^[A-Za-z0-9_-]{1,80}$/);
+    const operation_id=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*:[A-Za-z0-9][A-Za-z0-9._-]*$/);
+    function register(name,description,shape) {
+      pi.registerTool({name,label:name,description,parameters:z.object(shape),loadMode:'essential',approval:'exec',
+        async execute(_id,params,signal,_update,ctx) {
+          try {
+            if(signal?.aborted) throw Error('Cancelled');
+            const host=main(ctx);
+            if(name==='submit' && params.action==='interrupted') params=await interruptedRequest(ctx,host,params,signal);
+            if(signal?.aborted) throw Error('Cancelled');
+            const reply=await host.request(name.replaceAll('_','-'),params);
+            if(name==='submit') core.remember(params,reply);
+            return toolResult(reply.result,name==='tester_stage' && reply.result.exit_code!==0);
+          } catch(error) {
+            const detail=error.detail??{message:error.message};
+            if(detail.code==='descendants_detected') detail.remedy='Inspect the changed process list and use a fresh revision and operation ID.';
+            return toolResult(detail,true);
+          }
+        }});
+    }
+    register('create_workflow','Materialize a fresh workflow template; optionally opt into advisor checkpoint at creation.',
+      {workflow_name:z.enum(['wf_feature_development','wf_bug_resolving','wf_quick_update']),advisor_mode:z.literal('checkpoint').optional()});
+    register('put_evidence','Retain immutable evidence and return its pointer. Supply either content (JSON) or content_text (UTF-8 with a .md or .txt hint). User consent is handled separately.',
+      {workflow_id,name_hint:z.string(),content:z.unknown().optional(),content_text:z.string().optional()});
+    register('inspect','Inspect one workflow by ID, including its revision, attempts and blockers.',{workflow_id});
+    register('submit','Submit an approved workflow action with its expected revision and workflow-qualified operation ID. A replay cannot launch a child.',
+      {workflow_id,expected_revision:z.string().regex(/^[0-9a-f]{64}$/),operation_id,action:z.string(),payload:z.record(z.string(),z.unknown())});
+    register('operation','Look up the original workflow operation outcome without repeating it.',{operation_id});
+    register('tester_stage','Open, close or abandon a tester stage using tester_stage arguments without --root.',{argv:z.array(z.string())});
   }
 
-  if (typeof pi.registerTool === 'function' && pi.zod) {
-    pi.registerTool({
-      name:'knowledge_core_release',label:'Release Knowledge Core Binding',
-      description:'Release only this main session binding after verified terminal core history and no unresolved workflow controls. Does not erase evidence.',
-      loadMode:'essential',approval:'exec',
-      parameters:pi.zod.object({workflow_id:pi.zod.string().regex(/^[A-Za-z0-9_-]{1,80}$/)}),
-      async execute(_id,params,signal,_onUpdate,ctx) {
-        try {
-          if(signal?.aborted) throw new Error('cancelled');
-          const value=coreTask.release(params?.workflow_id,ctx);
-          return {content:[{type:'text',text:JSON.stringify(value)}],details:value};
-        } catch(error) {
-          return {isError:true,content:[{type:'text',text:'knowledge_core_release: '+error.message}]};
-        }
-      }
-    });
-  }
-
-  if (typeof pi.registerTool === 'function' && pi.zod) pi.registerTool({
-    name:'workflow_session_detach',label:'Detach Workflow Session',
-    description:'Detach this actual main session from both proven workflow selections. Retains ownership, holds, history and evidence; never releases authority.',
-    loadMode:'essential',approval:'exec',
-    parameters:pi.zod.object({workflow_id:pi.zod.string().regex(/^[A-Za-z0-9_-]{1,80}$/)}),
-    async execute(_id,params,signal,_update,ctx) {
-      try {
-        if(signal?.aborted || ctx?.agent?.kind!=='main' || !ctx.cwd) throw Error('actual_main_session_required');
-        const file=ctx.sessionManager?.getSessionFile?.(), identity=sessionIdentity(ctx.cwd,file);
-        const head=selectionHead(ctx.cwd,identity.session_sha256);
-        if(typeof _id!=='string' || !_id.trim()) throw Error('actual_detach_call_identity_required');
-        const request_sha256=digest(_id);
-        const previous=selectionRequest(ctx.cwd,identity.session_sha256,request_sha256);
-        if(previous) {
-          if(previous.value.workflow_id!==params.workflow_id || previous.value.action!=='detach') throw Error('detach_request_identity_reused');
-          const value={...previous.value,sha256:previous.sha256,
-            current_selection_generation:head?.value.generation??null,
-            still_detached:head?.sha256===previous.sha256};
-          return {content:[{type:'text',text:JSON.stringify(value)}],details:value};
-        }
-        const core=coreTask.detachProof(params.workflow_id,ctx);
-        const discovery=discoverSessionLedgers(ctx.cwd,file);
-        if(discovery.diagnostics.length) throw Error('advisor_proof_uncertain_use_session_inventory');
-        const active=discoverSessionLedgers(ctx.cwd,file,{active:true}).matches;
-        if(active.some(l=>l.workflow_id!==params.workflow_id)) throw Error('conflicting_advisor_selection');
-        const matches=discovery.matches.filter(l=>l.workflow_id===params.workflow_id);
-        if(matches.length>1) throw Error('ambiguous_advisor_selection');
-        const advisor=matches.length ? {side:'advisor',
-          identity:bindingIdentity('advisor',params.workflow_id,identity.session_sha256),
-          evidence:{ref:`.agents/orchestration/runtime/${params.workflow_id}-evidence/advisor-concerns.json`,
-            sha256:digest(fs.readFileSync(ledgerPath(ctx.cwd,params.workflow_id)))}} : null;
-        const bindings=[core,advisor].filter(Boolean);
-        if(head?.value.action==='detach' && head.value.workflow_id===params.workflow_id) {
-          if(bindings.some(b=>!head.value.bindings.some(old=>old.side===b.side && old.identity===b.identity)))
-            throw Error('detached_association_changed');
-          const value=publishSelection(ctx.cwd,file,params.workflow_id,'detach',head.value.bindings,head.sha256,{request_sha256});
-          return {content:[{type:'text',text:JSON.stringify(value)}],details:value};
-        }
-        if(head?.value.action==='bind' && head.value.bindings.some(b=>!bindings.some(p=>p.side===b.side && p.identity===b.identity)))
-          throw Error('selected_side_proof_unavailable');
-        const value=publishSelection(ctx.cwd,file,params.workflow_id,'detach',bindings,head?.sha256??null,{request_sha256});
-        coreTask.detached(ctx);
-        return {content:[{type:'text',text:JSON.stringify(value)}],details:value};
-      } catch {
-        // A failed acknowledgment/cleanup after the no-clobber commit is not
-        // a rollback. Recover the exact request's committed selection first.
-        try {
-          const file=ctx.sessionManager?.getSessionFile?.(),identity=sessionIdentity(ctx.cwd,file);
-          const committed=selectionRequest(ctx.cwd,identity.session_sha256,digest(_id));
-          if(committed?.value.workflow_id===params.workflow_id && committed.value.action==='detach') {
-            const head=selectionHead(ctx.cwd,identity.session_sha256);
-            if(head?.sha256===committed.sha256) coreTask.detached(ctx);
-            const value={...committed.value,sha256:committed.sha256,publication_status:'committed',
-              cleanup_state:'unknown',still_detached:head?.sha256===committed.sha256};
-            return {content:[{type:'text',text:JSON.stringify(value)}],details:value};
-          }
-        } catch { /* Unknown outcome cannot grant detach or retry authority. */ }
-        return {isError:true,content:[{type:'text',text:'workflow_session_detach: no confirmed detach; inspect session-inventory and durable head before retry. Original ownership and evidence remain authoritative; use original recovery or a separate session/checkout.'}]};
-      }
+  function capture(event,ctx,id,reviews) {
+    const items=event.input.tasks??[event.input];
+    const reviewer=items.every(t=>t.agent==='code_reviewer');
+    // An unmarked review may match exactly one explicit review frontier. Never
+    // guess from a transcript, directory timestamp or previously used workflow.
+    let runtime;
+    if(!id && ctx.agent.kind==='sub')
+      id=findBoundChildLedger(ctx.cwd,ctx.agent.id,ctx.sessionManager?.getSessionFile?.())?.workflow_id;
+    if(id) runtime=loadWorkflowRuntime(ctx.cwd,id);
+    else if(reviewer && ctx.agent.kind==='main') {
+      const candidates=reviews.filter(r=>!r.execution?.project_knowledge?.expected_review);
+      if(candidates.length>1) return warn(ctx,event,'D5','ambiguous_review_workflow');
+      [runtime]=candidates;
     }
-  });
-
-  // Bind main session immediately after the native write/edit of a workflow runtime succeeded.
-  // Other transports must use existing explicit inventory registration; no guessed workflow.
-  pi.on('tool_result', (event, ctx) => {
-    if (ctx?.agent?.kind !== 'main' || !['write', 'edit'].includes(event?.toolName) ||
-        event.isError !== false || !ctx.cwd) return undefined;
-    const workflowId = savedRuntimeId(ctx.cwd, event.input?.path);
-    if (!workflowId) return undefined;
-    const mainFile = ctx.sessionManager?.getSessionFile?.();
-    if (!mainFile) {
-      console.warn('advisor-reconciliation: runtime_written_but_main_session_unknown');
-      return undefined;
-    }
-    try {
-      coreTask.detachProof(workflowId,ctx);
-      const enrollment=advisorEnrollmentIssues(ctx.cwd,loadWorkflowRuntime(ctx.cwd,workflowId));
-      if(enrollment.length) throw Error(enrollment.join(','));
-      const result = bindCheckpointMainSession(ctx.cwd, workflowId, mainFile, { automatic:true });
-      if (result.status === 'bound') console.info(`advisor-reconciliation: checkpoint main session bound to ${workflowId}`);
-    } catch (error) {
-      console.warn(`advisor-reconciliation: checkpoint_binding_unavailable: ${error.message}`);
-    }
-    return undefined;
-  });
-
-  pi.on('tool_call', (event, ctx) => {
-    const writeVerdict=coreTask.guardWrite(event,ctx);
-    if(writeVerdict) return writeVerdict;
-    if (event?.toolName !== 'task') return undefined;
-    // Core lease guard deliberately runs without an advisor ledger or enrollment.
-    const coreVerdict = coreTask.before(event, ctx, {commit:false});
-    if (coreVerdict) return coreVerdict;
-    const admitCore = () => coreTask.before(event,ctx);
-    if (!['main', 'sub'].includes(ctx?.agent?.kind)) return admitCore();
-    const sessionFile = ctx.sessionManager?.getSessionFile?.();
-    if (!sessionFile || !ctx.cwd) {
-      const nativeVerdict=knowledge.unbound(event,ctx);
-      return nativeVerdict||admitCore();
-    }
-    try { retryWarnings(ctx.cwd); } catch { /* A diagnostic sink cannot veto independent admission. */ }
-    let ledger, runtime, discovered=[], uncertain=false;
-    const isMain=ctx.agent.kind==='main', isReviewer=isMain && targetsReviewer(event.input);
-    try {
-      const discovery=discoverSessionLedgers(ctx.cwd,sessionFile,
-        isMain ? {active:true} : {childId:ctx.agent.id});
-      discovered=discovery.matches;
-      uncertain=discovery.diagnostics.length>0 || discovery.matches.length>1;
-      for(const issue of discovery.diagnostics) warn(ctx,event,issue);
-      if(discovery.matches.length>1) warn(ctx,event,{category:'D5',reason:'ambiguous_session_binding'});
-      else ledger=discovery.matches[0];
-      if(ledger) {
-        try { runtime=loadWorkflowRuntime(ctx.cwd,ledger.workflow_id); }
-        catch { uncertain=true;warn(ctx,event,{category:'D5',reason:'runtime_unreadable_or_wrong_identity',
-          workflow_id:ledger.workflow_id}); }
-      }
-    } catch { uncertain=true;warn(ctx,event,{category:'D5',reason:'session_discovery_unavailable'}); }
-
-    // Check every positively proved native candidate, without assigning an
-    // ambiguous advisor owner. Retained uncertain journals cannot admit a writer.
-    const known_workflows=[];
-    for(const candidate of discovered) {
-      let candidateRuntime=runtime;
-      if(candidate!==ledger) {
-        try { candidateRuntime=loadWorkflowRuntime(ctx.cwd,candidate.workflow_id); }
-        catch { uncertain=true;candidateRuntime=null; }
-      }
-      if(!candidateRuntime) continue;
-      const verdict=knowledge.before(event,ctx,candidate,candidateRuntime);
-      if(verdict) return verdict;
-      known_workflows.push(candidate.workflow_id);
-    }
-    const nativeVerdict=knowledge.unbound(event,ctx,{uncertain,known_workflows});
-    if(nativeVerdict) return nativeVerdict;
-    let safe=Boolean(ledger && runtime?.status==='running');
-    const fields={workflow_id:ledger?.workflow_id,stage:runtime?.current_state,
-      main_session_sha256:(()=>{try{
-        const main=ledger?.inventory.sessions.find(s=>s.kind==='main');
-        return main?sessionIdentity(ctx.cwd,path.join(ledger.inventory.sessions_root,main.session_file)).session_sha256:null;
-      }catch{return null;}})(),
-      evidence:ledger ? {ledger_sha256:(()=>{try{return digest(fs.readFileSync(ledgerPath(ctx.cwd,ledger.workflow_id)));}catch{return 'unavailable';}})()} : 'unavailable'};
-    if(ledger && runtime?.status!=='running') {
-      warn(ctx,event,{...fields,category:'D1',reason:'inactive_workflow'}); safe=false;
-    }
-    if(typeof event.toolCallId!=='string' || !event.toolCallId.trim()) {
-      warn(ctx,event,{...fields,category:'D1',reason:'native_call_identity_unavailable'}); safe=false;
-    }
-    if(safe && isMain && runtime.execution?.advisor_reconciliation?.mode==='checkpoint') {
-      if(isReviewer && (!onlyReviewer(event.input) || !REVIEW_STATES.has(runtime.current_state) ||
-          ['pending','conflict'].includes(ledger.pending_review?.state))) {
-        warn(ctx,event,{...fields,category:'D3',reason:'reviewer_batch_state_or_pending_conflict'}); safe=false;
-      } else if(!isReviewer) {
-        try {
-          const verdict=dispatchCheckpointVerdict(ctx.cwd,ledger,runtime);
-          if(verdict.status==='blocked') {
-            warn(ctx,event,{...fields,category:'D2',reason:'reviewer_reconciliation_unverified',
-              evidence:{...fields.evidence,problems:verdict.problems}}); safe=false;
-          }
-        } catch { warn(ctx,event,{...fields,category:'D2',reason:'reviewer_check_unavailable'}); safe=false; }
-      }
-    }
-    const admitted=admitCore();
-    if(admitted) return admitted;
-    const items=Array.isArray(event.input?.tasks)?event.input.tasks:[event.input];
-    const tasks=items.map(item=>({agent:typeof item?.agent==='string'?item.agent:'task'}));
-    if(!safe) return undefined;
+    if(!runtime) return;
+    const workflow=runtime.workflow_id;
     const checkpoint=runtime.execution?.advisor_reconciliation?.mode==='checkpoint';
-    if(!checkpoint && (!isReviewer || !REVIEW_STATES.has(runtime.current_state))) return undefined;
-    let inventorySaved=!checkpoint;
+    if(!checkpoint && (!reviewer || runtime.workflow_definition_version)) return;
+    if(checkpoint && runtime.execution.advisor_reconciliation.ledger_ref!==`.agents/orchestration/runtime/${workflow}-evidence/advisor-concerns.json`)
+      throw Error('canonical checkpoint ledger required');
+    if(runtime.status!=='running' || !event.toolCallId || tasks.has(event.toolCallId) || (reviewer && !reviewStates.has(runtime.current_state)))
+      return warn(ctx,event,'D1','inactive_or_ambiguous_dispatch',workflow);
+    if(!fs.existsSync(ledgerPath(ctx.cwd,workflow))) throw Error('checkpoint ledger unavailable');
+    const ledger=loadLedger(ctx.cwd,workflow);
     if(checkpoint) {
-      try {
-        // Reload after admission; an intervening CLI edit must win.
-        const fresh=loadLedger(ctx.cwd,ledger.workflow_id);
-        const now=loadWorkflowRuntime(ctx.cwd,ledger.workflow_id);
-        if(now.status!=='running' || now.current_state!==runtime.current_state ||
-            JSON.stringify(fresh.pending_review)!==JSON.stringify(ledger.pending_review)) throw Error('changed');
-        const registered=recordNativeDispatches(fresh,event.toolCallId,tasks);
-        if(registered.changed) saveLedger(ctx.cwd,fresh);
-        inventorySaved=true;
-      } catch { warn(ctx,event,{...fields,category:'D4',reason:'dispatch_inventory_not_saved',
-        evidence:{...fields.evidence,tasks}}); }
-    }
-    taskCalls.set(event.toolCallId,{root:ctx.cwd,workflowId:ledger.workflow_id,sessionFile,
-      ctx,parentKind:ctx.agent.kind,parentAgentId:ctx.agent.id,tasks,
-      legacyReviewer:!checkpoint,inventorySaved,
-      selection:selectionHead(ctx.cwd,sessionIdentity(ctx.cwd,sessionFile).session_sha256)?.sha256??null,
-      reviewState:runtime.current_state,reviewCycle:runtime.execution?.review_cycle});
-    return undefined;
-  });
-
-  pi.events?.on?.('task:subagent:lifecycle', event => {
-    coreTask.lifecycle(event);
-    try {
-    if (!['started', 'completed', 'failed', 'aborted'].includes(event?.status)) return;
-    const binding = taskCalls.get(event.parentToolCallId);
-    if (!binding) return;
-    // Native/core lifecycle is independent of diagnostic persistence.
-    const currentRuntime=(()=>{try{return loadWorkflowRuntime(binding.root,binding.workflowId);}catch{return null;}})();
-    const head=selectionHead(binding.root,sessionIdentity(binding.root,binding.sessionFile).session_sha256);
-    if(currentRuntime?.status!=='running' || currentRuntime.current_state!==binding.reviewState ||
-        (head?.sha256??null)!==binding.selection || !binding.inventorySaved) {
-      warn(binding.ctx,event,{category:'D4',reason:'late_or_unpersisted_lifecycle_not_associated',
-        workflow_id:binding.workflowId,stage:currentRuntime?.current_state});
-      return;
-    }
-    if (binding.legacyReviewer) {
-      if (event.agent !== 'code_reviewer' ||
-          !['completed', 'failed', 'aborted'].includes(event.status)) return;
-      try {
-        const ledger = findBoundLedger(binding.root, binding.sessionFile);
-        if (!ledger || ledger.workflow_id !== binding.workflowId)
-          throw new Error('workflow_binding_changed');
-        const review = recordReviewerLifecycle(ledger, binding.reviewState, event, binding.reviewCycle);
-        if (review.changed) saveLedger(binding.root, ledger);
-      } catch (error) {
-        console.warn(`advisor-reconciliation: reviewer_marker_not_saved: ${error.message}`);
+      const issues=advisorEnrollmentIssues(ctx.cwd,runtime);
+      if(issues.length) return warn(ctx,event,'D5','invalid_enrollment',workflow,{problems:issues});
+      if(!reviewer) {
+        const verdict=dispatchCheckpointVerdict(ctx.cwd,ledger,runtime);
+        if(verdict.status==='blocked') warn(ctx,event,'D2','reviewer_reconciliation_unverified',workflow,{problems:verdict.problems});
       }
-      return;
+      if(recordNativeDispatches(ledger,event.toolCallId,items).changed) saveLedger(ctx.cwd,ledger);
     }
-    const expected = binding.tasks[event.index];
-    if (!expected || expected.agent !== event.agent) {
-      // Expected dispatch remains in ledger and will report missing_dispatch.
-      console.warn('advisor-reconciliation: native_child_identity_mismatch');
-      return;
-    }
+    tasks.set(event.toolCallId,{ctx,workflow,checkpoint,items:items.map(t=>t.agent),reviewState:runtime.current_state,cycle:runtime.execution?.review_cycle});
+  }
+  pi.on('tool_call',(event,ctx)=>{
+    const write=core.guardWrite(event,ctx);
+    if(write || event.toolName!=='task') return write;
+    let id,verdict,reviews;
     try {
-      const owner = binding.parentKind === 'main'
-        ? findBoundLedger(binding.root, binding.sessionFile)
-        : findBoundChildLedger(binding.root, binding.parentAgentId, binding.sessionFile);
-      if (!owner || owner.workflow_id !== binding.workflowId) throw new Error('workflow_binding_changed');
-      const ledger = owner;
-      let changed = false;
-      const native = recordNativeChildLifecycle(ledger, event);
-      changed = native.changed;
-      if (binding.parentKind === 'main' && event.agent === 'code_reviewer' &&
-          ['completed', 'failed', 'aborted'].includes(event.status)) {
-        try {
-          const review = recordReviewerLifecycle(ledger, binding.reviewState, event, binding.reviewCycle);
-          changed ||= review.changed;
-          if (review.status === 'conflict' || review.status === 'failed')
-            console.warn(`advisor-reconciliation: reviewer_${review.status} workflow=${binding.workflowId}`);
-        } catch (error) {
-          // Even without a valid reviewer marker, preserve the known native gap.
-          const gap = `native_reviewer_marker_unavailable:${native.dispatch_id}:${error.message}`;
-          ledger.inventory.native_gaps ||= [];
-          if (!ledger.inventory.native_gaps.includes(gap)) {
-            ledger.inventory.native_gaps.push(gap);
-            changed = true;
-          }
-          console.warn(`advisor-reconciliation: reviewer_marker_not_saved: ${error.message}`);
+      id=pilot.pending(event,ctx);
+      if(id) {
+        const native=pilot.before(event,ctx,loadLedger(ctx.cwd,id),loadWorkflowRuntime(ctx.cwd,id));
+        if(native) return native;
+      } else {
+        verdict=core.before(event,ctx);
+        if(verdict?.block) return verdict;
+        id=core.attempt(event.toolCallId)?.workflow_id;
+        if(!id && ctx.agent.kind==='main' && (event.input.tasks??[event.input]).some(item=>item.agent==='code_reviewer')) {
+          reviews=enrolled(ctx.cwd).filter(r=>r.status==='running' && reviewStates.has(r.current_state));
+          if(reviews.some(r=>r.execution?.project_knowledge?.native_guard))
+            return failure('arm the exact enrolled pilot review before dispatch');
         }
       }
-      if (changed) saveLedger(binding.root, ledger);
-    } catch (error) {
-      warn(binding.ctx,event,{category:'D4',reason:'native_child_not_recorded',workflow_id:binding.workflowId});
-    }
-    } catch {
-      const owner=taskCalls.get(event?.parentToolCallId);
-      if(owner) warn(owner.ctx,event,{category:'D4',reason:'advisor_lifecycle_association_unavailable',workflow_id:owner.workflowId});
-    } finally { knowledge.lifecycle(event); }
+    } catch(error) { return failure(error.message); }
+    try { capture(event,ctx,id,reviews); }
+    catch { warn(ctx,event,'D4','dispatch_inventory_not_saved',id); }
+    return verdict;
   });
-
-  pi.on('session_stop', async (_event, ctx) => {
-    if(ctx?.agent?.kind!=='main' || !ctx.cwd) return undefined;
-    const file=ctx.sessionManager?.getSessionFile?.();
-    if(!file) return undefined;
-    // Historical discovery, not active selection: detach cannot erase native
-    // terminal obligations or make an old advisor problem disappear.
-    let discovery;
-    try { discovery=discoverSessionLedgers(ctx.cwd,file); }
-    catch { discovery={matches:[],diagnostics:[{category:'D5',reason:'stop_discovery_unavailable'}]}; }
-    const known_workflows=[];
-    for(const ledger of discovery.matches) {
-      let runtime;
-      try { runtime=loadWorkflowRuntime(ctx.cwd,ledger.workflow_id); } catch { continue; }
-      const nativeVerdict=knowledge.terminal(ctx,ledger,runtime);
-      if(nativeVerdict) return nativeVerdict;
-      known_workflows.push(ledger.workflow_id);
-    }
-    const nativeUnbound=knowledge.terminalUnbound(ctx,{
-      uncertain:discovery.diagnostics.length>0 || discovery.matches.length>1,known_workflows});
-    if(nativeUnbound) return nativeUnbound;
+  pi.on('before_subagent_spawn',async (event,ctx)=>{
     try {
-    for(const issue of discovery.diagnostics) warn(ctx,_event,issue);
-    const identity=sessionIdentity(ctx.cwd,file);
-    const inventory=actionableInventory(ctx,sessionInventory(ctx.cwd,{session_sha256:identity.session_sha256}));
-    const unassigned=sessionInventory(ctx.cwd,{unassigned:true});
-    for(const ledger of discovery.matches) {
-      const assessment=completionAssessment(ctx.cwd,ledger.workflow_id,{session_sha256:identity.session_sha256});
-      if(assessment.decision_required) {
-        try { recordQuestion(ctx.cwd,file,assessment); }
-        catch { visible(ctx,{status:'not_persisted',reason:'pending_question_store_unavailable'}); }
-        visible(ctx,assessment);
+      if(ctx.agent?.kind==='main') await main(ctx).ready;
+      const native=pilot.spawn(event,ctx);
+      return native===null ? await core.spawn(event,ctx) : native;
+    } catch(error) { return failure(error.message); }
+  });
+  function reviewerEvent(event) {
+    const call=tasks.get(event.parentToolCallId);
+    if(!call || !['started','completed','failed','aborted'].includes(event.status)) return;
+    const {ctx,workflow,checkpoint,items,reviewState,cycle}=call;
+    try {
+      if(items[event.index]!==event.agent) throw Error('wrong dispatch');
+      const ledger=loadLedger(ctx.cwd,workflow);
+      const native=checkpoint && recordNativeChildLifecycle(ledger,event);
+      let changed=Boolean(native?.changed);
+      try {
+        if(ctx.agent.kind==='main' && event.agent==='code_reviewer' && event.status!=='started') {
+          const review=recordReviewerLifecycle(ledger,reviewState,event,cycle);
+          changed ||= review.changed;
+        }
+      } finally {
+        // Missing reviewer identity must not discard the observed native source gap.
+        if(changed) saveLedger(ctx.cwd,ledger);
       }
-    }
-    if(inventory.records.length || unassigned.records.length || inventory.diagnostics.length)
-      visible(ctx,{inventory,unassigned,action:'inspect_session_inventory_and_resolve_or_exit'});
-    } catch { visible(ctx,{decision_required:true,reason:'advisor_stop_assessment_unavailable',
-      question:'Resolve now, or defer these eligible items individually?',available_actions:['resolve_now','detach','isolated_successor']}); }
-    return undefined;
+    } catch { warn(ctx,event,'D4','native_child_not_recorded',workflow); }
+  }
+  pi.events?.on?.('task:subagent:lifecycle',async event=>{
+    try {
+      const publication=core.lifecycle(event);
+      if(publication && (await publication).result.late) return;
+      reviewerEvent(event);
+    } catch(error) { console.warn('Native lifecycle unresolved; inspect the original attempt: '+error.message); }
+    finally { pilot.lifecycle(event); }
+  });
+  pi.on('session_stop',(_event,ctx)=>{
+    if(ctx.agent?.kind!=='main') return;
+    const blocked=pilot.uncertainJournals(ctx,[],{terminalOnly:true});
+    if(blocked) return {decision:'block',reason:blocked.reason};
+    try {
+      for(const runtime of enrolled(ctx.cwd)) {
+        if(runtime.execution?.advisor_reconciliation?.mode!=='checkpoint') continue;
+        const assessment=completionAssessment(ctx.cwd,runtime.workflow_id);
+        if(assessment.decision_required) { recordQuestion(ctx.cwd,assessment); visible(ctx,assessment); }
+      }
+      const unassigned=workflowInventory(ctx.cwd,null);
+      if(unassigned.records.length || unassigned.diagnostics.length) visible(ctx,unassigned);
+    } catch { visible(ctx,{reason:'advisor_assessment_unavailable',action:'inspect workflow inventory'}); }
   });
 }

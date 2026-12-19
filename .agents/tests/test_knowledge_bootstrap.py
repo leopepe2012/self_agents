@@ -73,6 +73,10 @@ class BootstrapTests(unittest.TestCase):
         return ref, hashlib.sha256(path.read_bytes()).hexdigest()
 
     def s_rollout_cli(self, root, ref, phase, *args):
+        if phase == "bootstrap-publish":
+            from knowledge_bootstrap import publish_checked
+            self.assertEqual(args, ("--expected-state-sha256", args[1]))
+            return publish_checked(root, ref, args[1])
         result = subprocess.run(
             [sys.executable, str(SCRIPTS / "knowledge_runtime.py"), "--root", str(root),
              "--state", ref, "--phase", phase, *args],
@@ -102,9 +106,6 @@ class BootstrapTests(unittest.TestCase):
         from knowledge_transition import publish as transition_publish
         state = json.loads((root / ref).read_bytes())
         workflow = state["workflow_id"]
-        binding = {"contract": "knowledge-core-session-binding/v1", "workflow_id": workflow,
-                   "state_ref": ref, "workspace": str(root.resolve()), "session_sha256": "a" * 64}
-        self.s_rollout_put(root, workflow, "core-session-binding.json", binding)
         candidate = copy.deepcopy(state)
         mutate(candidate)
         pointer = self.s_rollout_put(root, workflow, "ordinary-candidate.json", candidate)
@@ -450,7 +451,10 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(result["outcome"],"ready")
         saved=json.loads(self.path.read_text(encoding="utf-8"))
         self.assertEqual(saved["execution"]["advisor_reconciliation"],self.state["execution"]["advisor_reconciliation"])
-        self.assertFalse((self.root/self.state["execution"]["advisor_reconciliation"]["ledger_ref"]).exists())
+        ledger = json.loads((self.root/self.state["execution"]["advisor_reconciliation"]["ledger_ref"]).read_text(encoding="utf-8"))
+        self.assertEqual(ledger["contract"], "advisor-reconciliation/v1")
+        self.assertEqual(ledger["workflow_id"], "fixture")
+        self.assertEqual(ledger["mode"], "observe")
 
     def test_fresh_advisor_completion_profile_is_pinned_on_bootstrap(self):
         self.state["execution"]["advisor_reconciliation"] = {
@@ -901,7 +905,9 @@ knowledge_bootstrap.publish(Path(sys.argv[2]), ".agents/orchestration/runtime/w1
                     return json.loads(p.stdout)
                 preview = cli("core-recover-lock", write_request("lock-preview.json", {}))
                 diagnostic = write_request("lock-diagnostic.json", preview["diagnostic"])
-                result = cli("activation-publish", write_request("lock-request.json", {"diagnostic": diagnostic}), "recover-lock")
+                from knowledge_recovery_control import recover_lock
+                lock_request = write_request("lock-request.json", {"diagnostic": diagnostic})
+                result = recover_lock(linked, ref, sha, json.loads((linked / lock_request["ref"]).read_text(encoding="utf-8")))
                 self.assertEqual(result["outcome"], "publication_lock_recovered")
                 self.assertFalse(lock.exists())
                 self.assertEqual(guard.read_bytes(), retained_guard)

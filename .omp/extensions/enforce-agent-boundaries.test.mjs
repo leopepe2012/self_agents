@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { test } from "node:test";
 import extensionFactory, {
   classifyMcpToolName,
   evaluateToolCall,
@@ -29,8 +30,11 @@ assert.equal(classifyMcpToolName("mcp__github_create_issue"), "mutating");
 assert.equal(classifyMcpToolName("mcp__foo_get_and_update"), "mutating");
 assert.equal(classifyMcpToolName("mcp__custom_magic"), "unknown");
 
-assert.equal(blocked("planner", "write", { path: "PLAN.md" }), false);
-assert.equal(blocked("planner", "edit", { path: "PLAN.md" }), false);
+assert.equal(blocked("planner", "write", { path: ".agents/plans/feature/plan.md" }), false);
+assert.equal(blocked("planner", "edit", { path: ".agents/plans/feature/implementation.md" }), false);
+assert.equal(blocked("planner", "write", { path: "PLAN.md" }), true);
+assert.equal(blocked("planner", "write", { path: "src/main/Foo.java" }), true);
+assert.equal(blocked("planner", "edit", { path: "tests/test_feature.py" }), true);
 assert.equal(blocked("planner", "bash", { command: "git status --short" }), false);
 assert.equal(blocked("planner", "bash", { command: "git add ." }), false);
 
@@ -92,3 +96,67 @@ assert.equal(isAllowedWorkerBash("node --check src/index.js"), true);
 assert.equal(blocked("worker", "bash", { command: "git diff" }), false);
 
 console.log("OMP agent boundary guard tests passed");
+
+test("p1-v002: swapped roles, unmarked writers, direct runtime edits and aliases are denied with a remedy", () => {
+  const denied = (role, tool, input) => {
+    const reason = evaluateToolCall(role, tool, input);
+    assert.equal(typeof reason, "string", `${role || "<unmarked>"} ${tool} ${input?.path ?? ""} must be denied`);
+    assert.match(reason, /approv|scope|role|phase|amend|inspect|assign|remedy|correct/i);
+    return reason;
+  };
+  denied("tester", "write", { path: "src/main/Foo.java" });
+  denied("tester", "edit", { path: "src/main/Foo.java" });
+  denied("implementer", "write", { path: ".agents/tests/test_x.py" });
+  denied("implementer", "edit", { path: "docs/verification.md" });
+  denied("", "write", { path: "src/main/Foo.java" });
+  denied("unknown", "edit", { path: "src/main/Foo.java" });
+  denied("worker", "write", { path: "src/main/Foo.java" });
+  denied("implementer", "write", { path: ".agents/orchestration/runtime/wf.json" });
+  denied("tester", "edit", { path: ".agents/orchestration/runtime/wf.json" });
+  denied("worker", "write", { path: ".agents/orchestration/runtime/wf-evidence/request.json" });
+  denied("implementer", "write", { path: "src/../.agents/orchestration/runtime/wf.json" });
+  // Valid scoped roles remain usable.
+  assert.equal(blocked("implementer", "edit", { path: "src/main/Foo.java" }), false);
+  assert.equal(blocked("tester", "write", { path: "src/test/FooTest.java" }), false);
+  assert.equal(blocked("code_reviewer", "bash", { command: "git diff" }), false);
+});
+
+test("p1-v002: planner plan-directory writes and loaded guard agree with standalone policy", async () => {
+  const handlers = new Map();
+  extensionFactory({ on: (name, callback) => handlers.set(name, callback) });
+  const hook = handlers.get("tool_call");
+  const ctx = { cwd: process.cwd(), agent: { kind: "sub", name: "planner" } };
+  const loaded = (toolName, input) => hook({ toolName, input, toolCallId: "planner-check" }, ctx);
+  assert.equal(await loaded("write", { path: ".agents/plans/feature/plan.md", content: "# plan\n" }), undefined);
+  const rootPlan = await loaded("write", { path: "PLAN.md", content: "# plan\n" });
+  assert.equal(rootPlan?.block, true);
+  assert.match(rootPlan.reason, /path|scope|remedy|approv/i);
+  const source = await loaded("write", { path: "src/main/Foo.java", content: "class Foo {}\n" });
+  assert.equal(source?.block, true);
+  const tests = await loaded("edit", { path: "tests/test_feature.py", input: "x" });
+  assert.equal(tests?.block, true);
+  for (const [tool, input] of [
+    ["write", { path: "PLAN.md", content: "# plan\n" }],
+    ["write", { path: "src/main/Foo.java", content: "x" }],
+    ["edit", { path: "tests/test_feature.py", input: "x" }],
+  ]) {
+    assert.equal(Boolean(await loaded(tool, input)), Boolean(evaluateToolCall("planner", tool, input)),
+      `${tool} ${input.path} must agree with evaluateToolCall`);
+  }
+});
+
+test("p1-v002: non-main host bridge entrypoints and knowledge_operations imports are denied with a remedy", () => {
+  const commands = [
+    "python .agents/scripts/knowledge_runtime.py --host-server",
+    "python .agents/scripts/knowledge_runtime.py --host-operation inspect",
+    "python -c 'import knowledge_operations'",
+  ];
+  const remedy = /main|request approval|amend scope|correct role|inspect unresolved|remedy/i;
+  for (const role of ["worker", "implementer", "tester", "code_reviewer", "planner"]) {
+    for (const command of commands) {
+      const reason = evaluateToolCall(role, "bash", { command });
+      assert.equal(typeof reason, "string", `${role} ${command} must be denied`);
+      assert.match(reason, remedy, `${role} denial must name a remedy: ${reason}`);
+    }
+  }
+});

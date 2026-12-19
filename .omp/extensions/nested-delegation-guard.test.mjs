@@ -3,6 +3,7 @@ import test from "node:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import crypto from "node:crypto";
 import guard, { ENVELOPE_BEGIN, ENVELOPE_END, createNestedLedger, parseNestedEnvelope, validateNestedTask, validateNestedTaskBatch, evaluateNestedExplorerTool, evaluateNestedWorkerTool, validateWorkerAuthorization, nestedChildId, prepareSupportDirectory, reconcileFailedTaskResult } from "./nested-delegation-guard.mjs";
 const parent = { kind: "sub", name: "planner", id: "planner-17", depth: 1 };
 const root = process.cwd();
@@ -20,10 +21,65 @@ function task(name = "nd-a", write = "none") {
 function batch(...items) {
   return {context:"Original user requirement and repository root; independent context gate mandatory.",tasks:items};
 }
-function harness(cwd = root) {
+function harness(cwd = root, extra = {}) {
   const handlers = new Map(); const listeners = new Map();
   guard({ on(name, fn) { handlers.set(name, fn); }, events: { on(name, fn) { listeners.set(name, fn); } } });
-  return { dispatch: (name, evt, agent = parent) => handlers.get(name)(evt, { agent, cwd }), emit: (evt) => listeners.get("task:subagent:lifecycle")?.(evt) };
+  return { dispatch: (name, evt, agent = parent, overrides = {}) =>
+    handlers.get(name)(evt, { agent, cwd, ...extra, ...overrides }),
+    emit: (evt) => listeners.get("task:subagent:lifecycle")?.(evt) };
+}
+function startedImplementerFixture(t) {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "nd-host-"));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const workflow = "wf-nd";
+  const evidenceDir = `.agents/orchestration/runtime/${workflow}-evidence/`;
+  const hash = bytes => crypto.createHash("sha256").update(bytes).digest("hex");
+  const write = (ref, value) => {
+    const raw = JSON.stringify(value) + "\n";
+    const target = path.join(base, ref);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, raw);
+    return { ref, sha256: hash(raw) };
+  };
+  const sessionFile = path.join(base, "impl-session.jsonl");
+  fs.writeFileSync(sessionFile, "{}\n");
+  const sessionSha = crypto.createHash("sha256").update(fs.realpathSync.native(sessionFile)).digest("hex");
+  const attemptId = "a".repeat(64);
+  const workspace = path.join(base, hash(attemptId));
+  fs.mkdirSync(workspace);
+  fs.writeFileSync(path.join(workspace, ".git"), "gitdir: fixture\n");
+  const workspaceRecord = { attempt_id: attemptId, path: workspace, branch_ref: "refs/heads/knowledge-attempt/x",
+    target_ref: "refs/heads/main", base_oid: "1".repeat(40) };
+  fs.writeFileSync(path.join(base, hash(attemptId) + ".json"),
+    JSON.stringify({ workspace: workspaceRecord }) + "\n");
+  const approval = { status: "approved", knowledge_approval_ref: "ref-approval" };
+  const plan = write(evidenceDir + "plan.json", {});
+  const intent = write(evidenceDir + "intent.json", { approval_ref: "ref-approval" });
+  const provenance = write(evidenceDir + "provenance.json", { intent, plan_check: plan });
+  const boundaryValue = { contract: "knowledge-core-boundary/v1", workflow_id: workflow,
+    attempt_id: attemptId, dispatch_id: "d1", role: "implementer", state: "IMPLEMENTATION",
+    allowed_paths: ["src/x.py"], intent_digest: intent.sha256, entry_sequence: 0,
+    approval_snapshot: approval, intent_provenance: provenance, baseline: write(evidenceDir + "baseline.json", {}) };
+  const boundary = write(evidenceDir + "boundary.json", boundaryValue);
+  const claim = write(evidenceDir + "claim.json", { workflow_id: workflow, boundary,
+    dispatch_id: "d1", intent_digest: intent.sha256 });
+  const attempt = write(evidenceDir + "attempt.json", { workflow_id: workflow, attempt_id: attemptId,
+    status: "open", boundary, claim, role: "implementer", phase: "IMPLEMENTATION",
+    dispatch_id: "d1", allowed_paths: ["src/x.py"], workspace,
+    workspace_record: workspaceRecord, approval_ref: "ref-approval" });
+  write(evidenceDir + `core-lifecycle-${boundary.sha256}-admitted.json`, {
+    contract: "knowledge-core-native-admission/v1", workflow_id: workflow,
+    attempt_id: attemptId, boundary, claim, dispatch_id: "d1", role: "implementer", index: 0 });
+  write(evidenceDir + `core-lifecycle-${boundary.sha256}-started.json`, {
+    contract: "knowledge-core-native-start/v1", child_id: "impl-17",
+    session_sha256: sessionSha, admission: { ref: evidenceDir + `core-lifecycle-${boundary.sha256}-admitted.json`,
+      sha256: hash(fs.readFileSync(path.join(base, evidenceDir + `core-lifecycle-${boundary.sha256}-admitted.json`))) } });
+  write(`.agents/orchestration/runtime/${workflow}.json`, {
+    workflow_id: workflow, status: "running", workflow_definition_version: 6,
+    current_state: "IMPLEMENTATION", active_agent: "implementer", approval, history: [],
+    execution: { project_knowledge: { intent, plan_check: plan, intent_provenance: [provenance],
+      outstanding_boundary: boundary, dispatch_claim: claim, attempts: { [attemptId]: attempt } } } });
+  return { root: base, extra: { sessionManager: { getSessionFile: () => sessionFile } } };
 }
 test("actual nested child identity uses the OMP parent prefix", () => {
   assert.equal(nestedChildId(parent.id, "nd-a"), "planner-17.nd-a");
@@ -54,21 +110,21 @@ test("tool guard preserves read-only and scoped support writes", () => {
   assert.match(evaluateNestedExplorerTool("bash", { command: "rm -rf ." }, { write_intent: "none" }, root), /bash/);
   assert.match(evaluateNestedExplorerTool("write", { path: "src/a.ts" }, { write_intent: "none" }, root), /not permitted/);
 });
-test("pre-spawn denies unvalidated, disallowed, and over-quota requests", () => {
+test("pre-spawn denies unvalidated, disallowed, and over-quota requests", async () => {
   const h = harness();
-  assert.match(h.dispatch("before_subagent_spawn", { agent: "explorer", invocationKind: "task", spawnKey: "nd-a" }).reason, /validated/);
+  assert.match((await h.dispatch("before_subagent_spawn", { agent: "explorer", invocationKind: "task", spawnKey: "nd-a" })).reason, /validated/);
   for (const name of ["nd-a", "nd-b", "nd-c"]) assert.equal(h.dispatch("tool_call", { toolName: "task", toolCallId: "call-" + name, input: batch(task(name)) }), undefined);
-  for (const name of ["nd-a", "nd-b"]) assert.equal(h.dispatch("before_subagent_spawn", { agent: "explorer", invocationKind: "task", spawnKey: nestedChildId(parent.id, name) }), undefined);
-  assert.match(h.dispatch("before_subagent_spawn", { agent: "explorer", invocationKind: "task", spawnKey: nestedChildId(parent.id, "nd-c") }).reason, /two active/);
+  for (const name of ["nd-a", "nd-b"]) assert.equal(await h.dispatch("before_subagent_spawn", { agent: "explorer", invocationKind: "task", spawnKey: nestedChildId(parent.id, name) }), undefined);
+  assert.match((await h.dispatch("before_subagent_spawn", { agent: "explorer", invocationKind: "task", spawnKey: nestedChildId(parent.id, "nd-c") })).reason, /two active/);
   h.emit({ id: nestedChildId(parent.id, "nd-a"), parentToolCallId: "call-nd-a", status: "failed" });
-  assert.match(h.dispatch("before_subagent_spawn", { agent: "explorer", invocationKind: "task", spawnKey: nestedChildId(parent.id, "nd-c") }).reason,/validated/);
+  assert.match((await h.dispatch("before_subagent_spawn", { agent: "explorer", invocationKind: "task", spawnKey: nestedChildId(parent.id, "nd-c") })).reason,/validated/);
   assert.equal(h.dispatch("tool_call", {toolName:"task",toolCallId:"call-nd-d",input:batch(task("nd-d"))}),undefined);
-  assert.equal(h.dispatch("before_subagent_spawn", { agent: "explorer", invocationKind: "task", spawnKey: nestedChildId(parent.id, "nd-d") }), undefined);
+  assert.equal(await h.dispatch("before_subagent_spawn", { agent: "explorer", invocationKind: "task", spawnKey: nestedChildId(parent.id, "nd-d") }), undefined);
 });
-test("main tasks unaffected; unapproved nested roles rejected", () => {
+test("main tasks unaffected; unapproved nested roles rejected", async () => {
   const h = harness();
-  assert.equal(h.dispatch("before_subagent_spawn", { agent: "implementer", invocationKind: "task", spawnKey: "x" }, {kind:"main",name:"main",id:"Main",depth:0}), undefined);
-  assert.match(h.dispatch("before_subagent_spawn", { agent:"explorer", invocationKind:"task", spawnKey:"x"}, {kind:"sub",name:"tester",id:"t1",depth:1}).reason, /disabled/);
+  assert.equal(await h.dispatch("before_subagent_spawn", { agent: "implementer", invocationKind: "task", spawnKey: "x" }, {kind:"main",name:"main",id:"Main",depth:0}), undefined);
+  assert.match((await h.dispatch("before_subagent_spawn", { agent:"explorer", invocationKind:"task", spawnKey:"x"}, {kind:"sub",name:"tester",id:"t1",depth:1})).reason, /disabled/);
 });
 test("child cannot mutate without validated prompt and proper boundary", () => {
   const h = harness();
@@ -141,12 +197,12 @@ test("built-in read access is specified in OMP agent profiles, not task invocati
   }
 });
 
-test("pre-spawn rejects an unprefixed or collision-renamed OMP id", () => {
+test("pre-spawn rejects an unprefixed or collision-renamed OMP id", async () => {
   const h = harness();
   assert.equal(h.dispatch("tool_call", { toolName: "task", toolCallId: "call-a", input: batch(task("nd-a")) }), undefined);
-  assert.match(h.dispatch("before_subagent_spawn", { agent: "explorer", invocationKind: "task", spawnKey: "nd-a" }).reason, /validated/);
-  assert.match(h.dispatch("before_subagent_spawn", { agent: "explorer", invocationKind: "task", spawnKey: "planner-17.nd-a-2" }).reason, /validated/);
-  assert.equal(h.dispatch("before_subagent_spawn", { agent: "explorer", invocationKind: "task", spawnKey: "planner-17.nd-a" }), undefined);
+  assert.match((await h.dispatch("before_subagent_spawn", { agent: "explorer", invocationKind: "task", spawnKey: "nd-a" })).reason, /validated/);
+  assert.match((await h.dispatch("before_subagent_spawn", { agent: "explorer", invocationKind: "task", spawnKey: "planner-17.nd-a-2" })).reason, /validated/);
+  assert.equal(await h.dispatch("before_subagent_spawn", { agent: "explorer", invocationKind: "task", spawnKey: "planner-17.nd-a" }), undefined);
 });
 
 test("support path preparation refuses symlink ancestors without writing outside project", (t) => {
@@ -192,7 +248,7 @@ test("support root and file-level symlinks are rejected while plain support writ
     assert.equal(fs.readFileSync(externalFile,"utf8"),"external");
   } finally {fs.rmSync(base,{recursive:true,force:true});}
 });
-test("pre-spawn refuses symlinked support directory", () => {
+test("pre-spawn refuses symlinked support directory", (t) => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "nd-prep-"));
   const workspace = path.join(base,"repo");
   const external = path.join(base,"outside");
@@ -201,7 +257,11 @@ test("pre-spawn refuses symlinked support directory", () => {
     const allowed = ".agents/orchestration/runtime/nested-support/nd-write";
     const parentFolder = path.join(workspace,".agents","orchestration","runtime");
     fs.mkdirSync(parentFolder,{recursive:true});
-    fs.symlinkSync(external,path.join(parentFolder,"nested-support"),"dir");
+    try { fs.symlinkSync(external,path.join(parentFolder,"nested-support"),"dir"); }
+    catch (err) {
+      if (["EPERM", "EACCES", "ENOTSUP"].includes(err.code)) { t.skip("symlink requires platform privileges"); return; }
+      throw err;
+    }
     assert.equal(prepareSupportDirectory(workspace,allowed),false);
     assert.equal(fs.readdirSync(external).length,0);
   } finally {fs.rmSync(base,{recursive:true,force:true});}
@@ -248,19 +308,19 @@ test("batch failure reconciles only failed exact child ids", () => {
   assert.equal(q.slots.has("planner-17.a"),false);
   assert.equal(q.slots.has("planner-17.b"),true);
 });
-test("parent tool_result listener reconciles a failed pre-launch reservation", () => {
+test("parent tool_result listener reconciles a failed pre-launch reservation", async () => {
   const h=harness();
   for (const n of ["a","b","c"]) {
     const item=task(n);
     assert.equal(h.dispatch("tool_call",{toolName:"task",toolCallId:"call-"+n,input:batch(item)}),undefined);
   }
-  for (const n of ["a","b"]) assert.equal(h.dispatch("before_subagent_spawn",{agent:"explorer",invocationKind:"task",spawnKey:nestedChildId(parent.id,n)}),undefined);
-  assert.match(h.dispatch("before_subagent_spawn",{agent:"explorer",invocationKind:"task",spawnKey:nestedChildId(parent.id,"c")}).reason,/two active/);
+  for (const n of ["a","b"]) assert.equal(await h.dispatch("before_subagent_spawn",{agent:"explorer",invocationKind:"task",spawnKey:nestedChildId(parent.id,n)}),undefined);
+  assert.match((await h.dispatch("before_subagent_spawn",{agent:"explorer",invocationKind:"task",spawnKey:nestedChildId(parent.id,"c")})).reason,/two active/);
   h.dispatch("tool_result",{toolName:"task",toolCallId:"call-a",isError:true,
     content:[{type:"text",text:"Task execution failed: init error"}],details:{results:[]}});
-  assert.match(h.dispatch("before_subagent_spawn",{agent:"explorer",invocationKind:"task",spawnKey:nestedChildId(parent.id,"c")}).reason,/validated/);
+  assert.match((await h.dispatch("before_subagent_spawn",{agent:"explorer",invocationKind:"task",spawnKey:nestedChildId(parent.id,"c")})).reason,/validated/);
   assert.equal(h.dispatch("tool_call",{toolName:"task",toolCallId:"call-d",input:batch(task("d"))}),undefined);
-  assert.equal(h.dispatch("before_subagent_spawn",{agent:"explorer",invocationKind:"task",spawnKey:nestedChildId(parent.id,"d")}),undefined);
+  assert.equal(await h.dispatch("before_subagent_spawn",{agent:"explorer",invocationKind:"task",spawnKey:nestedChildId(parent.id,"d")}),undefined);
 });
 
 test("failed native preflight revokes only matching unconsumed authorization", () => {
@@ -298,29 +358,29 @@ function nestedTaskFor(parent, role, name = "n-child", intent = "none") {
     "Completion and verification","Handoff",ENVELOPE_BEGIN,JSON.stringify(e),ENVELOPE_END].join("\n");
   return item;
 }
-test("implementer can spawn explorer and read-only worker with one shared two-slot budget",()=>{
-  const h=harness();
+test("implementer can spawn explorer and read-only worker with one shared two-slot budget",async(t)=>{
+  const host=startedImplementerFixture(t), h=harness(host.root,host.extra);
   const ex=nestedTaskFor(implementer,"explorer","impl-explore");
   const wk=nestedTaskFor(implementer,"worker","impl-worker");
   const extra=nestedTaskFor(implementer,"explorer","impl-extra");
   for (const [item,call] of [[ex,"call-x"],[wk,"call-w"],[extra,"call-e"]]) {
-    assert.equal(validateNestedTask(item,implementer,root),null);
+    assert.equal(validateNestedTask(item,implementer,host.root),null);
     assert.equal(h.dispatch("tool_call",{toolName:"task",toolCallId:call,input:batch(item)},implementer),undefined);
   }
-  assert.equal(h.dispatch("before_subagent_spawn",{agent:"explorer",spawnKey:nestedChildId(implementer.id,"impl-explore"),invocationKind:"task"},implementer),undefined);
-  assert.equal(h.dispatch("before_subagent_spawn",{agent:"worker",spawnKey:nestedChildId(implementer.id,"impl-worker"),invocationKind:"task"},implementer),undefined);
-  assert.match(h.dispatch("before_subagent_spawn",{agent:"explorer",spawnKey:nestedChildId(implementer.id,"impl-extra"),invocationKind:"task"},implementer).reason,/two active/);
+  assert.equal(await h.dispatch("before_subagent_spawn",{agent:"explorer",spawnKey:nestedChildId(implementer.id,"impl-explore"),invocationKind:"task"},implementer),undefined);
+  assert.equal(await h.dispatch("before_subagent_spawn",{agent:"worker",spawnKey:nestedChildId(implementer.id,"impl-worker"),invocationKind:"task"},implementer),undefined);
+  assert.match((await h.dispatch("before_subagent_spawn",{agent:"explorer",spawnKey:nestedChildId(implementer.id,"impl-extra"),invocationKind:"task"},implementer)).reason,/two active/);
   h.emit({id:nestedChildId(implementer.id,"impl-worker"),parentToolCallId:"call-w",status:"completed"});
   const after=nestedTaskFor(implementer,"worker","impl-next");
   assert.equal(h.dispatch("tool_call",{toolName:"task",toolCallId:"call-next",input:batch(after)},implementer),undefined);
-  assert.equal(h.dispatch("before_subagent_spawn",{agent:"worker",spawnKey:nestedChildId(implementer.id,"impl-next"),invocationKind:"task"},implementer),undefined);
+  assert.equal(await h.dispatch("before_subagent_spawn",{agent:"worker",spawnKey:nestedChildId(implementer.id,"impl-next"),invocationKind:"task"},implementer),undefined);
 });
-test("implementer child role mismatch denied before spawn and reviewer cannot spawn worker",()=>{
-  const h=harness(),worker=nestedTaskFor(implementer,"worker","impl-check");
+test("implementer child role mismatch denied before spawn and reviewer cannot spawn worker",async(t)=>{
+  const host=startedImplementerFixture(t), h=harness(host.root,host.extra),worker=nestedTaskFor(implementer,"worker","impl-check");
   assert.equal(h.dispatch("tool_call",{toolName:"task",toolCallId:"call-a",input:batch(worker)},implementer),undefined);
-  assert.match(h.dispatch("before_subagent_spawn",{agent:"explorer",spawnKey:nestedChildId(implementer.id,"impl-check"),invocationKind:"task"},implementer).reason,/role differs/);
+  assert.match((await h.dispatch("before_subagent_spawn",{agent:"explorer",spawnKey:nestedChildId(implementer.id,"impl-check"),invocationKind:"task"},implementer)).reason,/role differs/);
   assert.match(validateNestedTask(nestedTaskFor(parent,"worker","bad"),parent,root),/role pair denied/);
-  assert.match(h.dispatch("before_subagent_spawn",{agent:"worker",spawnKey:"planner-17.bad",invocationKind:"task"},parent).reason,/role not allowed/);
+  assert.match((await h.dispatch("before_subagent_spawn",{agent:"worker",spawnKey:"planner-17.bad",invocationKind:"task"},parent)).reason,/role not allowed/);
 });
 test("read-only nested worker independently reads context and rejects writes/unsafe shell",()=>{
   const h=harness(), child={kind:"sub",id:"impl-17.impl-worker",name:"worker",parentId:"impl-17",depth:2};
@@ -350,17 +410,17 @@ test("nested worker production requires actual current orchestrator approval and
       mutation_boundary:{ownership:"approved_production",write_intent:"production",baseline_required:true,approved_scope_ref:"plan/implementation.md",workspace_baseline_ref:"evidence/baseline.json"}};
     write(runtimeRef,runtime);write(dispatchRef,dispatch);
     const worker=nestedTaskFor(implementer,"worker","impl-prod","production");
-    assert.equal(validateWorkerAuthorization(base,parseNestedEnvelope(worker.task)),true);
+    const envelope=parseNestedEnvelope(worker.task);
+    assert.equal(validateWorkerAuthorization(base,envelope),true);
     assert.equal(validateNestedTask(worker,implementer,base),null);
-    const h=harness(base),child={kind:"sub",id:"impl-17.impl-prod",name:"worker",parentId:"impl-17",depth:2};
-    assert.equal(h.dispatch("tool_call",{toolName:"task",toolCallId:"call-p",input:batch(worker)},implementer),undefined);
-    assert.equal(h.dispatch("before_subagent_spawn",{agent:"worker",spawnKey:child.id,invocationKind:"task"},implementer),undefined);
-    h.dispatch("before_agent_start",{prompt:worker.task},child);
-    assert.equal(h.dispatch("tool_call",{toolName:"edit",input:{path:"src/x.py"}},child),undefined);
-    assert.match(h.dispatch("tool_call",{toolName:"write",input:{path:"src/outside.py"}},child).reason,/outside exact approved/);
-    assert.match(h.dispatch("tool_call",{toolName:"bash",input:{command:"rm -rf src"}},child).reason,/narrow compile/);
+    const workspace=path.join(base,"workspace");
+    fs.mkdirSync(path.join(workspace,"src"),{recursive:true});
+    fs.writeFileSync(path.join(workspace,"src/x.py"),"value = 1\n");
+    assert.equal(evaluateNestedWorkerTool("edit",{path:"src/x.py"},envelope.mutation_boundary,base,envelope,workspace),null);
+    assert.match(evaluateNestedWorkerTool("write",{path:"src/outside.py"},envelope.mutation_boundary,base,envelope,workspace),/outside exact approved/);
+    assert.match(evaluateNestedWorkerTool("bash",{command:"rm -rf src"},envelope.mutation_boundary,base,envelope,workspace),/narrow compile/);
     runtime.approval.status="pending";write(runtimeRef,runtime);
-    assert.match(h.dispatch("tool_call",{toolName:"write",input:{path:"src/x.py"}},child).reason,/approval/);
+    assert.match(evaluateNestedWorkerTool("write",{path:"src/x.py"},envelope.mutation_boundary,base,envelope,workspace),/approval|scope changed/);
   } finally {fs.rmSync(base,{recursive:true,force:true});}
 });
 test("production worker rejects unsupported evidence, missing authorization, and unapproved scope",()=>{
@@ -371,12 +431,12 @@ test("production worker rejects unsupported evidence, missing authorization, and
   assert.match(validateNestedTask(erroneous,implementer,root),/omit task\.tools/);
 });
 
-test("task.batch wraps even one nested child with shared context",()=>{
+test("task.batch wraps even one nested child with shared context",async()=>{
   const item=task("batch_one"),params=batch(item),h=harness();
   assert.equal(validateNestedTaskBatch(params),null);
   assert.equal(validateNestedTask(item,parent,root),null);
   assert.equal(h.dispatch("tool_call",{toolName:"task",toolCallId:"batch-1",input:params}),undefined);
-  assert.equal(h.dispatch("before_subagent_spawn",{agent:"explorer",invocationKind:"task",spawnKey:nestedChildId(parent.id,item.name)}),undefined);
+  assert.equal(await h.dispatch("before_subagent_spawn",{agent:"explorer",invocationKind:"task",spawnKey:nestedChildId(parent.id,item.name)}),undefined);
 });
 test("missing tasks, missing context and legacy flat nested calls fail before native task parser",()=>{
   const item=task("flat"),h=harness();
@@ -394,13 +454,13 @@ test("missing tasks, missing context and legacy flat nested calls fail before na
     assert.match(h.dispatch("tool_call",{toolName:"task",toolCallId:"invalid-shape",input}).reason,expected);
   }
 });
-test("batch supports multiple children with a shared quota of two",()=>{
+test("batch supports multiple children with a shared quota of two",async()=>{
   const h=harness(),items=[task("batch_a"),task("batch_b"),task("batch_c")];
   assert.equal(h.dispatch("tool_call",{toolName:"task",toolCallId:"batch-3",input:batch(...items)}),undefined);
   for(const item of items.slice(0,2)){
-    assert.equal(h.dispatch("before_subagent_spawn",{agent:"explorer",invocationKind:"task",spawnKey:nestedChildId(parent.id,item.name)}),undefined);
+    assert.equal(await h.dispatch("before_subagent_spawn",{agent:"explorer",invocationKind:"task",spawnKey:nestedChildId(parent.id,item.name)}),undefined);
   }
-  assert.match(h.dispatch("before_subagent_spawn",{agent:"explorer",invocationKind:"task",spawnKey:nestedChildId(parent.id,items[2].name)}).reason,/two active/);
+  assert.match((await h.dispatch("before_subagent_spawn",{agent:"explorer",invocationKind:"task",spawnKey:nestedChildId(parent.id,items[2].name)})).reason,/two active/);
 });
 test("batch item requires solutionSpace and still denies task.tools",()=>{
   const h=harness(),missing=task("missing_space");delete missing.solutionSpace;

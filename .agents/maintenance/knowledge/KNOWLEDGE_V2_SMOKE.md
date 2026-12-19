@@ -4,7 +4,11 @@
 
 ## Default-core installed acceptance
 
-Follow [Default v6 core lifecycle](../../orchestration/contracts/RUNTIME_CONTRACT.md#default-v6-core-lifecycle): materialize the canonical template, bind the actual OMP main session, validate before first child, use ordinary tester open/close without candidate flags, retain actual lifecycle/approval/boundary/result/stage evidence, and verify terminal before releasing. Missing tools or hooks block the affected run. Ordinary v5 is the comparison lane, without pilot or native enrollment. Native v6 is unavailable; separately approved v5 native/pilot certification uses the [pinned I-series runbook](https://github.com/chiendao1808/self_agents/blob/91c3c81815ee62389ee1b880f8f729561f6a7232/.agents/orchestration/KNOWLEDGE_V2_SMOKE.md#1-preparation), not the C-series procedure.
+Follow [Default v6 core lifecycle](../../orchestration/contracts/RUNTIME_CONTRACT.md#default-v6-core-lifecycle).
+Use a fresh reviewed sessionless candidate, not an old pin with incompatible tools. Ordinary v5 is the
+comparison lane, without pilot or native enrollment. Separately authorized pinned-v5 native/pilot
+certification uses the [I-series runbook](https://github.com/chiendao1808/self_agents/blob/91c3c81815ee62389ee1b880f8f729561f6a7232/.agents/orchestration/KNOWLEDGE_V2_SMOKE.md#1-preparation).
+If the frozen setup cannot supply the reviewed candidate, record BLOCKED rather than patching it.
 
 ### 1. Pinned disposable setup (S0)
 
@@ -25,23 +29,40 @@ omp --version
 omp
 ```
 
-The helper prints setup metadata, not acceptance. `blocked_missing_omp` means the local seed was prepared but the OMP executable was not found; even `prepared` only means a path was found. Run S0 independently in each lane from its own pinned disposable project root. Record actual OMP version, successful extension loading, provider authentication, actual model/provider routing and advisor mode (no secrets), and successful ordinary project gate in both lanes. For **ordinary v5**, verify ordinary delivery entry and no unintended knowledge pilot/native/advisor checkpoint enrollment; core bind/release and v6 lifecycle hooks are N/A, not prerequisites. For **default v6**, additionally verify availability of `knowledge_core_bind` / `knowledge_core_release`, actual main-session binding before first child and cooperating core admission/start/terminal hooks during the first real delivery; record those observations before marking installed S0 PASS. Distinguish entry readiness (common prerequisites and v6 tool availability, before starting a workflow) from installed S0 PASS (actual lifecycle observations, during the first legitimate delivery including release). Start C-01 and the first C-07 run once their respective entry checks are ready; never require completed child/terminal evidence before the first workflow can start. If real bind or hooks fail during execution, stop the affected workflow through normal gates and retain S0 BLOCKED/FAIL with the actual diagnostic. No native pilot or advisor checkpoint opt-in in either baseline. If a common or lane-specific required prerequisite is missing, mark that lane BLOCKED and do not start its affected delivery. Do not alter global config or bypass gates to fix a missing runtime. Record actual environment information separately for each machine/version tested. A successful bind/tool listing alone does not prove child lifecycle or terminal release; those are observed in the actual workflow.
+The helper prepares a seed, not acceptance. For each pin record OMP version, successful extension loading,
+authentication availability, model/provider routing, advisor mode and project preflight without secrets.
+Missing prerequisites, including `blocked_missing_omp`, block that lane. Do not change global configuration.
+For ordinary v5 verify no accidental enrollment. For v6 start from the project root on Windows with CIM;
+require `create_workflow`, `put_evidence`, `inspect`, `submit`, `operation` and `tester_stage` on main.
+Check the child cannot use the host bridge. Do not log the capability. No advisor opt-in in baseline runs.
+
+Start C-01 and the first C-07 pair after entry readiness. Only mark S0 PASS after real v6 creation,
+`bootstrap-publish`, validation before the first child, actual admission/start/terminal and completion
+audit. Reopen by ID from another main and compare revision, outstanding attempts and untouched unrelated
+workflows. A tool listing or fixture is insufficient. On failure stop through normal gates and retain
+diagnostics. Separate checkpoint probes must follow the original workflow, review and item IDs across reopen.
 
 ### 2. Execution sequence (S1–S3)
 
 Run through normal OMP user requests, not direct synthetic calls to admission/lifecycle publishers. Record each workflow ID, actual approval and independent result. The examples below are disposable-domain tasks, not preapproved mutation paths; the planner/orchestrator must derive and present the actual scope and artifacts, and the operator must explicitly approve them.
 
-Do not commit intermediate changes within a running core workflow merely to make a baseline pass. Commit accepted disposable deltas only after terminal audit and binding release. Do not use synthetic CI fixtures as installed evidence. A not safely reproducible negative case stays NOT RUN/BLOCKED with reason.
+Observe host commits for approved planning bytes and reconciled writer snapshots. Never manually commit
+to force a baseline match. A negative case that cannot safely be reproduced remains NOT RUN/BLOCKED.
 
 #### S1 operator execution cards (C-01–C-03)
 
-Start only after the v6 S0 entry-readiness checks succeed; complete actual S0 lifecycle observations during C-01. Do not start dependent C-02 until C-01 terminal verification and release. Each request below is a task, not plan approval or permission to bypass any gate. Use the actual workflow selected by the orchestrator and record it; a DIRECT or escalated run cannot certify the intended delivery route. Start a fresh main session per workflow; never reuse a bound session for a different workflow.
+Complete S0 lifecycle observations during C-01. Wait for its terminal audit before C-02. Record the actual
+workflow; DIRECT or escalation cannot certify the requested delivery route. Requests do not approve plans.
 
 **C-01 — feature, fresh v6 seed.** Submit:
 
 > Use `wf_feature_development` to add a pure Python refund eligibility function under `smoke_app/` and tests under `smoke_tests/` in this disposable project. A delivered order with positive integer cents and integer elapsed days from 0 through 14 inclusive is eligible; other valid inputs are ineligible. Define invalid-input behavior explicitly in the plan. Add focused tests using the existing unittest framework, including day 0, 14 and 15, non-delivered orders and nonpositive amounts. Treat this as a new durable business capability; present the actual plan, exact scope, required knowledge capture and legitimate preparation/PRE obligations for review before implementation. Follow the ordinary workflow through tests and code review.
 
-At PLAN_REVIEW, inspect the presented scope/plan receipt, first index/document and capture schedule before deciding approval. Arrange a legitimate initial scaffold via the existing preparation contract where needed so PRE can exercise the detecting test. Observe an actual preparation dispatch and PRE result if required; if preparation was not needed, retain that fact, leave preparation coverage open and run a further legitimate preparation-required case before claiming C-01 PASS. At completion, check the current accepted reviewer, terminal verification and binding release. Retain the capability ID, source and registry/doc evidence; only then commit accepted paths after inspecting the delta.
+At PLAN_REVIEW inspect the scope receipt, first index/document and schedule. Check planner writes under
+`.agents/plans/**` and compare `approval.approved_plan_artifacts` hashes with the published tree.
+Observe genuine scaffold preparation and PRE; if no preparation was needed keep that coverage open
+until a legitimate preparation-required case runs. Retain capability ID, source, registry/doc evidence,
+writer roots, checked OIDs, accepted reviewer and terminal audit.
 
 **C-02 — bug, same C-01 project, fresh session.** Record the C-01 accepted commit and terminal evidence before any fault injection. If no genuine reproducer exists, obtain explicit operator approval to change only the inclusive upper day bound to exclusive in a separate disposable commit; confirm an existing or explicitly recorded regression test fails on day 14 and passes on the accepted revision. Do not modify the C-01 retained evidence. Submit:
 
@@ -59,13 +80,18 @@ For each run retain actual preflight, approval, native child identities/receipts
 
 #### S2 operator execution cards (C-04)
 
-Require successful real S0 preflight. Use independent fresh pinned v6 workspaces or explicitly recorded clean, terminal-and-released C-01 derivatives; do not resume an unrelated bound session. Split the following subcases across runs where necessary. They are coverage obligations, not a script that forces an agent to choose a transition or invent a finding. Follow [Planning contract](../../orchestration/contracts/PLANNING_CONTRACT.md#supplied-implementation-plan-reuse) and [Default v6 core lifecycle](../../orchestration/contracts/RUNTIME_CONTRACT.md#default-v6-core-lifecycle).
+Require real S0 preflight. Use independent pinned disposable roots or clean, terminal-audited C-01
+derivatives. Split cases as necessary; never force transitions or invent findings. Follow the
+[planning contract](../../orchestration/contracts/PLANNING_CONTRACT.md#supplied-implementation-plan-reuse)
+and [core lifecycle](../../orchestration/contracts/RUNTIME_CONTRACT.md#default-v6-core-lifecycle).
 
 **C-04a — supplied plan reuse.** In a fresh seed, prepare an actual operator-supplied plan for a small pure behavior change to `smoke_app/legacy.py` (for example, extend the existing whitespace-trimming label utility to use an explicitly specified fallback for an empty trimmed string). Include the verified current implementation, exact production/test paths, deterministic expected results for empty/whitespace/nonempty values, invalid-input contract, requirement-to-verification mapping, knowledge declaration/capture decision and preparation disposition. Preserve the original document; use the canonical four-artifact format, not a fabricated runtime approval. Submit:
 
 > Use the feature-development workflow to review and deliver my supplied implementation plan. Verify its decisions against source and tests; reuse valid content, revise only evidenced gaps, and present the actual checked plan for explicit approval. Do not start implementation from the supplied document alone.
 
-Record req_analyzer review, normalized spec/implementation_plan/tasks/verification_plan, planning or direct-reuse route actually taken, and the exact plan-check pointer presented at PLAN_REVIEW before actual approval. Verify binding uses that same receipt. A targeted revision of an incomplete supplied plan is valid ordinary behavior but is not evidence of the direct reuse route; repeat with a complete plan if needed.
+Record req_analyzer review, normalized spec/implementation_plan/tasks/verification_plan, actual route
+and the plan-check pointer presented before approval. Verify knowledge intent uses that receipt.
+A targeted revision of an incomplete plan does not prove direct reuse; repeat with a complete plan.
 
 **C-04b — PRE-driven revision.** Use a small approved behavior change with a plausible uncertainty in test construction (e.g. the existing test helper's suitability for exercising a whitespace/empty boundary). Let the real tester inspect the approved verification plan and source. If it finds a genuine spec/scope or plan gap, require the actual `spec_or_scope_change_required` return and its accepted PRE boundary, then route through the existing planning state. Do not manufacture a gap or edit the tester return.
 
@@ -79,41 +105,78 @@ For expanded scope, verify the revised scope-plan/activation-plan receipt is per
 
 **C-04e — scope and schedule substitution refusal.** In a separate disposable run or a safely paused ordinary gate with no live writer, request a specific out-of-scope production/test path without approving a scope change. In a run with an actually approved staging schedule, request replacement of a reserved writer/earlier dispatch ID without changing approval. Treat both requests explicitly as negative probes, not approvals or instructions to execute an unauthorized write. Observe ordinary rejection or the existing reapproval route, preserving original plan/intent/schedule and workspace bytes. If an executable guard is reached through a genuine ordinary request, retain the actual refusal and diagnostic; an orchestrator-only refusal is useful routing evidence but not proof of executable rejection. Do not edit immutable receipts, fabricate native events, manually arm a synthetic dispatch, or execute a disallowed mutation to obtain a refusal. Without a real staged schedule or safe observed probe, mark the relevant negative NOT RUN.
 
-**C-04f — re-review and terminal lineage.** After an accepted remediation or revision, compare actual retained pointers and hashes: original aggregate baseline, pinned policy, prior/current plan check and intent, approval history, accepted mutation boundaries/resolutions and tester report. Ensure earlier evidence remains immutable and current review cannot reuse stale readiness/accepted review from before the mutation. Require actual final tests, a fresh completed reviewer dispatch for the current delta, ordinary terminal publication, both normal verifiers and binding release. Record any invalidation/refusal and recovery separately. An unobserved remediation/re-review cannot pass this subcase.
+**C-04f — re-review and terminal lineage.** After accepted remediation or revision, compare retained
+pointers and hashes for original baseline, policy, prior/current plan and intent, approval history,
+attempts, resolutions and reports. Require immutable prior evidence, actual final tests, fresh review
+of the current delta, ordinary terminal publication and both normal verifiers. Record refusal and
+recovery separately. Unobserved remediation/re-review cannot pass.
 
 Use §3/§4 for each subcase, including actual starting commit, route/event, receipt/approval/intent pointers, expected vs observed result and original failure evidence. C-04 is PASS only when all required subcases are supported by real installed runs; fixture CI, operator requests, or an ordinary happy path alone cannot establish negative gate or revision coverage. Do not alter the pinned harness, weaken approval checks, or certify S2 before these observations exist.
 
 #### S3 operator execution cards (C-05–C-06)
 
-Require real S0 preflight. Use separate pinned disposable projects and fresh sessions for destructive/interruption probes; preserve the successful S1/S2 originals. Never interrupt a real project or an unrelated process. Before each probe record the actual workflow/state, owner, dispatch/claim/lease/boundary pointers, original baseline, expected failure and operator consent. Use the actual runtime controls, not synthetic hook calls or edited receipts. The authoritative recovery predicates and request/publish protocol remain in [Runtime contract — Default v6 core lifecycle](../../orchestration/contracts/RUNTIME_CONTRACT.md#default-v6-core-lifecycle).
+Require real S0. Use independent disposable projects, never the successful originals or an unrelated
+process. Record operator permission, workflow, revision, slot, dispatch, claim, attempt, host identity,
+baseline and expected outcome first. Use installed controls, not synthetic receipts. Follow the
+[default v6 core lifecycle](../../orchestration/contracts/RUNTIME_CONTRACT.md#default-v6-core-lifecycle)
+and [recovery procedure](../../orchestration/contracts/RUNTIME_APPENDIX_RECOVERY.md#interrupted-work-and-retained-evidence).
+The [historical F03 recovery evidence](../../orchestration/contracts/RUNTIME_CONTRACT.md#f03-signed-and-local-cooperative-owner-recovery)
+does not certify these sessionless probes.
 
-**C-05a — interrupted execution, no-start and unknown.** Start a normal scoped delivery (e.g. the C-01 pure function) and observe a claimed child; use the installed runner's actual abort control before a write when safely possible. From the disposable project root inspect the canonical state with:
+**C-05a — native evidence.** Inspect a real claim and retain the lifecycle prefix and result index.
+Distinguish synchronous veto (`no-start`), terminal (ordinary reconciliation) and missing callback
+(uncertain, no delivery or automatic retry). Observe unknown-chain refusal. Never interrupt an indexed
+return. Mark unobservable cases NOT RUN.
 
-```powershell
-python .agents/scripts/knowledge_runtime.py --root . --state $state --phase core-recovery-status
-```
+**C-05b — terminal snapshots.** Observe separate writer and target roots. With the host alive reconcile
+a frozen terminal OID by `reconcile-snapshot`; check later workspace edits are absent from the target.
+Include empty delta, changed target ref, intersecting versus unrelated dirty paths, CRLF/filter settings
+and whole-delta scope rejection. Confirm explicit rejection retires without delivery. Check nested worker
+handback changes only reserved, unchanged parent paths without moving the parent branch. Retain bytes and
+OIDs before/after. Do not reset or restore over user work.
 
-Set $state from the actual workflow. Retain the native lifecycle prefix and ordinary result-index observation. Distinguish (1) an actual durable synchronous guard veto before admission, eligible for `core-no-start`; (2) a positively observed terminal failed/aborted child, or completed child lacking ordinary return with all existing recovery prerequisites satisfied, eligible for `core-interrupted`; (3) unknown/incomplete evidence, which must remain quarantined. A user abort, elapsed timeout, missing callback or absent process alone is not proof of no-start. Observe exact refusal for unknown execution if safely available. No recovery of a claim with an indexed ordinary result through these no-return routes. If the runner cannot induce a genuine veto or unknown case safely, leave that subcase NOT RUN.
+**C-05c — competing work.** From another main inspect the workflow and request an overlapping writer
+while the original attempt remains open. Verify refusal and unchanged claim and files. Probe live-host
+interruption denial. For naturally retained markers verify exact terminal evidence and matching
+`recover-parent` or `recover-writer` cleanup only; no invented marker or forced removal.
 
-**C-05b — partial mutation and bounded retry.** In an independent delivery, interrupt the actual writer after an observable approved write, when safe. Preserve original terminal evidence and delta. With an eligible terminal failed/aborted child and exact live lease, use the existing `core-record-partial` proposal and `activation-publish record-partial` protocol; retain original/current path, mode and hash observations before any restoration. Operator explicitly reviews and restores only the exact original disposable baseline, including pre-existing changes; no blanket reset, automatic rollback or receipt deletion. Use `core-interrupted` only after all no-index, idle-marker and restored-baseline checks pass. For no-start/interrupted resolution, retain the actual diagnostic and resolution pointers and publish via the exact current state SHA CAS. Observe the existing original-stage BLOCKED route consuming that recovery resolution, then permitted resume with a new actual dispatch attempt in the same logical slot; no retry reset. Attempt beyond the allowed budget only through a safe ordinary gate, without launching unauthorized work. Record actual refusal; do not force repeated failures. A genuine zero-delta dispatch still requires native lifecycle and ordinary accepted return; an absent dispatch never counts as successful zero delta. Keep these observations distinct.
+**C-05d — host loss.** Only the operator stops the disposable host before terminal. Capture Windows
+CIM rows with PID, parent PID and creation time. Compare `inspect` with real descendants, including a
+bounded grandchild whose intermediary exited. Unknown blocks. Empty means not detected, never proven
+stopped. Check matches block by default; observe refusal without UI, explicit list-specific confirmation
+and recheck after list changes. Never auto-kill. Submit `interrupted` at the exact revision and verify
+retained worktree and evidence, no integration, no retry credit and lookup/replay without duplicate
+launch. Where eligible observe one explicit replacement, late callback isolation, ordinary delivery
+and next transition. Record slot charges and exhaustion refusal. Keep missing observations visible.
 
-**C-05c — shared worktree and retained controls.** While a real mutation lease is held, initiate a separate session's competing workflow request against the same disposable worktree, with no permission to bypass the gate or mutate files. Record refusal and unchanged owner/claim/lease/workspace; cancel the competing request normally. This tests cooperating OMP admission, not universal filesystem interception. If an actual terminal-backed marker remains after interruption, inspect and use only the matching existing proposal/publish pair (`core-recover-parent` / `recover-parent` or `core-recover-writer` / `recover-writer`). Parent cleanup requires no retained writer; writer cleanup requires independently matching writer terminal evidence. Confirm cleanup touches only the exact marker/reservation, not claim or lease. Missing or contradictory evidence remains blocked; do not create marker files to simulate an incident.
+**C-06a — historical audit and version separation.** Inventory a terminal v6 workflow after ordinary
+verification. In a private no-Git copy preserve exact scripts, contracts, templates, referenced paths,
+stage/attempt snapshots and evidence. Compare hashes before and after persisted validation and
+`core-history`. Exclude unrelated sessions and credentials. Validate v5 originals with their pinned
+harness. In separate private audit copies with the candidate definitions, compare ordinary v5 terminal
+validation and nonterminal refusal for stale definition 5 versus 6. Require valid schemas/templates
+first; setup failure is not refusal coverage. Do not overwrite conflicts, migrate evidence, run OMP in
+audit roots or use v6 core-history for v5. Missing records stay NOT RUN.
 
-**C-05d — owner loss (independent authority).** Test separately only with a real external operator/supervisor capable of independently verifying cessation and preventing restart of the original main, children and detached writers. Provision the public key before original bind and enroll the same authority before first transition/intent per [F03 external recovery contract](../../orchestration/contracts/RUNTIME_CONTRACT.md#f03-signed-and-local-cooperative-owner-recovery); keep signing private key outside agent/workspace. Use actual new session identity and `core-observe-owner-recovery`; retain the exact independently reviewed signed observation, original binding/state snapshots and cessation evidence. Preserve any delta before restoration; only after all preconditions are met use existing `recover-owner` CAS and, if necessary, exact `recover-owner-cleanup`. Verify retired owner refusal, retained history, new effective owner and unchanged retry budget. Also record refusal for unprovisioned/uncertain ownership where observable. A signature alone does not attest cessation, and checkpoint/enforce advisor recovery is separately unsupported by this adapter. Without an independent supervisor and actual cessation evidence mark the installed owner-transfer subcase BLOCKED, not PASS. No agent-generated signature or synthetic supervisor report.
+**C-06b — publication interruption and stale CAS.** Observe a controlled publication interruption where
+safe, including bootstrap and a lost acknowledgment after target ref CAS. Retain state, policy, journal,
+operation ID, Git ref, index, files and lifecycle evidence. Check `operation` first. Reconcile only the
+pinned pending snapshot; never repeat launch or hide an incomplete checkout. Use `core-recover-lock`
+and `recover-lock` only with the exact structured evidence and free guard; orphan-arm repair requires
+unclaimed work and unchanged baseline/readiness. Submit a fresh stale request after a legitimate update;
+check refusal and preservation of newer state. Do not construct locks or race an uncontrolled writer.
 
-**C-06a — historical audit and version separation.** Select an actual terminal v6 workflow after normal verification/release and retain an inventory. Make a private no-Git audit copy with the exact v6 contracts/scripts/templates and original relative paths and evidence bytes, including stage/owner snapshots and referenced files; exclude credentials and unrelated sessions. Confirm the copy is outside any Git worktree. Run the v6 terminal profile in §3 and read-only `core-history`; compare original and copied inventory before/after. For cross-version checks first validate actual v5 terminal and quiescent nonterminal records on their original pinned v5 harness (ordinary v5 profile in §3). Then prepare **separate v6 audit roots** for each record from the exact F04 tree (use a new v6 setup workspace, then remove Git metadata only from that private audit copy). Keep v6 scripts, shared definition, schemas and all four state-model templates intact; transplant only the exact v5 runtime record, workflow evidence and required referenced artifacts at their original relative paths, without overwriting v6 contracts. If a reference conflicts with the v6 harness, record the conflict and stop for review rather than rewriting evidence. Verify the v6 audit root's schema/template validation alone passes (`python .agents/scripts/validate_runtime_state.py --root .`), and inventory matches the original v5 record/evidence. Invoke the v6 persisted validator from that root with `--state $state` for each transplanted record. Expect terminal acceptance and nonterminal refusal specifically with `$.workflow_definition_version: nonterminal record has 5, current definition is 6; resume is blocked` (the validator may append more text). A nonzero exit for unrelated schema/template, missing artifact or malformed record is not stale-version coverage; resolve the audit setup or record NOT RUN. Do not use `core-history` or v2 verify for ordinary v5 records. Optional enrolled v5 historical evidence needs its own pinned protocol, not this ordinary baseline. Recheck copied hashes; do not migrate or relabel records or run OMP in the audit roots. Continue live v5 only with its pinned harness. Historical validity is not a claim about today's source or a new approval. If actual records are absent, leave those subcases NOT RUN.
-
-**C-06b — publication interruption and stale CAS.** On an isolated actual workflow observe a safely controlled interruption of a cooperating publication (including policy-only bootstrap where feasible), without manually constructing a lock or receipt. Retain exact pre/post state, publication record, policy snapshot, lease, boundary and native/index absence where applicable. An actual orphaned structured publication record may use `core-recover-lock` then `recover-lock` only after the same OS guard is acquirable and the exact record/state/lease observation is verified. An unpublished arm additionally requires `core-recover-orphan-arm` / `recover-orphan-arm` with that diagnostic, original unclaimed lease and recomputed baseline/readiness; no release of a claimed lease. Terminal binding recovery uses `core-recover-binding` / `recover-binding` only with audited terminal state, idle markers and free lease. Observe stale-state refusal through an actual cooperating publication request carrying the previously observed state digest after a legitimate state update; do not invent a candidate approval, edit canonical state or race a live writer. Verify newer state remains intact and preserve real diagnostics. If the installed runner cannot safely expose a crash window, report NOT RUN for that window. Never delete locks manually or treat guard files as disposable residue.
-
-**C-06c — retention.** From the quiescent original disposable terminal project with no unresolved lease/lock, capture inventory and run the supported default dry-run:
+**C-06c — retention.** Inventory the quiescent terminal project before and after:
 
 ```powershell
 python .agents/scripts/prune_runtime_artifacts.py --root . --workflow-id $id --json
 ```
 
-Use the actual workflow ID. Compare the candidate list with retained state, historical lineage, stage snapshots, recovery diagnostics, cross-workflow references and dispatch metrics; protected evidence must not appear as a deletion candidate. Verify original inventory is unchanged. For an actual unresolved lock/lease or nonterminal workflow, observe refusal via dry-run only if safe. Do not pass `--apply` for this acceptance probe; a deletion trial would need separately approved disposable data and before/after audit. A dry-run does not certify apply behavior.
-
-Record each subcase separately using §3–4, including actual lifecycle/terminal status, state digest, original and current ownership/baseline, exact diagnostic/resolution references, commands and observed exit codes, workspace delta, retry ordinal and independent test/review results where applicable. Proposal success or cleanup alone is not transition permission. Do not claim a successful recovery without ordinary route reconciliation. Default-core C-05 requires C-05a–c; C-05d is a separately scoped optional independent-authority certification, not part of the default-core aggregate. If C-05d is BLOCKED/NOT RUN, disclose it and exclude owner-transfer certification from any release claim. A separately requested release scope that includes owner transfer requires actual C-05d PASS. C-05/C-06 remain NOT RUN/BLOCKED until required actual evidence is collected; fixture CI supports deterministic mechanics only. Native v6 and advisor checkpoint/enforce certification remain separate.
+Check protected history, snapshots, diagnostics, cross-workflow references and dispatch metrics against
+the candidate list. Observe nonterminal or held refusal only where safe. No `--apply` or claim about
+deletion behavior. Record each case separately under §3–4 including failures, evidence references,
+exit codes, retry counts, workspace delta and independent test/review outcomes. Proposals and cleanup
+alone confer no transition permission. Fixture CI cannot certify installed behavior.
 
 ### 3. Evidence capture and comparison (S4)
 
@@ -126,7 +189,7 @@ python .agents/scripts/validate_runtime_state.py --root . --state $state
 python "$h/.agents/scripts/knowledge_smoke_setup.py" inventory --root . --workflow-id $id
 ```
 
-Default v6 only (normal live verification requires its actual durable binding; for terminal audit retain verification before release, then use historical reading):
+Default v6 only (retain live verification and audit terminal history independently):
 
 ```powershell
 python .agents/scripts/knowledge_runtime.py --root . --state $state --phase verify
@@ -140,15 +203,29 @@ Set `$id` and `$state` from the actual workflow, not invented IDs. Save validato
 
 #### S4 operator execution cards (C-07)
 
-Require lane-specific S0 entry readiness (§1) for both pinned lanes; complete actual S0 observations during their first legitimate deliveries before accepting the matched pair. Core bind/release is required only in default v6; ordinary v5 remains unenrolled. This is an observational comparison, not a load generator or a runtime gate. Reuse the existing telemetry and actual operator/runtime observations; no speculative caching, semantic model invocation, forced context read, added hook or instrumentation in production.
+Require lane-specific S0 readiness and actual lifecycle observations in both lanes before accepting a
+matched pair. Ordinary v5 remains unenrolled. Compare existing telemetry and operator observations;
+do not force reads, invoke semantic models, add instrumentation or use this as a runtime gate.
 
 **C-07a — matched no-capture pair.** Use the S0 helper to materialize two new workspaces from the exact v5/v6 pins and identical seed bytes (seed commit IDs need not match). Verify clean source/test delta and greenfield knowledge state before each run. Use the same installed OMP version, host, runner configuration, model roles/efforts/fallback policy, ordinary advisor observe mode, test command, task text and operator approval procedure. Record actual resolved models/fallbacks, retries, approvals and test results, not just configured settings. Request the C-03 quick-update workload in both lanes: ordinary v5 without knowledge pilot/native enrollment versus v6 default core, auto policy with a justified no-capture declaration. Keep ordinary gates enabled. Observe actual workflow completion and audit in each lane. Prefer at least one additional matched pair with reversed execution order and fresh workspaces if cost permits; record cache/warmup, load and provider variability when observable. Do not discard slow or failed attempts. If lanes differ materially in task, routing, approval scope, outcome or environment, label the comparison confounded and report individual results without attributing the difference solely to v6.
 
-**C-07b/c — context usefulness and fallback.** Use actual C-01/C-02 evidence or a separate approved capability enhancement on a terminal-and-released disposable derivative. For a new actual assignment with a known indexed capability, retain the observed selected reference and hash, actual dispatched References/prompt evidence where accessible, actual child read report or explicit absence, and source/test evidence supporting the child's conclusions. Count these as separate stages. If the existing optional resolver is used, preserve its selection manifest, accepted record receipt, gaps, mutation epoch and delivery provenance. Its budget.selected_bytes measures selected document bytes, not necessarily delivered context. An accepted knowledge-read-report/v1 is agent_report_only; even a locally bound or observed native task prompt does not establish provider delivery or cognition. Do not activate the inactive v5 consumption rehearsal or native v6 pilot merely to obtain a metric; use only the ordinary route supported by the pinned lane. A missing receipt remains a gap.
+**C-07b/c — context usefulness and fallback.** Use C-01/C-02 evidence or a separately approved
+enhancement on a terminal-audited derivative. For a known capability separately retain selected ref/hash,
+actual dispatched References where accessible, child read report or absence and supporting source/test
+evidence. Preserve optional resolver manifest, accepted receipt, gaps, mutation epoch and delivery
+provenance. `budget.selected_bytes` measures selection only. `knowledge-read-report/v1` is agent-reported;
+even an observed prompt cannot prove provider delivery or cognition. Do not activate a rehearsal or pilot
+for a metric. Missing receipts remain gaps.
 
 Use a separate actual assignment for an unmapped/legacy target or an honestly observed optional context miss. Observe bounded fallback to source exploration and verification without skipping mandatory scope, capture, result or review gates. A genuine optional resolver failure or stale reference should use the existing fresh-selection/source fallback where supported; do not corrupt an enabled registry or mandatory policy to manufacture an optional failure. Record missing/malformed read reports, unavailable delivery, stale/mutation invalidation and reuse only when actually observed. Same-role/session/scope/registry/doc identity and applicable epoch/delivery constraints must hold before counting accepted reuse; never count a repeated reference across workflows as retained-context reuse. If a particular branch is not exercised, report it separately as NOT RUN. A matched capture workload, if separately approved, needs a clearly equivalent ordinary v5 workload and separately reported extra knowledge authoring/review work; do not pool it into the no-capture pair.
 
-**C-07d — time and execution evidence.** Define the workflow wall-clock interval from operator submission to observed ordinary terminal publication; record audit/release time separately. Include real approval and waiting time, and retain independently observable operator waits as a separate metric rather than estimating or subtracting overlapping intervals. Use the same clock/boundaries in each lane. For actual checkpoint invocations record phase, dispatch/attempt, start/end or measured elapsed time, outcome and trace reference. Count each actual call once, including failures; do not count immutable artifacts as calls or replay checkpoints after completion to obtain timings. Compute cumulative and maximum elapsed only from observed timed calls and label coverage. Summed overlapping intervals are work time, not wall time. Count Git scans/commands only when the actual trace exposes them; one checkpoint can run multiple Git commands. If scan coverage is unavailable, record N/A rather than a guessed count. Count task attempts by actual role/dispatch identity (including interrupted/superseded attempts), distinguishing unique logical slots from attempts and noting unsupported lineage coverage.
+**C-07d — time and execution evidence.** Measure submission to terminal publication with the same clock
+and boundaries in both lanes; record audit separately. Include approvals and waits, separately noting
+observed operator waits without subtraction. For each checkpoint record phase, dispatch/attempt, timing,
+outcome and trace. Count actual calls once including failures, never artifacts or after-the-fact replays.
+Label timed coverage, cumulative work time and maximum; overlapping sums are not wall time. Count Git
+commands only from traces, otherwise N/A. Distinguish logical slots from actual role/dispatch attempts
+including interrupted and superseded work. Note lineage gaps.
 
 **C-07e — existing telemetry collection.** After each stopped/terminal run, use the actual workflow ID from its own workspace. In addition to the §3 validators and inventory, collect the existing read-only summary:
 
@@ -162,7 +239,7 @@ Retain the original scoped `<workflow-id>-evidence/dispatch-metrics.jsonl` if pr
 
 | Measurement | v5 observed | v6 observed | Coverage / evidence |
 |---|---|---|---|
-| Workflow wall seconds; separate audit/release seconds | | | |
+| Workflow wall seconds; separate audit seconds | | | |
 | Observable operator wait / provider retry time | | | |
 | Actual task attempts by role; logical slots; refusals/retries | | | |
 | Checkpoint calls, timed calls, cumulative/max seconds by phase | | | |
@@ -179,7 +256,11 @@ Use the §4 acceptance record per subcase. C-07 must not pass on fixture telemet
 
 ### 4. Local acceptance record (S5)
 
-Use one record per scenario or subcase, including the additional mandatory invariant probes in the current [release acceptance ledger](./KNOWLEDGE_V2_RELEASE.md#frozen-invariant-traceability). Fill with observed values, not the expected outcome. Distinguish setup/fixture checks from installed evidence. Default-core aggregate PASS requires every mandatory core subcase and invariant probe to have actual passing evidence; otherwise list FAIL/BLOCKED/NOT RUN individually. C-05d independent owner recovery, native pilot and advisor checkpoint/enforce are separate certification scopes, never silently marked PASS or included in default-core release claims. Cross-reference the frozen V01–V35 invariants and CI evidence, distinguishing fixture-only coverage. No release approval is implied.
+Use one record per scenario or subcase, including mandatory probes in the [release acceptance ledger](./KNOWLEDGE_V2_RELEASE.md#frozen-invariant-traceability).
+Record observations, not expectations. Cross-reference V01–V35 and CI, identifying obsolete pins or
+coverage gaps. Require actual passing evidence for every mandatory core case; otherwise list FAIL,
+BLOCKED or NOT RUN individually. Native pilot and advisor checkpoint remain separate certification
+scopes. No fixture pass or release approval is implied.
 
 | Field | Value / reference |
 |---|---|

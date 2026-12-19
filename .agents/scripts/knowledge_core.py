@@ -166,12 +166,10 @@ def _closed(root, workflow, k, *, historical=False):
             read(normalized_ordinary["ordinary_snapshot"] if normalized_ordinary else entry["diagnostic"])
         if "infrastructure_evidence" in entry and (not profiled or entry["outcome"]!="interrupted"):
             reject("Infrastructure evidence requires an S interrupted resolution")
-        cessation=("external_cessation","operator_cessation","takeover_cessation")
-        takeover=entry.get("takeover_cessation") is not None
-        if "partial_mutation" in entry and not takeover:
-            reject("Continuation delta requires confirmed takeover")
-        if takeover and any(key in entry for key in ("partial_recovery","retained_disposition","infrastructure_evidence")):
-            reject("Takeover cannot claim restoration, cancellation or infrastructure absence")
+        interruption = entry.get("interruption")
+        if "partial_mutation" in entry or (interruption and any(key in entry for key in (
+                "partial_recovery", "retained_disposition", "infrastructure_evidence"))):
+            reject("Attempt interruption cannot establish restoration or infrastructure absence")
         if entry.get("partial_recovery") is not None and entry["outcome"]!="interrupted":
             reject("Partial mutation cannot be attached to an ordinary/no-start resolution")
         if entry.get("retained_disposition") is not None and entry["outcome"]!="interrupted":
@@ -200,14 +198,13 @@ def _closed(root, workflow, k, *, historical=False):
                     or diagnostic.get("workflow_id")!=workflow or diagnostic.get("boundary")!=entry["boundary"]
                     or diagnostic.get("dispatch_id")!=boundary["dispatch_id"]
                     or diagnostic.get("native_lifecycle")!=entry.get("native_lifecycle")
-                    or (not any(entry.get(key) for key in cessation) and (entry.get("native_lifecycle") or {}).get("status") not in ("completed","failed","aborted"))
+                    or (not interruption and (entry.get("native_lifecycle") or {}).get("status") not in ("completed","failed","aborted"))
                     or diagnostic.get("outcome")!="interrupted"
-                    or (entry.get("claim") is None and not takeover)
+                    or entry.get("claim") is None
                     or any(entry.get(field) is not None for field in ("receipt","return","acceptance"))):
                 reject("Invalid interrupted execution diagnostic")
-            if (any(diagnostic.get(key)!=entry.get(key) for key in (*cessation,"partial_mutation"))
-                    or (takeover and ("restored_baseline" in diagnostic or "restored_baseline" in entry))):
-                reject("Interrupted cessation evidence differs")
+            if diagnostic.get("interruption") != interruption:
+                reject("Interrupted attempt evidence differs")
             if ("infrastructure_evidence" in diagnostic)!=("infrastructure_evidence" in entry) or diagnostic.get("infrastructure_evidence")!=entry.get("infrastructure_evidence"):
                 reject("Interrupted infrastructure evidence differs")
             if profiled:
@@ -220,7 +217,7 @@ def _closed(root, workflow, k, *, historical=False):
                         reject("Only tester interruption can retain a sealed delivery")
                     retained=delivery_chain(root,workflow,boundary,revision,historical=historical)[-1][1]
                     if (retained["boundary"]!=entry["boundary"] or retained["claim"]!=entry["claim"]
-                            or (not takeover and diagnostic.get("restored_baseline")!=boundary["baseline"])
+                            or (not interruption and diagnostic.get("restored_baseline")!=boundary["baseline"])
                             or not isinstance(diagnostic.get("return_unavailable_reason"),str)
                             or not diagnostic["return_unavailable_reason"].strip()):
                         reject("Interrupted delivery recovery differs from original claim or restoration")
@@ -268,22 +265,14 @@ def _closed(root, workflow, k, *, historical=False):
             if claim != {"contract": CLAIM, "workflow_id": workflow, "boundary": entry["boundary"],
                          "dispatch_id": boundary["dispatch_id"], "intent_digest": boundary["intent_digest"]}:
                 reject("Historical dispatch claim differs from resolution")
-        if boundary.get("native_owner") is not None and entry.get("claim") is not None and entry.get("native_lifecycle") is None:
-            reject("Bound historical claim lacks native lifecycle")
-        if any(entry.get(key) is not None for key in cessation):
-            if entry["outcome"]!="interrupted" or entry.get("partial_recovery") is not None:
-                reject("External cessation cannot establish ordinary/no-start result")
-            from knowledge_owner_recovery import verify_abandoned
-            verify_abandoned(root,workflow,k,boundary,entry,historical=historical)
-        elif entry.get("native_lifecycle") is not None:
+        if interruption:
+            from knowledge_operations import verify_interruption
+            verify_interruption(root, workflow, k, boundary, entry, historical=historical)
+        elif entry.get("claim") is not None or entry.get("native_lifecycle") is not None:
             from knowledge_lifecycle import verify_retained
             verify_retained(root,workflow,entry["boundary"],boundary,entry.get("claim"),
-                            entry["native_lifecycle"],historical=historical)
+                            entry.get("native_lifecycle"),historical=historical)
             chain=entry["native_lifecycle"]
-            if boundary.get("native_owner") is not None:
-                identity=read(chain["veto"] if chain["status"]=="vetoed" else chain["admission"])
-                if identity.get("owner")!=boundary["native_owner"]:
-                    reject("Historical native owner differs from dispatch")
             if chain["status"]=="vetoed":
                 if entry["outcome"]!="not_started":
                     reject("Native veto cannot establish an actual return")
@@ -800,7 +789,9 @@ def require_open_tester(root, state, records):
             or clock.get("state") != state["current_state"] or clock.get("returned_at") is not None
             or returned.get("last_verdict") == "delivered"):
         reject("Tester requires a live opened phase")
-    if s_profile(k) and (k.get("tester_open") != s_open_frontier(root,state)
+    # The opening operation predates this dispatch; recompute live authority
+    # while preserving its original authorization revision.
+    if s_profile(k) and (k.get("tester_open") != s_open_frontier(root, state, retained=k.get("tester_open"))
             or any(b.get("tester_cycle_token") == token for b, _ in records)
             or any(row["cycle_token"] == token for row in k.get("tester_abandonments", []))):
         reject("S tester requires unique live opened phase and authority")
@@ -910,28 +901,19 @@ def _require_role_scope(approval, role, scope):
         raise CheckError("scope_exceeds_approval", "Dispatch scope exceeds role-specific approved paths")
 
 
-def _live_authority(root, state, intent, *, admission=False, boundary=None, refusal):
+def _live_authority(root, state, intent, *, boundary=None, refusal):
     from knowledge_provenance import check_live
-    from knowledge_lifecycle import current_binding
-    k = state["execution"]["project_knowledge"]
-    provenance, owner = check_live(root, state, intent)
-    # Unenrolled provenance pins an owner but does not read today's binding.
-    # Keep profiled admission unchanged; every finalization fence reads it anew.
-    if not admission or "contract_profile" not in k:
-        binding = current_binding(root, state["workflow_id"])
-        if (binding["session_sha256"] if binding else None) != owner:
-            reject(refusal)
-    if boundary is not None:
-        if boundary.get("intent_provenance") != provenance or boundary.get("native_owner") != owner:
-            reject(refusal)
-        if not admission:
-            _require_owner_epoch(k, boundary, refusal)
-    return provenance, owner
-
-
-def _require_owner_epoch(k, boundary, refusal):
-    if k.get("recovery_authority") and boundary.get("owner_epoch") != len(k.get("owner_transfers", [])):
+    provenance = check_live(root, state, intent)
+    if boundary is not None and (boundary.get("intent_provenance") != provenance
+                                 or boundary.get("approval_snapshot") != state["approval"]
+                                 or boundary.get("attempt_id") != attempt_identity(state["workflow_id"], boundary["dispatch_id"])):
         reject(refusal)
+    return provenance
+
+
+def attempt_identity(workflow, dispatch):
+    # Preparation is reproducible; dispatch IDs are single-use even after interruption.
+    return canonical_digest({"workflow_id": workflow, "dispatch_id": dispatch})
 
 
 def _admission_frontier(root, state, intent, plan, schedule, allocation, records, prior, *, boundary_ref=None):
@@ -995,17 +977,17 @@ def prepare(root, state, request, *, review=False):
                   "role": role, "intent_digest": k["intent"]["sha256"],"entry_sequence":len(state["history"]), **unit_fields}
     if s_profile(k):
         from knowledge_provenance import check_live
-        provenance,owner=check_live(root,state,intent)
+        provenance=check_live(root,state,intent)
         allocation.update(intent_provenance=provenance,approval_snapshot=copy.deepcopy(state["approval"]))
     preflight = _admission_frontier(root, state, intent, plan, schedule, allocation, records, prior)
     if not s_profile(k):
-        provenance, owner = _live_authority(root, state, intent, admission=True,
-                                            refusal="Dispatch binding differs from current intent owner")
+        provenance = _live_authority(root, state, intent,
+                                     refusal="Dispatch differs from approved intent")
     common = {"workflow_id": workflow, "dispatch_id": did, "slot_id": slot, "attempt": attempt,
               "role": role, "state": state["current_state"], "intent_digest": k["intent"]["sha256"],
               "dispatch": request["dispatch"], "entry_sequence": len(state["history"]),
               "approval_snapshot": copy.deepcopy(state["approval"]),
-              "intent_provenance":provenance,"native_owner":owner,
+              "intent_provenance":provenance,"attempt_id":attempt_identity(workflow, did),
               "artifact_allocation":dispatch_artifact_allocation(workflow,did,state["current_state"],role),
               **unit_fields}
     if s_profile(k):
@@ -1021,8 +1003,6 @@ def prepare(root, state, request, *, review=False):
         common["retry_reservation"]=prepare_reservation(root,workflow,policy,records,common,
                                                         extensions=read_extensions(root,workflow,k))
         require_s_admission(policy,common,projection)
-    if k.get("recovery_authority"):
-        common["owner_epoch"]=len(k.get("owner_transfers",[]))
     if review:
         if state["current_state"] != "CODE_REVIEW":
             reject("Reviewer requires CODE_REVIEW")
@@ -1124,8 +1104,8 @@ def claim_dispatch(root, state, request):
             or boundary.get("state") != state.get("current_state")
             or boundary.get("role") != state.get("active_agent") or state.get("status") != "running"):
         reject("Dispatch claim differs from armed role/state/intent")
-    _live_authority(root, state, intent, admission=True, boundary=boundary,
-                    refusal="Claim differs from bound approval provenance or session")
+    _live_authority(root, state, intent, boundary=boundary,
+                    refusal="Claim differs from approval provenance or attempt")
     if not matches_artifact_allocation(workflow,boundary):
         reject("Claim requires original exact per-dispatch artifact allocation")
     dispatch, role, ownership = dispatch_identity(root, workflow, state, {"dispatch": boundary["dispatch"]},
@@ -1142,7 +1122,6 @@ def claim_dispatch(root, state, request):
             or boundary.get("approval_snapshot") != state["approval"]
             or any(b["dispatch_id"] == boundary["dispatch_id"] for b, _ in records)):
         reject("Claim differs from current logical slot, approval or unused dispatch identity")
-    _require_owner_epoch(k, boundary, "Claim differs from current owner epoch")
     if "contract_profile" not in k:
         if key == "outstanding_boundary":
             _require_role_scope(state["approval"], role, boundary.get("allowed_paths"))
@@ -1487,9 +1466,9 @@ def _resolve(root, state, request, *, review=False, normalize=False):
                       "TESTING": {"tests_passed"}, "REMEDIATION": {"remediation_ready"},
                       "CODE_REVIEW": {"review_accepted"}}
     success = verified and payload.get("proposed_event") in success_events[boundary["state"]]
-    if lifecycle and lifecycle["status"]!="completed" and (success or (review and payload.get("proposed_event")=="findings_found")):
+    if lifecycle["status"]!="completed" and (success or (review and payload.get("proposed_event")=="findings_found")):
         reject("Noncompleted native invocation cannot authorize ordinary success/findings")
-    lifecycle_fields={"native_lifecycle":lifecycle} if lifecycle else {}
+    lifecycle_fields={"native_lifecycle":lifecycle}
     if success and boundary["state"] in ("IMPLEMENTATION", "REMEDIATION"):
         if payload["result"]["compile_validation"]["result"] != "passed":
             reject("Successful implementation event contradicts compile validation")
@@ -1706,7 +1685,7 @@ def verify_finalization_before_cas(root,state,request,proposal,expected_sha):
         reject("Finalization projection changed before CAS")
     closed(root,workflow,proposal["project_knowledge"])
     _live_authority(root, state, intent, boundary=boundary,
-                    refusal="Finalization owner or intent provenance changed before CAS")
+                    refusal="Finalization attempt or intent provenance changed before CAS")
     worktree.require_parent_idle(root,workflow)
     if for_resolution(root,workflow,active,boundary,claim)!=resolution.get("native_lifecycle"):
         reject("Finalization lifecycle changed before CAS")
@@ -1759,7 +1738,7 @@ def finalize_return(root, state, request, *, expected_sha):
 
     def fence():
         _live_authority(root, state, intent, boundary=boundary,
-                        refusal="Finalization owner or intent provenance differs from boundary")
+                        refusal="Finalization attempt or intent provenance differs from boundary")
         worktree.require_parent_idle(root, workflow)
         return for_resolution(root, workflow, active, boundary, claim)
 
@@ -1837,6 +1816,8 @@ def complete(root, state):
             or not (records[-1][1]["outcome"] == "accepted" or s_deferred_gate(root, state, *records[-1]))
             or records[-1][1]["boundary"] != review["boundary"]):
         reject("Completion requires current actual accepted reviewer and no outstanding boundary")
+    from knowledge_operations import audit_attempts
+    audit_attempts(root, state, records, completion=True)
     final_boundary, final_resolution = records[-1]
     if "completed_review_cycle" in final_resolution and (
             final_resolution["completed_review_cycle"] != review["cycle"]

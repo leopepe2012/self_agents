@@ -148,11 +148,9 @@ class CandidateRoutingTests(unittest.TestCase):
                          "execution": {"project_knowledge": {**fragment({"ref":"policy","sha256":"a"*64}),
                                                              key: {"ref": "x"}}}}
                 target.write_bytes(canonical_bytes(state))
-                binding = dict(session_sha256="b" * 64)
                 with (
                     patch("knowledge_bootstrap.verify_default_policy"),
                     patch.object(delivery, "journal", return_value=None),
-                    patch("knowledge_lifecycle.current_binding", return_value=binding),
                 ):
                     self.assertIsNone(delivery.runtime_epoch(root, ref, "w")[1])
 
