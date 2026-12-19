@@ -24,7 +24,7 @@ Use concise prose only after these checks. A longer explanation is correct when 
 
 ## Capability docs
 
-Enabled projects keep capability docs under `docs/domain/`. `docs/domain/index.md` is the single authority for capability metadata; the docs carry none. Load the [project-knowledge skill](../../skills/self/project-knowledge/SKILL.md) before writing one. `documentation_updates` remains the general documentation report.
+Enabled projects keep capability docs under `.agents/domain/`. `.agents/domain/index.md` is the single authority for capability metadata; the docs carry none. Load the [project-knowledge skill](../../skills/self/project-knowledge/SKILL.md) before writing one. `documentation_updates` remains the general documentation report.
 
 ## Reporting
 

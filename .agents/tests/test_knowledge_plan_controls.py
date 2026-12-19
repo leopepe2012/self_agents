@@ -44,7 +44,7 @@ class PlanControlTests(unittest.TestCase):
 
     def test_protected_overlapping_and_case_alias_controls_are_refused(self):
         plan=".agents/plans/b02/new-plan.md"
-        for protected in (".omp/AGENTS.md",".github/plan.md","docs/domain/plan.md","AGENTS.md","docs/AGENTS.md"):
+        for protected in (".omp/AGENTS.md",".github/plan.md",".agents/domain/plan.md","AGENTS.md","docs/AGENTS.md"):
             with self.subTest(path=protected),self.assertRaises(CheckError):
                 validate_path_name(protected)
         with self.subTest(path=self.verification),self.assertRaises(CheckError):

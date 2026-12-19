@@ -16,12 +16,12 @@ from unittest.mock import patch
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 AUDIT = SCRIPTS / "audit_knowledge.py"
 RESOLVER = SCRIPTS / "resolve_knowledge_context.py"
-INDEX = "docs/domain/index.md"
+INDEX = ".agents/domain/index.md"
 HEADER = "# Index\n\n| Capability | Doc | Sources |\n|---|---|---|\n"
 CAP = "shop.refund"
 OTHER = "shop.order"
-DOC = "docs/domain/shop/refund.md"
-OTHER_DOC = "docs/domain/shop/order.md"
+DOC = ".agents/domain/shop/refund.md"
+OTHER_DOC = ".agents/domain/shop/order.md"
 SRC = "src/refund/a.py"
 SECOND = "src/refund/b.py"
 ROW = f"| {CAP} | {DOC} | src/refund/** |\n"
@@ -109,7 +109,7 @@ class ScopedKnowledgeTests(unittest.TestCase):
                           "capability_unknown", "row_incomplete"})
 
     def test_budget_reports_omissions_and_rejects_unbounded_scope(self):
-        rows = "".join(f"| cap{i:02d} | docs/domain/d{i}.md | src/refund/** |\n"
+        rows = "".join(f"| cap{i:02d} | .agents/domain/d{i}.md | src/refund/** |\n"
                        for i in range(14))
         self.write(INDEX, HEADER + rows)
         data = self.audit("--source-path", SRC, "--capability", "cap13")

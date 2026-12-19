@@ -1,6 +1,6 @@
 ---
 name: project-knowledge
-description: Use when planning or creating or updating capability knowledge under docs/domain/ in an enabled project, including approved v2 bootstrap.
+description: Use when planning or creating or updating capability knowledge under .agents/domain/ in an enabled project, including approved v2 bootstrap.
 ---
 
 # Project knowledge
@@ -9,13 +9,13 @@ Write for agents first and humans second. Code is the source of truth; use task 
 
 ## Index format
 
-`docs/domain/index.md` is the only place for capability IDs, doc paths, and source globs. Its presence opts in v1 projects; default v6 delivery and pinned-v5 enrolled pilots resolve pinned policy independently of its existence. Capability docs have no frontmatter or duplicate metadata. Use one table with one row per capability:
+`.agents/domain/index.md` is the only place for capability IDs, doc paths, and source globs. Its presence opts in v1 projects; default v6 delivery and pinned-v5 enrolled pilots resolve pinned policy independently of its existence. Capability docs have no frontmatter or duplicate metadata. Use one table with one row per capability:
 
 | Capability | Doc | Sources |
 |---|---|---|
-| shop.coupon | docs/domain/shop/coupon.md | src/coupon/**, tests/coupon/** |
+| shop.coupon | .agents/domain/shop/coupon.md | src/coupon/**, tests/coupon/** |
 
-IDs use lowercase letters and digits, with `.`, `_`, or `-` between groups; `unmapped` is reserved. Within a glob, `*` and `?` stay in one segment, `**` spans segments, and a trailing `/` covers everything below. For required or approved capture on first touch without a doc, create `docs/domain/<domain>/<capability>.md` and add or complete its index row in the same approved change.
+IDs use lowercase letters and digits, with `.`, `_`, or `-` between groups; `unmapped` is reserved. Within a glob, `*` and `?` stay in one segment, `**` spans segments, and a trailing `/` covers everything below. For required or approved capture on first touch without a doc, create `.agents/domain/<domain>/<capability>.md` and add or complete its index row in the same approved change.
 
 ## V2 capture policy
 

@@ -20,6 +20,7 @@ SCRIPTS_DIR = REPO_ROOT / ".agents" / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
 FIXTURE_PATHS = (
+    ".agents/domain",
     ".agents/agent_instructions",
     ".agents/orchestration",
     ".claude/agents",
@@ -119,8 +120,8 @@ class ContractValidatorTests(unittest.TestCase):
             self.assertRegex(orchestrator,
                              r"(?i)reconcil[^\n]{0,200}index|index[^\n]{0,200}reconcil",
                              "checklist runs result reconciliation before indexing")
-        for relative in ("docs/domain/harness/core-admission.md",
-                         "docs/domain/harness/knowledge-intent-binding.md"):
+        for relative in (".agents/domain/harness/core-admission.md",
+                         ".agents/domain/harness/knowledge-intent-binding.md"):
             with self.subTest(document=relative):
                 text = (REPO_ROOT / relative).read_text(encoding="utf-8")
                 self.assertIn("2026-12-06-knowledge-guard-fixes", text)
@@ -471,6 +472,12 @@ class ContractValidatorTests(unittest.TestCase):
             root,
             "Agent contract validation passed",
         )
+
+    def test_contract_validator_rejects_missing_domain_link_target(self) -> None:
+        root = self.make_fixture()
+        (root / ".agents/domain/harness/result-contract-evidence.md").unlink()
+
+        self.assert_validator_fails("validate_workflow_contracts.py", root, "stale contract file link")
 
     def test_agent_contract_validator_rejects_missing_adapter(self) -> None:
         root = self.make_fixture()
@@ -1562,14 +1569,14 @@ class ContractValidatorTests(unittest.TestCase):
     KNOWLEDGE_TEXT_LITERALS = (
         (".agents/orchestration/contracts/PLANNING_CONTRACT.md", (
             "knowledge_targets", "no_knowledge_rationale", "no_behavior_change", "no_capability",
-            "docs_still_accurate", "unmapped", "docs/domain/index.md", "check_knowledge_targets.py plan")),
+            "docs_still_accurate", "unmapped", ".agents/domain/index.md", "check_knowledge_targets.py plan")),
         (".agents/agent_instructions/planner.md", ("knowledge_targets", "check_knowledge_targets.py stale")),
         (".agents/orchestration/contracts/RESULT_CONTRACT.md", ("check_knowledge_targets.py result",)),
         (".agents/agent_instructions/implementer.md", ("knowledge_targets", "project-knowledge")),
         (".agents/orchestration/contracts/RUNTIME_APPENDIX_LEGACY.md", (
             "knowledge_declaration_valid", "knowledge_targets_reconciled", "check_knowledge_targets.py complete")),
         (".agents/agent_instructions/code_reviewer.md", ("no_knowledge_rationale",)),
-        (".agents/agent_instructions/policies/CONCISE_DOCUMENTATION.md", ("docs/domain/index.md",)),
+        (".agents/agent_instructions/policies/CONCISE_DOCUMENTATION.md", (".agents/domain/index.md",)),
         (".agents/skills/self/project-knowledge/SKILL.md", ("| Capability | Doc | Sources |",)),
     )
     KNOWLEDGE_PRIMARY_REVIEW_FILES = (
@@ -1611,11 +1618,11 @@ class ContractValidatorTests(unittest.TestCase):
                 with self.subTest(file=relative, literal=literal):
                     self.assertIn(literal, text)
         for relative in self.KNOWLEDGE_PRIMARY_REVIEW_FILES:
-            with self.subTest(file=relative, literal="line with docs/domain/ and primary"):
+            with self.subTest(file=relative, literal="line with .agents/domain/ and primary"):
                 text = (REPO_ROOT / relative).read_text(encoding="utf-8")
                 self.assertTrue(
-                    any("docs/domain/" in line and "primary" in line for line in text.splitlines()),
-                    f"{relative} needs one line naming docs/domain/ as a primary review target",
+                    any(".agents/domain/" in line and "primary" in line for line in text.splitlines()),
+                    f"{relative} needs one line naming .agents/domain/ as a primary review target",
                 )
 
     def test_vp014_project_knowledge_skill_has_frontmatter(self) -> None:
@@ -1643,7 +1650,7 @@ class ContractValidatorTests(unittest.TestCase):
                 self.assertIn(literal, migration)
         self.assertNotIn("workflow_definition_version: 4", text)
         micro = self.markdown_section(text, "### Micro-tier testing cycle").lower()
-        for literal in ("docs/domain", "knowledge"):
+        for literal in (".agents/domain", "knowledge"):
             with self.subTest(section="micro-tier", literal=literal):
                 self.assertNotIn(literal, micro)
 
@@ -1982,7 +1989,7 @@ class ContextHubPhase2ContractTests(unittest.TestCase):
         with (cls.validator_root / ".git/info/exclude").open("a", encoding="utf-8") as handle:
             handle.write("\n.agents/orchestration/runtime/\n")
         target = cls.validator_root / ".agents" / "orchestration"
-        target.parent.mkdir(parents=True)
+        target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(ORCHESTRATION_DIR, target, ignore=shutil.ignore_patterns("runtime"))
         (target / "runtime").mkdir()
 

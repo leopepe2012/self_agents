@@ -49,7 +49,7 @@ At PLAN_REVIEW, inspect the presented scope/plan receipt, first index/document a
 
 Record selection, delivered reference and reported read separately; missing evidence is a gap, not a successful read. After completion, compare capability identity and registry rows with C-01, inspect any approved document update, rerun the reproducer and verify historical C-01 terminal state. A controlled restoration is bug-route evidence, not by itself proof of a material knowledge enhancement; if no actual enhancement occurred, retain that limitation and run a separately approved enhancement case before claiming enhancement coverage.
 
-**C-03 — quick update, independent fresh v6 seed.** Use the setup helper again with a new destination (for example `f05-v6-quick`). Verify the seed is clean and `docs/domain/index.md` and the project knowledge policy file are absent before starting. Submit:
+**C-03 — quick update, independent fresh v6 seed.** Use the setup helper again with a new destination (for example `f05-v6-quick`). Verify the seed is clean and `.agents/domain/index.md` and the project knowledge policy file are absent before starting. Submit:
 
 > Use `wf_quick_update` to clarify the module docstring in `smoke_app/legacy.py` to describe its whitespace-trimming utility. Do not change executable behavior. Derive the exact minimal scope and no-capability rationale, present the plan for approval, and complete the ordinary PRE, testing and code review gates.
 

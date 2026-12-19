@@ -73,7 +73,7 @@ class KnowledgeSmokeSetupTests(unittest.TestCase):
                     self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                     self.assertEqual(git(target, "status", "--porcelain"), "")
                     self.assertFalse((target / RUNTIME).exists())
-                    self.assertFalse((target / "docs/domain/index.md").exists())
+                    self.assertFalse((target / ".agents/domain/index.md").exists())
 
     def test_hash_inventory_is_scoped_and_read_only(self):
         with tempfile.TemporaryDirectory() as tmp:

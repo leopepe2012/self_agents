@@ -34,11 +34,11 @@ SCRIPT = REPO_ROOT / ".agents" / "scripts" / "check_knowledge_targets.py"
 
 COUPON, ORDER, REFUND = "shop.coupon", "shop.order", "shop.refund"
 DOCS = {
-    COUPON: "docs/domain/shop/coupon.md",
-    ORDER: "docs/domain/shop/order.md",
-    REFUND: "docs/domain/shop/refund.md",
+    COUPON: ".agents/domain/shop/coupon.md",
+    ORDER: ".agents/domain/shop/order.md",
+    REFUND: ".agents/domain/shop/refund.md",
 }
-INDEX = "docs/domain/index.md"
+INDEX = ".agents/domain/index.md"
 SRC_A, SRC_B, SRC_MISC = "src/coupon/a.py", "src/order/b.py", "src/misc/c.py"
 PLAN = "plans/p1/implementation-plan.md"
 WORKFLOW_ID = "wf-demo-1"
@@ -162,7 +162,7 @@ def _template(index: bool, git_repo: bool, commit_order_doc: bool, ignore_plans:
 
 
 class Workspace:
-    """A private copy of the shared fixture. `index=False` omits docs/domain/index.md; `git_repo=False` omits Git;
+    """A private copy of the shared fixture. `index=False` omits .agents/domain/index.md; `git_repo=False` omits Git;
     `commit_order_doc=False` leaves B's doc untracked; `ignore_plans=True` ignores `plans/` and never commits it."""
 
     def __init__(self, case: unittest.TestCase, *, index=True, git_repo=True, commit_order_doc=True,
@@ -307,7 +307,7 @@ class CheckKnowledgeTargetsTests(unittest.TestCase):
                 self.assertEqual(git(root, "config", "--local", "--get", "gc.auto"), "0")
 
     def test_vp001_not_enabled(self) -> None:
-        """VP-001 (REQ-001, SC-1): without docs/domain/index.md every mode exits 0 with `not_enabled`."""
+        """VP-001 (REQ-001, SC-1): without .agents/domain/index.md every mode exits 0 with `not_enabled`."""
         ws = Workspace(self, index=False)
         missing = ".baselines/does-not-exist.json"
         runs = {
@@ -323,6 +323,18 @@ class CheckKnowledgeTargetsTests(unittest.TestCase):
                 self.assertIs(run.data.get("enabled"), False, run.describe())
                 self.assertEqual(run.data["findings"], [], run.describe())
 
+    def test_domain_root_is_agents_domain(self) -> None:
+        """The registry is read from .agents/domain/index.md only; a legacy docs/domain/index.md is ignored."""
+        ws = Workspace(self)
+        run = ws.run("plan", planned=[SRC_A])
+        self.assertIs(run.data.get("enabled"), True, run.describe())
+        self.assertNotEqual(run.data.get("outcome"), "not_enabled", run.describe())
+        legacy = Workspace(self, index=False)
+        legacy.write("docs/domain/index.md", INDEX_HEAD + ROW_A + ROW_B)
+        run = legacy.run("plan", planned=[SRC_A])
+        self.assert_run(run, 0, outcome="not_enabled", pairs=set())
+        self.assertIs(run.data.get("enabled"), False, run.describe())
+
     def test_vp002_index_is_the_single_authority(self) -> None:
         """VP-002 (REQ-002): the index table alone maps paths to capabilities and a malformed index is refused."""
         rationale_a = declaration(rationales=[Rationale(COUPON, "no_behavior_change")])
@@ -336,10 +348,10 @@ class CheckKnowledgeTargetsTests(unittest.TestCase):
             self.assert_run(ws.run("plan", planned=[SRC_B]), 1, pairs={("capability_uncovered", ORDER)})
         malformed = {
             "no table": "# Domain index\n\nNothing tabular here.\n",
-            "duplicate capability ID": INDEX_HEAD + ROW_A + ROW_B + f"| {COUPON} | docs/domain/shop/other.md | src/other/** |\n",
+            "duplicate capability ID": INDEX_HEAD + ROW_A + ROW_B + f"| {COUPON} | .agents/domain/shop/other.md | src/other/** |\n",
             "duplicate Doc": INDEX_HEAD + ROW_A + ROW_B + f"| shop.other | {DOCS[COUPON]} | src/other/** |\n",
-            "Doc outside docs/domain": INDEX_HEAD + ROW_A + ROW_B + "| shop.other | notes/other.md | src/other/** |\n",
-            "ID unmapped": INDEX_HEAD + ROW_A + ROW_B + "| unmapped | docs/domain/shop/unmapped.md | src/other/** |\n",
+            "Doc outside .agents/domain": INDEX_HEAD + ROW_A + ROW_B + "| shop.other | notes/other.md | src/other/** |\n",
+            "ID unmapped": INDEX_HEAD + ROW_A + ROW_B + "| unmapped | .agents/domain/shop/unmapped.md | src/other/** |\n",
         }
         for label, index_text in malformed.items():
             with self.subTest(case=label):
@@ -401,7 +413,7 @@ class CheckKnowledgeTargetsTests(unittest.TestCase):
         with self.subTest(case="SC-12 target A and rationale B"):
             block = declaration([Target(COUPON, "update")], [Rationale(ORDER, "docs_still_accurate")])
             self.assert_run(plan(block, planned=[SRC_A, SRC_B, DOCS[COUPON]]), 0)
-        with self.subTest(case="target outside docs/domain"):
+        with self.subTest(case="target outside .agents/domain"):
             block = declaration([Target(COUPON, "update", doc="notes/coupon.md")])
             self.assert_run(plan(block), 1, codes={"target_outside_docs_domain"})
         with self.subTest(case="create while the doc exists"):
@@ -410,7 +422,7 @@ class CheckKnowledgeTargetsTests(unittest.TestCase):
             run = plan(declaration([Target(COUPON, "update")]), prepare=lambda ws: ws.delete(DOCS[COUPON]))
             self.assert_run(run, 1, codes={"update_missing_doc"})
         with self.subTest(case="target doc differs from the row"):
-            block = declaration([Target(COUPON, "create", doc="docs/domain/shop/other.md")])
+            block = declaration([Target(COUPON, "create", doc=".agents/domain/shop/other.md")])
             self.assert_run(plan(block), 1, codes={"target_doc_mismatch"})
         with self.subTest(case="rationale for an unknown capability"):
             block = declaration(rationales=[Rationale(COUPON, "no_behavior_change"),
@@ -499,7 +511,7 @@ class CheckKnowledgeTargetsTests(unittest.TestCase):
             self.assert_run(result(block, edit=lambda ws: ws.touch(SRC_MISC)), 0)
         with self.subTest(case="a new doc that no row or target names"):
             block = declaration(rationales=[Rationale(COUPON, "no_behavior_change")])
-            run = result(block, edit=lambda ws: ws.write("docs/domain/shop/stray.md", "# Stray\n"))
+            run = result(block, edit=lambda ws: ws.write(".agents/domain/shop/stray.md", "# Stray\n"))
             self.assert_run(run, 1, pairs={("doc_capability_undeclared", None)})
 
     def test_vp007_completion_check(self) -> None:
@@ -961,9 +973,9 @@ class KnowledgeV2StatusTests(unittest.TestCase):
         config.mkdir()
         self.status(code=2)
         config.rmdir()
-        self.write("docs", "not a directory")
+        self.write(".agents/domain", "not a directory")
         self.status(code=2)
-        (self.root / "docs").unlink()
+        (self.root / ".agents/domain").unlink()
         index = self.root / INDEX
         index.parent.mkdir(parents=True)
         index.mkdir()
@@ -979,10 +991,10 @@ class KnowledgeV2StatusTests(unittest.TestCase):
             self.skipTest("symlinks unavailable on this host")
         self.status(code=2)
         config.unlink()
-        real_dir = self.root / "real-docs"
-        (real_dir / "domain").mkdir(parents=True)
-        (real_dir / "domain/index.md").write_text(INDEX_HEAD, encoding="utf-8")
-        (self.root / "docs").symlink_to(real_dir, target_is_directory=True)
+        real_dir = self.root / "real-domain"
+        real_dir.mkdir()
+        (real_dir / "index.md").write_text(INDEX_HEAD, encoding="utf-8")
+        (self.root / ".agents/domain").symlink_to(real_dir, target_is_directory=True)
         self.status(code=2)
 
     def test_pin_mode_drift_and_missing_to_ready(self) -> None:
@@ -1211,7 +1223,7 @@ class KnowledgeV2ProspectiveTests(unittest.TestCase):
                     body.replace("sources: [src/refund/**]", 'sources: ["src/refund/a,b/**"]')):
             with self.subTest(bad=bad):
                 self.assertEqual(self.preview(bad, paths, code=1)["outcome"], "failed")
-        bad = body.replace(DOCS[REFUND], "docs/domain/../../outside.md")
+        bad = body.replace(DOCS[REFUND], ".agents/domain/../../outside.md")
         self.preview(bad, paths, code=2)
 
 

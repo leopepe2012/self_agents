@@ -429,7 +429,7 @@ class Incident20261208CharacterizationTests(unittest.TestCase):
     def test_w02_revision_reservation_uses_unconsumed_ordered_capacity(self):
         from knowledge_staging_schedule import revision_reservation_issue
         schedule={"writer_dispatch_id":"writer","before_writer_dispatch_ids":["p1","p2","p3"]}
-        debt=[{"code":"target_doc_pending","path":"docs/domain/cap.md"}]
+        debt=[{"code":"target_doc_pending","path":".agents/domain/cap.md"}]
         self.assertIsNone(revision_reservation_issue(None,[],["writer"],before_writer_count=2))
         self.assertIsNotNone(revision_reservation_issue(None,debt,[],before_writer_count=1))
         self.assertIsNone(revision_reservation_issue(None,debt,[],before_writer_count=0))
@@ -462,10 +462,10 @@ class Incident20261208CharacterizationTests(unittest.TestCase):
 
     def test_w02_writer_must_cover_all_actual_pending_paths(self):
         pending={"outcome":"ready","pending":[
-            {"code":"registry_operation_pending","path":"docs/domain/index.md"},
-            {"code":"target_doc_pending","path":"docs/domain/cap.md"}]}
+            {"code":"registry_operation_pending","path":".agents/domain/index.md"},
+            {"code":"target_doc_pending","path":".agents/domain/cap.md"}]}
         schedule={"writer_dispatch_id":"writer","before_writer_dispatch_ids":["early"]}
-        complete=["docs/domain/index.md","docs/domain/cap.md"]
+        complete=[".agents/domain/index.md",".agents/domain/cap.md"]
         for stage in ("IMPLEMENTATION","REMEDIATION"):
             for current_schedule,did in ((schedule,"writer"),(None,"immediate"),(schedule,"other")):
                 with self.subTest(stage=stage,did=did):
@@ -1365,7 +1365,7 @@ execution_units:
                   "allowed_before_writer_units":["TASK-001"],
                   "allowed_before_writer_checkpoints":["PRE_IMPLEMENT_TESTING"],
                   "must_reconcile_by":UNIT_DEADLINE}
-        doc="docs/domain/shop/refund.md"
+        doc=".agents/domain/shop/refund.md"
         debt=finding("target_doc_pending","outstanding","shop.refund",doc)
         registry=finding("registry_operation_pending","outstanding","shop.refund",INDEX)
         intent={"enabled":True,"staging_schedule":schedule,"planned_paths":[doc,INDEX]}
@@ -1565,7 +1565,7 @@ class S3bFinalGateTests(unittest.TestCase):
             self.assertEqual(caught.exception.code, "execution_unit_projection_invalid")
             self.assertIn("exactly two owners", str(caught.exception))
         with self.subTest(refused="knowledge document handover"):
-            doc = "docs/domain/shop/refund.md"
+            doc = ".agents/domain/shop/refund.md"
             rows = [self.ROW % (self.A, "", "1", doc, ""),
                     self.ROW % (self.B, self.A, "2", doc, "    handover_paths: [%s]\n" % doc)]
             with self.assertRaises(CheckError) as caught:
@@ -1835,7 +1835,7 @@ class S3bFinalGateTests(unittest.TestCase):
         from check_knowledge_targets import RECONCILE_CONTRACT, INDEX, finding
         schedule = {"contract": UNIT_SCHEDULE_CONTRACT, "writer_unit_id": self.B, "allowed_before_writer_units": [self.A],
                     "allowed_before_writer_checkpoints": ["PRE_IMPLEMENT_TESTING"], "must_reconcile_by": UNIT_DEADLINE}
-        doc = "docs/domain/shop/refund.md"
+        doc = ".agents/domain/shop/refund.md"
         debt = finding("target_doc_pending", "outstanding", "shop.refund", doc)
         intent = {"enabled": True, "staging_schedule": schedule, "planned_paths": [doc, INDEX]}
         def boundary(uid, did):
@@ -1925,7 +1925,7 @@ class S3bFinalGateTests(unittest.TestCase):
                     assessment = caught.exception.assessment
                     self.assertEqual((assessment["code"], assessment["unit"]), ("post_writer_knowledge_debt", self.A))
                     self.assertEqual([(o["code"], o["path"]) for o in assessment["obligations"]],
-                                     [("target_doc_pending", "docs/domain/shop/refund.md")])
+                                     [("target_doc_pending", ".agents/domain/shop/refund.md")])
                     self.assertEqual(assessment["safe_options"], ["grant", "redirect", "replan", "cancel"])
                     self.assertEqual((assessment["blocked"], assessment["automatic_grant"], assessment["accepted_slot_unlocked"]),
                                      (False, False, False))
@@ -1954,7 +1954,7 @@ class S3bFinalGateTests(unittest.TestCase):
         schedule, intent, boundary, checkpoint, debt = self.debt_fixture()
         writer, early = boundary(self.B, "dW"), boundary(self.A, "dA")
         accepted = [(writer, {"dispatch_id": "dW", "outcome": "accepted"})]
-        rolled = finding("completed_obligation_rolled_back", "reverted", "shop.refund", "docs/domain/shop/refund.md")
+        rolled = finding("completed_obligation_rolled_back", "reverted", "shop.refund", ".agents/domain/shop/refund.md")
         refs = {"boundary_ref": {"ref": "evidence/b.json", "sha256": "b" * 64}, "preflight_ref": early["preflight"]}
         for phase in ("preflight", "result"):
             with self.subTest(case="rollback with a pending target", phase=phase):
@@ -1964,8 +1964,8 @@ class S3bFinalGateTests(unittest.TestCase):
                 assessment = stop.assessment
                 self.assertEqual(assessment["unit"], self.A)
                 self.assertEqual(sorted((o["code"], o["capability"], o["path"]) for o in assessment["obligations"]),
-                                 [("completed_obligation_rolled_back", "shop.refund", "docs/domain/shop/refund.md"),
-                                  ("target_doc_pending", "shop.refund", "docs/domain/shop/refund.md")])
+                                 [("completed_obligation_rolled_back", "shop.refund", ".agents/domain/shop/refund.md"),
+                                  ("target_doc_pending", "shop.refund", ".agents/domain/shop/refund.md")])
                 self.assertEqual(assessment["evidence"]["observation"]["status"], "failed")
                 self.assertEqual(assessment["evidence"]["observation"]["phase"], phase)
                 self.assertEqual(assessment["evidence"]["observation"]["error"]["code"], "core_boundary_invalid")
@@ -2005,7 +2005,7 @@ class S3bFinalGateTests(unittest.TestCase):
         schedule, intent, boundary, checkpoint, debt = self.debt_fixture()
         early = boundary(self.A, "dA")
         accepted = [(boundary(self.B, "dW"), {"dispatch_id": "dW", "outcome": "accepted"})]
-        rolled = finding("completed_obligation_rolled_back", "reverted", "shop.refund", "docs/domain/shop/refund.md")
+        rolled = finding("completed_obligation_rolled_back", "reverted", "shop.refund", ".agents/domain/shop/refund.md")
         k = {"intent": {"ref": "intent.json", "sha256": "e" * 64}}
 
         def run(engine):
@@ -2052,7 +2052,7 @@ class S3bFinalGateTests(unittest.TestCase):
         self.assertEqual(status["stop_recovery_assessment"]["post_writer_knowledge_debt"], stop)
         self.assertEqual((stop["code"], stop["unit"]), ("post_writer_knowledge_debt", self.A))
         self.assertEqual([(o["code"], o["path"]) for o in stop["obligations"]],
-                         [("target_doc_pending", "docs/domain/shop/refund.md")])
+                         [("target_doc_pending", ".agents/domain/shop/refund.md")])
         self.assertEqual(stop["safe_options"], ["grant", "redirect", "replan", "cancel"])
         self.assertEqual((stop["blocked"], stop["automatic_grant"], stop["accepted_slot_unlocked"]),
                          (False, False, False))
@@ -2070,7 +2070,7 @@ class S3bFinalGateTests(unittest.TestCase):
             self.assertNotIn("post_writer_knowledge_debt", self.recovery_status_of(early, early_records))
         with self.subTest(case="a failed current result observation is assessed with its original code, never as clean"):
             from check_knowledge_targets import finding
-            rolled = finding("completed_obligation_rolled_back", "reverted", "shop.refund", "docs/domain/shop/refund.md")
+            rolled = finding("completed_obligation_rolled_back", "reverted", "shop.refund", ".agents/domain/shop/refund.md")
             clean = {**early, "preflight": self.put(checkpoint("preflight", []))}
             failed = self.recovery_status_of(clean, records, observation_failure=self.reconcile_failure([rolled, debt], [debt]))
             observed = failed["post_writer_knowledge_debt"]
@@ -2153,7 +2153,7 @@ class S3bFinalGateTests(unittest.TestCase):
         schedule, intent, boundary, checkpoint, debt = self.debt_fixture()
         retained = {"enabled": True, "staging_schedule": schedule}
         records = [(boundary(self.B, "dW"), {"dispatch_id": "dW", "outcome": "accepted"})]
-        rolled = finding("completed_obligation_rolled_back", "reverted", "shop.refund", "docs/domain/shop/refund.md")
+        rolled = finding("completed_obligation_rolled_back", "reverted", "shop.refund", ".agents/domain/shop/refund.md")
 
         def armed(unit, *, repair=False, preflight=None):
             b = boundary(unit, "dR")

@@ -45,7 +45,7 @@ Pass the digest-pinned observation pointer to core resolution/correction. Do not
 
 Installed runtime acceptance and release are separately authorized. R0 strict harness behavior is staged with enrollment off; old unprofiled workflows do not gain strict admission. Non-cooperating same-OS evidence tampering is outside the hook's security claim.
 
-Source-delta review at [`3d12569`](https://github.com/chiendao1808/self_agents/blob/3d12569c9918861fec68c4692475c36cda099a18/docs/domain/index.md): static review of changes to the indexed sources since the previous substantive document commit; no installed acceptance, test pass or release approval is inferred.
+Source-delta review at [`3d12569`](https://github.com/chiendao1808/self_agents/commit/3d12569c9918861fec68c4692475c36cda099a18): static review of changes to the indexed sources since the previous substantive document commit; no installed acceptance, test pass or release approval is inferred.
 
 ## Change history
 

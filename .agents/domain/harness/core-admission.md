@@ -95,7 +95,7 @@ All scripts above live under `.agents/scripts/`. The normative operational rules
 
 Installed acceptance, process restarts and release activation are separate TASK-013/TASK-017 work. R0 code is staged, not an effective default fix. Same-path session rewrites retain identity. Downgrading below the harness reader is unsupported: switch off, drain and release every instance first; otherwise quarantine it and use a successor worktree.
 
-Source-delta review at [`3d12569`](https://github.com/chiendao1808/self_agents/blob/3d12569c9918861fec68c4692475c36cda099a18/docs/domain/index.md): static review of changes to the indexed sources since the previous substantive document commit; no installed acceptance, test pass or release approval is inferred.
+Source-delta review at [`3d12569`](https://github.com/chiendao1808/self_agents/commit/3d12569c9918861fec68c4692475c36cda099a18): static review of changes to the indexed sources since the previous substantive document commit; no installed acceptance, test pass or release approval is inferred.
 
 ## Change history
 

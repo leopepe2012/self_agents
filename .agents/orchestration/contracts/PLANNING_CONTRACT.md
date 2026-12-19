@@ -39,13 +39,13 @@ and verified boundary evidence.
 ## Knowledge declaration
 
 For pinned-v5 v1 instances of `wf_feature_development`, `wf_bug_resolving`, and `wf_quick_update`, the presence
-of `docs/domain/index.md` enables knowledge checks. Match the exact planned production and verification paths
+of `.agents/domain/index.md` enables knowledge checks. Match the exact planned production and verification paths
 to the index's source globs or capability doc paths. Each touched capability needs exactly one decision in
 a single fenced block in the implementation plan:
 
 ```yaml
 knowledge_targets:
-  - doc: docs/domain/shop/coupon.md
+  - doc: .agents/domain/shop/coupon.md
     capability: shop.coupon
     operation: update
     tasks: [TASK-001]
@@ -56,7 +56,7 @@ no_knowledge_rationale:
 ```
 
 Use `create` for a first-touched capability without a doc and `update` for an existing doc. When the target's
-index row is absent or incomplete, plan to add or complete it in the same approved diff. A path outside `docs/domain/`
+index row is absent or incomplete, plan to add or complete it in the same approved diff. A path outside `.agents/domain/`
 matching no index row needs either a new capability (row and doc) or a rationale with capability `unmapped`
 and code `no_capability`. The only codes for indexed capabilities are `no_behavior_change` and `docs_still_accurate`;
 the latter requires a complete row and an existing doc. Each rationale has a one-sentence note. Use `knowledge_targets: []`
@@ -67,7 +67,7 @@ plan, without an intervening heading or prose.
 
 Before presenting `PLAN_REVIEW`, run `python .agents/scripts/check_knowledge_targets.py plan --root . --implementation-plan <path> --planned-path <path> ...`, passing one `--planned-path` per exact path recorded for that review. Exit 0 passes or means not enabled. Exit 1 is a finding and returns the work to planning; exit 2 is unusable input/evidence and blocks the check. Neither nonzero exit permits approval routing.
 
-Enablement is reevaluated at each checkpoint. A plan that introduces `docs/domain/index.md` includes the
+Enablement is reevaluated at each checkpoint. A plan that introduces `.agents/domain/index.md` includes the
 declaration. If the index appears after approval and the approved plan has no declaration, the next `result`
 or `complete` check fails; return through plan revision and user approval.
 
@@ -94,13 +94,13 @@ with `knowledge_bootstrap`. All item fields are flat; use inline flow lists for 
 knowledge_bootstrap: true
 knowledge_targets:
   - capability: payment.refund
-    doc: docs/domain/payment/refund.md
+    doc: .agents/domain/payment/refund.md
     operation: create
     capture_class: new_capability
     tasks: [TASK-003]
 knowledge_registry_changes:
   - capability: payment.refund
-    doc: docs/domain/payment/refund.md
+    doc: .agents/domain/payment/refund.md
     operation: register
     sources: [src/payment/refund/**, tests/payment/refund/**]
     tasks: [TASK-003]

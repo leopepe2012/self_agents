@@ -84,7 +84,7 @@ class ScopeEvidenceTests(unittest.TestCase):
         self.ws.write(sibling, "# unrelated")
         self.git("add", "-f", "--", sibling)
         self.ws.commit("unrelated tracked Markdown")
-        for ref in (sibling, self.verification, "docs/domain/index.md",
+        for ref in (sibling, self.verification, ".agents/domain/index.md",
                     ".agents/project-knowledge.json", self.folder + "../other.json"):
             with self.subTest(ref=ref), self.assertRaises(CheckError):
                 self.check(controls=[ref])
@@ -514,7 +514,7 @@ class ScopeEvidenceTests(unittest.TestCase):
         for ref in (sibling, non_markdown, outside_plans):
             self.ws.write(ref, "# candidate\n")
         (self.root / directory).mkdir(parents=True)
-        protected = "docs/domain/index.md"
+        protected = ".agents/domain/index.md"
         self.ws.write(protected, "# index\n")
         candidates = (sibling, directory, non_markdown, outside_plans, protected,
                       self.spec.upper())

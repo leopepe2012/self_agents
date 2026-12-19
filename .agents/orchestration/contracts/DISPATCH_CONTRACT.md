@@ -220,7 +220,7 @@ Dispatch `code_reviewer` once per review state in its existing thread. It alone 
 dispatch where supported. In every review dispatch, instruct the reviewer to prioritize changed source code
 and runtime-affecting artifacts and to consult plans, handoffs, memory and notes selectively unless the user
 requests full document review.
-In an enabled project, capability docs under `docs/domain/` that appear in the diff are primary review targets.
+In an enabled project, capability docs under `.agents/domain/` that appear in the diff are primary review targets.
 
 Do not send the full conversation when a compact state snapshot is sufficient. Preserve agent outputs in
 `metadata.raw_context.agent_outputs` or as referenced artifacts before compacting them into normalized workflow

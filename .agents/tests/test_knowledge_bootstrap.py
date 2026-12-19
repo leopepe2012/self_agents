@@ -438,7 +438,7 @@ class BootstrapTests(unittest.TestCase):
                                  out["project_knowledge"]["policy"]["sha256"])
                 self.assertFalse(out["transition_authorized"])
                 self.assertEqual(before, self.digest())
-                self.assertFalse((self.root / "docs/domain/index.md").exists())
+                self.assertFalse((self.root / ".agents/domain/index.md").exists())
                 self.assertFalse((self.root / out["project_knowledge"]["policy"]["ref"]).exists())
                 self.assertNotEqual(self.cli("plan")[0], 0)
 

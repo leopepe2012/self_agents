@@ -931,7 +931,7 @@ def validate_contract_links(documents: dict[Path, str], required: set[str]) -> N
     reported = set()
     readers = list(ORCHESTRATION_DIR.glob("wf_*/*.md")) + list(directory.glob("*.md"))
     for folder in (".agents/agent_instructions", ".agents/skills", ".omp/agents",
-                   ".codex/agents", ".claude/agents", ".agents/maintenance", "docs/domain"):
+                   ".codex/agents", ".claude/agents", ".agents/maintenance", ".agents/domain"):
         readers.extend((ROOT / folder).rglob("*.md"))
     for path in readers:
         if path not in documents:
@@ -944,8 +944,6 @@ def validate_contract_links(documents: dict[Path, str], required: set[str]) -> N
             # the live contracts, and all links out of an appendix, never snapshots.
             if target.parent != directory and source.name not in required:
                 if source.parent != directory or source.name not in {f"{key}_CONTRACT.md" for key in APPENDICES}:
-                    continue
-                if target.is_relative_to(ROOT / "docs") and not (ROOT / "docs").exists():
                     continue
             if not target.is_relative_to(ROOT) or not target.is_file():
                 problem = "file link"

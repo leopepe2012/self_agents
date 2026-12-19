@@ -64,7 +64,7 @@ def prepare(source, destination, revision, expected_tree):
         raise ValueError("Materialized harness tree mismatch")
     if git(destination, "status", "--porcelain", "--untracked-files=all"):
         raise ValueError("Materialized harness is not clean")
-    for ref in (RUNTIME, Path("docs/domain"), Path(".agents/project-knowledge.json"),
+    for ref in (RUNTIME, Path(".agents/domain"), Path(".agents/project-knowledge.json"),
                 Path("smoke_app"), Path("smoke_tests")):
         if os.path.lexists(destination / ref):
             raise ValueError("Expected absent greenfield path: " + ref.as_posix())

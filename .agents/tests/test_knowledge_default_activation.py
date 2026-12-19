@@ -112,7 +112,7 @@ class DefaultActivationTests(unittest.TestCase):
                 self.assertEqual(proposal["outcome"],"ready")
                 self.assertEqual(proposal["policy_snapshot"]["policy_mode"],"auto")
                 self.assertEqual(proposal["policy_snapshot"]["initial_registry_status"],"missing")
-                self.assertFalse((root/"docs/domain/index.md").exists())
+                self.assertFalse((root/".agents/domain/index.md").exists())
                 state=json.loads((root/ref).read_text(encoding="utf-8"))
                 self.assertNotIn("contract_profile",state["execution"]["project_knowledge"])
                 self.assertNotIn("retry_policy",state["execution"]["project_knowledge"])

@@ -19,7 +19,7 @@ from urllib.parse import unquote, urlsplit
 
 sys.dont_write_bytecode = True
 
-DOMAIN = "docs/domain/"
+DOMAIN = ".agents/domain/"
 INDEX = DOMAIN + "index.md"
 UNIT_SCHEDULE_CONTRACT = "knowledge-staging-schedule/v2"
 TARGETS = "knowledge_targets"
@@ -347,7 +347,7 @@ def plan_findings(root: Path, rows: dict[str, Row], targets: dict[str, Target], 
         row = rows.get(capability)
         path = doc_paths[capability]
         if not is_domain_doc(target.doc) or not target.doc.endswith(".md"):
-            findings.append(finding("target_outside_docs_domain", "Use a capability Markdown doc below docs/domain/",
+            findings.append(finding("target_outside_docs_domain", "Use a capability Markdown doc below .agents/domain/",
                                     capability, target.doc))
         if row and row.complete:
             if row.doc != target.doc:
@@ -1024,7 +1024,7 @@ def parse_v2_declaration(text: str, path: str) -> tuple[bool, dict, dict, list]:
 def check_doc_path(root: Path, doc: str) -> None:
     if (not is_domain_doc(doc) or not doc.endswith(".md") or doc != doc.strip()
             or "|" in doc or "`" in doc):
-        raise ValueError("Expected a table-safe capability Markdown path below docs/domain/")
+        raise ValueError("Expected a table-safe capability Markdown path below .agents/domain/")
     workspace_path(root, doc, "Capability doc")
 
 

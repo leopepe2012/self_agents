@@ -45,7 +45,7 @@ The offset-aware fence iterator is additive: existing fenced_parts consumers ret
 
 General YAML support, installed runner behavior and unrelated historical report formats are outside this change. Final tester owns fresh close/no-publication, exact-ref and correction acceptance checks. Harness correction remains staged with enrollment off; installed acceptance and default activation are separate approvals.
 
-Source-delta review at [`3d12569`](https://github.com/chiendao1808/self_agents/blob/3d12569c9918861fec68c4692475c36cda099a18/docs/domain/index.md): static review of changes to the indexed sources since the previous substantive document commit; no installed acceptance, test pass or release approval is inferred.
+Source-delta review at [`3d12569`](https://github.com/chiendao1808/self_agents/commit/3d12569c9918861fec68c4692475c36cda099a18): static review of changes to the indexed sources since the previous substantive document commit; no installed acceptance, test pass or release approval is inferred.
 
 ## Change history
 

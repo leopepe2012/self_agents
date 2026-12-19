@@ -67,7 +67,7 @@ The console command uses `/dev/tty` or `CONIN$`/`CONOUT$`; stdin, argv, environm
 
 Installed operator-console acceptance, independent supervisor provisioning, other projects' legacy archives, native-v6 adoption and advisor recovery are outside this change. Signed recovery requires separate final regression evidence.
 
-Source-delta review at [`3d12569`](https://github.com/chiendao1808/self_agents/blob/3d12569c9918861fec68c4692475c36cda099a18/docs/domain/index.md): static review of changes to the indexed sources since the previous substantive document commit; no installed acceptance, test pass or release approval is inferred.
+Source-delta review at [`3d12569`](https://github.com/chiendao1808/self_agents/commit/3d12569c9918861fec68c4692475c36cda099a18): static review of changes to the indexed sources since the previous substantive document commit; no installed acceptance, test pass or release approval is inferred.
 
 ## Change history
 

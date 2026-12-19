@@ -11,11 +11,11 @@ import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "resolve_knowledge_context.py"
-INDEX = "docs/domain/index.md"
+INDEX = ".agents/domain/index.md"
 CONFIG = ".agents/project-knowledge.json"
 HEADER = "# Domain index\n\n| Capability | Doc | Sources |\n|---|---|---|\n"
 A, B, C = "shop.coupon", "shop.order", "shop.refund"
-DOC_A, DOC_B, DOC_C = (f"docs/domain/shop/{name}.md" for name in ("coupon", "order", "refund"))
+DOC_A, DOC_B, DOC_C = (f".agents/domain/shop/{name}.md" for name in ("coupon", "order", "refund"))
 SRC_A, SRC_B = "src/coupon/a.py", "src/order/b.py"
 ROW_A = f"| {A} | {DOC_A} | src/coupon/** |\n"
 ROW_B = f"| {B} | {DOC_B} | src/order/** |\n"

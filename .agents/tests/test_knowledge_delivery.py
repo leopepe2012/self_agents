@@ -21,7 +21,7 @@ class DeliveryTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.directory = ".agents/orchestration/runtime/wf-test-evidence/assurance"
-        self.doc = "docs/domain/refund.md"
+        self.doc = ".agents/domain/refund.md"
         self.args = argparse.Namespace(workflow_id="wf-test", role="implementer", dispatch_id="d1",
                                        assurance_dir=self.directory, assurance_input=self.directory + "/input.json",
                                        binding_sha256=None)
@@ -30,7 +30,7 @@ class DeliveryTests(unittest.TestCase):
         self.prompt_hash = self.write(self.directory + "/prompt.txt", b"Bound prompt")
         self.input = {"dispatch_id": "d1", "dispatch": self.dispatch,
                       "references": [{"path": self.doc, "category": "evidence", "active": True},
-                                     {"path": "docs/domain/other.md", "category": "evidence", "active": False}]}
+                                     {"path": ".agents/domain/other.md", "category": "evidence", "active": False}]}
         self.bind()
 
     def write(self, path, data):

@@ -349,5 +349,5 @@ Harness `core-resolve` and bounded correction require an `evidenced` observation
 invalid-preflight return is uncorrectable; unavailable transcript follows existing interruption rules or
 remains held. The correction protocol in [RUNTIME_CONTRACT](./RUNTIME_APPENDIX_HARNESS.md#harness-profile-admission-and-correction)
 permits only mechanical artifact repair, not new facts or retroactive gate compliance. It adds no S indexing
-or delivery revisions. See [capture procedure](../../../docs/domain/harness/result-contract-evidence.md#entry-points).
+or delivery revisions. See [capture procedure](../../domain/harness/result-contract-evidence.md#entry-points).
 
