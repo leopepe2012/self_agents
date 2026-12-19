@@ -13,7 +13,7 @@ from unittest.mock import patch
 from pathlib import Path
 
 from harness_evidence_fixture import (NativeEvidenceFixture, PREFIX, STATE_REF, WORKFLOW,
-                                      SCRIPTS, MODEL)
+                                      OWNER, SCRIPTS, MODEL)
 from workflow_definition import default_live_enabled
 from check_knowledge_targets import CheckError, canonical_digest, digest_bytes
 from knowledge_core import logical_slot, pointer
@@ -70,7 +70,7 @@ class HarnessAdmissionTests(NativeEvidenceFixture):
             return value, value["agent"], "approved_verification"
         self.provenance_ref = None
         def check_live(root, value, intent):
-            return self.provenance_ref
+            return self.provenance_ref, OWNER
         for target, side in (("knowledge_core.context", context), ("knowledge_transition.context", context),
                 ("knowledge_core.dispatch_identity", dispatch_identity),
                 ("knowledge_core.closed", lambda *a, **kw: self.records),
@@ -367,14 +367,22 @@ class HarnessAdmissionTests(NativeEvidenceFixture):
                    "before_writer_dispatch_ids": [
                        *original_schedule["before_writer_dispatch_ids"], "P2"]}
         intent = self.store("fixture-intent-amended", self.intent)
-        bind_revision = "b" * 64
-        provenance = self.store("fixture-provenance-amended", {
-            "intent": intent,
-            "authorization": {
-                "operation_id": f"{WORKFLOW}:bind-{bind_revision}",
-                "revision": bind_revision,
-            },
-        })
+        provenance = self.store("fixture-provenance-amended",
+                                {"intent": intent, "native_owner": OWNER})
+        body = {"contract": CONTRACT, "workflow_id": WORKFLOW, "intent": intent,
+                "prior_schedule_digest": canonical_digest(original_schedule),
+                "new_schedule": amended, "previous_amendment": None,
+                "after_boundary_count": 0,
+                "boundary_prefix_digest": canonical_digest([]),
+                "entry_sequence": len(state.get("history", [])),
+                "history_digest": canonical_digest(state.get("history", [])),
+                "owner": {"native_owner": OWNER},
+                "reason": "fixture approved amendment"}
+        approval = self.store("fixture-amendment-approval",
+                              {"contract": APPROVAL, "confirmed": True,
+                               "approval_ref": "user-approval:fixture-amendment",
+                               "amendment": body})
+        amendment = self.store("fixture-amendment", {**body, "approval": approval})
         before = (self.root / STATE_REF).read_bytes()
         full_dispatch = build_dispatch(workflow_id=WORKFLOW, dispatch_id="P2",
             current_state="PRE_IMPLEMENT_TESTING", agent="tester", variant="tester.pre",
@@ -388,29 +396,11 @@ class HarnessAdmissionTests(NativeEvidenceFixture):
         knowledge["intent_provenance"] = [provenance]
         knowledge.pop("staging_amendments", None)
         self.persist(state)
-        self.provenance_ref = provenance
-        revision = digest_bytes((self.root / STATE_REF).read_bytes())
-        body = {"contract": CONTRACT, "workflow_id": WORKFLOW, "intent": intent,
-                "prior_schedule_digest": canonical_digest(original_schedule),
-                "new_schedule": amended, "previous_amendment": None,
-                "after_boundary_count": 0,
-                "boundary_prefix_digest": canonical_digest([]),
-                "entry_sequence": len(state.get("history", [])),
-                "history_digest": canonical_digest(state.get("history", [])),
-                "intent_provenance": provenance,
-                "authorization": {
-                    "operation_id": f"{WORKFLOW}:amend-staging-schedule-{revision}",
-                    "revision": revision,
-                },
-                "reason": "fixture approved amendment"}
-        approval = self.store("fixture-amendment-approval",
-                              {"contract": APPROVAL, "confirmed": True,
-                               "approval_ref": "user-approval:fixture-amendment",
-                               "amendment": body})
-        amendment = self.store("fixture-amendment", {**body, "approval": approval})
-        published = publish_update(
-            self.root, STATE_REF, digest_bytes((self.root / STATE_REF).read_bytes()),
-            "amend-staging-schedule", {"amendment": amendment})
+        with patch("knowledge_lifecycle.current_binding",
+                   return_value={"session_sha256": OWNER}):
+            published = publish_update(self.root, STATE_REF,
+                digest_bytes((self.root / STATE_REF).read_bytes()),
+                "amend-staging-schedule", {"amendment": amendment})
         self.assertEqual(published["outcome"], "staging_schedule_amended")
         self.assertEqual(published["publication_status"], "committed")
         self.assertEqual(self.knowledge()["staging_amendments"], [amendment])

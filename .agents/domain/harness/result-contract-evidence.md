@@ -10,12 +10,12 @@ Distinguish a child's schema-valid context receipt from independent evidence tha
 - `local_legacy_ref` still checks implementation and remediation report membership. The selector uses the current delta, not a planner-specific mutation receipt. Static fingerprints and witnesses do not authorize cross-instance reuse.
 
 - Harness dispatch records require `receipt_policy: model-gate/v1` and `agent_config`. Declared dispatches never downgrade to legacy.
-- Capture only after the original attempt's admission, start and terminal agree with its boundary, claim and child. `session_sha256` identifies the canonical child session path; `session_digest` hashes transcript bytes. Neither grants authority to a main. Preserve metadata and digests, not message bodies. Unknown lifecycle, a late callback on an interrupted attempt or another child's transcript cannot certify a return.
+- The orchestrator captures only after exact native start/terminal records bind the child and canonical session-file path. Session bytes are read-only; the observation retains metadata and a digest, not message bodies.
 - Follow the last record's parent lineage. A later abandoned branch containing tool use is ambiguous. Duplicate calls, unmatched results, malformed JSON or missing/mismatched model identity yield `not_verified`.
 - Each initial/model-change epoch selects its own model-specific gate. A successful matching gate-read toolResult must precede the assistant record containing that epoch's first task action. Calls in one assistant batch have no internal chronology. A prior epoch's completed read carries forward only for the same selected gate path.
 - Fallback is reported as `model_fallback` with the native chain, not as an automatic receipt mismatch. The receipt's actual model and authoritative gate must equal the final epoch. A late/missing/failed/batched gate read is `gate_read_after_work`, `violated`; later revalidation does not erase it.
 - Caller/child `gate_paths_read` and supplied ordinals remain unverified claims. They never produce `evidenced`. Undeclared/legacy output stays informational with unchanged exit behavior.
-- Harness resolution and correction require independent `evidenced` context. Preflight cannot be corrected after the fact. A completed certain invalid-preflight return can resolve uncorrectable; an unavailable transcript after terminal remains held, not interruptible.
+- Harness core resolution and correction require independent `evidenced` context. Preflight cannot be corrected after the fact. A completed certain invalid-preflight return can resolve uncorrectable; unavailable transcript follows existing interruption rules or remains held.
 - Impact paths and CLI changed-file arguments are exact, never trimmed. C0/DEL yields `<field>[<index>]: control character U+XXXX`; existing absolute/traversal/symlink/case-alias checks remain.
 
 - Native observation distinguishes known instruction-discovery-only semicolon glob patterns from mixed task-source discovery. Duplicate same-model initialization before work without fallback is not a new epoch; an empty late response from the prior failed provider before the fallback's first task action does not prove work. Other actual-model mismatches remain unverified. Missing non-gate tool arguments count as work, not proof of a gate read.
@@ -48,8 +48,6 @@ Installed runtime acceptance and release are separately authorized. R0 strict ha
 Source-delta review at [`3d12569`](https://github.com/chiendao1808/self_agents/commit/3d12569c9918861fec68c4692475c36cda099a18): static review of changes to the indexed sources since the previous substantive document commit; no installed acceptance, test pass or release approval is inferred.
 
 ## Change history
-
-- [Attempt attribution and child evidence](../../plans/2026-12-19-sessionless-workflow-authority/).
 
 - [Separated S indexing and rejection from ordinary evidence](../../../.agents/plans/2026-12-16-retire-b-f/).
 

@@ -3,14 +3,15 @@ import copy
 import re
 from check_knowledge_targets import CheckError, digest_bytes, evidence_bytes
 
-# Public activation operations. Recovery removes the exact old lock under
-# its OS guard before the operation receipt gets its own state CAS.
+# Public activation operations. recover-lock uses the OS guard directly and
+# therefore cannot leave a structured state_lock record of its own.
 PUBLISH_OPERATIONS=(
     "amend-staging-schedule","correction-arm","correction-claim","correction-commit","uncorrectable",
     "extend-retry-budget","record-correction-decision","replace-decision","index-result","finalize-return",
     "record-indexed-hold","record-finalization-hold","request-stop","redeliver","reject-return",
     "bind","arm","commit","review-arm","review-commit","no-start","interrupted","record-partial",
-    "recover-parent","recover-writer","recover-lease","recover-lock","recover-orphan-arm","claim","complete",
+    "recover-parent","recover-writer","recover-lease","recover-lock","recover-binding","recover-orphan-arm",
+    "enroll-recovery-authority","recover-owner","recover-owner-cleanup","claim","complete",
 )
 
 
@@ -59,15 +60,18 @@ def validate_request(operation,request):
         "core-review-commit":{"return":"EvidencePointer","acceptance":"EvidencePointer","ordinary_evidence":"EvidencePointer",
                               "resolution":"EvidencePointer"},
         "no-start":{"diagnostic":"EvidencePointer","resolution":"EvidencePointer"},
-        "interrupted":{"attempt_id":"nonblank string"},
-        "reconcile-snapshot":{"attempt_id":"nonblank string","oid":"nonblank string",
-                              "expected_old_oid":"nonblank string","decision":"nonblank string"},
+        "interrupted":{"diagnostic":"EvidencePointer","resolution":"EvidencePointer"},
         "record-partial":{"diagnostic":"EvidencePointer"},
         "recover-lease":{"boundary":"EvidencePointer"},
         "recover-parent":{"diagnostic":"EvidencePointer"},
         "recover-writer":{"diagnostic":"EvidencePointer"},
         "recover-lock":{"diagnostic":"EvidencePointer"},
+        "recover-binding":{"diagnostic":"EvidencePointer"},
         "recover-orphan-arm":{"diagnostic":"EvidencePointer"},
+        "recover-owner":{"retirement":"EvidencePointer"},
+        "recover-owner-cleanup":{"retirement":"EvidencePointer"},
+        "enroll-recovery-authority":{"public_key":"nonblank string"},
+        "core-observe-owner-recovery":{"new_owner":"nonblank string"},
     }
     aliases={"arm":"core-arm","review-arm":"core-review-arm","commit":"core-commit",
              "review-commit":"core-review-commit"}
@@ -92,17 +96,13 @@ def validate_request(operation,request):
         if not required<=set(request) or set(request)-required-optional:
             reject("request_field_invalid","request","boundary, return, ordinary_evidence and optional original acceptance/review report/context observation only","inspect_operation_request")
         fields={**fields,**{key:"EvidencePointer" for key in optional if key in request}}
-    if operation=="interrupted":
-        if set(request)!={"attempt_id","consent"}:
-            reject("request_field_invalid","request","attempt_id and consent only","inspect_operation_request")
-        if request["consent"] is not None:
-            fields={**fields,"consent":"EvidencePointer"}
-    if operation=="reconcile-snapshot" and request.get("decision")=="reject" and "return_unavailable_reason" in request:
-        fields={**fields,"return_unavailable_reason":"nonblank string"}
-    if operation=="reconcile-snapshot" and (set(request)!=set(fields) or request.get("decision") not in ("integrate","reject")):
-        reject("request_field_invalid","request","exact snapshot and disposition","inspect_operation_request")
-    if operation in ("claim","correction-claim","bootstrap-publish","ordinary-publish") and set(request)!=set(fields):
-        reject("request_field_invalid","request","exact operation fields","inspect_operation_request")
+    if operation=="enroll-recovery-authority":
+        if set(request)=={"mode","trust_choice"} and request.get("mode")=="local_operator_cooperative":
+            fields={"mode":"nonblank string","trust_choice":"EvidencePointer"}
+        elif set(request)!={"public_key"}:
+            reject("request_field_invalid","request","public_key or local mode and trust_choice only","inspect_operation_request")
+    if operation in ("recover-owner","recover-owner-cleanup") and set(request)!={"retirement"}:
+        reject("request_field_invalid","request","retirement only","remove_extra_confirmation_fields")
     if operation=="transition-publish":
         if request.get("target")=="COMPLETED":
             fields={**fields,"completion":"EvidencePointer"}
@@ -110,11 +110,11 @@ def validate_request(operation,request):
             reject("request_field_invalid","completion","absent outside COMPLETED","remove_misplaced_completion")
     if operation in ("reject-return","core-reject-return") and "candidate" in request:
         fields={**fields,"candidate":"EvidencePointer"}
-    if operation=="core-interrupted" and "infrastructure_evidence" in request:
+    if operation in ("interrupted","core-interrupted") and "infrastructure_evidence" in request:
         fields={**fields,"infrastructure_evidence":"EvidencePointer"}
-    if operation=="core-interrupted" and "retained_disposition" in request:
+    if operation in ("interrupted","core-interrupted") and "retained_disposition" in request:
         fields={**fields,"retained_disposition":"EvidencePointer"}
-    if operation=="core-interrupted" and "return_unavailable_reason" in request:
+    if operation in ("interrupted","core-interrupted") and "return_unavailable_reason" in request:
         fields={**fields,"return_unavailable_reason":"nonblank string"}
     if operation=="amend-staging-schedule" and set(request)-{"amendment"}:
         reject("request_field_invalid","request","amendment only","remove_extra_schedule_fields")

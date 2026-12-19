@@ -5,8 +5,8 @@ import sys
 import unittest
 from pathlib import Path
 
-from harness_evidence_fixture import NativeEvidenceFixture, PREFIX, STATE_REF, WORKFLOW, MODEL, SCRIPTS
-from check_knowledge_targets import canonical_digest, digest_bytes
+from harness_evidence_fixture import NativeEvidenceFixture, PREFIX, STATE_REF, WORKFLOW, OWNER, MODEL, SCRIPTS
+from check_knowledge_targets import digest_bytes
 from knowledge_lifecycle import lifecycle_ref
 from capture_context_observation import analyze
 from check_result_contract import Findings, context_findings
@@ -59,17 +59,16 @@ class ContextObservationFixtureTests(unittest.TestCase):
 
 @unittest.skipUnless(default_live_enabled(), "Harness context observation requires active v6")
 class ContextObservationProducerTests(NativeEvidenceFixture):
-    def prepare_capture(self, transcript, *, status="completed"):
+    def prepare_capture(self, transcript, *, status="completed", owner=OWNER):
         dispatch = self.dispatch("observe-1")
         boundary = {"contract": "knowledge-core-boundary/v1", "workflow_id": WORKFLOW,
             "dispatch": dispatch, "dispatch_id": "observe-1", "role": "tester",
-            "state": "PRE_IMPLEMENT_TESTING", "intent_digest": "b"*64,
-            "attempt_id": canonical_digest({"workflow_id": WORKFLOW, "dispatch_id": "observe-1"})}
+            "state": "PRE_IMPLEMENT_TESTING", "intent_digest": "b"*64, "native_owner": OWNER}
         active = self.store("fixture-observation-boundary", boundary)
         claim = self.claim_pointer(active, boundary)
         self.persist({"workflow_id": WORKFLOW, "execution": {"project_knowledge": {
             "outstanding_boundary": active, "dispatch_claim": claim}}})
-        session = self.chain(active, boundary, claim, status=status, transcript=transcript)
+        session = self.chain(active, boundary, claim, status=status, transcript=transcript, owner=owner)
         return active, boundary, session
 
     def cli(self, active, session, name="context"):
@@ -104,10 +103,10 @@ class ContextObservationProducerTests(NativeEvidenceFixture):
         self.save(terminal, changed)
         admission = lifecycle_ref(WORKFLOW, active, "admitted")
         admitted = json.loads((self.root / admission).read_bytes())
-        # Recreate a consistent chain with another attempt ID; it still cannot
-        # stand in for the attempt identity pinned by the boundary.
-        self.chain(active, boundary, admitted["claim"], attempt_id="c"*64)
-        proc, error, wrong = self.cli(active, session, "foreign-attempt")
+        # Recreate a consistent chain with another owner; it still cannot
+        # stand in for the native owner pinned by the boundary.
+        self.chain(active, boundary, admitted["claim"], owner="c"*64)
+        proc, error, wrong = self.cli(active, session, "foreign-owner")
         self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
         self.assertFalse((self.root / wrong).exists())
 
@@ -216,20 +215,6 @@ class ContextObservationProducerTests(NativeEvidenceFixture):
                 self.assertIn("gate_read_after_work", findings.codes())
                 if model == MODEL:
                     self.assertIn("gate_selection_mismatch", findings.codes())
-
-
-    def test_p1_v004_capture_keeps_child_digest_and_refuses_substituted_attempt(self):
-        active, session_boundary, session = self.prepare_capture(self.transcript())
-        proc, observed, ref = self.cli(active, session)
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertEqual(observed["verdict"], "evidenced")
-        self.assertEqual(observed["session_digest"], digest_bytes(session.read_bytes()))
-        terminal = lifecycle_ref(WORKFLOW, active, "terminal")
-        original = json.loads((self.root / terminal).read_bytes())
-        self.save(terminal, {**original, "child_id": "foreign-child"})
-        proc, error, wrong_ref = self.cli(active, session, "foreign-attempt")
-        self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertFalse((self.root / wrong_ref).exists())
 
 
 if __name__ == "__main__":

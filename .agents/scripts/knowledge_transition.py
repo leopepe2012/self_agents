@@ -506,7 +506,6 @@ def proposal(root, state, request, *, audit=None):
     if event=="plan_revision_ready" and target=="PRE_IMPLEMENT_TESTING":
         result["execution"]["project_knowledge"].pop("direct_revision",None)
     if target == "COMPLETED":
-        settled_frontier(root,state,own_lock=audit.get("publication_lock"),guard=audit.get("publication_guard"))
         final_test(root,state)
         receipt = complete(root,state)
         if not same_reconciliation(receipt, pointer(root,workflow,request["completion"])) or receipt.get("outcome") not in PASS:
@@ -744,12 +743,6 @@ def _publish(root, ref, expected, request, *, update=False):
                 if default_live_enabled():
                     verify_appended(root,state,updated,request,audit,proof,strict=True)
             validate(root,updated,target)
-            from knowledge_operations import link_result
-            if updated["current_state"] == "COMPLETED":
-                from knowledge_recovery import historical
-                historical(root, updated)
-            link_result(root, updated, {"outcome": "ordinary_updated" if update else "transition_published",
-                                        "current_state": updated["current_state"], "transition_authorized": False})
             committed_bytes=canonical_bytes(updated)
             staged = _temporary(target.parent,committed_bytes)
             try:
@@ -773,9 +766,6 @@ def _publish(root, ref, expected, request, *, update=False):
                 if audit.get("advisor_completion"):
                     from advisor_reconciliation_runtime import verify_live_completion
                     verify_live_completion(root,state,updated["execution"]["advisor_reconciliation"],audit["advisor_assessment"])
-                if update and updated["approval"] != state["approval"]:
-                    from knowledge_operations import publish_approval
-                    publish_approval(root, updated)
                 boundary="replace"
                 replace_locked(staged,target,expected)
                 boundary="cleanup"

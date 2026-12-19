@@ -10,9 +10,9 @@ import sys
 from unittest.mock import patch
 from pathlib import Path
 
-from harness_evidence_fixture import (NativeEvidenceFixture, PREFIX, STATE_REF, WORKFLOW, SCRIPTS)
+from harness_evidence_fixture import (NativeEvidenceFixture, PREFIX, STATE_REF, WORKFLOW, OWNER, SCRIPTS)
 from workflow_definition import default_live_enabled
-from check_knowledge_targets import CheckError, canonical_digest, capture_v2_baseline, digest_bytes
+from check_knowledge_targets import CheckError, capture_v2_baseline, digest_bytes
 from knowledge_core import pointer
 from knowledge_lifecycle import lifecycle_ref
 from knowledge_activation import publish_update
@@ -54,8 +54,7 @@ class CorrectionLifecycleTests(NativeEvidenceFixture):
         baseline = self.store("fixture-parent-baseline", capture_v2_baseline(self.root))
         self.parent_boundary = {"contract": "knowledge-core-boundary/v1", "workflow_id": WORKFLOW,
             "dispatch_id": "tester-1", "dispatch": self.dispatch("tester-1"),
-            "state": "PRE_IMPLEMENT_TESTING", "role": "tester",
-            "attempt_id": canonical_digest({"workflow_id": WORKFLOW, "dispatch_id": "tester-1"}),
+            "state": "PRE_IMPLEMENT_TESTING", "role": "tester", "native_owner": OWNER,
             "intent_digest": "b"*64, "baseline": baseline, "allowed_paths": [],
             "tester_plan": plan, "attempt": 1, "slot_id": "parent-slot"}
         self.active = self.store("fixture-parent-boundary", self.parent_boundary)
@@ -215,9 +214,7 @@ class CorrectionLifecycleTests(NativeEvidenceFixture):
 
     def test_vp035_started_without_terminal_holds_and_veto_is_charged(self):
         active, boundary, claim = self.prepare_arm_claim(1)
-        handler = ("import sys; sys.path.insert(0, sys.argv[1]); import tester_stage; "
-                   "raise SystemExit(tester_stage.main(sys.argv[2:]))")
-        result = subprocess.run([sys.executable, "-c", handler, str(SCRIPTS), "close", "--root",
+        result = subprocess.run([sys.executable, str(SCRIPTS / "tester_stage.py"), "close", "--root",
             str(self.root), "--workflow-id", WORKFLOW], capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn("Outstanding correction", result.stdout)
@@ -410,8 +407,7 @@ class OrdinaryReturnCorrectionTests(NativeEvidenceFixture):
                                                         "repository_root": str(self.root)}))
         self.boundary = {"contract": "knowledge-core-boundary/v1", "workflow_id": WORKFLOW,
             "dispatch_id": did, "dispatch": dispatch, "state": "IMPLEMENTATION", "role": "implementer",
-            "attempt_id": canonical_digest({"workflow_id": WORKFLOW, "dispatch_id": did}),
-            "intent_digest": "b"*64, "baseline": baseline,
+            "native_owner": OWNER, "intent_digest": "b"*64, "baseline": baseline,
             "allowed_paths": ["src.py"], "attempt": 1, "slot_id": "parent-slot"}
         self.active = self.store("parent-boundary", self.boundary)
         self.claim = self.claim_pointer(self.active, self.boundary)

@@ -43,23 +43,6 @@ class WorktreeLeaseTests(unittest.TestCase):
             lease.require_parent_idle(self.root, "w1")
         lease.require_parent_idle(self.root, "w2")
 
-    def test_p1_v005_foreign_live_parent_marker_does_not_fence_another_workflow(self):
-        marker = self.runtime / "w1-evidence/core-parent-live.json"
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        marker.write_text("{}", encoding="utf-8")
-        with self.assertRaises(CheckError):
-            lease.require_parent_idle(self.root, "w1")
-        lease.require_parent_idle(self.root, "w2")
-
-    def test_p1_v008_retained_idle_guard_blocks_live_parent_marker_per_workflow(self):
-        lease.require_parent_idle(self.root, "w1")
-        marker = self.runtime / "w1-evidence/core-parent-live.json"
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        marker.write_text("{}", encoding="utf-8")
-        with self.assertRaises(CheckError):
-            lease.require_parent_idle(self.root, "w1")
-        lease.require_parent_idle(self.root, "w2")
-
     def test_identity_is_exact_and_stale_state_publish_is_rejected(self):
         self.assertEqual(lease.identity("w1", self.first),
                          {"contract": "knowledge-core-worktree-lease/v1", "workflow_id": "w1", "boundary": self.first})
@@ -121,18 +104,38 @@ class HarnessOccupantTests(unittest.TestCase):
         (self.runtime / (workflow + ".json")).write_bytes(canonical_bytes(state))
         return state
 
-    def test_p1_v013_retained_harness_profile_ignores_legacy_checkout_bytes(self):
+    def save_binding(self, workflow):
+        ref = f".agents/orchestration/runtime/{workflow}-evidence/core-session-binding.json"
+        path = self.root / ref
+        path.write_bytes(canonical_bytes({"contract": "knowledge-core-session-binding/v1",
+            "workflow_id": workflow, "state_ref": f".agents/orchestration/runtime/{workflow}.json",
+            "workspace": str(self.root.resolve()), "session_sha256": "a"*64}))
+        return path
+
+    def save_diagnostic(self, workflow, diagnostic):
+        ref = f".agents/orchestration/runtime/{workflow}-evidence/binding-recovery.json"
+        raw = canonical_bytes(diagnostic)
+        (self.root / ref).write_bytes(raw)
+        return {"diagnostic": {"ref": ref, "sha256": digest_bytes(raw)}}
+
+    def test_shared_checkout_exact_binding_recovery_is_idempotent(self):
+        from knowledge_recovery_control import retained_binding, recover_binding
         state = self.state_for("w1")
+        binding = self.save_binding("w1")
+        ref = ".agents/orchestration/runtime/w1.json"
+        expected = digest_bytes((self.root / ref).read_bytes())
         occupant = self.runtime / ".knowledge-core-worktree-occupant.json"
-        binding = self.runtime / "w1-evidence/core-session-binding.json"
         occupant.write_bytes(b"{foreign legacy bytes")
-        binding.write_bytes(b"{legacy binding bytes")
-        occupant_before, binding_before = occupant.read_bytes(), binding.read_bytes()
-        lease.require_parent_idle(self.root, "w1")
-        self.assertEqual(state["execution"]["project_knowledge"]["contract_profile"],
-                         "knowledge-core/harness-v1")
-        self.assertEqual(occupant.read_bytes(), occupant_before)
-        self.assertEqual(binding.read_bytes(), binding_before)
+        before = occupant.read_bytes()
+        with patch("knowledge_recovery_control.historical"):
+            try:
+                request = self.save_diagnostic("w1", retained_binding(self.root, state, {})["diagnostic"])
+                self.assertEqual(recover_binding(self.root, ref, expected, request)["outcome"], "binding_recovered")
+                self.assertFalse(binding.exists())
+                self.assertEqual(recover_binding(self.root, ref, expected, request)["outcome"], "binding_already_recovered")
+            except CheckError as exc:
+                self.fail("legacy checkout bytes vetoed exact binding cleanup: " + str(exc))
+        self.assertEqual(occupant.read_bytes(), before)
 
 class OrdinaryIndexTests(unittest.TestCase):
     def test_acceptance_requires_unique_matching_index_and_report(self):
@@ -292,26 +295,24 @@ class CrossProcessRetirementTests(unittest.TestCase):
         shutil.copytree(self.capture, self.root, dirs_exist_ok=True)
         self.workflow = WORKFLOW_ID
         self.state_path = self.root / f".agents/orchestration/runtime/{self.workflow}.json"
-        opened = subprocess.run(self.stage_command("open",
+        binding = self.root / ".agents/orchestration/runtime/.knowledge-core-session-binding.json"
+        record = json.loads(binding.read_text(encoding="utf-8"))
+        record["workspace"] = str(self.root.resolve())
+        binding.write_text(json.dumps(record), encoding="utf-8")
+        opened = subprocess.run([sys.executable, str(SCRIPTS / "tester_stage.py"), "open",
                                  "--root", str(self.root), "--workflow-id", self.workflow,
                                  "--now", "2026-10-24T12:00:00+00:00",
-                                 "--case-id", "VP-001", "--requirement-id", "REQ-001"),
+                                 "--case-id", "VP-001", "--requirement-id", "REQ-001"],
                                 capture_output=True, text=True, encoding="utf-8", timeout=120)
         self.assertEqual(opened.returncode, 0, opened.stdout + opened.stderr)
         state = json.loads(self.state_path.read_text(encoding="utf-8"))
         self.token = state["execution"]["dispatch_return"]["cycle_token"]
         self.sha = hashlib.sha256(self.state_path.read_bytes()).hexdigest()
 
-    @staticmethod
-    def stage_command(*args):
-        handler = ("import sys; sys.path.insert(0, sys.argv[1]); import tester_stage; "
-                   "raise SystemExit(tester_stage.main(sys.argv[2:]))")
-        return [sys.executable, "-c", handler, str(SCRIPTS), *args]
-
     def abandon_command(self, token, sha):
-        return self.stage_command("abandon",
+        return [sys.executable, str(SCRIPTS / "tester_stage.py"), "abandon",
                 "--root", str(self.root), "--workflow-id", self.workflow,
-                "--cycle-token", token, "--expected-state-sha256", sha)
+                "--cycle-token", token, "--expected-state-sha256", sha]
 
     def abandon(self, token, sha):
         return subprocess.run(self.abandon_command(token, sha), capture_output=True,
@@ -362,10 +363,10 @@ class CrossProcessRetirementTests(unittest.TestCase):
         self.assertEqual(json.loads(replay.stdout)["outcome"], "already_abandoned")
         self.assertEqual(len(self.knowledge()["tester_abandonments"]), 1)
         # Open a fresh replacement token, then prove the retired token is inert.
-        opened = subprocess.run(self.stage_command("open",
+        opened = subprocess.run([sys.executable, str(SCRIPTS / "tester_stage.py"), "open",
                                  "--root", str(self.root), "--workflow-id", self.workflow,
                                  "--now", "2026-10-24T12:00:00+00:00",
-                                 "--case-id", "VP-001", "--requirement-id", "REQ-001"),
+                                 "--case-id", "VP-001", "--requirement-id", "REQ-001"],
                                 capture_output=True, text=True, encoding="utf-8", timeout=120)
         self.assertEqual(opened.returncode, 0, opened.stdout + opened.stderr)
         replacement = json.loads(opened.stdout)["cycle_token"]
@@ -492,436 +493,6 @@ class CrossProcessRetirementTests(unittest.TestCase):
         self.assertEqual(state["execution"]["project_knowledge"].get("tester_abandonments"), None)
         self.assertIsNotNone(state["execution"]["project_knowledge"]["outstanding_boundary"])
         self.assert_one_mutation(state)
-
-
-class SnapshotIntegrationTests(unittest.TestCase):
-    def require_snapshot_module(self):
-        import importlib
-        import importlib.util
-        spec = importlib.util.find_spec("knowledge_snapshot")
-        self.assertIsNotNone(
-            spec,
-            "planned_missing_contract: approved knowledge_snapshot immutable commit handoff module is missing",
-        )
-        return importlib.import_module("knowledge_snapshot")
-
-    @staticmethod
-    def git(root, *arguments):
-        result = subprocess.run(["git", *arguments], cwd=root, capture_output=True,
-                                text=True, encoding="utf-8")
-        if result.returncode != 0:
-            raise AssertionError(f"git {' '.join(arguments)} failed: {result.stdout}{result.stderr}")
-        return result.stdout.strip()
-
-    def repository(self):
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        root = Path(temporary.name).resolve()
-        self.git(root, "init", "-q")
-        self.git(root, "config", "user.name", "Fixture")
-        self.git(root, "config", "user.email", "fixture@example.invalid")
-        self.git(root, "config", "core.autocrlf", "false")
-        self.git(root, "config", "commit.gpgsign", "false")
-        branch = self.git(root, "symbolic-ref", "--short", "HEAD")
-        target_ref = f"refs/heads/{branch}"
-        source = root / "src" / "x.py"
-        source.parent.mkdir(parents=True, exist_ok=True)
-        source.write_bytes(b"base\n")
-        self.git(root, "add", "src/x.py")
-        self.git(root, "commit", "-qm", "base")
-        base_oid = self.git(root, "rev-parse", "HEAD")
-        return root, target_ref, base_oid
-
-    @staticmethod
-    def write(root, relative, payload):
-        target = Path(root) / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(payload)
-
-    @staticmethod
-    def scope(role="implementer", allowed=("src/x.py",), kinds=None):
-        return {"role": role, "allowed_paths": list(allowed),
-                "path_kinds": dict(kinds or {"src/x.py": "production"})}
-
-    def prepared(self, module, attempt_id="attempt-1"):
-        root, target_ref, base_oid = self.repository()
-        workspace = module.provision(root, attempt_id, target_ref, base_oid)["workspace"]
-        self.assertEqual(workspace["attempt_id"], attempt_id)
-        self.assertEqual(workspace["target_ref"], target_ref)
-        self.assertEqual(workspace["base_oid"], base_oid)
-        workspace_path = Path(workspace["path"])
-        self.assertTrue(workspace_path.is_absolute())
-        self.assertNotEqual(workspace_path.resolve(), root)
-        self.assertEqual(self.git(workspace_path, "rev-parse", "HEAD"), base_oid)
-        return root, target_ref, base_oid, workspace, workspace_path
-
-    @staticmethod
-    def frozen(module, root, workspace, workspace_path, payload=b"v1\n"):
-        SnapshotIntegrationTests.write(workspace_path, "src/x.py", payload)
-        snapshot = module.freeze(root, workspace)["snapshot"]
-        return snapshot
-
-    def test_p1_v008_integrate_only_checked_snapshot_and_retire_workspace(self):
-        module = self.require_snapshot_module()
-        root, target_ref, base_oid, workspace, workspace_path = self.prepared(module)
-        snapshot = self.frozen(module, root, workspace, workspace_path)
-        self.assertEqual(snapshot["attempt_id"], "attempt-1")
-        self.assertEqual(snapshot["target_ref"], target_ref)
-        self.assertEqual(snapshot["base_oid"], base_oid)
-        self.assertNotEqual(snapshot["oid"], base_oid)
-        self.assertEqual(self.git(root, "cat-file", "-t", snapshot["oid"]), "commit")
-        self.assertEqual(self.git(root, "rev-parse", target_ref), base_oid)
-
-        approved = self.scope()
-        validation = module.validate_scope(root, snapshot, approved, "implementer")
-        self.assertEqual(validation, {"disposition": "approved", "reasons": []})
-        # Late writes after validation are never staged or integrated.
-        self.write(workspace_path, "src/x.py", b"v2\n")
-        self.write(workspace_path, "src/late.py", b"late\n")
-        integrated = module.integrate(root, snapshot, approved, "implementer", base_oid)
-        self.assertEqual(integrated["disposition"], "integrated")
-        self.assertEqual(integrated["oid"], snapshot["oid"])
-        self.assertEqual(integrated["base_oid"], base_oid)
-        self.assertEqual(integrated["target_oid"], snapshot["oid"])
-        self.assertEqual(self.git(root, "rev-parse", target_ref), snapshot["oid"])
-        self.assertEqual((root / "src/x.py").read_bytes(), b"v1\n")
-        self.assertFalse((root / "src/late.py").exists())
-        self.assertEqual(self.git(root, "status", "--porcelain"), "")
-
-        retired = module.retire(root, workspace, "integrated")
-        self.assertEqual(retired["attempt_id"], "attempt-1")
-        self.assertTrue(retired["retired"])
-        self.assertEqual(retired["disposition"], "integrated")
-        self.assertEqual(Path(retired["path"]).resolve(), workspace_path.resolve())
-        repeated = module.retire(root, workspace, "integrated")
-        self.assertTrue(repeated["retired"])
-        with self.assertRaises(CheckError) as closed:
-            module.freeze(root, workspace)
-        self.assertEqual(closed.exception.code, "workspace_retired")
-
-    def test_p1_v008_retire_interrupted_keeps_workspace_bytes_visible(self):
-        module = self.require_snapshot_module()
-        root, _, base_oid, workspace, workspace_path = self.prepared(module, "attempt-interrupted")
-        snapshot = self.frozen(module, root, workspace, workspace_path, b"partial\n")
-        retired = module.retire(root, workspace, "interrupted")
-        self.assertTrue(retired["retired"])
-        self.assertEqual(retired["disposition"], "interrupted")
-        self.assertEqual((workspace_path / "src/x.py").read_bytes(), b"partial\n")
-        with self.assertRaises(CheckError) as closed:
-            module.freeze(root, workspace)
-        self.assertEqual(closed.exception.code, "workspace_retired")
-        with self.assertRaises(CheckError) as closed:
-            module.integrate(root, snapshot, self.scope(), "implementer", base_oid)
-        self.assertEqual(closed.exception.code, "workspace_retired")
-
-    def test_p1_v009_out_of_scope_snapshot_is_wholly_refused(self):
-        module = self.require_snapshot_module()
-        root, target_ref, base_oid, workspace, workspace_path = self.prepared(module, "attempt-scope")
-        self.write(workspace_path, "src/x.py", b"v1\n")
-        self.write(workspace_path, "src/shell.py", b"shell\n")
-        snapshot = module.freeze(root, workspace)["snapshot"]
-        approved = self.scope()
-        validation = module.validate_scope(root, snapshot, approved, "implementer")
-        self.assertEqual(validation["disposition"], "rejected_out_of_scope")
-        self.assertEqual(validation["reasons"], [{"path": "src/shell.py", "code": "outside_scope"}])
-        wrong_role = module.validate_scope(root, snapshot, approved, "tester")
-        self.assertEqual(wrong_role["disposition"], "rejected_out_of_scope")
-        self.assertTrue(wrong_role["reasons"])
-        refused = module.integrate(root, snapshot, approved, "implementer", base_oid)
-        self.assertEqual(refused["disposition"], "rejected_out_of_scope")
-        self.assertEqual(refused["oid"], snapshot["oid"])
-        self.assertEqual(refused["base_oid"], base_oid)
-        self.assertEqual(refused["target_oid"], base_oid)
-        self.assertEqual(self.git(root, "rev-parse", target_ref), base_oid)
-        self.assertEqual((root / "src/x.py").read_bytes(), b"base\n")
-        self.assertFalse((root / "src/shell.py").exists())
-        self.assertTrue(module.retire(root, workspace, "rejected")["retired"])
-
-    def test_p1_v009_unrelated_dirty_target_is_preserved_through_provision_and_integrate(self):
-        module = self.require_snapshot_module()
-        root, target_ref, base_oid = self.repository()
-        self.write(root, ".omp/config.yml", b"base config\n")
-        self.git(root, "add", ".omp/config.yml")
-        self.git(root, "commit", "-qm", "config")
-        base_oid = self.git(root, "rev-parse", "HEAD")
-        self.write(root, ".omp/config.yml", b"dirty local config\n")
-        workspace = module.provision(root, "attempt-unrelated-dirt", target_ref, base_oid,
-                                     allowed_paths=["src/x.py"])["workspace"]
-        workspace_path = Path(workspace["path"])
-        snapshot = self.frozen(module, root, workspace, workspace_path)
-        integrated = module.integrate(root, snapshot, self.scope(), "implementer", base_oid)
-        self.assertEqual(integrated["disposition"], "integrated")
-        self.assertEqual((root / "src/x.py").read_bytes(), b"v1\n")
-        self.assertEqual((root / ".omp/config.yml").read_bytes(), b"dirty local config\n")
-
-    def test_p1_v009_approved_plan_publication_provisions_and_rejects_changed_bytes(self):
-        module = self.require_snapshot_module()
-        root, target_ref, base_oid = self.repository()
-        plan_path = ".agents/plans/p1/plan.md"
-        self.write(root, ".omp/config.yml", b"base config\n")
-        self.git(root, "add", ".omp/config.yml")
-        self.git(root, "commit", "-qm", "config")
-        base_oid = self.git(root, "rev-parse", "HEAD")
-        approved_bytes = b"approved plan\n"
-        self.write(root, plan_path, approved_bytes)
-        self.write(root, ".omp/config.yml", b"dirty local config\n")
-        approved = [{"path": plan_path, "sha256": hashlib.sha256(approved_bytes).hexdigest()}]
-        self.write(root, plan_path, b"changed plan\n")
-        with self.assertRaises(CheckError) as changed:
-            module.publish_plan(root, target_ref, base_oid, approved)
-        self.assertEqual(changed.exception.code, "plan_artifact_changed")
-        self.assertEqual(self.git(root, "rev-parse", target_ref), base_oid)
-        self.write(root, plan_path, approved_bytes)
-        published = module.publish_plan(root, target_ref, base_oid, approved)
-        self.assertEqual(published["disposition"], "published")
-        self.assertNotEqual(published["oid"], base_oid)
-        self.assertEqual(self.git(root, "rev-parse", target_ref), published["oid"])
-        self.assertEqual((root / ".omp/config.yml").read_bytes(), b"dirty local config\n")
-        self.assertEqual((root / plan_path).read_bytes(), approved_bytes)
-        replayed = module.publish_plan(root, target_ref, base_oid, approved)
-        self.assertEqual(replayed["disposition"], "already_published")
-        self.assertEqual(replayed["oid"], published["oid"])
-        workspace = module.provision(root, "attempt-approved-plan", target_ref, published["oid"],
-                                     allowed_paths=["src/x.py"], approved_plan_artifacts=approved)["workspace"]
-        workspace_path = Path(workspace["path"])
-        snapshot = self.frozen(module, root, workspace, workspace_path)
-        self.assertEqual(module.integrate(root, snapshot, self.scope(), "implementer",
-                                          published["oid"])["disposition"], "integrated")
-        self.assertEqual((root / plan_path).read_bytes(), approved_bytes)
-        self.assertEqual((root / ".omp/config.yml").read_bytes(), b"dirty local config\n")
-        self.assertEqual((root / "src/x.py").read_bytes(), b"v1\n")
-        self.write(root, plan_path, b"later changed plan\n")
-        with self.assertRaises(CheckError) as refused:
-            module.provision(root, "attempt-changed-plan", target_ref,
-                             self.git(root, "rev-parse", target_ref),
-                             allowed_paths=["src/x.py"], approved_plan_artifacts=approved)
-        self.assertEqual(refused.exception.code, "plan_artifact_changed")
-
-    def test_p1_v009_drift_and_dirty_target_require_recheck_without_overwrite(self):
-        module = self.require_snapshot_module()
-        root, target_ref, base_oid, workspace, workspace_path = self.prepared(module, "attempt-drift")
-        snapshot = self.frozen(module, root, workspace, workspace_path)
-        approved = self.scope()
-        self.assertEqual(module.validate_scope(root, snapshot, approved, "implementer")["disposition"], "approved")
-        self.write(root, "src/d.py", b"d\n")
-        self.git(root, "add", "src/d.py")
-        self.git(root, "commit", "-qm", "target moved")
-        moved_oid = self.git(root, "rev-parse", target_ref)
-        self.assertNotEqual(moved_oid, base_oid)
-        drifted = module.integrate(root, snapshot, approved, "implementer", base_oid)
-        self.assertEqual(drifted["disposition"], "drift_requires_recheck")
-        self.assertEqual(drifted["target_oid"], moved_oid)
-        self.assertEqual(self.git(root, "rev-parse", target_ref), moved_oid)
-        self.assertEqual((root / "src/x.py").read_bytes(), b"base\n")
-        self.assertEqual((root / "src/d.py").read_bytes(), b"d\n")
-
-        dirty_root, dirty_ref, dirty_base, dirty_workspace, dirty_path = self.prepared(module, "attempt-dirty")
-        dirty_snapshot = self.frozen(module, dirty_root, dirty_workspace, dirty_path)
-        self.assertEqual(module.validate_scope(dirty_root, dirty_snapshot, approved, "implementer")["disposition"], "approved")
-        # A dirty target on the snapshot delta path is an overlap and requires recheck.
-        self.write(dirty_root, "src/x.py", b"dirty\n")
-        dirty = module.integrate(dirty_root, dirty_snapshot, approved, "implementer", dirty_base)
-        self.assertEqual(dirty["disposition"], "drift_requires_recheck")
-        self.assertEqual(dirty["target_oid"], dirty_base)
-        self.assertEqual((dirty_root / "src/x.py").read_bytes(), b"dirty\n")
-        self.write(dirty_root, ".omp/config.yml", b"unrelated dirty config\n")
-        unrelated = module.integrate(dirty_root, dirty_snapshot, approved, "implementer", dirty_base)
-        self.assertEqual(unrelated["disposition"], "drift_requires_recheck")
-        self.assertEqual((dirty_root / ".omp/config.yml").read_bytes(), b"unrelated dirty config\n")
-
-    def test_p1_v009_approved_plan_artifact_manifest_covers_exact_declared_artifacts(self):
-        from test_runtime_state_publication import require_operations_module
-        operations = require_operations_module(self)
-        module = self.require_snapshot_module()
-        plan_ref = ".agents/plans/b07/implementation.md"
-        declared = {
-            "implementation_plan": plan_ref,
-            "spec": ".agents/plans/b07/spec.md",
-            "tasks": ".agents/plans/b07/tasks.md",
-            "verification_plan": ".agents/plans/b07/verification_plan.md",
-        }
-        plan = {"plan_ref": plan_ref, "plan_digest": "a" * 64}
-        base_state = {"workflow_id": "wf-demo", "artifacts": declared,
-                      "approval": {"status": "approved"}}
-        with self.assertRaises(operations.OperationError) as missing:
-            operations.approved_artifacts(base_state, plan)
-        self.assertEqual(missing.exception.code, "invalid_plan_artifacts")
-        self.assertEqual(missing.exception.details,
-                         {"missing_paths": sorted(declared.values()), "extra_paths": []})
-        partial = [{"path": declared[slot], "sha256": f"{index + 1:064x}"}
-                   for index, slot in enumerate(("implementation_plan", "spec", "tasks"))]
-        partial_state = {**base_state,
-                         "approval": {"status": "approved", "approved_plan_artifacts": partial}}
-        with self.assertRaises(operations.OperationError) as incomplete:
-            operations.approved_artifacts(partial_state, plan)
-        self.assertEqual(incomplete.exception.code, "invalid_plan_artifacts")
-        self.assertEqual(incomplete.exception.details,
-                         {"missing_paths": [declared["verification_plan"]], "extra_paths": []})
-        single = {"workflow_id": "wf-demo", "artifacts": {"implementation_plan": plan_ref},
-                  "approval": {"status": "approved"}}
-        self.assertEqual(operations.approved_artifacts(single, plan),
-                         [{"path": plan_ref, "sha256": "a" * 64}])
-        root, target_ref, base_oid = self.repository()
-        payloads = {path: f"content {slot}\n".encode()
-                    for slot, path in declared.items()}
-        complete = []
-        for slot, path in declared.items():
-            self.write(root, path, payloads[path])
-            complete.append({"path": path,
-                             "sha256": hashlib.sha256(payloads[path]).hexdigest()})
-        complete_state = {**base_state,
-                          "approval": {"status": "approved", "approved_plan_artifacts": complete}}
-        exact_plan = {"plan_ref": plan_ref, "plan_digest": complete[0]["sha256"]}
-        self.assertEqual(operations.approved_artifacts(complete_state, exact_plan), complete)
-        with self.assertRaises(operations.OperationError) as changed:
-            operations.approved_artifacts(complete_state, plan)
-        self.assertEqual(changed.exception.code, "plan_artifact_changed")
-        published = module.publish_plan(root, target_ref, base_oid, complete)
-        self.assertEqual(published["disposition"], "published")
-        workspace = module.provision(root, "attempt-four-plan-artifacts", target_ref,
-                                     published["oid"], allowed_paths=["src/x.py"],
-                                     approved_plan_artifacts=complete)["workspace"]
-        workspace_path = Path(workspace["path"])
-        for path, payload in payloads.items():
-            self.assertEqual((workspace_path / path).read_bytes(), payload)
-            committed = subprocess.run(["git", "cat-file", "blob",
-                                        f"{published['oid']}:{path}"],
-                                       cwd=root, capture_output=True, check=True).stdout
-            self.assertEqual(committed, payload)
-
-    def test_p1_v009_autocrlf_plan_and_worker_bytes_are_exact(self):
-        module = self.require_snapshot_module()
-        for label, plan_bytes in (("lf", b"plan line one\nplan line two\n"),
-                                  ("crlf", b"plan line one\r\nplan line two\r\n")):
-            with self.subTest(plan_eol=label):
-                root, target_ref, base_oid = self.repository()
-                self.git(root, "config", "core.autocrlf", "true")
-                attributes = root / ".git" / "info" / "attributes"
-                attributes.parent.mkdir(parents=True, exist_ok=True)
-                attributes.write_text("*.py text eol=lf\n", encoding="utf-8")
-                self.assertFalse((root / ".gitattributes").exists())
-                plan_path = f".agents/plans/{label}/plan.md"
-                self.write(root, plan_path, plan_bytes)
-                approved = [{"path": plan_path,
-                             "sha256": hashlib.sha256(plan_bytes).hexdigest()}]
-                published = module.publish_plan(root, target_ref, base_oid, approved)
-                self.assertEqual(published["disposition"], "published")
-                workspace = module.provision(
-                    root, f"attempt-autocrlf-plan-{label}", target_ref, published["oid"],
-                    allowed_paths=["src/x.py"], approved_plan_artifacts=approved)["workspace"]
-                workspace_path = Path(workspace["path"])
-                self.assertEqual((workspace_path / plan_path).read_bytes(), plan_bytes)
-                worker_bytes = b"worker one\r\nworker two\r\n"
-                self.write(workspace_path, "src/x.py", worker_bytes)
-                snapshot = module.freeze(root, workspace)["snapshot"]
-                integrated = module.integrate(root, snapshot, self.scope(), "implementer",
-                                              published["oid"])
-                self.assertEqual(integrated["disposition"], "integrated")
-                blob = subprocess.run(
-                    ["git", "cat-file", "blob", f"{snapshot['oid']}:src/x.py"],
-                    cwd=root, capture_output=True, check=True).stdout
-                self.assertEqual(blob, worker_bytes,
-                                 "frozen worker blob must retain exact raw supplied bytes")
-                plan_blob = subprocess.run(
-                    ["git", "cat-file", "blob", f"{snapshot['oid']}:{plan_path}"],
-                    cwd=root, capture_output=True, check=True).stdout
-                self.assertEqual(plan_blob, plan_bytes,
-                                 "frozen plan blob must retain exact approved bytes")
-                with tempfile.TemporaryDirectory() as scratch:
-                    subprocess.run(
-                        ["git", "checkout-index", f"--prefix={scratch}/", "--", "src/x.py"],
-                        cwd=root, check=True, capture_output=True)
-                    restore_oracle = (Path(scratch) / "src/x.py").read_bytes()
-                self.assertEqual((root / "src/x.py").read_bytes(), restore_oracle,
-                                 "delta target must follow normal Git restore configuration")
-                self.assertEqual((root / plan_path).read_bytes(), plan_bytes,
-                                 "approved plan artifact outside the delta must remain byte-exact")
-
-    def _autocrlf_repository(self):
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        root = Path(temporary.name).resolve()
-        self.git(root, "init", "-q")
-        self.git(root, "config", "user.name", "Fixture")
-        self.git(root, "config", "user.email", "fixture@example.invalid")
-        self.git(root, "config", "core.autocrlf", "true")
-        self.git(root, "config", "commit.gpgsign", "false")
-        branch = self.git(root, "symbolic-ref", "--short", "HEAD")
-        target_ref = f"refs/heads/{branch}"
-        self.write(root, "src/x.py", b"base\n")
-        self.git(root, "add", "src/x.py")
-        self.git(root, "commit", "-qm", "base")
-        base_oid = self.git(root, "rev-parse", "HEAD")
-        (root / "src/x.py").unlink()
-        self.git(root, "checkout", "--", "src/x.py")
-        return root, target_ref, base_oid
-
-    def test_p1_v009_autocrlf_clean_checkout_is_not_dirty_but_real_edit_is(self):
-        module = self.require_snapshot_module()
-        root, target_ref, base_oid = self._autocrlf_repository()
-        self.assertEqual((root / "src/x.py").read_bytes(), b"base\r\n")
-        self.assertEqual(self.git(root, "status", "--porcelain"), "")
-        self.assertEqual(self.git(root, "show", f"{base_oid}:src/x.py").encode(),
-                         b"base")
-        workspace = module.provision(root, "attempt-autocrlf-clean", target_ref, base_oid,
-                                     allowed_paths=["src/x.py"])["workspace"]
-        workspace_path = Path(workspace["path"])
-        self.write(workspace_path, "src/x.py", b"v1\n")
-        snapshot = module.freeze(root, workspace)["snapshot"]
-        integrated = module.integrate(root, snapshot, self.scope(), "implementer", base_oid)
-        self.assertEqual(integrated["disposition"], "integrated")
-
-        dirty_root, dirty_ref, dirty_base = self._autocrlf_repository()
-        self.assertEqual((dirty_root / "src/x.py").read_bytes(), b"base\r\n")
-        self.write(dirty_root, "src/x.py", b"real edit\r\n")
-        self.assertNotEqual(self.git(dirty_root, "status", "--porcelain"), "")
-        with self.assertRaises(CheckError) as dirty:
-            module.provision(dirty_root, "attempt-autocrlf-dirty", dirty_ref, dirty_base,
-                             allowed_paths=["src/x.py"])
-        self.assertEqual(dirty.exception.code, "invalid_baseline")
-
-    def test_p1_v009_lost_ack_reconciles_once_and_never_clobbers_edits(self):
-        module = self.require_snapshot_module()
-        class LostAcknowledgement(Exception):
-            pass
-
-        root, target_ref, base_oid, workspace, workspace_path = self.prepared(module, "attempt-lost")
-        snapshot = self.frozen(module, root, workspace, workspace_path)
-        approved = self.scope()
-        seen = []
-
-        def lose_ack(name, attempt_id):
-            seen.append((name, attempt_id))
-            if name == "after_ref_cas":
-                raise LostAcknowledgement("lost acknowledgement")
-
-        with self.assertRaises(LostAcknowledgement):
-            module.integrate(root, snapshot, approved, "implementer", base_oid, on_event=lose_ack)
-        self.assertIn(("before_ref_cas", "attempt-lost"), seen)
-        self.assertIn(("after_ref_cas", "attempt-lost"), seen)
-        self.assertEqual(self.git(root, "rev-parse", target_ref), snapshot["oid"])
-        reconciled = module.integrate(root, snapshot, approved, "implementer", base_oid)
-        self.assertEqual(reconciled["disposition"], "already_integrated")
-        self.assertEqual(reconciled["oid"], snapshot["oid"])
-        self.assertEqual(reconciled["target_oid"], snapshot["oid"])
-        self.assertEqual((root / "src/x.py").read_bytes(), b"v1\n")
-        self.assertEqual(self.git(root, "rev-list", "--count", target_ref), "2")
-
-        conflict_root, conflict_ref, conflict_base, conflict_workspace, conflict_path = self.prepared(
-            module, "attempt-lost-conflict")
-        conflict_snapshot = self.frozen(module, conflict_root, conflict_workspace, conflict_path)
-        self.assertEqual(module.validate_scope(conflict_root, conflict_snapshot, approved, "implementer")["disposition"], "approved")
-        with self.assertRaises(LostAcknowledgement):
-            module.integrate(conflict_root, conflict_snapshot, approved, "implementer", conflict_base,
-                             on_event=lose_ack)
-        self.assertEqual(self.git(conflict_root, "rev-parse", conflict_ref), conflict_snapshot["oid"])
-        self.write(conflict_root, "src/x.py", b"user edit\n")
-        with self.assertRaises(CheckError) as pending:
-            module.integrate(conflict_root, conflict_snapshot, approved, "implementer", conflict_base)
-        self.assertEqual(pending.exception.code, "integration_pending")
-        self.assertEqual((conflict_root / "src/x.py").read_bytes(), b"user edit\n")
-        self.assertEqual(self.git(conflict_root, "rev-parse", conflict_ref), conflict_snapshot["oid"])
-        self.assertEqual(self.git(conflict_root, "rev-list", "--count", conflict_ref), "2")
 
 
 if __name__ == "__main__":

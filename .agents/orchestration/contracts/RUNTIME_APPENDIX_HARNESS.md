@@ -7,14 +7,16 @@ do not apply to S.
 
 ## Harness profile admission and correction
 
-`knowledge-core/harness-v1` is distinct from [S](./RUNTIME_APPENDIX_S.md#s-flexible-guard-profile-creation-disabled).
-`HARNESS_ENROLLMENT_ENABLED` remains false. Fresh unmarked workflows stay unprofiled as shipped; the
-[local S trial](./RUNTIME_APPENDIX_S.md#local-trial-and-drain) never enables Harness. Pinned operations
-remain subject to the [host lifecycle](./RUNTIME_CONTRACT.md#default-v6-core-lifecycle), including
-cross-workflow path conflicts and terminal audit. R0 installed acceptance/restart (TASK-013) and explicit
-default activation/restart (TASK-017) need separate authorization. Drain before downgrade; retain evidence.
+`knowledge-core/harness-v1` is a separate raw profile, distinct from [S](./RUNTIME_APPENDIX_S.md#s-flexible-guard-profile-creation-disabled). `HARNESS_ENROLLMENT_ENABLED` remains false. Fresh unmarked workflows stay unprofiled as shipped; the [local S trial](./RUNTIME_APPENDIX_S.md#local-trial-and-drain) never enables Harness. Existing pinned harness instances continue every prepare/arm/claim/resolve/commit/correction/refusal/transition/complete/release/recovery operation when enrollment is off. R0 readers/diagnostics are staged only: installed acceptance/restart (TASK-013) and explicit default activation/restart (TASK-017) need separate authorization. Rollback switches enrollment off and drains/releases existing instances before downgrading below this reader. Never delete old evidence to downgrade.
 
-Route corrections by original parent attempt, exact boundary, claim, admission and started
+Independent workflows may share a primary or linked Git checkout. Bootstrap and replay use workflow locks,
+not linked topology, occupancy scans or cancellation quarantine. Preserve legacy state pins and evidence;
+never consult, replace or delete a checkout occupant, lease or Git identity file for admission or release.
+A cancelled workflow's edits remain in the tree. Sharing does not isolate concurrent edits or establish attribution.
+
+One main session selects one workflow. Bind and terminal release verify the actual session and effective
+owner; see [confirmed takeover](./RUNTIME_APPENDIX_RECOVERY.md#confirmed-main-session-takeover).
+Route corrections by selected parent or registered dispatch, exact boundary, claim, admission and started
 child identity. Ambiguity, nested execution and writes outside the correction allocation refuse.
 
 Harness POST tester attempt 2 may use an unreserved ID only in TESTING after an accepted designated writer
@@ -55,9 +57,10 @@ validator always resolves, whose raw value is not a workspace-relative POSIX pat
 no correction can supply it, so `core-correction-prepare` refuses `correction_ineligible` and `core-uncorrectable`
 settles the parent as `uncorrectable_return` through its stage BLOCKED edge with the blocker recorded. Unsafe
 (symlink, reparse point, non-regular), unreadable, unclassified or otherwise unproved evidence holds the
-parent (`correction_uncertain`, diagnostic `unclassified_or_unproved`). Inspect the original attempt;
-follow [recovery](./RUNTIME_APPENDIX_RECOVERY.md#interrupted-work-and-retained-evidence) or quarantine
-unverifiable evidence. No redispatch or new execution route exists from a held, claimed tester boundary. `core-correction-prepare` can report
+parent (`correction_uncertain`, diagnostic `unclassified_or_unproved`); its only exit is existing parent
+recovery: `core-recovery-status`, then `core-record-partial` and exact baseline restoration when `unreconciled_paths`
+is nonempty, then `core-interrupted`, or quarantine-successor when ownership cannot be verified. No redispatch
+or new execution route exists from a held, claimed tester boundary. `core-correction-prepare` can report
 `correction_policy` without changing persisted boundary schema. No automatic report edits, inferred assertions,
 or test verdict changes. Tester correction revalidates current phase/cycle, pinned plan, inputs and original
 referenced evidence at claim, resolution and corrected selection; drift refuses rather than settling an invalid

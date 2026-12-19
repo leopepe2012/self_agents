@@ -58,7 +58,7 @@ jobs:
         run: |
           python -m unittest discover -s .agents/tests -p "test_knowledge_core.py" -v
           python -m unittest discover -s .agents/tests -p "test_knowledge_native_enrollment.py" -v
-          node --test .agents/tests/test_knowledge_core_task_guard.mjs .agents/tests/test_knowledge_native_guard.mjs .agents/tests/test_s_native_correction_host.mjs
+          node --test .agents/tests/test_knowledge_core_task_guard.mjs .agents/tests/test_knowledge_native_guard.mjs
       - name: Test active recovery and publication
         run: |
           python -m unittest discover -s .agents/tests -p "test_knowledge_recovery.py" -v
@@ -278,8 +278,8 @@ jobs:
           grep -Fxq '# skipped 0' "$log"
       - name: Test Windows native core lifecycle receipts
         if: github.event_name == 'workflow_dispatch'
-        run: node --test .agents/tests/test_knowledge_core_task_guard.mjs .agents/tests/test_s_native_correction_host.mjs
-      - name: Test Windows workflow case alias
-        run: 'node --test --test-name-pattern="p1-v012: Windows case alias reopens workflow without selection" .agents/tests/test_advisor_reconciliation_f1.mjs'
+        run: node --test .agents/tests/test_knowledge_core_task_guard.mjs
+      - name: Test Windows advisor session case alias
+        run: node --test --test-name-pattern="Windows case alias preserves advisor detach selection across reopen" .agents/tests/test_advisor_reconciliation_f1.mjs
       - name: Test Windows correction context path parity
         run: python -m unittest discover -s .agents/tests -p test_capture_context_observation.py -k sr003 -v

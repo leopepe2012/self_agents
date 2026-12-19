@@ -100,7 +100,7 @@ def _pending_correction(workflow, k):
     return pending
 
 
-def _native_claim(root, workflow, state, k, attempt_id, pending):
+def _native_claim(root, workflow, state, k, owner, pending):
     from knowledge_core import CLAIM, MUTATION, REVIEW, pointer, require_claim
     from knowledge_lifecycle import inspect_lifecycle
 
@@ -110,15 +110,16 @@ def _native_claim(root, workflow, state, k, attempt_id, pending):
     active = mutation if mutation is not None else review
     boundary = pointer(root, workflow, active)
     claim = require_claim(root, workflow, k, active, boundary)
-    # A correction has a distinct physical attempt and inherits only its parent's approval.
+    # Only the original dispatch pins the entry and recovery epoch; its child inherits them.
     if (boundary.get("contract") != (MUTATION if mutation is not None else REVIEW)
-            or boundary.get("workflow_id") != workflow or boundary.get("approval_snapshot") != state["approval"]
+            or boundary.get("workflow_id") != workflow or boundary.get("native_owner") != owner
             or boundary["state"] != state["current_state"] or boundary["role"] != state["active_agent"]
             or (review is not None) != (boundary["role"] == "code_reviewer")
             or type(boundary.get("entry_sequence")) is not int or boundary["entry_sequence"] != len(state["history"])
-            or (not pending and boundary.get("attempt_id") != attempt_id)):
+            or (k.get("recovery_authority") and (type(boundary.get("owner_epoch")) is not int
+                                                or boundary["owner_epoch"] != len(k.get("owner_transfers", []))))):
         refuse("Native lifecycle claim frontier changed")
-    chain = inspect_lifecycle(root, workflow, active, boundary, claim)
+    chain = inspect_lifecycle(root, workflow, active, boundary, claim, owner=owner)
     if pending:
         from knowledge_return_correction import BOUNDARY
         dispatch, index, child_ref = pending
@@ -130,8 +131,7 @@ def _native_claim(root, workflow, state, k, attempt_id, pending):
                 or child.get("dispatch_id") != f"{dispatch}-c{index}"
                 or not boundary.get("slot_id")
                 or any(child.get(field) != boundary[field]
-                       for field in ("role", "state", "intent_digest", "slot_id"))
-                or child.get("parent_attempt_id") != boundary["attempt_id"] or child.get("attempt_id") != attempt_id
+                       for field in ("role", "state", "intent_digest", "slot_id", "native_owner"))
                 or "correction_head" not in child or child["correction_head"] != k.get("correction_head")
                 or chain["status"] != "completed" or child.get("parent_lifecycle") != chain):
             refuse("Native correction differs from completed parent or charged lineage")
@@ -141,17 +141,17 @@ def _native_claim(root, workflow, state, k, attempt_id, pending):
         if pointer(root, workflow, claim) != {"contract": CLAIM, "workflow_id": workflow, "boundary": active,
                                               "dispatch_id": child["dispatch_id"], "intent_digest": child["intent_digest"]}:
             refuse("Native correction claim differs from charged child")
-        chain = inspect_lifecycle(root, workflow, active, boundary, claim)
+        chain = inspect_lifecycle(root, workflow, active, boundary, claim, owner=owner)
     return active, boundary, claim, chain
 
 
-def _parent_record(state, attempt_id, active, claim, started, call_id):
+def _parent_record(state, owner, active, claim, started, call_id):
     if claim and state["active_agent"] not in ("implementer", "code_reviewer"):
         refuse("Claimed role cannot hold a parent marker")
     entry = digest_bytes(json.dumps(state["history"][-1] if state["history"] else None,
                                     ensure_ascii=False, separators=(",", ":")).encode())
     return {"contract": "knowledge-core-parent/v1", "workflow_id": state["workflow_id"],
-            "attempt_id": attempt_id, "state": state["current_state"], "role": state["active_agent"],
+            "owner": owner, "state": state["current_state"], "role": state["active_agent"],
             "entry": entry, "claim": claim, "boundary": active, "id": started["child_id"],
             "session_sha256": started["session_sha256"], "call_id": call_id}
 
@@ -162,7 +162,7 @@ def publish_flex_native(root, request):
     from runtime_state_publication import lock_path, read_expected_state
     from workflow_definition import s_profile, requires_default
     from knowledge_core import pointer
-    from knowledge_lifecycle import lifecycle_ref
+    from knowledge_lifecycle import current_binding, lifecycle_ref
     from knowledge_bootstrap import _sync_dir
     workflow = request["workflow_id"]
     valid_workflow_id(workflow)
@@ -185,9 +185,9 @@ def publish_flex_native(root, request):
         if (state.get("workflow_id") != workflow or not requires_default(state)
                 or not s_profile(k) or state.get("status") != "running"):
             refuse("Native publication requires pinned live S delivery")
-        attempt_id = request.get("attempt_id")
-        if not isinstance(attempt_id, str) or not attempt_id.strip():
-            refuse("Native publication requires an exact attempt")
+        binding = current_binding(root, workflow)
+        if not binding or binding["session_sha256"] != request["owner"]:
+            refuse("Native publication differs from bound owner")
         value = request["value"]
         operation = request["operation"]
         if operation == "parent-terminal":
@@ -200,19 +200,17 @@ def publish_flex_native(root, request):
             pending = _pending_correction(workflow, k)
             if pending:
                 # The guard echoes the marker it read, so byte equality alone cannot prove its origin.
-                active, _, claim, chain = _native_claim(root, workflow, state, k, attempt_id, pending)
+                active, _, claim, chain = _native_claim(root, workflow, state, k, request["owner"], pending)
                 if not chain.get("terminal"):
                     refuse("Parent cleanup requires terminal correction lifecycle")
                 admission = pointer(root, workflow, chain["admission"])
                 started = pointer(root, workflow, chain["started"])
-                if value != _parent_record(state, attempt_id, active, claim, started, admission["tool_call_id"]):
+                if value != _parent_record(state, request["owner"], active, claim, started, admission["tool_call_id"]):
                     refuse("Parent cleanup differs from correction invocation")
             elif value.get("claim"):
                 from knowledge_lifecycle import inspect_lifecycle
                 boundary = pointer(root, workflow, value["boundary"])
-                if value.get("attempt_id") != attempt_id or boundary.get("attempt_id") != attempt_id:
-                    refuse("Parent cleanup differs from the original attempt")
-                chain = inspect_lifecycle(root, workflow, value["boundary"], boundary, value["claim"])
+                chain = inspect_lifecycle(root, workflow, value["boundary"], boundary, value["claim"], owner=request["owner"])
             elif (value.get("role") != "planner" or state["active_agent"] != "planner"
                   or value.get("state") != state["current_state"] or k.get("dispatch_claim")
                   or k.get("outstanding_boundary") or k.get("expected_review")):
@@ -226,14 +224,14 @@ def publish_flex_native(root, request):
             return {"published": True}
         pending = _pending_correction(workflow, k)
         if operation == "lifecycle":
-            active, boundary, claim, chain = _native_claim(root, workflow, state, k, attempt_id, pending)
+            active, boundary, claim, chain = _native_claim(root, workflow, state, k, request["owner"], pending)
             phase = request["phase"]
             ref = lifecycle_ref(workflow, active, phase)
             if phase in ("admitted", "vetoed"):
                 expected = {"contract": "knowledge-core-native-" + ("admission" if phase == "admitted" else "veto") + "/v1",
                             "workflow_id": workflow, "boundary": active, "claim": claim,
                             "dispatch_id": boundary["dispatch_id"], "role": boundary["role"],
-                            "state": boundary["state"], "attempt_id": attempt_id,
+                            "state": boundary["state"], "owner": request["owner"],
                             "tool_call_id": value.get("tool_call_id"), "index": 0}
                 if phase == "vetoed":
                     if (chain["status"] not in ("unknown", "vetoed")
@@ -274,7 +272,7 @@ def publish_flex_native(root, request):
         elif operation == "parent":
             ref = prefix + "core-parent-live.json"
             if pending or k.get("outstanding_boundary") or k.get("expected_review") or k.get("dispatch_claim"):
-                active, _, claim, chain = _native_claim(root, workflow, state, k, attempt_id, pending)
+                active, _, claim, chain = _native_claim(root, workflow, state, k, request["owner"], pending)
                 if chain["status"] != "started":
                     refuse("Parent creation requires started lifecycle")
                 started = pointer(root, workflow, chain["started"])
@@ -286,7 +284,7 @@ def publish_flex_native(root, request):
                     refuse("Unclaimed parent requires sanctioned planner context")
                 started = {"child_id": value.get("id"), "session_sha256": value.get("session_sha256")}
                 call_id = value.get("call_id")
-            expected = _parent_record(state, attempt_id, active, claim, started, call_id)
+            expected = _parent_record(state, request["owner"], active, claim, started, call_id)
             if (value != expected
                     or not isinstance(value["id"], str) or not value["id"]
                     or not isinstance(value["session_sha256"], str) or len(value["session_sha256"]) != 64
@@ -303,8 +301,7 @@ def publish_flex_native(root, request):
                     refuse("Delegation requires active parent claim")
                 b = pointer(root, workflow, active)
                 if (set(value) != {"contract", "workflow_id", "parent_id", "child_id", "parent_tool_call_id", "claim", "allowed_paths"}
-                        or parent.get("attempt_id") != attempt_id or b.get("attempt_id") != attempt_id
-                        or parent.get("role") != "implementer"
+                        or parent.get("owner") != request["owner"] or parent.get("role") != "implementer"
                         or parent.get("state") != state["current_state"] or b.get("entry_sequence") != len(state["history"])
                         or value.get("parent_id") != parent["id"] or value.get("claim") != parent["claim"]
                         or value.get("contract") != "knowledge-core-delegated-writer/v1"
@@ -333,7 +330,7 @@ def publish_flex_native(root, request):
                     parent = strict_json(evidence_bytes(root,parent_ref),parent_ref,"core_worktree_lease_invalid")
                     if (not active or k.get("dispatch_claim") != reservation["claim"]
                             or parent.get("claim") != reservation["claim"] or parent.get("boundary") != active
-                            or parent.get("id") != reservation["parent_id"] or parent.get("attempt_id") != attempt_id):
+                            or parent.get("id") != reservation["parent_id"] or parent.get("owner") != request["owner"]):
                         refuse("Writer terminal no longer belongs to the active parent")
         else:
             refuse("Unknown native publication operation")

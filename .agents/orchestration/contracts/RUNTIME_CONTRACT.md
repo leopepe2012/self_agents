@@ -5,7 +5,7 @@ Never validate against the backup archive.
 
 ## Select before acting
 
-Use workflow and definition, legitimate pristine profile choice before bootstrap, or the validated existing
+Use workflow and definition, legitimate pristine selection **before bind**, or the validated existing
 `execution.project_knowledge.contract_profile`. Apply `workflow_definition.py` identity and capability relations,
 current state, next transition and intended operation. Before creating data read every matching procedure in
 full with this core. These are orchestrator-only. Never infer identity from current flags. Refuse unknown or
@@ -14,7 +14,7 @@ mixed identities; preserve evidence and hold on missing, uncertain or unreadable
 - [Legacy and rehearsal](./RUNTIME_APPENDIX_LEGACY.md): Historical/v5 validation, pilot, requested preview, enforcement or consumption rehearsal, or pinned native H. Never enroll or execute a v5 pilot on v6.
 - [Harness](./RUNTIME_APPENDIX_HARNESS.md): Pinned Harness, proposed admission or occupancy, observation or correction. No fresh enrollment. Harness correction limits do not apply to S.
 - [S operations](./RUNTIME_APPENDIX_S.md): load before any attempt with an S pin, explicit S request or local `.s-rollout.local` control (including implicit default). Creation disabled as shipped. Keep raw gate results distinct from effective gates.
-- [Advanced recovery](./RUNTIME_APPENDIX_RECOVERY.md): Before status/history investigation, interruption, no-start, partial work, unresolved claim, ambiguous publication, marker/lock repair, abnormal hold or quarantine. Never infer cessation or retry automatically.
+- [Advanced recovery](./RUNTIME_APPENDIX_RECOVERY.md): Before optional enrollment (even before bind), status/history investigation, interruption, no-start, partial work, unresolved claim, ambiguous publication, parent/lock repair, transfer, abnormal hold, quarantine or exceptional release. No automatic retry, release or transfer. Never infer cessation.
 
 ## Workflow and Runtime Contract Validation
 
@@ -49,7 +49,7 @@ python -m unittest discover -s .agents/tests -p "test_workflow_lifecycle_smoke.p
 Test-only `WorkflowLifecycle` replays legal, illegal, ambiguous and guarded Markdown events including
 persistence/resume. `validate_runtime_state.validate_model_state` checks model snapshots. This structural
 evidence cannot prove core/native completion. Use active_v6 integration and full persisted validation for
-bootstrap, attempts, policy, provenance and terminal evidence. The harness neither dispatches nor runs production
+bootstrap, binding, policy, provenance and terminal evidence. The harness neither dispatches nor runs production
 workflows. Neither validator executes workflows, generates models or replaces manual semantic review.
 None infer business guards. CI runs both validators, smoke and `validate_agent_contracts.py`.
 
@@ -64,9 +64,14 @@ After selection:
 
 1. Read the workflow Markdown file for intent and flow.
 2. Load the referenced `state-model.md` as the authoritative state and transition definition and load that workflow's `runtime-state.schema.json`.
-3. For definition-6 delivery follow [the host lifecycle](#default-v6-core-lifecycle). `create_workflow` materializes the embedded template with fresh ID and timestamp in `.agents/orchestration/runtime/<workflow_id>.json` (ignored, untracked). The null policy is only a setup placeholder. Submit `bootstrap-publish` with `{}` and the returned revision before any child. Validate the initialized record with `validate_runtime_state.py --state <path>`. Missing capability or failed bootstrap blocks setup; no manual substitute.
-4. For other workflows preserve the embedded template's schema version, unique ID, workflow name, initial state, active agent, approval requirements, status and timestamp. Validate schema and semantics before use.
-5. Before resume inspect by ID and validate persisted state. Follow [definition-version rules](./TESTING_CONTRACT.md#definition-version-resume-and-migration); never change a running definition. The sessionless cutover requires fresh records, not migration or reinterpretation of old runtime bytes.
+3. Create a runtime state instance from the embedded runtime-state template, preserving `runtime_schema_version`.
+4. Assign a unique non-empty `workflow_id`, preserve the workflow `name` exactly, and set `metadata.updated_at`.
+5. Ensure `active_agent`, `approval.required`, and `status` are consistent with the initial state.
+6. Validate the initialized instance against the workflow runtime-state schema and state-model semantics. For v6 delivery only, the fresh template's null policy is a setup placeholder, not a valid persisted resume record.
+7. Store the initial JSON at `.agents/orchestration/runtime/<workflow_id>.json`. For v6 delivery the path must be canonical, ignored and untracked. Invoke `knowledge_core_bind` before any child, then run `validate_runtime_state.py --state <path>` on the initialized bound record. No direct rewrite or manual substitute for failed bootstrap.
+8. **F1 opt-in (new managed workflows only):** for explicit `execution.advisor_reconciliation.mode: checkpoint`, before first child dispatch persist canonical `ledger_ref`, then call `advisor_checkpoint_bind({workflow_id: '<id>'})` from the live OMP main session. Require `bound` or `already_bound`. Never supply a session path or user-written inventory manifest. Missing/failed bind blocks setup, not zero concerns. Native write/edit may auto-bind. Shell/Python/MCP writes require this bootstrap tool. DIRECT, existing `observe` and legacy workflows are unaffected. F1 stays opt-in pending F2/F3 and installed OMP smoke validation.
+9. Before resume validate persisted state with `validate_runtime_state.py --state <path>` or equivalent. Schema/version/semantic mismatch (including missing/stale nonterminal `workflow_definition_version`) blocks until explicit migration or repair. Before definition-version resume or migration read and apply [Definition-version resume and migration](./TESTING_CONTRACT.md#definition-version-resume-and-migration).
+10. Never change a running workflow's definition. Keep instance data only in runtime state and artifacts.
 
 ## PRE partition runtime trace (dormant)
 
@@ -88,27 +93,39 @@ Validate each subagent proposal against the current state's events and guards (s
 Persisted `runtime_schema_version` is independent of Markdown `schema_version`. Never silently rewrite or
 coerce versions. Explicit migration must preserve history, approvals, artifact refs and unresolved blockers.
 
-## Advisor reconciliation
+## Advisor reconciliation and session escape
 
-Only explicit `advisor_mode: checkpoint` at creation opts in. Bootstrap pins the canonical workflow ledger
-and completion policy. Follow the [advisor contract](./ADVISOR_RECONCILIATION.md) for warnings, original
-review attribution, assessment and individual debt. Stop surfaces pending questions without changing workflow
-history or vetoing on advisor grounds. Reopen by workflow ID. Silence or resolve intent is not disposition;
-deferred never means passed. Keep independent core, native, role, approval and write guards.
+The canonical [advisor contract](./ADVISOR_RECONCILIATION.md) defines two-sided `workflow_session_detach`, durable independent session inventory, D1–D5/D5b warn-and-record routing, the raw checker, fresh-only `advisor-completion/v1` enrollment and exact completion/debt evidence. Detach changes selection only; it retains ownership, leases, callbacks and evidence. A detached unresolved workflow or uncertain binding still excludes a successor writer in this checkout.
+
+All advisor dispatch diagnostics are non-veto; core/native/role/write checks remain independent and committed
+core admission occurs once. Raw missing-proof detection stays intact. Stop never collects, writes a ledger/history
+or returns an advisor veto: surface the question, persist its external pending-session notice, and expose
+inventory on reopen. Installed visibility and continuation remain acceptance gates, not claims made by console
+logging.
+
+Fresh A creation is disabled operationally until coordinated reader deployment, writer quiescence, authorized
+restart and installed acceptance. Only pristine definition-6 feature/bug/quick checkpoint/enforce enrollment
+may pin it through bootstrap. Existing unprofiled, S, Harness and pinned-v5 records retain their old
+completion proof. No migration, default flip or fresh S activation. Raw `check` and enforce certification
+behavior are unchanged. A ordinary `advisor_decision` is exclusive to `review_accepted → COMPLETED` and validates
+exact assessment, original eligibility, per-item recorded user approval, retained closure and final-report/state
+debt parity. Silence or resolve intent leaves state unchanged without BLOCKED or a waiting lock. Deferred
+never means passed.
 
 ## Read-only runtime exit inventory
 
 At handoff, report a timestamped inventory, not a committed list or a recovery execution:
 
-1. Enumerate **every** top-level runtime JSON, including dot-prefixed controls. Record raw SHA-256, identity, definition/profile, state/status and evidence namespace; distinguish controls from workflow instances.
-2. Compare `inspect` with retained attempts, operation results, snapshot dispositions, publication locks, live parent/writer, pending review, active/correction boundary and claim, planner/partial recovery, dispatch-return token/verdict and blockers. Cite exact refs/hashes. Missing or unreadable proof is uncertainty, not absence.
-3. Distinguish active delivery, genuine unresolved holds and terminal residual text. Neither terminal workflow status nor timestamps settle a retained claim or live marker.
+1. Enumerate **every** top-level runtime JSON, including dot-prefixed workspace lease, occupant or binding records. Record raw SHA-256, identity, definition/profile, state/status and evidence namespace; distinguish controls from workflow instances. Do not freeze a historical count.
+2. Reconcile each workflow's retained evidence with workspace locks/guards, lease/occupant, original/effective binding owner, live parent/writer, pending review, active/correction boundary and claim, planner/partial recovery, dispatch-return token/verdict and blocker. Cite exact refs/hashes. Missing/unreadable proof is uncertainty, not absence.
+3. Distinguish the active delivery, genuine unresolved holds and terminal residual blocker text. A terminal status alone never settles a retained claim or live marker. Read exact referenced evidence; do not infer owner, cessation or eligibility from filenames, PID age or timestamps.
 4. For every row give inclusion/exclusion reason, uncertainty, next individually authorized action and prerequisites. PREPARE_CODEBASE/PRE_IMPLEMENT_TESTING/IMPLEMENTATION/TESTING may use their existing genuine operational blocker/resume. CODE_REVIEW/REMEDIATION have no direct BLOCKED resume: preserve the diagnostic, settle existing lifecycle/recovery, obtain fresh exact user confirmation at the settled frontier, then use existing `cancelled → CANCELLED`. Already BLOCKED uses only its legal recorded route.
-5. Preserve uncertain work. Isolate any separately approved successor in another physical checkout. Never inherit unfinished changes, manufacture a rejected return, force resume, migrate a profile or execute exits as part of inventory.
+5. If unsettled or uncertain, retain/quarantine, detach session selection if independently provable, and isolate a separately approved successor in another physical checkout. Never inherit unfinished changes, manufacture a rejected return, force resume, migrate a profile or execute old-instance exits as part of inventory.
 6. Rehash snapshots at the end and reconcile changed rows. A waiting dispatch-return or old cancellation message is not fresh current-frontier proof. Report hold/unknown if settlement or lock reconciliation remains unproven.
 
 See the three delivery state models and [settled cancellation](#admission-refusal-and-settled-cancellation)
-for topology and evidence. Inventory is observation, not cancellation, retry or migration authority.
+for exact existing topology/evidence. The inventory is observation, not cancellation, retry, release, ownership-transfer
+or migration authority.
 
 ## Metadata Contract
 
@@ -332,8 +349,8 @@ to increase `slo_minutes`, with `slo_scope_reason` citing approval. Below-defaul
 
 Orchestrator duties:
 
-1. Before PRE or TESTING spawn use `tester_stage` with `argv` starting `["open","--workflow-id","<id>"]` and assigned cases/requirements. Persist state, dispatch time, SLO (explicit default unless adjusted) and reason.
-2. Whenever control returns while open run `python .agents/scripts/check_stage_clock.py --root <workspace> --workflow-id <id> --json`. After attempt reconciliation and report publication use `tester_stage` with `close` and the same workflow ID; it checks and records `checked_at`, plus `returned_at`, `elapsed_minutes` and final `status` on delivery.
+1. Before PRE or TESTING spawn run `python .agents/scripts/tester_stage.py open --root <workspace> --workflow-id <id>` with assigned cases/requirements. Persist state, dispatch time, SLO (explicit default unless adjusted) and reason.
+2. Whenever control returns while open run `python .agents/scripts/check_stage_clock.py --root <workspace> --workflow-id <id> --json`. On return run `python .agents/scripts/tester_stage.py close --root <workspace> --workflow-id <id>`; it checks and records `checked_at`, plus `returned_at`, `elapsed_minutes` and final `status` on delivery.
 3. On `exceeded` append `{at, elapsed_minutes, slo_minutes, action: surfaced_to_user, decided_by: user}` and notify at next interaction. Only the user decides wait, abort or re-dispatch, never the clock.
 
 Use ISO-8601 with explicit offset. Without `stage_clock` use latest history timestamp targeting current state;
@@ -378,11 +395,10 @@ stage SLO above. Extend scope only via `stage_clock.slo_minutes` and its reason 
 7. Stale/absent sidecar and silent probe: record `status: dispatch_lost` and `execution.blocker` as `{classification: environment_or_tooling, cause: dispatch_lost, detail: <evidence>, resume_target: TESTING | PRE_IMPLEMENT_TESTING}`. Enter `BLOCKED` via `testing_blocked` / `pre_testing_blocked` without relaxing obligations or guards. User decides `resume_testing` / `resume_pre_testing`.
 8. Record late superseded reports (including after `dispatch_lost`) in metadata or report history. Never auto-apply or transition on them.
 
-Both checkers are read-only. In all v6 procedures, `tester_stage.py open|close|abandon` denotes the
-`tester_stage` host tool with those arguments in `argv`, omitting `--root`, never standalone CLI writes.
+Both checkers are read-only. The orchestrator persists via `tester_stage.py`:
 `tester_stage.py` writes only `execution.stage_clock`, `execution.dispatch_return`, and `metadata.updated_at`, plus protected S open/abandonment identity per the [retirement procedure](./RUNTIME_APPENDIX_S.md#waiting-tester-retirement).
 The orchestrator alone decides and records `status: handle_lost | dispatch_lost`, `triage`, `escalations`
-and transitions. Missing host capability blocks v6; manual fallback is for pinned legacy workflows only.
+and transitions. If the script cannot run, record the same fields manually and validate with `validate_runtime_state.py --state`.
 
 Core v6 close requires a valid canonical phase report, required PRE manifest, current cycle, approved inputs
 and report evidence. Missing/stale reports stay undelivered. Diagnose expected artifact/token without success
@@ -440,145 +456,49 @@ Pruning is manual and opt-in. The orchestrator may suggest it only after termina
 
 ## Default v6 core lifecycle
 
-Any actual main may continue a workflow from its canonical checkout. The ID locates state; it grants
-no permission. Check current phase, role, approval, evidence, holds and scope at each operation.
-Standalone review and DIRECT are not core deliveries. No pilot fallback.
+For every new definition-6 feature, bug or quick-update delivery, before first task run OMP
+`knowledge_core_bind({workflow_id: '<id>'})`. Require `bound` or `already_bound` and persisted validation.
+The tool checks bootstrap and retains actual main-session/workspace binding independently of advisor enrollment.
+For a stopped owner, use [confirmed takeover](./RUNTIME_APPENDIX_RECOVERY.md#confirmed-main-session-takeover)
+from an interactive main, not an automatic rebind. Checkpoint/enforce workflows cannot use this route.
+If unavailable, fail closed. Never substitute pilot or raw legacy checks. No native v6 subpilot, DIRECT or
+standalone review binding. Production adoption requires F05 installed acceptance and separate release approval.
 
-### Host adapter contract
+After binding use only owner-specific CAS publishers. Before core stage entry complete checked scope, plan,
+approval and intent, then use `knowledge_runtime.py --phase transition-publish --expected-state-sha256 <raw-state-sha> --core-request <ignored-request-ref>`.
+Supply `event`, `target`, immutable `decision` pointer and, only for completion, `completion` pointer from core-complete.
+The `orchestrator-transition-decision/v1` records workflow_id, from_state, event, to_state, guard, rationale,
+evidence (nonempty immutable pointers) and approval_ref for explicit user approval. The orchestrator evaluates
+semantics. Neither pointer nor result-contract exit proves a guard. Publisher checks topology, current evidence,
+resolved return and current delivered tester report, validates candidate and replaces once by CAS. Publish
+completion and terminal fields together. Normal validation uses the same evidence reader.
 
-The Python core is runtime-neutral. Only OMP implements this adapter here. At main `session_start`
-launch `python -u .agents/scripts/knowledge_runtime.py --host-server` as a direct child at the canonical
-root. Hold its private pipe. The server derives the parent PID, start and process observation domain.
-Its exclusive `knowledge-host-<pid>-<start_utc_ticks>-core-update.guard` is in `tempfile.gettempdir()`,
-not the checkout. Windows uses CIM and pins a process handle, rechecking the domain, parent PID and
-handle before requests. Linux (`/proc`) and macOS (`ps`, not verified natively) require a FIFO or socket
-and recheck the parent PID and liveness. Linux starts are boot-relative, not UTC. macOS cannot clear
-a descendant scan. Cross-domain observation cannot authorize interruption; see
-[platform limits](./RUNTIME_APPENDIX_RECOVERY.md#host-liveness-and-one-way-descendant-scan).
+Use `tester_stage.py open|close` before arm and after claimed return respectively. Close requires the correct
+canonical slot and pins report bytes. Never steal bindings. `knowledge_core_release` requires verified
+terminal evidence, idle workflow markers and no outstanding publication lock.
 
-Send a random 32-byte capability as one lowercase hex line. The server replies
-`{ready:true,host:{pid,start_utc_ticks,domain}}`; OMP checks readiness, PID and start presence. Then send NDJSON
-`{capability,root,actor,method,params}` with private `reservation` only where required. Verify capability
-before dispatch; keep both secrets in memory, never in prompts, argv, logs or workflow state. Consume
-`{result,reservation}` privately or surface `{error}`. Close on shutdown; after channel loss inspect
-durable outcomes instead of reconnecting and replaying effects.
-
-The adapter derives actual main versus child from native context. The core Host supplies `actor()`
-(`{kind:"main"}` or `{kind:"sub",role,child_id}`), `host_pid()`, platform process `rows()` and
-`decision(ptr)` for adapter-authenticated UI choices. Do not accept these as model inputs. Deny non-main
-tool calls and child shell access to the server, alternate bridge entrypoints and mutation imports.
-The hooks enforce that cooperative boundary. The capability protects **one channel, not launcher identity**:
-no parent-image authentication; an independent launcher can start its own server with a different parent,
-lock and capability and submit as main. Shell, build hooks, MCP and same-user direct file writes are not
-sandboxed. Never edit runtime JSON or forge evidence, even from main.
-
-### Main operations
-
-- `create_workflow({workflow_name, advisor_mode?})` accepts the three delivery names. Follow [setup](#loading-a-workflow).
-- `inspect(workflow_id)` returns the raw state SHA-256 `revision`, phase, attempts, outstanding IDs,
-  blockers and possible actions. This read-only view is not approval. Reinspect after publication or refusal.
-- `put_evidence({workflow_id,name_hint,content})` saves immutable canonical JSON and returns `{ref,sha256}`.
-  For exact UTF-8 reports use `content_text` instead with a `.md` or `.txt` hint. Supply a simple filename,
-  not a path. Retain actual user approval and ordinary decision evidence here, not host receipts or
-  interruption consent. A pointer alone proves no guard.
-- `submit(workflow_id, expected_revision, operation_id, action, payload)` publishes a validated request by
-  CAS. Use `<workflow_id>:<unique-component>` (start alphanumeric, then alphanumeric, `.`, `_` or `-`).
-  Retained requests compare workflow, input revision, ID, action and public payload before freshness:
-  identical replay returns the recorded outcome, changed content conflicts, a fresh stale request fails.
-  A recorded refusal may change the revision without advancing business state.
-- `operation(operation_id)` looks up the original result and revision, not the latest state. On lost reply
-  check this first. `pending` needs reconciliation, `operation_not_found` is not proof of no execution.
-  Neither lookup, replay nor restart issues another launch reservation.
-- `tester_stage({argv})` opens, closes or abandons through the server with fixed root; inspect `exit_code`
-  and `output`. The adapter maps underscores to hyphens. `native-event`, `delegated-writer` and
-  `record-decision` are private methods, never public actions.
-
-Use `python .agents/scripts/knowledge_runtime.py --root . --state <canonical-runtime-ref> --phase <phase>`
-only for read-only checks and proposals; pass `--core-request <ref>` where required. Retain exact evidence
-through `put_evidence`. Publish via `submit`, not by CLI. `ordinary-publish` takes `{candidate: pointer}`;
-`transition-publish` takes `{event,target,decision}` plus `completion` only at completion. Retain
-`orchestrator-transition-decision/v1` with workflow_id, from_state, event, to_state, guard, rationale,
-nonempty immutable evidence and approval_ref for explicit approval. Check topology, return, tester delivery
-and candidate validity; the orchestrator evaluates semantics. No exit code alone is approval.
+Use the following phases with `python .agents/scripts/knowledge_runtime.py --root . --state <canonical-runtime-ref>`.
+Store each returned artifact as immutable exact bytes in the workflow evidence directory, and use pointers
+with exactly `ref` and raw SHA-256 `sha256`. For request-based phases save the JSON request and pass `--core-request <request-ref>`;
+for publication also pass `--expected-state-sha256 <current raw state hash>` and the indicated `--publish-operation`
+where applicable. Re-read state after each CAS; no exit code alone is approval.
 
 | When | Required core operation |
 |---|---|
 | Before plan review | `scope-plan` with implementation plan, repeated exact `--planned-path`, approved control refs via `--control-path` and optional `--staging-ref`; save returned scope_check. `activation-plan` request `{scope_check: pointer}` (optional explicit opt-in proposal and superseded rationale digests). Retain the successful plan receipt for user review; include its pointer as `decision.plan_check` and in `decision.evidence` on the transition to PLAN_REVIEW. The later approval/bind must use this exact receipt; a changed plan returns through ordinary planning/review. |
-| After approval | Submit `ordinary-publish` with actual approval, exact role scopes and plan pins below. Capture the original aggregate v2 baseline. Run `activation-intent` with `{plan_check,baseline}`; retain knowledge_intent. Submit `bind` with the same pointers plus intent. This action pins **knowledge intent only**. Revisions retain the original baseline and lineage. |
-| Expanded remediation | During `REMEDIATION_APPROVAL` run scope-plan and activation-plan; publish `approval.remediation_plan_check` via ordinary-publish **before presentation**. Separately publish actual remediation approval, matching knowledge/remediation refs and scopes. Use that exact receipt for intent and transition; a new entry clears the old presentation. |
-| Before mutation | Run ordinary dispatch preflight and tester open where applicable. Run `core-prepare` with `{dispatch,allowed_paths}`; retain baseline and preflight and put their pointers in the boundary. Submit `arm` with dispatch, allowed_paths, baseline, preflight and boundary. |
-| Before reviewer | Run `core-review-prepare` with dispatch pointer, retain readiness and boundary with readiness pointer; submit `review-arm` with dispatch, readiness and boundary. |
-| Dispatch | Submit `claim` with `{boundary,claim}` pointers. Only the fresh claimant can issue one native main task with exact line `KNOWLEDGE_CORE_BOUNDARY <dispatch_id> <boundary_sha256>`. Follow [attempt handling](#attempts-and-writer-routing). |
-| After return | Reconcile the attempt first. Publish ordinary artifact slots and close tester stage where applicable. Submit `finalize-return` with original boundary, raw return and ordinary evidence pointers; add review_report for completed reviewer and context_observation for Harness. Only the [versioned transport](./RESULT_CONTRACT.md#versioned-finalization-projection) may omit deterministic fields. Actual facts remain mandatory. No preliminary index for fresh returns; preserve original acceptance for indexed returns and S protected lineage. Never bypass a prepared journal. |
-| Completion | In CODE_REVIEW run `core-complete`, retain its receipt, check applicable advisor obligations and publish COMPLETED atomically with `transition-publish` and the completion pointer. Validate persisted state and `core-history`. |
+| After approval | Record actual approval and exact role scopes through ordinary-publish; capture original aggregate v2 baseline. `activation-intent` request `{plan_check, baseline}`; save returned knowledge_intent. `activation-publish --publish-operation bind` with same pointers plus intent. Revisions reuse the original baseline and prior lineage. For scope-expanding remediation, while `REMEDIATION_APPROVAL` is pending, run scope-plan and activation-plan on the revised plan; publish its pointer in `approval.remediation_plan_check` through ordinary-publish **before presenting it for user approval**. A separate subsequent ordinary-publish records the actual remediation approval, matching knowledge/remediation approval refs and approved scopes. Bind and transition must use that exact pointer. A new remediation approval entry clears the old presented pointer. |
+| Before mutation | Run ordinary dispatch preflight, and tester open for tester. `core-prepare` with `{dispatch, allowed_paths}`; save returned baseline and preflight, replace corresponding fields in returned boundary with their pointers, persist boundary. `activation-publish --publish-operation arm` with `dispatch`, exact `allowed_paths` list, and `baseline`, `preflight`, `boundary` pointers. |
+| Before reviewer | `core-review-prepare` with dispatch pointer, save readiness and boundary (readiness pointer); publish `review-arm` with dispatch, readiness, boundary. |
+| Actual dispatch | Include exact line `KNOWLEDGE_CORE_BOUNDARY <dispatch_id> <boundary_sha256>` in one native main task. The hook validates and publishes claim and native lifecycle; never issue a synthetic claim/admission/terminal. |
+| After return | Publish ordinary artifact slots, close tester stage where applicable, then use `activation-publish --publish-operation finalize-return` with exact current boundary, raw return and ordinary evidence pointers; add review_report for completed reviewer and context_observation for Harness. No preliminary index/acceptance publication for new returns. For fresh supported core stages, deterministic metadata may be omitted only through the claim-bound normalized transport in [RESULT_CONTRACT.md](./RESULT_CONTRACT.md#versioned-finalization-projection); actual facts remain required. Complete raw envelopes remain supported. Already indexed returns require original acceptance and all retained original pointers; S uses protected candidate lineage. Core generates acceptance, receipt, resolution, journal and index in one state CAS. Existing low-level resolve/commit paths are compatibility/debug/recovery only; never bypass a prepared journal. |
+| Completion | `core-complete` while still in CODE_REVIEW; save receipt and publish COMPLETED atomically via transition-publish with completion pointer. Run independent advisor check when enrolled. Normal persisted validation precedes `knowledge_core_release`. |
 
-**Approved plans.** Planner writes only authorized plan files under `.agents/plans/**` in the target checkout,
-without an attempt or linked writer root. Reject path escapes and runtime aliases. Set
-`approval.approved_plan_artifacts: [{path, sha256}]` to cover exactly the distinct declared implementation
-plan, spec, tasks and verification plan. Only a sole implementation plan may omit the list and use `plan_check`.
-Its path and digest must match the check. Missing coverage (`invalid_plan_artifacts`, `details.missing_paths`)
-or changed approved bytes must be corrected before proceeding. The host publishes just those approved bytes
-to the checked-out branch via a private Git index and expected-old-OID update; no unrelated staging.
-Verify the published baseline before dispatch. Identical content needs no additional commit.
-
-### Attempts and writer routing
-
-The claim evidence is `knowledge-core-dispatch-claim/v1` with workflow_id, boundary pointer, dispatch_id
-and intent_digest. A committed claim records workflow, logical slot, dispatch and unique attempt, operation,
-boundary, claim, phase, role, approval, allowed paths, baseline, host PID/start and workspace where applicable.
-Competing open attempts on overlapping paths block even across workflows. The reservation is not delivery.
-At `tool_call` match exactly one task and role; consume the private reservation once at
-`before_subagent_spawn`. Publish `admitted` or a positive synchronous `vetoed` through `native-event`
-with original workflow, attempt, call ID, index and role. Map `task:subagent:lifecycle` started and
-completed/failed/aborted to start and terminal with actual child ID and session file. Retain child session
-path SHA-256 as evidence. Missing or substituted chain cannot certify a return. Late callbacks stay on
-the original attempt. Never infer no-start from silence.
-
-Before admitting a correction child, revalidate the original parent boundary and claim under the
-publication lock. Check current approval, role, phase, `entry_sequence` against history length, charged
-lineage (dispatch, correction index and head), slot, intent, parent and child attempt IDs, and the
-child's exact claim. Require the retained parent lifecycle to match the completed native chain.
-A reservation alone cannot authorize a changed parent or substitute another child.
-
-Each mutation attempt gets its own linked branch and absolute workspace. Use that root in dispatch and
-start commands with `cd "<workspace>" &&`. Relative edit/write paths route there; absolute paths must
-resolve there. Check every target, physical ancestry, Windows aliases, active start, phase, role and exact
-approval. Implementer writes production, tester tests, reviewer is read-only. Only allocated artifacts
-belong under the original runtime root. Refuse uncertain routing; never fall back to target writes.
-
-For approved nested implementer → worker production, the private `delegated-writer` reserve checks a
-subset of the live parent's paths and provisions a separate root. Starting bytes (including absence)
-must match the parent on reserved paths or `parent_path_dirty` blocks. At completed/failed/aborted handback
-recheck scope and parent bytes. Apply only verified changes to the parent's files without advancing its
-branch or replacing unrelated edits. An unresolved writer marker blocks ordinary parent settlement.
-
-**Two closures for launched work:**
-
-1. Native terminal **and** reconciled delta. Non-workspace attempts record `no_delta`. For a writer,
-   terminal freezes a commit, even for empty changes. Submit `reconcile-snapshot` with
-   `{attempt_id,oid,expected_old_oid,decision:"integrate"|"reject"}` using that snapshot and base.
-   No host exit is required. Validate the whole frozen diff against current scope, role and path kinds;
-   refuse unsafe or out-of-scope deltas as a whole. Integrate only the checked OID by target-ref CAS.
-   Later workspace edits cannot enter. A moved ref, dirty or untracked target paths intersecting allowed
-   paths or the delta, or changed approved plan bytes require recheck. Preserve unrelated staged,
-   unstaged and untracked work. Target dirtiness follows normal Git conversion rules; a clean CRLF checkout
-   of an LF blob is not by itself drift. Host-managed worktrees preserve exact bytes across CRLF settings
-   and Git filters; never normalize approved hashes. Drift or refusal leaves work open; explicit rejection retires
-   without delivery. Integration retires the workspace but does not accept the ordinary return.
-   For a sealed S delivery whose ordinary return is unavailable, reject the exact frozen `oid` with
-   `expected_old_oid` equal to its `base_oid` and a nonblank `return_unavailable_reason`. Omit that
-   field otherwise. [Sealed recovery](./RUNTIME_APPENDIX_RECOVERY.md#sealed-s-delivery-recovery)
-   requires a native terminal and restored baseline. It records `return_disposition:"not_delivered"`
-   and preserves `delivery_revision` and its report without acceptance.
-2. Without terminal only a committed [interrupted operation](./RUNTIME_APPENDIX_RECOVERY.md#interrupted-work-and-retained-evidence)
-   retires uncertain execution. Preserve the workspace and evidence without delivery or integration.
-
-A positively vetoed spawn is nonexecution, not a third way to certify launched work. Completion audits
-committed claims against attempts, lifecycle and retained history, PRE before final TESTING and accepted
-review, approval, advisor obligations, idle markers and absence of outstanding work, stops or publication
-holds. PRE cannot substitute for final evidence. There is no post-terminal authority step.
-Historical replay verifies retained host operation and reservation records by digest without requiring
-Git membership. Live operations and completion retain their normal validation checks.
+For same-state evidence updates use `knowledge_runtime.py --phase ordinary-publish --expected-state-sha256 <raw-state-sha>`
+with immutable candidate evidence. Runtime schema, digest/provenance checks and per-record CAS remain mandatory.
+Session-local workflow selection and exact workflow/boundary dispatch identity replace worktree-wide owner,
+lease and writer exclusivity; unrelated native tasks are not blocked by retained bindings, leases or live-parent/writer
+markers. Historical binding/lease fields remain readable. Concurrent writers may modify the same source file;
+this is cooperating enforcement, not a sandbox.
 
 Reviewer `finalize-return` or legacy `review-commit` advances `execution.review_cycle` exactly once with
 resolution for verified `review_accepted` or `findings_found`. Retain dispatch_cycle and completed cycle
@@ -591,7 +511,8 @@ selected IDs, passes and evidence paths. Ordinary guards own freshness and seman
 approval.design_approval_ref / approval.remediation_approval_ref independently of knowledge intent approval.
 Resume requires execution.blocker.resume_target.
 
-Historical v5 requires the pinned harness. Validate persisted versions before dispatch. Default v6
+Historical v5 stays readable. Live v5 requires the pinned harness. Generic DIRECT tasks cannot identify
+unbound legacy workflows to OMP. Validate persisted versions before selected/resumed dispatch. Default v6
 terminal history requires the full immutable ordinary decision/provenance chain including reviewed plan checks
 and pre-intent cancellation/defer decisions. Staged v6 fixtures from the pinned v5 harness are not production
 history. Every core adapter phase requires an explicit canonical runtime ref and exclusive core/native identity.
@@ -611,7 +532,10 @@ Restart OMP to load changed guards before relying on native dispatch. Throughout
 contract and fixture checks do not certify installed OMP, independent cessation or exhaustive filesystem or
 power-loss behavior. Cooperating guards provide neither sandboxing nor authenticated lifecycle provenance.
 
-Core write/preliminary checks precede advisor discovery. Native checks remain independent.
+Workflow-scoped admission overrides historical recovery requirements for worktree-wide leases, owner-session
+exclusion or single live writers. Validate historical identity and signed/local evidence without reserving the worktree.
+
+Core write/preliminary checks precede advisor discovery. Native before/unbound checks remain independent.
 Commit core admission once per independently permitted route. D1–D5b warns externally and skips unsafe
 association without veto or pending-evidence replacement. Inventory reloads current bytes after admission.
 Save failure leaves native/core lifecycle independent. Later external denial or interrupted publication means
@@ -619,7 +543,7 @@ uncertainty, not no-start. Advisor-only remediation requires exact `decision.adv
 A debt uses only its completion decision. Retain nested scope, testing inputs, PRE/final report dependencies,
 counters and review limits.
 
-Direct PRE revision (v6): before `activation-intent` / `submit` action `bind` with the same approval and
+Direct PRE revision (v6): before `activation-intent` / `activation-publish bind` with the same approval and
 revised implementation-plan bytes, supply `revision_decision` as an immutable ordinary `plan_revision_ready`
 decision pointer. Record the exact current history `entry_sequence`, prior approval_ref, authoritative guard,
 rationale and evidence pointers to the prior intent, new plan-check, latest resolved PRE scope-change boundary
@@ -663,12 +587,12 @@ For fresh unprofiled logical unit staging v2, ordered two-owner production-file 
 With any bound schedule, every profile refuses an unscheduled pending PRE dispatch with `pending_schedule_missing` before baseline capture/allocation, at prepare/arm and again at claim. Reserve PRE retry IDs before plan approval. IMPLEMENTATION/REMEDIATION exceptions, no-schedule behavior (including harness refusal), writer ordering and all retry budgets remain unchanged. Pending is never final TESTING, review or completion success.
 
 An amendment is a separate operation, not `extend-retry-budget`: read-only `core-request-preflight --preflight-operation amend-staging-schedule --core-request <request>`
-and CAS `submit` action `amend-staging-schedule`.
+and CAS `activation-publish --publish-operation amend-staging-schedule --expected-state-sha256 <sha> --core-request <request>`.
 The request is exactly `{amendment: EvidencePointer}`; the existing request builder supports it. The immutable
 `knowledge-staging-amendment/v1` record contains `workflow_id`, `intent`, `prior_schedule_digest`, `new_schedule`,
 `previous_amendment` (pointer or null), `after_boundary_count`, `boundary_prefix_digest`, `entry_sequence`,
-`history_digest`, `intent_provenance`, `authorization` (`operation_id`, `revision`), `reason`, `approval`, plus `contract`.
-Approval is exactly `knowledge-staging-amendment-approval/v1`, `confirmed: true`, an actual
+`history_digest`, `owner`, `reason`, `approval`, plus `contract`. `owner` is `{native_owner}` with `owner_epoch`
+when enrolled. Approval is exactly `knowledge-staging-amendment-approval/v1`, `confirmed: true`, an actual
 `user-approval:` reference, and `amendment` equal to that record without its approval pointer. This records
 user approval; it does not independently authenticate the human.
 
@@ -718,9 +642,11 @@ and bind; successful receipts still recompute exactly. Arm mismatch lists sorted
 including missing/extra keys, never values. Revision-delta refusal lists sorted offending paths; an opaque
 previous snapshot reports path detail unavailable unless independently verifiable per-path evidence exists.
 
-Cut over compatible readers, publishers and hooks together after review and writer quiescence. Restart
-OMP from the project root and use fresh IDs; do not migrate old records. Preserve diagnostics and user work.
-Rollback requires a matching reviewed set and restart, not mixed readers. Static tests do not certify installation.
+Install compatible readers before enabling new writers as one coordinated unit. This self-hosted workflow
+retains old control/index metadata, raw profile, unamended schedules and interrupted/closed boundaries without
+migration. Orchestrator coordinates OMP restart only at a quiescent settled frontier. Static tests do not
+prove installed hook acceptance. After new record publication, rollback must retain compatible readers until
+drain/release or quarantine, never delete evidence.
 
 ### Mandatory and optional dependencies
 
@@ -739,7 +665,7 @@ Plan publication rechecks scope, plan, applicable live policy/registry, normaliz
 intent/result on revision. Validate even `not_enabled` and `enabled_no_capture_required`; never silently change
 mode. Bind requires approved plan, scope, baseline, registry transition, declarations and any pending schedule.
 Initial registry mismatch retains `registry_conflict` / `successor_reapproval`; never repin or fake binding.
-Even disabled, intent-pinned operations verify immutable intent, scope, controls, role/stage, provenance,
+Even disabled, bound operations verify immutable intent, scope, controls, role/stage/owner, provenance,
 approval, baseline and profile gates independently of optional selection.
 
 At preflight and again at claim compare exact Git delta, coverage, registry transition, accuracy pins, pending
@@ -782,8 +708,9 @@ terminal/version checks. Retain core stage/ownership maps and non-Python consume
 
 Reduce only within a consumer, never as durable proof/cache. In `knowledge_core.context` check pointer
 identity and ignored-untracked ownership before `load_intent` verifies SHA-256, strict JSON and receipt once.
-Scope, plan, policy, approval and later checks stay independent. In terminal `historical` verify ordinary
-history prefixes, committed claims, attempts and retained boundary chains. Caller results are not authority.
+Scope, plan, policy, approval and later checks stay independent. In terminal `historical` verify authority
+and full retained transfer chain once per owner-epoch pass. Validate every ordinary history prefix and closed
+boundary ordinal/epoch against that local chain. Never store or accept caller results as publication authority.
 
 Separate audits, changed state/pins or retained bytes and new invocations require fresh mandatory byte reads.
 Do not share views without separate equivalence proof across independent provenance/transition checks, S
@@ -794,16 +721,39 @@ Retain historical tamper and byte mismatch tests. No mtime, stat or unchecked di
 
 <a id="f03-signed-and-local-cooperative-owner-recovery"></a>
 
-**F03 release evidence is historical.** Its operator procedures and certification claims do not apply
-to new workflows. Do not provision recovery credentials or operate on old records. Use the workflow ID
-and original attempt below; an S infrastructure signature proves only its separate exemption claim.
+Keyless startup requires no provisioning or enrollment. Missing events never imply no-start. Stop on uncertainty;
+preserve all evidence. See [procedure selection](#select-before-acting) before recovery.
 
-Preserve exact lifecycle, stage snapshots, ordinary decisions, approval, blocker and completion evidence.
-Before recovery load the [interruption procedure](./RUNTIME_APPENDIX_RECOVERY.md#interrupted-work-and-retained-evidence).
-A missing event, timeout or absent marker is neither a terminal nor proof of nonexecution. A completed
-child missing a return needs reconciliation, never an invented delivery or interruption. A genuine recovery
-resolution on a legal BLOCKED edge must be the latest exact one, with original resume target and decision
-evidence. Keep retry accounting. Never infer success or transition permission from recovery.
+For every claimed first-level core child, independent of advisor enrollment, OMP writes no-clobber
+`core-lifecycle-<boundary-sha>-admitted.json`, `-started.json`, `-terminal.json`:
+
+- Admission binds actual main tool call, owner, claim and dispatch.
+- Start binds actual child identity and session-path digest.
+- Terminal binds that started child and status before clearing the live-parent marker.
+
+Bound resolution requires this chain. Success requires completed native status. Unbound staged fixtures
+without native evidence cannot attest installation. Historical audit checks native chain, exact predecessor
+result and retry order without Git replay. Live v6 validates durable binding and current core evidence.
+
+Authorized interruption records interrupted, never no-start or failed ordinary return. Consume one slot attempt
+without transition authority. Unknown/partial mutations, lost parent/writer markers and retained locks
+require explicit recovery review. Never infer cessation from missing files or timeouts. Live transfer
+requires signed retirement, committed local operator recovery or confirmed main-session takeover.
+
+Resolution publication retains content-addressed exact stage snapshots by reference. Audit copies, not mutable
+report slots. Retain immutable ordinary transition provenance: history prefix, ordinary decision, exact resolution,
+approval snapshot, blocker, actual advisor check and completion.
+
+Recovered no-start/interruption has no ordinary return. An explicit ordinary decision may consume only the
+latest exact recovery resolution on the original stage BLOCKED edge. Require original resume target and
+recovery pointer in decision evidence. Preserve retry accounting without success. Existing cancellation allows
+terminal binding cleanup if resume is impossible. Completed native work missing an ordinary return requires
+the same exact no-index/idle/baseline checks for interrupted recovery.
+
+Same-session callbacks may reconstruct correlation from immutable native admission and exact active claim
+and owner. Hold missing callbacks or unverified cessation. Never synthesize terminal events. Configure
+Windows publication lock and native fixture tests separately. Pruning apply holds the publication guard
+through validation and deletion.
 
 #### Staging, retry and rollout limits
 
@@ -814,7 +764,12 @@ post-writer retries also require reapproval except for qualified failed POST ret
 pinned Harness (attempt 2 only) or [S](./RUNTIME_APPENDIX_S.md#waiting-tester-retirement)
 (capacity, not ordinal). A successful slot never renews.
 
-Keep S infrastructure signature checks independent of process observation or user consent.
+Ship compatible readers with writers. Before any local enrollment, quiesce incompatible writers and restart
+every OMP session in the worktree to load the new guard; old readers intentionally fail closed on local-enrolled
+instances. Never auto-enroll or silently replace signed policy. Until the separate installed local-console
+acceptance row is PASS and release approved, offer local mode only on explicit user request, disclosing NOT
+RUN. No retroactive console enrollment. Rollback retains evidence and quarantines local
+instances rejected by older readers.
 
 ## Request diagnostics and publication safety
 
@@ -849,14 +804,40 @@ commit nor cleanup. Compare existing durable identities:
 - Core execution: workflow, derived stage slot/intent, dispatch ID, boundary, claim and resolution pointers.
 - Result publication: indexed candidate and delivery revision pointers.
 - Tester: cycle token and stage/dispatch envelope.
-- Host: original operation ID, request, attempt, native chain, snapshot and disposition.
+- Transfer: exact committed retirement pointer and owner lineage.
 
-Compare current stage/cycle, approved scope, intent and attempt. A candidate pointer alone cannot prove
-inclusion. Preserve orphans and hold without equivalence. Correction writes require actual admission,
-started child, exact claim and allocated artifacts only; no nested execution. Indexed returns require
-original evidence, never automatic reindexing, repinning or redispatch.
+Before new publication independently compare current owner/epoch, stage/cycle, approved scope and intent.
+A same-state ordinary candidate pointer alone cannot prove later inclusion. Orphans grant no authority.
+Hold without proven equivalence.
 
-**Confirmed commit versus ambiguous failure.** Transition/ordinary, activation and bootstrap publishers
+**Worktree and tool admission.** Retain SHA-256 of the session-file realpath as session identity.
+Distinct workflows may share a primary or linked checkout, including after retained cancellation.
+Do not inspect or delete legacy checkout controls. Preserve original state pins, source edits and
+immutable evidence. Sharing provides neither isolation nor attribution. Keep one selection per session;
+without proven identity refuse protected writes, marked tasks, bind/release/lifecycle and operator
+recovery executors. Pure reads skip mutation checks, never independent access policy.
+
+Resolve transferred owners from verified Python lineage. Reject retired sessions and stale children,
+including cached selections and late callbacks. Alternate Windows directory spellings require actual
+filesystem identity. Correction writes require selected or registered dispatch provenance, exact claim,
+admission and started child session; no nested execution or writes beyond allocated artifacts.
+Indexed-return diagnostics select ordinary reconciliation. Verify applicable protected S pins and original
+legacy alias evidence. Hold ambiguous/stale cases or use explicit quarantine-successor. Never automatically
+reindex, repin, delete, accept or redispatch.
+
+**Owner/session reconciliation.** Keep signed and local cooperative enrollment distinct. Read-only
+`core-recovery-status.owner_recovery` reports verified effective owner/epoch, retired owners, latest retirement
+and enrolled route, not cessation or transfer permission. Require original binding for live enrolled provenance
+and verify history and current epoch. Refuse conflicting boundaries, outstanding correction, indexed
+returns, stop or finalization holds and unsupported lineage. For eligible foreign ownership,
+`knowledge_core_bind` asks once whether the old session and all children have stopped. On yes, preserve
+partial edits and record interruption, not delivery. A first late binding pin is not console enrollment.
+Only the latest committed retirement at the unchanged frontier permits exact marker cleanup. Reconcile
+ambiguous publication from the durable lineage. Keep the aggregate baseline, approval and retry charges;
+the next authorized dispatch snapshots current bytes. Include retained changes in impact assessment.
+PRE cannot satisfy fresh final TESTING. No automatic dispatch, retry, release, scope change or transition.
+
+**Confirmed commit versus ambiguous failure.** Transition/ordinary, activation, bootstrap and owner publishers
 record exact candidate SHA only after shared replacement returns successfully. Subsequent exceptions report
 `publication_status: committed` and `committed_state_sha256`. `operation_outcome` distinguishes post-commit
 failure, confirmed lock cleanup failure and unknown cleanup. No replay. Exit remains failure without acceptance,
@@ -878,15 +859,15 @@ and hold:
 - Initial stale CLI check: `original_preimage_unavailable`.
 
 `publication_retry_count` is invocation-local telemetry. `operation_outcome.retry_budget_verified: false`,
-`retry_safe: false` and `action: hold_and_reconcile` prohibit automatic retry or reset. Host operation
-records are not retry grants. Preserve exact request/evidence and orphan provenance. Reconcile durable
+`retry_safe: false` and `action: hold_and_reconcile` prohibit automatic retry or reset. No new persisted
+operation ID or retry ledger. Preserve exact request/evidence and orphan provenance. Reconcile durable
 outcome and authority before separately justified publication. Never edit SHA/JSON, repin, replay external
 work, consume dispatch attempts solely for CAS or start successors on exhaustion. Apply commit/uncertainty
 rules above. Durable accounting requires separate review before automatic regeneration/retry.
 
 Activation plan/intent entrypoints validate shape once per direct or preflight request before semantic checks.
 Nested plan receipt revalidation remains a separate required request. Transition/ordinary publication requires
-pre-lock shape checks and independent publisher validation. Prepare still checks stage, role, Git safety,
+pre-lock shape checks and independent publisher validation. Prepare still checks stage, owner, Git safety,
 intent, schedule and history. Never cache mutable evidence digests or approval checks. Failed preview grants
 neither acceptance nor publication.
 
@@ -906,11 +887,11 @@ profile and required retry pin without re-enrollment or repinning. Follow the [S
 Tester attempt/summary telemetry uses validated S reservations,
 not raw strings. Mixed/invalid profiles produce accounting errors, never legacy counts or execution decisions.
 Keep exact raw identity and field presence in bootstrap, intent and transition provenance. Separate S
-reservations from Harness retry/correction capabilities. Native allowlist, pinned evidence and
+reservations from Harness retry/correction/owner capabilities. Native allowlist, pinned evidence and
 Python claim checks stay independent. Retired profiles fail as unknown, never as unprofiled.
 
 Live prepare, claim and historical replay check retry predecessor and effective schedule. Before spawn claim
-rechecks armed slot/entry, approval, attempt identity, unused dispatch ID, staging reservation and S
+rechecks armed slot/entry, approval, enrolled owner epoch, unused dispatch ID, staging reservation and S
 cycle pin. Keep S accounting, attempt limits and counters.
 
 - Every fresh v6 profile with enabled target or registry obligations (including explicit opt-in bootstrap)
@@ -929,7 +910,7 @@ cycle pin. Keep S accounting, attempt limits and counters.
   via test-only remediation. Preserve profile approval and staging-amendment rules. Capacity does not prove
   task DAG. W04 owns unit mapping.
 
-Allocated child write/edit to runtime evidence requires regular paths in the current workflow namespace,
+Bound direct write/edit to runtime evidence requires regular paths in the current workflow namespace,
 actual ignored/untracked Git membership and role/protected-control checks. Use canonical workflow artifact
 refs for preparation manifest, compile and optional reconciliation evidence, never delivery paths or core
 control names. Keep tracked/nonignored changes in Git delta regardless of filename.
@@ -956,7 +937,7 @@ For the default unprofiled v6 lane, an idle `IMPLEMENTATION` frontier also suppo
 resume target first, then persist the refusal and include its exact pointer in the transition decision's
 `admission_refusal` and `evidence`. Publish only the original `blocked → BLOCKED` edge. This does not change
 the accepted result, allocate an attempt, or authorize an implementation-ready event. Use the existing explicit
-user cancellation decision from BLOCKED when stopping permanently; verify the resulting terminal
+user cancellation decision from BLOCKED when stopping permanently; release still requires a verified terminal
 state and no outstanding core work. Other unprofiled stages and refusal codes remain outside this narrow
 recovery lane.
 
@@ -972,7 +953,7 @@ nonempty evidence pointer). The ordinary decision includes `operational_blocker`
 no admission-refusal, recovery-resolution, cancellation or advisor override may mix with it. Core rechecks
 the settled frontier under normal transition CAS and pins the exact historical resolution prefix. This is
 cooperating orchestrator observation, not independent external-failure attestation, no-start evidence, or
-retry-credit authority. No additional dispatch, success event, attempt, reset or rollback is authorized.
+retry-credit authority. No additional dispatch, success event, attempt, reset, release or rollback is authorized.
 Resume uses the original existing BLOCKED resume edge and existing retry/return checks. CODE_REVIEW and REMEDIATION
 have no corresponding direct resume edge; do not use this operational route for them. Use explicit idle user
 cancellation or existing recovery policy instead.
@@ -989,27 +970,27 @@ cases without authorized correction. S redelivery requires a verified current se
 
 ## Finalization and indexed holds
 
-**Prepared finalization (default unprofiled implementer lane).** Submit `finalize-return`.
+**Prepared finalization (default unprofiled implementer lane).** Use `knowledge_runtime.py --phase activation-publish --publish-operation finalize-return --state <canonical-state-ref> --expected-state-sha256 <current-raw-digest> --core-request <immutable-request-ref>`.
 First publish canonical slots under their guards. Request exactly immutable `boundary`, `return` and
 `ordinary_evidence` pointers, subject to indexed and lane rules below. Validate original boundary, claim,
-intent, attempt, terminal lifecycle, ordinary return, actual Git delta, scope and reconciliation. Generate checker
+intent/owner, terminal lifecycle, ordinary return, actual Git delta, scope and reconciliation. Generate checker
 acceptance, receipt and resolution. The in-memory index stays provisional.
 
 Under state lock one immutable `knowledge-core-finalization-journal/v1` per boundary pins request, preimage,
-claim, native lifecycle, receipt and proposed resolution digest. Journal alone is not acceptance.
-Immediately before replacement revalidate original state, claim, intent, attempt lifecycle, live reconciliation
+claim, owner/epoch, native lifecycle, receipt and proposed resolution digest. Journal alone is not acceptance.
+Immediately before replacement revalidate original state, claim, intent, owner/lifecycle, live reconciliation
 and all journaled evidence. One state CAS publishes index and resolution and closes the boundary. History
 pins and validates the journal. Stage transition stays separate.
 
-Outstanding prepared journals block competing core and tester stage publication, interruption, ordinary
+Outstanding prepared journals block competing core and tester stage publication, owner retirement, ordinary
 publication bypass and legacy commit bypass. Exact replay and existing lock/marker cleanup remain available.
 Use exact lock recovery for retained publication locks. `core-recovery-status` reports prepared/conflicting
 journals without execution authority. Pre-CAS replay revalidates identical inputs. Refuse changed input,
 preimage or projection without overwrite. Hold drift for authorized recovery. Never edit journals or redispatch.
-No automatic source restoration or supersession.
+No automatic source restoration, release or supersession.
 
-**Finalization recovery.** After a lost acknowledgment, look up the operation before exact reconciliation.
-Only verified state-linked journaled resolution with original index row and matching attempt
+**Finalization recovery.** After a lost acknowledgment, reload the current runtime digest and replay the exact original request.
+Only verified state-linked journaled resolution with original index row and matching current owner/epoch
 permits `already_committed`, without state replacement or redispatch.
 
 Existing unprofiled implementer indexes additionally require original immutable `acceptance`, return and
@@ -1017,27 +998,27 @@ ordinary evidence pointers. Verify exact index and checker output without regene
 or replacing the row. Journal this supplemental reconciliation with all live and historical checks.
 Legacy aliases lack original digests. Obtain original retained pins, never hash current aliases as originals.
 Missing or contradictory pins require retaining boundary/claim/index under hold/quarantine-successor policy.
-No automatic abort or rollback. This neither proves index-time provenance nor changes
+No automatic abort, release, rebind or rollback. This neither proves index-time provenance nor changes
 retirement or other lanes.
 
 **Audited indexed hold.** For an exact live unprofiled implementer boundary and current state digest,
-Submit `record-indexed-hold` with only `boundary` and nonblank `reason`.
-Under state lock check current claim/intent/attempt and idle markers. Retain no-clobber `knowledge-core-indexed-hold/v1`
+`activation-publish --publish-operation record-indexed-hold` accepts only `boundary` and nonblank `reason`.
+Under state lock check current claim/intent/owner and idle markers. Retain no-clobber `knowledge-core-indexed-hold/v1`
 with exact index rows, observed alias digests (not originals), native lifecycle, retained markers, delta
 paths or explicit unknown, pending obligations and declared reason. Exact repeats preserve state bytes.
-Changed inputs cannot replace the audit. Leave boundary and claim intact for exact original reconciliation.
+Changed inputs cannot replace the audit. Leave boundary and owner intact for exact original reconciliation.
 Apply cross-lane restrictions below.
 
 **Retained indexed-hold lineage.** New holds capture v2 baseline-format identity (path, SHA-256, mode),
 original HEAD and matching observed delta. Record unknown for unavailable/inconsistent capture. This is
 neither byte backup nor cessation proof. Replay older holds without retrofit. New indexed reconciliation
-journals pin matching holds by immutable pointer and verify profile, boundary, claim, intent,
+journals pin matching holds by immutable pointer and verify profile, boundary, claim, intent, owner/epoch,
 baseline and index. Committed/historical checks verify pinned audit and snapshot without current Git.
-Never rewrite prepared journals for later holds. Keep indexed returns under hold if originals are
-unavailable. No rollback authority.
+Never rewrite prepared journals for later holds. Retirement rejects indexed returns and requires exact
+baseline restoration. Retain unresolved ownership if originals are unavailable. No rollback authority.
 
 **Unprofiled tester finalization.** Admit `tester.pre` / `tester.verify` only on matching PRE_IMPLEMENT_TESTING
-/ TESTING mutation boundaries. Apply the same claim/attempt/intent fence, ordinary checker, exact indexed
+/ TESTING mutation boundaries. Apply the same claim/owner/intent fence, ordinary checker, exact indexed
 reconciliation or provisional index, artifact snapshots, immutable journal and pre-CAS checks. Resolve checks
 cycle token, plan, canonical report/manifest and delivery. Keep independent stage open/close. Never synthesize
 delivery or success. Committed/historical readers accept matching journaled tester mutations and old journal
@@ -1058,12 +1039,13 @@ Harness requires exact evidenced context observation and correction lineage. S a
 in memory with immutable snapshots, delivery revision and retry accounting. New returns need no separate
 index CAS. Journal contract profile and exact candidate row. Historical readers verify retained candidate,
 not aliases. Already indexed returns require exact original evidence, never rehashed acceptance. Use the prepared
-journal fence above. Use host publication. Installed OMP certification remains a release gate.
+journal fence above. CLI remains publication entrypoint. Installed OMP certification remains a release gate.
 
 **Cross-lane hold.** `record-indexed-hold` supports any exact eligible outstanding mutation/reviewer boundary.
 `record-finalization-hold` also permits an unindexed prepared journal. Both use one immutable audit slot,
-exact state digest and claim/attempt/intent checks. Preserve index, state and worktree. Ordinary publication
+exact state digest and claim/owner/intent checks. Preserve index, state and worktree. Ordinary publication
 cannot delete or replace active unprofiled implementer or tester rows. Reviewer holds retain exact readiness,
 never invented baselines. Apply retained lineage above. Hold status proves neither original hashes, cessation
-nor acceptance. No terminal resolution, retry, transition or successor authority. Quarantine unrecoverable
-work without bypassing attempt settlement or successor approval.
+nor acceptance. No terminal resolution, state-linked retirement, release, rebind, retry, transition or successor
+authority. Retain/quarantine unrecoverable workflows without bypassing independent cessation/retirement
+or successor approval.

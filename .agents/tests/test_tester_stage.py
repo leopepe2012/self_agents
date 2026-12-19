@@ -27,21 +27,11 @@ NOW = "2026-10-24T12:00:00+00:00"
 USAGE_KEYS = ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_tokens", "total_tokens", "cost")
 
 
-HOST_HANDLER = (
-    "import sys\n"
-    "sys.path.insert(0, sys.argv[1])\n"
-    "import tester_stage\n"
-    "raise SystemExit(tester_stage.main(sys.argv[2:]))\n"
-)
-
-def stage_command(*args):
-    return [sys.executable, "-c", HOST_HANDLER, str(SCRIPTS), *args]
-
 def fail_state_replace(workflow_id):
-    """Runs the host tester-stage handler with only the runtime-state replace made to fail (CR-003). The script itself is
+    """Runs tester_stage.py with only the runtime-state replace made to fail (CR-003). The script itself is
     untouched: the wrapper patches os.replace in the child process, so validate_runtime_state.py still runs normally."""
     return (
-        "import os, sys\n"
+        "import os, runpy, sys\n"
         "real = os.replace\n"
         "def replace(src, dst, *args, **kwargs):\n"
         f"    if os.path.basename(str(dst)) == '{workflow_id}.json':\n"
@@ -50,8 +40,7 @@ def fail_state_replace(workflow_id):
         "os.replace = replace\n"
         "sys.argv = sys.argv[1:]\n"
         "sys.path.insert(0, os.path.dirname(sys.argv[0]))\n"
-        "import tester_stage\n"
-        "raise SystemExit(tester_stage.main(sys.argv[1:]))\n"
+        "runpy.run_path(sys.argv[0], run_name='__main__')\n"
     )
 
 
@@ -129,7 +118,8 @@ class StageFixture(unittest.TestCase):
         self.plan.write_text(json.dumps(plan), encoding="utf-8")
 
     def run_stage(self, action, *args):
-        command = stage_command(action, "--root", str(self.root), "--workflow-id", "wf-test")
+        command = [sys.executable, str(SCRIPTS / "tester_stage.py"), action,
+                   "--root", str(self.root), "--workflow-id", "wf-test"]
         if action != "summary":
             command += ["--now", NOW]
         result = run_script(command + list(args))
@@ -195,6 +185,8 @@ class CoreStageFixture(unittest.TestCase):
         runtime = self.root / ".agents/orchestration/runtime"
         self.path = runtime / f"{self.workflow}.json"
         self.evidence = runtime / f"{self.workflow}-evidence"
+        if (runtime / ".knowledge-core-session-binding.json").is_file():
+            self.rebind_workspace()
         self.envelope_path = self.evidence / "tester-dispatch-envelope.json"
         self.metrics = self.evidence / "dispatch-metrics.jsonl"
         self.state = json.loads(self.path.read_text(encoding="utf-8"))
@@ -207,6 +199,15 @@ class CoreStageFixture(unittest.TestCase):
 
     def write_state(self):
         self.path.write_text(json.dumps(self.state, indent=2) + "\n", encoding="utf-8")
+
+    def rebind_workspace(self):
+        """A copied capture must claim its new workspace; the original binding is path-bound."""
+        binding = self.root / ".agents/orchestration/runtime/.knowledge-core-session-binding.json"
+        if not binding.is_file():
+            binding = self.evidence / "core-session-binding.json"
+        data = json.loads(binding.read_text(encoding="utf-8"))
+        data["workspace"] = str(self.root.resolve())
+        binding.write_text(json.dumps(data), encoding="utf-8")
 
     def plan_path(self):
         slot = ("pre_test_execution_plan" if self.state["current_state"] == "PRE_IMPLEMENT_TESTING"
@@ -223,7 +224,8 @@ class CoreStageFixture(unittest.TestCase):
         path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
     def run_stage(self, action, *args):
-        command = stage_command(action, "--root", str(self.root), "--workflow-id", self.workflow)
+        command = [sys.executable, str(SCRIPTS / "tester_stage.py"), action,
+                   "--root", str(self.root), "--workflow-id", self.workflow]
         if action != "summary":
             command += ["--now", self.now]
         result = run_script(command + list(args))
@@ -237,7 +239,8 @@ class CoreStageFixture(unittest.TestCase):
         return self.run_stage("open", *args, *extra)
 
     def run_raw(self, action, *args):
-        command = stage_command(action, "--root", str(self.root), "--workflow-id", self.workflow)
+        command = [sys.executable, str(SCRIPTS / "tester_stage.py"), action,
+                   "--root", str(self.root), "--workflow-id", self.workflow]
         if action != "summary":
             command += ["--now", self.now]
         return run_script(command + list(args))
@@ -250,9 +253,9 @@ class CoreStageFixture(unittest.TestCase):
 
     def abandon(self, token, state_sha):
         # production abandon has no --now argument; it records the observed clock.
-        return run_script(stage_command("abandon",
+        return run_script([sys.executable, str(SCRIPTS / "tester_stage.py"), "abandon",
                            "--root", str(self.root), "--workflow-id", self.workflow,
-                           "--cycle-token", token, "--expected-state-sha256", state_sha))
+                           "--cycle-token", token, "--expected-state-sha256", state_sha])
 
     def open_pre(self, *extra):
         return self.run_stage("open", "--case-id", "VP-001", "--requirement-id", "REQ-001", *extra)
@@ -780,6 +783,7 @@ class SAbandonTests(CoreStageFixture):
         guard.__enter__()
         self.addCleanup(guard.__exit__, None, None, None)
         super().setUp()
+        self.rebind_workspace()
         knowledge = self.state["execution"]["project_knowledge"]
         self.assertEqual(knowledge.get("contract_profile"), self.S_PROFILE)
         self.assertIsInstance(knowledge.get("policy"), dict)
@@ -1192,7 +1196,8 @@ class SummaryTests(unittest.TestCase):
             (directory / "dispatch-metrics.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     def summary(self, *args, code=0):
-        result = run_script(stage_command("summary", "--root", str(self.root), *args))
+        result = run_script([sys.executable, str(SCRIPTS / "tester_stage.py"), "summary", "--root", str(self.root),
+                             *args])
         self.assertEqual(result.returncode, code, result.stdout + result.stderr)
         return json.loads(result.stdout)
 

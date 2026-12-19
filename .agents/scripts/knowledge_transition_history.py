@@ -245,7 +245,7 @@ def locate_original(state,original,effective,upto):
 
 
 def authority(decision,entry,provenance):
-    """Digest of effective rights, scope and approval, never prose."""
+    """Digest of effective rights, owner, scope and approval, never prose."""
     from knowledge_provenance import scope_identity
     return canonical_digest({"edge":[entry["from_state"],entry["event"],entry["to_state"],entry["guard"]],
         "approval_ref":decision.get("approval_ref"),"scope":scope_identity(provenance["approval"]),
@@ -461,9 +461,14 @@ def verify(root,state,intents,records):
     workflow=state["workflow_id"]
     history=state.get("history",[])
     entries=[(i,h) for i,h in enumerate(history) if h.get("ordinary_decision")]
+    # An actual bound intent, or successful completed delivery, requires the
+    # complete ordinary decision chain. Unbound diagnostic-only fixtures may
+    # retain synthetic entry history, but cannot establish completion.
+    bound=any(pointer(root,workflow,p,historical=True).get("native_owner") is not None
+              for p in k.get("intent_provenance",[]))
     strict=profile_history_required(k)
     effective=verify_correction_chain(root,state,historical=True)
-    if (strict or records or state["current_state"]=="COMPLETED") and (not entries or len(entries)!=len(history) or history[-1].get("to_state")!=state["current_state"]):
+    if (strict or bound or state["current_state"]=="COMPLETED") and (not entries or len(entries)!=len(history) or history[-1].get("to_state")!=state["current_state"]):
         reject("Historical bound/completed workflow lacks complete ordinary transition chain")
     refs=k.get("transition_provenance",[])
     if not isinstance(refs,list) or len(refs)!=len(entries):

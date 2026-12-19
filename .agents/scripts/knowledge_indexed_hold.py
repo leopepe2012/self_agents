@@ -29,7 +29,7 @@ def load_hold(root,workflow,active):
     value=strict_json(raw,ref,"core_indexed_hold_invalid")
     if (not isinstance(value,dict) or value.get("contract")!=CONTRACT
             or value.get("workflow_id")!=workflow or value.get("boundary")!=active
-            or value.get("decision")!="retain_boundary_and_attempt"
+            or value.get("decision")!="retain_boundary_and_owner"
             or value.get("audit_digest")!=canonical_digest({k:v for k,v in value.items() if k!="audit_digest"})):
         reject("Invalid retained indexed hold observation")
     return {"ref":ref,"sha256":digest_bytes(raw)},value
@@ -45,13 +45,12 @@ def read_hold(root,state,active):
     k=state["execution"]["project_knowledge"]
     from knowledge_result_lineage import matches
     boundary=pointer(root,workflow,active)
-    from knowledge_operations import same_frontier
-    exact=(same_frontier(root, workflow, value.get("source_state_sha256"), current)
+    exact=(value.get("source_state_sha256")==current
            and value.get("claim")==k.get("dispatch_claim")
            and value.get("index_rows")==matches(state,boundary["dispatch_id"]))
     return {"status":"recorded" if exact else "historical_observation",
             "audit":ref,
-            "decision":"retain_boundary_and_attempt","retry_safe":False,
+            "decision":"retain_boundary_and_owner","retry_safe":False,
             "transition_authorized":False,"release_authorized":False}
 
 
@@ -106,12 +105,13 @@ def verify_bound_hold(root,workflow,boundary,resolution,entry,ref,*,historical=F
             or value.get("dispatch_id")!=boundary["dispatch_id"]
             or value.get("intent",{}).get("sha256")!=boundary["intent_digest"]
             or value.get("intent_provenance")!=boundary.get("intent_provenance")
-            or value.get("attempt_id")!=boundary["attempt_id"]
+            or value.get("owner")!=boundary.get("native_owner")
+            or value.get("owner_epoch")!=boundary.get("owner_epoch")
             or value.get("baseline")!=boundary.get("baseline")
             or value.get("review_readiness")!=boundary.get("readiness")
             or value.get("index_rows")!=[entry]
             or value.get("original_hashes_verified") is not False
-            or value.get("decision")!="retain_boundary_and_attempt"
+            or value.get("decision")!="retain_boundary_and_owner"
             or value.get("audit_digest")!=canonical_digest({k:v for k,v in value.items() if k!="audit_digest"})):
         reject("Indexed hold differs from reconciled boundary or original index")
     validate_snapshot(root,workflow,boundary,value,historical=historical)
@@ -121,6 +121,7 @@ def verify_bound_hold(root,workflow,boundary,resolution,entry,ref,*,historical=F
 def observation(root,state,request,expected,*,include_snapshot=True,prepared_allowed=False):
     from knowledge_core import context, closed, require_claim, MUTATION
     from knowledge_provenance import check_live
+    from knowledge_lifecycle import current_binding
     from knowledge_recovery import recovery_status
     from knowledge_result_lineage import matches
     import knowledge_worktree as worktree
@@ -138,9 +139,12 @@ def observation(root,state,request,expected,*,include_snapshot=True,prepared_all
     worktree.require_parent_idle(root,workflow)
     closed(root,workflow,k)
     claim=require_claim(root,workflow,k,active,boundary)
-    provenance=check_live(root,state,intent)
-    if provenance!=boundary.get("intent_provenance") or not boundary.get("attempt_id"):
-        reject("Indexed hold attempt or intent provenance changed")
+    provenance,owner=check_live(root,state,intent)
+    binding=current_binding(root,workflow)
+    if (provenance!=boundary.get("intent_provenance") or owner!=boundary.get("native_owner")
+            or (binding["session_sha256"] if binding else None)!=owner
+            or (k.get("recovery_authority") and boundary.get("owner_epoch")!=len(k.get("owner_transfers",[])))):
+        reject("Indexed hold owner or intent provenance changed")
     rows=matches(state,boundary["dispatch_id"])
     status=recovery_status(root,state)
     if not rows and not (prepared_allowed and status.get("finalization")):
@@ -150,14 +154,14 @@ def observation(root,state,request,expected,*,include_snapshot=True,prepared_all
              for row in rows]
     value={"contract":CONTRACT,"workflow_id":workflow,"boundary":active,
            "dispatch_id":boundary["dispatch_id"],"claim":claim,"source_state_sha256":expected,
-           "intent":k["intent"],"intent_provenance":provenance,"attempt_id":boundary["attempt_id"],
-           "native_lifecycle":status["native_lifecycle"],
+           "intent":k["intent"],"intent_provenance":provenance,"owner":owner,
+           "owner_epoch":boundary.get("owner_epoch"),"native_lifecycle":status["native_lifecycle"],
            "index_rows":rows,"observed_aliases":aliases,"original_hashes_verified":False,
            "baseline":boundary.get("baseline"),"retained_delta_paths":status.get("unreconciled_paths"),
            "delta_error":status.get("delta_error"),"retained_markers":status["retained_markers"],
            "prepared_finalization":status.get("finalization"),"partial_recovery":k.get("partial_recovery"),
            "reason":request["reason"],"reason_source":"cooperating-caller-declaration",
-           "decision":"retain_boundary_and_attempt",
+           "decision":"retain_boundary_and_owner",
            "pending_obligations":["recover_original_evidence","reconcile_retained_delta",
                                   "verify_cessation_and_independent_retirement_before_release"]}
     if boundary["contract"]!=MUTATION:

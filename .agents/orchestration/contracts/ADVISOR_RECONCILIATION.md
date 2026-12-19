@@ -1,18 +1,16 @@
-# Advisor reconciliation: workflow checkpoints and evidence-bound completion
+# Advisor reconciliation: session escape and evidence-bound completion
 
-## Enrollment and continuation
+Advisor diagnostics do not authorize or veto task dispatch. Independent core, native, approval, role and write guards remain authoritative. Session escape is not permission to transition, transfer ownership, certify coverage or share a mutable checkout.
 
-Only explicit `advisor_mode: checkpoint` on `create_workflow` opts a fresh v6 delivery into advisor
-reconciliation. Submit `bootstrap-publish` before the first child. Keep one canonical ledger at
-`.agents/orchestration/runtime/<workflow_id>-evidence/advisor-concerns.json` with the workflow's
-completion policy. No automatic enrollment, mode upgrade or new enforce enrollment.
+## Session selection and detach
 
-Continue by workflow ID from any main. Pending reviews, concerns, decisions, debt and warnings stay
-with that workflow. Dispatch attribution follows the original call, index, attempt and child evidence;
-never infer it from the last active UI, cwd or main transcript. A unique eligible review may be
-correlated; ambiguous reviews require investigation. Do not redirect late callbacks to a replacement.
-Advisor diagnostics neither authorize nor veto dispatch. Independent core, native, role, approval and
-write guards remain mandatory.
+Invoke the essential main-only OMP tool `workflow_session_detach({workflow_id: '<id>'})` using the actual current session. It proves core and advisor associations separately, including legacy, held and terminal bindings, and publishes one external `session-selection/v1` generation for both views. The response names the proven sides. It never deletes workflow evidence, concerns, pending review, ownership, leases, callbacks or recovery records and never calls terminal release. Insufficient/conflicting proof or failed persistence means no confirmed detach: inspect inventory, use original recovery or leave through a separate session/checkout.
+
+Selection lives under `.agents/orchestration/runtime/.advisor-sessions/<canonical-workspace-sha256>/<actual-session-sha256>/`, outside workflow evidence. Both digests hash the native physical path (`fs.realpathSync.native`: case aliases and 8.3 names resolved), the same policy the core guard uses for the session digest, so equivalent Windows spellings of cwd or session file select one namespace and association. Retained digests replay from their stored strings; no historical record is rewritten. Immutable generations bind identity, action, workflow, previous digest, binding identities, evidence and confirmation. Publication uses an exclusive lock, flushed temporary bytes, no-clobber link and reread. The committed generation switches both views. Reopening, auto-binding and callbacks consult that chain; an automatic runtime write cannot resurrect a detached association. Explicit reselect rechecks authority. A binding intent written before provenance prevents interrupted initialization from becoming an implicit legacy binding. A stale detach cannot clear a later bind.
+
+Historical discovery remains separate from active selection; terminal ledgers and exact native arming remain readable. Double bind in one session refuses until explicit detach. Unsettled provenance, locks, markers and terminal validation constrain the affected workflow, not unrelated workflows sharing a checkout. Ignore legacy checkout lease, occupant and identity files. Detach never transfers authority. [Confirmed core takeover](./RUNTIME_APPENDIX_RECOVERY.md#confirmed-main-session-takeover) refuses checkpoint/enforce because it cannot transfer the separate advisor ledger.
+
+Detach also retains the actual native request digest and immutable acknowledgment to its committed generation. Replaying that request after a later bind reports the original confirmation and current-selection mismatch, never detaches the later binding. If acknowledgment/cleanup fails after commit, reread that exact request; report committed/unknown cleanup rather than claiming rollback or retry authority. Session inventory exposes the durable selection head and unresolved binding intents as well as diagnostics.
 
 ## Warning journal and task admission
 
@@ -24,33 +22,19 @@ D1–D5/D5b retain their internal diagnostics, but warn and continue when indepe
 | D2 | Missing, unacknowledged, stale or incomplete reconciliation | Preserve receipt/marker; do not claim a pass |
 | D3 | Mixed reviewer batch, wrong review state, pending/conflicting reviewer | Preserve the original pending review; never overwrite it |
 | D4 | Inventory registration, save or lifecycle association failed | Preserve concurrent bytes; expose the known gap externally |
-| D5 | Ambiguous association, unreadable or wrong-identity runtime | Do not guess a workflow |
-| D5b | Unreadable, malformed, unsafe or contract-invalid ledger | Preserve bytes; investigate attribution |
+| D5 | Ambiguous association, unreadable or wrong-identity runtime | No guessed binding or owner |
+| D5b | Unreadable, malformed, unsafe or contract-invalid ledger | Preserve every byte; record an unassigned diagnostic |
 
-Warnings are immutable `advisor-warning/v1` records under `<workflow_id>-evidence/advisor-inventory/`,
-separate from the ledger. Unassigned diagnostics live in `runtime/.advisor-unassigned/` and cannot
-settle a workflow. Keep bounded category/reason, actor, call/lifecycle correlation, time and evidence
-or explicit unavailability, never transcript bodies or secrets. Same-call replay coalesces; missing call
-identity yields a unique occurrence, not an invented dispatch. `not_persisted` means reopen loss is
-possible even if an in-process diagnostic remains available.
+Each occurrence is an immutable `advisor-warning/v1` record in the session store, independent of ledger health. It records bounded category/reason, stage, actor, observation time, actual call/lifecycle correlation and evidence fingerprints or explicit unavailability. Workflow attribution requires positive correlation. Child diagnostics without independently proved ancestry remain unassigned; proximity is not ownership. No transcript bodies or raw exception payloads belong in this journal. A warning counts toward completion until authoritatively settled, in every mode (observe/unenrolled workflows synthesize no checkpoint obligation but keep their recorded D1-D5 warnings open). Settlement is derived: D4 once the ledger records the exact native dispatch as terminal (late callback repaired or inventory re-synced), D2/D3/D5 once a checkpoint/enforce verdict is clean. Any warning that is not derivably settled may be settled only by an explicit user acknowledgement recorded through `advisor-reconcile.mjs session-answer --decision <workflow-evidence-ref>`. The decision is an `advisor-completion-decision/v1` whose entries are all `action: acknowledge` (never mixed with `defer`), each naming a warning item's `key`, `evidence_digest`, `approval_ref` and nonempty `approval_verbatim`; each approval is a separate `advisor-item-approval/v1` with workflow/key/digest, `action: acknowledge`, `source: user` and the exact user message. The item evidence includes the warning's `occurrence_id` and record digest, so any changed warning, or a new review boundary, yields a new key and reopens it. Agent-authored repair or resolution records never settle a warning. The original warning is never edited or deleted, and `assessment.settled_warnings` lists every settlement. An acknowledgement is not a deferral or certification. Same-call/reason/evidence replay coalesces; a missing call identity gets an occurrence ID, not a synthetic native call. Storage failure exposes `not_persisted` and reopen-loss risk while retaining in-process evidence; it never vetoes a task or claims durable success.
 
-Read inventory without loading the ledger:
+Read inventory without loading any ledger:
 
 ```text
-node .agents/scripts/advisor-reconcile.mjs workflow-inventory --root . --workflow-id <id>
-node .agents/scripts/advisor-reconcile.mjs workflow-inventory --root . --unassigned true
+node .agents/scripts/advisor-reconcile.mjs session-inventory --root . --session-sha256 <canonical-session-digest>
+node .agents/scripts/advisor-reconcile.mjs session-inventory --root . --unassigned true
 ```
 
-Warnings stay open until authoritatively settled, including actual warnings without enrollment. D4 may
-settle through exact terminal inventory repair; D2/D3/D5 through a clean enrolled verdict. Otherwise use
-`workflow-answer` with a separate `advisor-completion-decision/v1` containing only `action: acknowledge`
-entries with key, evidence_digest, approval_ref and approval_verbatim. Each needs an `advisor-item-approval/v1`
-with matching workflow/key/digest, action, `source: user` and exact user message. The warning occurrence,
-record digest and review boundary determine identity. A changed warning reopens; agent notes do not settle it.
-Check `settled_warnings`. Acknowledgement is neither deferral nor certification.
-
-Core and native checks run independently. Registration describes dispatch intent, not actual execution;
-only matching lifecycle proves observation. Failure to save inventory does not replace native evidence.
+Core write/preliminary checks run first, applicable native before/unbound checks run independently, and committed core admission runs exactly once on every permitted route. Advisor catches never downgrade an independent refusal. Registration follows admission and reloads current runtime/ledger bytes. Expected dispatches describe admitted intent, not guaranteed execution; only matching native lifecycle proves observation. Late callbacks remain correlated to their original call/generation, never a successor. Native/core lifecycle must not depend on successful diagnostic persistence.
 
 ## One-shot reconciliation and raw verdicts
 
@@ -67,11 +51,9 @@ Raw `check` semantics and exit codes are unchanged: exit 3 is non-pass, exit 2 i
 
 ## Fresh-only completion profile
 
-A fresh definition-6 delivery opting into checkpoint pins `advisor-completion/v1` (A). Bootstrap retains
-`advisor-completion-policy/v1` and initial state and publishes `completion_policy`. Check workflow,
-definition, mode, ledger, initial state and policy on replay. Orphan evidence cannot authorize enrollment.
-No in-flight upgrade or fresh S activation. Other profiles retain their own completion proof. Unenrolled
-workflows acquire no checkpoint obligation.
+Only a pristine definition-6 feature, bug or quick workflow may explicitly add `execution.advisor_reconciliation.completion_profile: advisor-completion/v1` with checkpoint/enforce mode and canonical ledger. Core bootstrap pins separate `advisor-completion-policy/v1` and initial-state evidence, creates the canonical ledger, and CAS-publishes `completion_policy`. Identity includes workflow, definition, mode, ledger, initial state and policy. Exact partial publication may resume; divergent/orphan evidence never authorizes enrollment. Every admission/transition/candidate/historical reader preserves the pin and rejects removal, substitution or mixed profiles. No template/default flip, core-profile replacement, fresh S activation or in-flight enrollment occurs.
+
+Legacy/unprofiled/S/Harness/pinned-v5 instances gain session escape and warning routing only. Their existing completion proof remains required; do not offer new debt there. Observe and unrelated DIRECT acquire no workflow completion obligation: assessment and session stop synthesize no checkpoint requirement for them and surface only warnings actually recorded.
 
 ## Ask, repair or explicitly defer
 
@@ -79,16 +61,11 @@ workflows acquire no checkpoint obligation.
 node .agents/scripts/advisor-reconcile.mjs completion-assessment --root . --workflow-id <id>
 ```
 
-Use the read-only raw verdict, items, eligibility/exclusions, `decision_required`, unassigned inventory and
-actions. Before completion ask **“Resolve now, or defer these eligible items individually?”** Explain
-impacts, gaps, lawful cancellation and isolation. Silence is no decision. Repair intent does not prove
-repair. Leave state unchanged; never wait under lock or create BLOCKED just for this question.
+This read-only command returns the raw verdict, exact evidence-bound items, eligibility/exclusion reasons, `decision_required`, unassigned inventory and actions even when ledger loading fails. Before proposing completion the orchestrator presents: **“Resolve now, or defer these eligible items individually?”** Explain impacts, evidence gaps and valid detach/cancel/isolation exits. Silence is no decision. Resolve-now is repair intent, not successful repair. Leave state unchanged while awaiting an answer; never hold a lock waiting for chat or create BLOCKED solely for an advisor question.
 
-The main stop hook can surface and retain `advisor-pending-question/v1` in workflow inventory without
-collection, ledger write, history change or advisor veto. On reopen examine pending item identities and
-reassess original sources; notices omit note and report bodies. Link the original reviewer dispatch,
-child and canonical child-session path to the accepted review boundary and admitted/started/completed
-chain. A prior unrelated review proves nothing. Never add debt retroactively to finalized history.
+The main stop hook does no collection, ledger write or workflow-history update and never returns an advisor stop veto. It emits a diagnostic and stores an `advisor-pending-question/v1` record outside workflow history for continuation/reopen; headless output is structured. Pending questions remain actionable. A finalized workflow permits investigation or separately authorized follow-up, never retroactive debt. Identical accepted item/evidence keys are silent; changed sources, uncertainty, repair attempts or new items require reassessment. Detached history remains discoverable without attributing it to a successor.
+
+The external pending notice contains item/evidence identities and actions, not advisor note/report bodies. On reopen, re-read the authorized original sources for current impacts and evidence. Eligibility links the current reviewer marker's dispatch/child/canonical-session identities to the accepted core review boundary and its immutable admitted/started/completed chain; a prior unrelated completed reviewer is not proof of the current obligation.
 
 ### Item and decision contract
 
@@ -100,11 +77,7 @@ The orchestrator publishes immutable `advisor-completion-decision/v1` evidence w
 
 Carry the decision pointer in ordinary `decision.advisor_decision` and `decision.evidence` only on A `CODE_REVIEW / review_accepted → COMPLETED`. Cancellation, operational blockers, recovery and concern routing cannot mix with it. No decision is needed on clean pass. Every remaining item must have exact admissible coverage; resolve and reassess any ineligible item. PRE, actual successful final testing, no unresolved production failure, accepted current review, settled boundaries and knowledge reconciliation remain mandatory.
 
-Use `workflow-answer --root . --workflow-id <id> --decision <workflow-local-decision-ref>` to retain
-verified individual choices as immutable `advisor-workflow-answer/v1` pointers without changing history.
-Preview with `completion-assessment --decision <ref>`. Reopen revalidates choices; changed or new keys
-remain unanswered and conflicts require reconciliation. Pending notices and unassigned inventory are
-not approval. The final decision must cover the exact current item set and frontier.
+To retain partial individual choices across continuation without changing workflow history, use `session-answer --root . --workflow-id <id> --session-sha256 <digest> --decision <workflow-local-decision-ref>`. It verifies current eligible keys and exact per-item user approvals before publishing an immutable external `advisor-session-answer/v1` pointer. `completion-assessment --decision <ref>` also previews those choices read-only. Reopen revalidates recorded answers; changed/new keys remain unanswered, conflicting/unverifiable answers request reconciliation. Presentation-only pending notices and unassigned inventory are excluded from approval identity. The final decision must still cover the exact current item set and frontier.
 
 ### Terminal publication and replay
 
@@ -116,15 +89,13 @@ Under runtime lock then ledger writer exclusion, recompute the shared assessment
 
 | Profile/stage | Evidence/lifecycle | Action | Accounting/replay |
 |---|---|---|---|
-| All / reopen | Workflow inventory and original review | Reassess original evidence by ID | Zero charge; no new dispatch or cycle |
+| All / detach | Exact core/advisor proof, held or terminal | One selection commit; retain authority/evidence | Zero charge; precommit keeps old view, postcommit reload honors head; duplicate confirms original |
+| All / bind/detach | Conflict, stale generation, partial publication | No new authority; inspect winner or original recovery/isolation | Zero; never detach a later bind or reuse retired identity |
 | All / dispatch | D1–D5b, independently permitted | Warn externally; skip unsafe association; dispatch once | Only actual existing claim/attempt costs; replay coalesces inventory |
 | All / dispatch | Warning-store failure or independent denial | Disclose persistence loss; independent denial still wins | No advisor charge or automatic task replay |
 | A / completion | Clean or all eligible items individually approved | Publish exact assessment/report/debt and terminal state | One ordinary transition; lost acknowledgment reads committed facts |
 | A / completion | Missing answer, noneligible gap, lock, drift or conflict | Ask/repair/exit; no terminal write or wait under lock | Zero extra charge; unchanged item keys retained, changed keys reassessed |
 | Legacy / completion; all / stop | Old proof, finalized history, missing or unverifiable evidence | Retain old authority; surface repair or lawful exit without advisor veto | No rewrite/charge; no new legacy debt or enforce certification |
-| All / recovery | Supported operational stage vs review/remediation vs unsettled | Existing blocker/resume vs settled explicit cancellation vs quarantine | Existing counters only; exact fresh frontier/diagnostic required |
+| All / recovery | Supported operational stage vs review/remediation vs unsettled | Existing blocker/resume vs settled explicit cancellation vs detach/quarantine | Existing counters only; exact fresh frontier/diagnostic required |
 
-Deploy compatible readers and contracts together, quiesce writers and restart OMP at an authorized settled
-boundary. Installed interactive/headless visibility, continuation, restart and platform acceptance remain
-independent gates. Do not hot-swap or lift the [S hold](./RUNTIME_APPENDIX_S.md#s-flexible-guard-profile-creation-disabled).
-On rollback stop enrollment, preserve journals, evidence and debt and isolate unresolved work.
+Deploy compatible JS/Python readers and contracts together, quiesce incompatible writers, and restart OMP only at an authorized settled boundary. **Fresh A creation and session-hook activation remain operationally gated on installed interactive/headless visibility, continuation, restart and platform acceptance.** No compile/unit result proves that gate. Do not hot-swap the running delivery or lift the [S hold](./RUNTIME_APPENDIX_S.md#s-flexible-guard-profile-creation-disabled). On rollback stop fresh enrollment and retain compatible readers, journals, evidence and original recovery through drain or quarantine; never erase detach or debt history.

@@ -1,11 +1,12 @@
 """S authenticated external infrastructure-only evidence adapter.
 
-An independently pinned infrastructure key signs a distinct
+The existing independently provisioned recovery authority signs a distinct
 statement type. It must observe the actual runner/provider event and establish
 that task execution did not occur. This is an opt-in external assertion, not
 automatic native error classification. No private key is handled by the core.
-Interruption and operator consent never prove absence. Verified absence
-releases only E and its replacement uses the infrastructure allowance.
+Local authority and operator cessation are never eligible.
+A verified infrastructure
+absence releases only E and its replacement uses the infrastructure allowance.
 """
 from check_knowledge_targets import CheckError, baseline_matches
 
@@ -27,22 +28,25 @@ def verify(root, workflow, k, boundary, resolution, *, historical=False, live=Fa
     if (not s_profile(k) or boundary.get("contract")!=MUTATION
             or resolution.get("outcome")!="interrupted"
             or resolution.get("return_disposition")!="not_delivered"
-            or not resolution.get("claim") or not boundary.get("attempt_id")
+            or not resolution.get("claim") or not boundary.get("native_owner")
             or chain.get("status") not in ("failed","aborted")
             or any(resolution.get(key) is not None for key in
                    ("return","receipt","acceptance","delivery_revision","partial_recovery","partial_mutation",
-                    "interruption"))):
+                    "external_cessation","operator_cessation","takeover_cessation"))):
         reject("Infrastructure exemption requires failed native execution without task result or mutation")
     verify_retained(root,workflow,resolution["boundary"],boundary,resolution["claim"],chain,historical=historical)
+    owner=pointer(root,workflow,chain["admission"],historical=historical)
+    if owner.get("owner")!=boundary["native_owner"]:
+        reject("Infrastructure evidence differs from native owner")
     pinned=authority(root,workflow,k,historical=historical)
     envelope=pointer(root,workflow,resolution.get("infrastructure_evidence"),historical=historical)
     statement=verify_signature(pinned["public_key"],envelope)
     if not isinstance(statement,dict):
         reject("Invalid signed infrastructure statement")
-    expected={"contract":CONTRACT,"workflow_id":workflow,"authority":k["infrastructure_authority"],
+    expected={"contract":CONTRACT,"workflow_id":workflow,"authority":k["recovery_authority"],
               "boundary":resolution["boundary"],"claim":resolution["claim"],
               "dispatch_id":boundary["dispatch_id"],"intent_digest":boundary["intent_digest"],
-              "attempt_id":boundary["attempt_id"],"native_lifecycle":chain,
+              "native_owner":boundary["native_owner"],"native_lifecycle":chain,
               "baseline":boundary["baseline"],"cause":statement.get("cause"),
               "source_evidence":statement.get("source_evidence"),
               "task_execution_absent":True,"workspace_unchanged":True,

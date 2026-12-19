@@ -128,7 +128,7 @@ def analyze(root, raw, *, correction_paths=None):
                 if not isinstance(new_model, str) or not new_model:
                     raise ValueError("missing_model")
                 fallback = row.get("fallback") if row.get("resolvedModelIsFallback") else None
-                # The host may emit both an initial model and a role initialization
+                # OMP emits both an initial model and a role initialization
                 # marker for the same model before any task action.
                 if new_model == model and epoch is not None and epoch["first_task_action"] is None and not fallback:
                     continue
@@ -167,7 +167,7 @@ def analyze(root, raw, *, correction_paths=None):
             actual = actual if actual.startswith(provider + "/") else provider + "/" + actual
             content = message.get("content", [])
             if actual != model:
-                # A failed provider can emit its empty response after the host's
+                # A failed provider can emit its empty response after OMP's
                 # fallback marker. It proves no action by either model.
                 if (actual == previous_model and epoch.get("fallback")
                         and epoch["first_task_action"] is None and content == []):
@@ -235,7 +235,7 @@ def capture(root, workflow, boundary_pointer, session_file):
             if resolution.get("boundary") == boundary_pointer:
                 claim = resolution.get("claim")
                 break
-    chain = inspect_lifecycle(root, workflow, boundary_pointer, boundary, claim)
+    chain = inspect_lifecycle(root, workflow, boundary_pointer, boundary, claim, owner=boundary.get("native_owner"))
     if chain["status"] not in ("completed", "failed", "aborted"):
         raise CheckError("context_observation_invalid", "Native start and terminal required")
     started = pointer(root, workflow, chain["started"])

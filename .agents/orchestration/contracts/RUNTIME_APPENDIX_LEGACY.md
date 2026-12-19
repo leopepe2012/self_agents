@@ -143,7 +143,7 @@ schedule is bound via `intent --staging-ref <approved-schedule.json>`, exactly `
 Reserve distinct orchestrator dispatch IDs before approval. Raw reconcile requires `--dispatch-id` when allowing
 pending; only named earlier returns are eligible. The pilot also checks stage and accepted writer deadline;
 no pending in final TESTING, review or completion. The designated writer must have an accepted result before
-review when a schedule exists. For the explicit OMP native subpilot, the workflow checkpoint ledger
+review when a schedule exists. For the explicit OMP native subpilot, the existing advisor session binding
 and native task hook correlate the reserved logical ID with the native ID; other runners retain manual evidence
 and are not certified. Report outstanding rows/docs individually. Apply the linked provenance rules even
 when pending, including unauthorized-path refusal, partial-row restrictions and concurrency limits.
@@ -173,14 +173,7 @@ Follow [verified consumption](./RUNTIME_CONTRACT.md#verified-context-consumption
 
 ### OMP native knowledge subpilot (Batch H)
 
-Only for an explicitly approved pinned-v5 OMP v2 pilot with independent advisor checkpoint enrollment.
-Require `execution.project_knowledge.native_guard` equal to `.agents/orchestration/runtime/<id>-evidence/knowledge-native.json`.
-Call `knowledge_dispatch_arm` with workflow_id, reserved logical dispatch_id and role before the first child
-(initializes the journal), then before each implementer, tester or code_reviewer task. Verify the workflow
-checkpoint and exact arm; neither is approval. Replace manual pilot steps 3–4 with this procedure. The native
-hook checks state/role, runs preflight with baseline capture or review readiness, saves immutable evidence
-and the correlated native ID and observes terminal child lifecycle. No parallel or nested tasks, implicit
-enrollment, missing or reused arm, or routing changes.
+Only for a new explicitly approved OMP v2 pilot with independently approved advisor checkpoint enrollment. Add `execution.project_knowledge.native_guard` equal to `.agents/orchestration/runtime/<id>-evidence/knowledge-native.json`. Use the existing `advisor_checkpoint_bind` to bind the main session; then call `knowledge_dispatch_arm` with workflow_id, reserved logical dispatch_id and role before the first child dispatch (initializes the journal). Arm again before each implementer, tester or code_reviewer task; this is not approval. For the native subpilot, replace manual pilot steps 3–4 with this boundary procedure. The native hook checks state/role and runs preflight with baseline capture or review readiness, saves immutable evidence and the correlated native ID before allowing the single task. It observes terminal child lifecycle through the existing advisor inventory. No parallel or nested tasks in this serialized subpilot. Do not enable advisor checkpoint implicitly or change routing. Missing binding is not a certified pilot; do not proceed without explicit successful bind/arm.
 
 After a mutating return, accept the ordinary role result and run `knowledge_runtime.py --root . --state <runtime> --phase result --dispatch-id <reserved-id>`
 (add --allow-pending only when approved). The adapter derives the boundary baseline, rejects mismatched caller

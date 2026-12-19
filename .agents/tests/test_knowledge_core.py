@@ -108,13 +108,12 @@ class NormalizedFinalizationCompatibilityTests(unittest.TestCase):
         from knowledge_finalization import CONTRACT, record, prepare
         workflow="wf-fixture"
         active={"ref":"boundary","sha256":"a"*64}
-        boundary={"intent_digest":"b"*64, "attempt_id":"e"*64}
+        boundary={"intent_digest":"b"*64}
         source="c"*64
         resolution={"boundary":active,"claim":{"ref":"claim","sha256":"d"*64},
                     "return":{"ref":"return","sha256":"e"*64},
                     "diagnostic":{"ref":"ordinary","sha256":"f"*64},
                     "receipt":{"ref":"receipt","sha256":"1"*64},
-                    "native_lifecycle":{"status":"completed"},
                     "result_candidate":{"ref":"candidate","sha256":"2"*64}}
         entry={"candidate":resolution["result_candidate"]}
         old=record(workflow,boundary,resolution,entry,source)
@@ -261,34 +260,6 @@ class CoreBoundaryTests(unittest.TestCase):
             with self.assertRaises(CheckError):
                 core.complete(Path("."), {"current_state": "CODE_REVIEW"})
 
-    def test_p1_v011_completion_requires_current_review_evidence_without_release(self):
-        state = {"current_state": "CODE_REVIEW",
-                 "execution": {"review_cycle": 1, "project_knowledge": {"results": []}}}
-        with patch.object(core, "context", return_value=({"results": []}, {}, "w")):
-            with self.assertRaisesRegex(CheckError, "Completion requires|Outstanding|review"):
-                core.complete(Path("."), state)
-
-    def test_p1_v011_completion_requires_pre_and_final_testing_gates(self):
-        boundary = {"contract": "knowledge-core-review-boundary/v1", "workflow_id": "w",
-                    "cycle": 0, "role": "code_reviewer"}
-        k = {"results": [],
-             "review": {"cycle": 0, "boundary": boundary,
-                        "evidence": {"ref": ".agents/orchestration/runtime/w-evidence/review.json",
-                                     "sha256": "a" * 64},
-                        "report_ref": ".agents/orchestration/runtime/w-evidence/review.md",
-                        "report_sha256": "b" * 64}}
-        state = {"workflow_id": "w", "current_state": "CODE_REVIEW",
-                 "execution": {"review_cycle": 0, "project_knowledge": k}}
-        records = [({"contract": "knowledge-core-review-boundary/v1", "cycle": 0,
-                     "role": "code_reviewer"},
-                    {"outcome": "accepted", "boundary": boundary})]
-        with patch.object(core, "context", return_value=(k, {}, "w")), \
-                patch.object(core, "closed", return_value=records), \
-                patch.object(core, "evidence_bytes", return_value=b"{}"), \
-                patch.object(core, "reconcile", return_value={"outcome": "passed"}):
-            with self.assertRaises(CheckError):
-                core.complete(Path("."), state)
-
     def test_duplicate_dispatch_rejected(self):
         k = {"results": []}
         state = {"workflow_id": "w", "current_state": "IMPLEMENTATION",
@@ -321,6 +292,17 @@ class CoreBoundaryTests(unittest.TestCase):
     def test_invalid_pointer_rejected(self):
         with self.assertRaises(CheckError):
             core.pointer(Path("."), "w", {"ref": "elsewhere.json", "sha256": "a"*64})
+
+    def test_historical_owner_epoch_projection_keeps_all_ordinals(self):
+        from knowledge_owner_recovery import _owner_at_verified_epoch
+        chain=[({"ref":"r1"},{"new_owner":"b"},2),
+               ({"ref":"r2"},{"new_owner":"c"},4)]
+        for ordinal,epoch,owner in ((0,0,"a"),(1,0,"a"),(2,1,"b"),(3,1,"b"),(4,2,"c"),(5,2,"c")):
+            self.assertEqual(_owner_at_verified_epoch(chain,"a",epoch,ordinal),owner)
+        for ordinal,epoch in ((1,1),(2,0),(4,1),(4,3),(0,False)):
+            with self.assertRaises(CheckError):
+                _owner_at_verified_epoch(chain,"a",epoch,ordinal)
+
 
 class LogicalArtifactBindingTests(unittest.TestCase):
     def test_typed_slot_mode_and_shape(self):
@@ -1859,7 +1841,6 @@ class S3bFinalGateTests(unittest.TestCase):
         def boundary(uid, did):
             b = {"workflow_id": "w", "dispatch_id": did, "execution_unit_id": uid, "state": "IMPLEMENTATION",
                  "role": "implementer", "slot_version": 2, "intent_digest": self.D, "slot_id": uid, "attempt": 1,
-                 "attempt_id": f"attempt-{uid}-{did}",
                  "preflight": {"ref": "evidence/pre.json", "sha256": "d" * 64}}
             b["staging_slot"] = staging_slot(schedule, b)
             return b
@@ -2146,10 +2127,12 @@ class S3bFinalGateTests(unittest.TestCase):
                      inspect_lifecycle=lambda *a, **kw: {"status": "completed"},
                      changed_paths_v2=lambda *a, **kw: set([self.P] if unreconciled is None else unreconciled),
                      strict_v6_git_boundary=lambda *a, **kw: None,
-                     optional_regular_path=lambda *a, **kw: None)
+                     optional_regular_path=lambda *a, **kw: None, current_binding=lambda *a, **kw: None)
         with contextlib.ExitStack() as stack:
             stack.enter_context(patch.multiple(recovery, **stubs))
-            for target, value in (
+            for target, value in (("knowledge_owner_recovery.owner_status", {
+                    "mode": "unenrolled", "external_recovery_available": False, "local_recovery_available": False,
+                    "owner_epoch": None, "binding_owner": None}),
                     ("knowledge_finalization.prepared_status", None),
                     ("knowledge_recovery.indexed_return_status", None),
                     ("knowledge_delivery_revision.current_revision", None),

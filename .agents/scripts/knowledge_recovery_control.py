@@ -1,4 +1,4 @@
-"""Explicit staged publication-lock and unpublished-arm recovery.
+"""Explicit staged publication-lock, unpublished-arm and terminal-binding recovery.
 
 OS guard exclusion proves that no cooperating state publisher holds the guard.
 It does not prove that an agent stopped or allow release of an active claim.
@@ -11,16 +11,18 @@ from check_knowledge_targets import (CheckError,digest_bytes,evidence_bytes,stri
     optional_regular_path,ignored_runtime_ref,tracked_exact,git,valid_workflow_id)
 from knowledge_bootstrap import _sync_dir
 from knowledge_core import pointer,context,prepare,REVIEW,same_reconciliation
-from knowledge_lifecycle import inspect_lifecycle
+from knowledge_lifecycle import binding_ref,current_binding,inspect_lifecycle
+from knowledge_recovery import historical
 from knowledge_request_validation import PUBLISH_OPERATIONS
-from workflow_definition import requires_default
+from workflow_definition import requires_default,TERMINAL
 from runtime_state_publication import (LOCK_CONTRACT,lock_path,guard_path,
-    publication_guard,check_expected,read_expected_state)
+    publication_guard,state_lock,check_expected,read_expected_state)
 import knowledge_worktree as worktree
 
 PREFIX=".agents/orchestration/runtime/"
-OPERATIONS=set(PUBLISH_OPERATIONS) | {
-    "bootstrap-publish","transition-publish","ordinary-publish","tester-stage","reconcile-snapshot","native-event",
+OPERATIONS=(set(PUBLISH_OPERATIONS)-{"recover-lock"}) | {
+    "bootstrap-publish","transition-publish","ordinary-publish","tester-stage","bind-takeover",
+    "recover-occupant",  # Historical structured lock only; not a dispatchable operation.
 }
 
 
@@ -77,6 +79,51 @@ def lock_observation(root,state,guard,*,bootstrap=False):
     return {"contract":"knowledge-core-lock-recovery/v1","workflow_id":workflow,
             "state_sha256":digest_bytes(raw),"lock":{"ref":lock_ref,"sha256":digest_bytes(lock_raw)},
             "record":value}
+
+
+def takeover_locks(root,state,*,confirmed=None,committed=None):
+    """Observe both names together; only a matching confirmation permits removal."""
+    workflow,ref,target=identity(root,state)
+    paths=(lock_path(target),target.with_name(workflow+"-bootstrap.lock"))
+    if not any(optional_regular_path(root,p.relative_to(root).as_posix()) for p in paths):
+        if confirmed:
+            reject("Retained lock disappeared during confirmation")
+        return []
+    control_ref(root,guard_path(target))
+    with publication_guard(target,create=False) as guard:
+        observed=[]
+        for bootstrap,path in enumerate(paths):
+            if optional_regular_path(root,path.relative_to(root).as_posix()) is None:
+                continue
+            diagnostic=lock_observation(root,state,guard,bootstrap=bootstrap)
+            record=diagnostic["record"]
+            if committed is not None:
+                # The original CAS used the preimage. A subsequent cleanup
+                # locks the unchanged committed state without a boundary.
+                original=(record["operation"]=="bind-takeover"
+                          and record["expected_state_sha256"]==committed["state_sha256"]
+                          and record["boundary"]==committed["boundary"])
+                cleanup=(record["operation"]=="recover-owner-cleanup"
+                         and record["expected_state_sha256"]==diagnostic["state_sha256"]
+                         and record["boundary"] is None)
+                if bootstrap or not (original or cleanup):
+                    reject("Retained lock is not the committed takeover or its cleanup")
+            elif record["expected_state_sha256"]!=diagnostic["state_sha256"]:
+                reject("Retained publication lock differs from current state")
+            observed.append(diagnostic)
+        if confirmed is None and committed is None:
+            return observed
+        if committed is None and observed!=confirmed:
+            reject("Retained publication controls changed during confirmation")
+        from knowledge_provenance import store
+        refs=[store(root,workflow,"owner-lock",d) for d in observed]
+        for d in observed:
+            check_expected(target,d["state_sha256"])
+            lock=d["lock"]
+            evidence_bytes(root,lock["ref"],lock["sha256"])
+            (root/lock["ref"]).unlink()
+            _sync_dir(target.parent)
+        return refs
 
 
 def retained_lock(root,state,request):
@@ -157,3 +204,48 @@ def recover_orphan_arm(root,state,request,*,guard):
     return {"outcome":"unpublished_arm_lease_recovered",**result}
 
 
+def retained_binding(root,state,request,*,under_lock=False):
+    workflow,ref,target=identity(root,state)
+    if state.get("current_state") not in TERMINAL:
+        reject("Live binding cannot be transferred or cleared")
+    if strict_json(evidence_bytes(root,ref),ref,"core_control_recovery_invalid")!=state:
+        reject("Runtime state changed during binding recovery")
+    historical(root,state)
+    from knowledge_recovery import verify_retained_workspace
+    verify_retained_workspace(root,state)
+    worktree.require_parent_idle(root,workflow)
+    if (optional_regular_path(root,PREFIX+workflow+"-bootstrap.lock") is not None
+            or (not under_lock and optional_regular_path(root,PREFIX+workflow+"-core-update.lock") is not None)):
+        reject("Binding recovery requires no retained publication lock")
+    binding=current_binding(root,workflow)
+    if binding is None:
+        reject("No exact retained terminal binding")
+    diagnostic={"contract":"knowledge-core-binding-recovery/v1","workflow_id":workflow,
+                "state_sha256":digest_bytes(evidence_bytes(root,ref)),
+                "binding":{"ref":binding_ref(root,workflow),"sha256":digest_bytes(evidence_bytes(root,binding_ref(root,workflow)))},
+                "owner":binding["session_sha256"]}
+    if "diagnostic" in request and pointer(root,workflow,request["diagnostic"]) != diagnostic:
+        reject("Binding recovery diagnostic differs from exact terminal binding")
+    return {"diagnostic":diagnostic,"transition_authorized":False}
+
+
+def recover_binding(root,state_ref,expected,request):
+    state=strict_json(read_expected_state(root,state_ref,expected),state_ref,"core_control_recovery_invalid")
+    workflow,ref,target=identity(root,state)
+    if ref!=state_ref or "diagnostic" not in request:
+        reject("Persist exact terminal binding recovery diagnostic before cleanup")
+    with state_lock(target,expected,operation="recover-binding"):
+        persisted = pointer(root,workflow,request["diagnostic"])
+        if current_binding(root,workflow) is None:
+            historical(root,state)
+            if (state["current_state"] not in TERMINAL or persisted.get("contract")!="knowledge-core-binding-recovery/v1"
+                    or persisted.get("workflow_id")!=workflow or persisted.get("state_sha256")!=expected):
+                reject("Binding recovery diagnostic differs from terminal state")
+            return {"outcome":"binding_already_recovered","diagnostic":request["diagnostic"],"transition_authorized":False}
+        result=retained_binding(root,state,request,under_lock=True)
+        binding=result["diagnostic"]["binding"]
+        evidence_bytes(root,binding["ref"],binding["sha256"])
+        (root/binding["ref"]).unlink()
+        _sync_dir(target.parent)
+        return {"outcome":"binding_recovered","diagnostic":request["diagnostic"],
+                "transition_authorized":False}

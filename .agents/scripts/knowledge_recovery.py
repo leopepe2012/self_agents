@@ -5,7 +5,7 @@ import copy
 
 from check_knowledge_targets import CheckError, changed_paths_v2, strict_v6_git_boundary, optional_regular_path, evidence_bytes, digest_bytes, strict_json, ignored_runtime_ref
 from knowledge_bootstrap import _sync_dir
-from knowledge_lifecycle import inspect_lifecycle, lifecycle_ref
+from knowledge_lifecycle import current_binding, inspect_lifecycle, lifecycle_ref
 from knowledge_core import (pointer, closed, context, reconcile, same_reconciliation, MUTATION, REVIEW,
                             RESOLUTION, PASS, ROLES)
 from check_knowledge_targets import canonical_digest, RECONCILE_CONTRACT
@@ -40,11 +40,11 @@ def stop_fence_status(root,workflow):
     value=strict_json(raw,ref,"core_stop_fence_invalid")
     if (not isinstance(value,dict) or value.get("contract")!=STOP_FENCE_CONTRACT
             or value.get("workflow_id")!=workflow
-            or value.get("decision")!="retain_boundary_and_attempt"
+            or value.get("decision")!="retain_boundary_and_owner"
             or value.get("release_authorized") is not False
             or value.get("successor_authorized") is not False
             or not isinstance(value.get("confirmation"),dict)):
-        reject("Corrupt durable stop fence; retain attempt and inspect original evidence")
+        reject("Corrupt durable stop fence; retain owner and inspect original evidence")
     return {"ref":ref,"sha256":digest_bytes(raw)}
 
 
@@ -79,9 +79,13 @@ def record_stop_fence(root,state,request,*,expected):
             or boundary.get("role")!=state["active_agent"]):
         reject("Stop boundary differs from current state, role or intent")
     closed(root,workflow,k)
-    if (check_live(root,state,intent)!=boundary.get("intent_provenance")
-            or not boundary.get("attempt_id") or boundary.get("approval_snapshot")!=state["approval"]):
-        reject("Stop requires the original attempt and approved intent")
+    provenance,owner=check_live(root,state,intent)
+    binding=current_binding(root,workflow)
+    if (owner is None or binding is None or binding.get("session_sha256")!=owner
+            or boundary.get("native_owner")!=owner
+            or boundary.get("intent_provenance")!=provenance
+            or (k.get("recovery_authority") and boundary.get("owner_epoch")!=len(k.get("owner_transfers",[])))):
+        reject("Stop requires verified bound owner, epoch and approved intent")
     claim=k.get("dispatch_claim")
     if claim is not None:
         require_claim(root,workflow,k,active,boundary)
@@ -90,23 +94,23 @@ def record_stop_fence(root,state,request,*,expected):
               "decision":"cancel","from_state":state["current_state"],
               "state_sha256":expected,"history_digest":canonical_digest(state["history"]),
               "intent":k["intent"],"boundary":active,"claim":claim,
-              "attempt_id":boundary["attempt_id"]}
+              "native_owner":owner,"owner_epoch":boundary.get("owner_epoch")}
     if (not isinstance(confirmation,dict) or set(confirmation)!=set(required)|{"user_message"}
             or any(confirmation.get(key)!=value for key,value in required.items())
             or not isinstance(confirmation.get("user_message"),str)
             or not confirmation["user_message"].strip()):
-        reject("Stop confirmation requires exact recorded user cancellation and attempt")
+        reject("Stop confirmation requires exact recorded user cancellation and owner")
     # Acknowledgment is keyed by the original immutable request identity,
     # not a fresh observation of a child which can progress independently.
-    # Attempt, boundary, confirmation and state preconditions above still
+    # Live owner, boundary, confirmation and state preconditions above still
     # apply. Never update or repin the first observation.
     previous=stop_fence_status(root,workflow)
     if previous is not None:
         identity={"contract":STOP_FENCE_CONTRACT,"workflow_id":workflow,
                   "source_state_sha256":expected,"history_digest":required["history_digest"],
-                  "intent":k["intent"],"boundary":active,"claim":claim,"attempt_id":boundary["attempt_id"],
-                  "confirmation":request["confirmation"],
-                  "decision":"retain_boundary_and_attempt","release_authorized":False,
+                  "intent":k["intent"],"boundary":active,"claim":claim,"native_owner":owner,
+                  "owner_epoch":boundary.get("owner_epoch"),"confirmation":request["confirmation"],
+                  "decision":"retain_boundary_and_owner","release_authorized":False,
                   "successor_authorized":False,"execution_cessation_verified":False}
         original=pointer(root,workflow,previous)
         if any(key not in original or original[key]!=value for key,value in identity.items()):
@@ -122,14 +126,14 @@ def record_stop_fence(root,state,request,*,expected):
         reject("Native observation differs from original outstanding boundary")
     value={"contract":STOP_FENCE_CONTRACT,"workflow_id":workflow,
            "source_state_sha256":expected,"history_digest":required["history_digest"],
-           "intent":k["intent"],"boundary":active,"claim":claim,"attempt_id":boundary["attempt_id"],
-           "confirmation":request["confirmation"],
+           "intent":k["intent"],"boundary":active,"claim":claim,"native_owner":owner,
+           "owner_epoch":boundary.get("owner_epoch"),"confirmation":request["confirmation"],
            "native_lifecycle":observed.get("native_lifecycle"),
            "observed_unreconciled_paths":observed.get("unreconciled_paths"),
            "delta_error":observed.get("delta_error"),
            "retained_markers":observed.get("retained_markers",[]),
            "partial_recovery":k.get("partial_recovery"),
-           "decision":"retain_boundary_and_attempt",
+           "decision":"retain_boundary_and_owner",
            "release_authorized":False,"successor_authorized":False,
            "execution_cessation_verified":False,
            "pending_obligations":["verify_cessation","reconcile_original_or_retain_mutation",
@@ -169,7 +173,8 @@ def no_start(root, state, request):
     if s_profile(k) and current_revision(root,state,active,boundary):
         reject("Sealed tester report contradicts no-start")
     claim=k.get("dispatch_claim")
-    chain=inspect_lifecycle(root,workflow,active,boundary,claim)
+    chain=inspect_lifecycle(root,workflow,active,boundary,claim,
+                            owner=boundary.get("native_owner"))
     if claim:
         from knowledge_core import require_claim
         require_claim(root,workflow,k,active,boundary)
@@ -293,11 +298,19 @@ def recovery_status(root,state):
     active=k.get("outstanding_boundary") or k.get("expected_review")
     result={"outcome":"recovery_status","workflow_id":workflow,"transition_authorized":False}
     result["stop_fence"]=stop_fence_status(root,workflow)
-    guidance="Inspect the exact workflow attempt; reconcile a terminal or request interruption after verified host exit."
+    from knowledge_owner_recovery import owner_status, LOCAL
+    ownership=owner_status(root,state)
+    result["owner_recovery"]=ownership
+    guidance=("Resume exact original/effective session; use the enrolled operator console only after explicit cooperative cessation confirmation."
+              if ownership["mode"]==LOCAL else
+              "Resume exact original/effective session or use existing independently signed retirement."
+              if ownership["mode"]=="signed" else
+              "Resume the effective session or use interactive knowledge_core_bind after the old session and all children stop. Partial edits are kept; checkpoint/enforce cannot transfer.")
+    result["external_recovery_available"]=ownership["external_recovery_available"] or ownership["local_recovery_available"]
     if s_profile(k):
         from knowledge_retry_policy import verified_state_view
         result["retry_accounting"]=verified_state_view(root,state)
-        result["retry_classification"]={"infrastructure_exemption_available":bool(k.get("infrastructure_authority")),
+        result["retry_classification"]={"infrastructure_exemption_available":ownership["external_recovery_available"],
                                         "infrastructure_source":"independent_signed_observer",
                                         "unknown_failure":"execution_charge",
                                         "verified_native_veto":"no_start",
@@ -313,7 +326,10 @@ def recovery_status(root,state):
         finalized=committed_status(root,state)
         if finalized is not None:
             result["finalization"]=finalized
-        result["recovery_guidance"]=guidance
+        binding=current_binding(root,workflow)
+        if binding:
+            result["binding_owner"]=binding["session_sha256"]
+        result["recovery_guidance"]=guidance+" Do not directly rebind a live workflow."
         # Read-only diagnostic for the bounded partial logical frontier; a
         # report or refusal must never change existing recovery authorization.
         if state.get("current_state")=="IMPLEMENTATION" and "contract_profile" not in k:
@@ -326,8 +342,7 @@ def recovery_status(root,state):
                     result["partial_unit_revision_issue"]={"code":exc.code,"detail":str(exc)}
         return result
     b=pointer(root,workflow,active)
-    chain=inspect_lifecycle(root,workflow,active,b,k.get("dispatch_claim"))
-    result["attempt_id"]=b["attempt_id"]
+    chain=inspect_lifecycle(root,workflow,active,b,k.get("dispatch_claim"),owner=b.get("native_owner"))
     result.update(status=chain["status"],boundary=active,claim=k.get("dispatch_claim"),native_lifecycle=chain)
     from knowledge_finalization import prepared_status
     prepared=prepared_status(root,state,active)
@@ -350,7 +365,10 @@ def recovery_status(root,state):
         result["delivery_revision"]=revision
         result["delivery_recovery_guidance"]="Prefer exact ordinary return resolution or rejection; if no return exists, retain seal in interrupted recovery after verified cessation and baseline restoration."
     if chain["status"] in ("unknown","admitted","started"):
-        result["recovery_guidance"]=guidance
+        result["recovery_guidance"]=guidance+" Without positive cessation evidence, quarantine and retain ownership."
+    if ownership["owner_epoch"] is not None and (b.get("owner_epoch")!=ownership["owner_epoch"]
+            or b.get("native_owner")!=ownership["binding_owner"]):
+        reject("Outstanding boundary differs from verified owner epoch")
     folder=f".agents/orchestration/runtime/{workflow}-evidence/"
     result["retained_markers"]=[]
     for name in ("core-parent-live.json","core-delegated-writer-live.json"):
@@ -415,7 +433,7 @@ def post_writer_debt_stop(root,workflow,boundary,active,records,observation=None
     error (None when it failed for a non-observation reason, so only the retained preflight debt can be
     reported). The same
     assessment is refused at prepare, claim and settlement; recovery never blocks, grants or unlocks the
-    accepted writer slot; the original attempt must still be reconciled.
+    accepted writer slot, and the existing owner recovery still reconciles the boundary.
     """
     if boundary.get("state")!="IMPLEMENTATION" or not boundary.get("preflight"):
         return None
@@ -467,23 +485,6 @@ def stop_recovery_assessment(status):
                                            "unit_editor_attribution_issue","current_result_observation_issue") if key in status}}
 
 
-def _worker_ref(workflow, reservation):
-    identity = canonical_digest({"attempt_id": reservation["attempt_id"], "child_id": reservation["child_id"]})
-    return f".agents/orchestration/runtime/{workflow}-evidence/core-writer-{identity}.json"
-
-
-def _verify_worker_terminal(workflow, marker, writer, value):
-    handback = value.get("handback")
-    if (value != {"contract": "knowledge-core-writer-terminal/v1", "workflow_id": workflow,
-                  "marker": marker, "reservation": writer, "status": value.get("status"), "handback": handback}
-            or value["status"] not in ("completed", "failed", "aborted")
-            or not isinstance(handback, dict) or handback.get("workspace") != writer.get("workspace")
-            or not isinstance(handback.get("reasons"), list)
-            or handback.get("disposition") != ("rejected" if handback["reasons"] else "integrated")
-            or (value["status"] != "completed" and not handback["reasons"])):
-        reject("Writer terminal differs from exact reservation or checked handback")
-
-
 def retained_writer(root,state,request):
     """Only retire the exact reservation after durable worker terminal observation."""
     k,_,workflow=context(root,state)
@@ -515,9 +516,10 @@ def retained_writer(root,state,request):
     terminal_raw=evidence_bytes(root,terminal_ref)
     terminal={"ref":terminal_ref,"sha256":digest_bytes(terminal_raw)}
     value=pointer(root,workflow,terminal)
-    saved = _worker_ref(workflow, writer)
-    evidence_bytes(root, saved, marker["sha256"])
-    _verify_worker_terminal(workflow, {**marker, "ref": saved}, writer, value)
+    if (value!={"contract":"knowledge-core-writer-terminal/v1","workflow_id":workflow,
+               "marker":marker,"reservation":writer,"status":value.get("status")}
+            or value["status"] not in ("completed","failed","aborted")):
+        reject("Retained writer terminal differs from exact reservation")
     diagnostic={"contract":"knowledge-core-writer-recovery/v1","workflow_id":workflow,
                 "boundary":active,"claim":claim,"marker":marker,"terminal":terminal,
                 "native_lifecycle":chain}
@@ -556,7 +558,7 @@ def retained_parent(root,state,request):
     admission=pointer(root,workflow,chain["admission"])
     start=pointer(root,workflow,chain["started"])
     if (marker.get("contract")!="knowledge-core-parent/v1" or marker.get("workflow_id")!=workflow
-            or marker.get("attempt_id")!=admission["attempt_id"] or marker.get("boundary")!=status["boundary"]
+            or marker.get("owner")!=admission["owner"] or marker.get("boundary")!=status["boundary"]
             or marker.get("claim")!=status["claim"] or marker.get("state")!=admission["state"]
             or marker.get("role")!=admission["role"] or marker.get("id")!=start["child_id"]
             or marker.get("call_id")!=admission["tool_call_id"] or marker.get("session_sha256")!=start["session_sha256"]):
@@ -613,10 +615,11 @@ def retained_cancel_value(root,workflow,boundary,resolution,stop_ref,partial_ref
     partial=validate_partial(root,workflow,boundary,resolution,partial_ref,historical=historical)
     intent_ref=fence.get("intent")
     if (fence.get("contract")!=STOP_FENCE_CONTRACT or fence.get("workflow_id")!=workflow
-            or fence.get("decision")!="retain_boundary_and_attempt"
+            or fence.get("decision")!="retain_boundary_and_owner"
             or fence.get("release_authorized") is not False or fence.get("successor_authorized") is not False
             or fence.get("boundary")!=resolution["boundary"] or fence.get("claim")!=resolution["claim"]
-            or fence.get("attempt_id")!=boundary["attempt_id"]
+            or fence.get("native_owner")!=boundary.get("native_owner")
+            or fence.get("owner_epoch")!=boundary.get("owner_epoch")
             or not isinstance(intent_ref,dict) or fence.get("confirmation") is None
             or fence.get("history_digest") is None):
         reject("Retained cancellation requires original bound explicit stop authority")
@@ -656,9 +659,12 @@ def verify_retained_cancel(root,workflow,boundary,resolution,*,historical=False)
 
 
 def verify_retained_workspace(root,state):
-    """Terminal publication cannot silently abandon a changed retained delta."""
+    """Release cannot silently abandon a changed retained delta."""
     k=state["execution"]["project_knowledge"]
     workflow=state["workflow_id"]
+    # Existing terminal binding recovery also supports legacy
+    # states with no core boundary history. Historical verification has
+    # already checked them; do not require new resolution fields there.
     if not k.get("boundary_history"):
         return
     records=closed(root,workflow,k,historical=True)
@@ -678,7 +684,7 @@ def verify_retained_workspace(root,state):
     if (actual!=partial["observed_snapshot"] or
             sorted(changed_paths_v2(root,boundary["baseline"]["ref"],controls=controls))!=
             disposition["retained_source_paths"]):
-        reject("Retained workspace changed after cancellation disposition; reconcile the attempt")
+        reject("Retained workspace changed after cancellation disposition; keep binding")
 
 
 def partial_mutation(root,state,request):
@@ -1150,8 +1156,9 @@ def historical(root, state):
     if retained and (state["current_state"]!="CANCELLED" or len(retained)!=1 or
                      records[-1][1]!=retained[0]):
         reject("Retained partial mutation requires final cancellation; never complete or defer")
-    from knowledge_operations import audit_attempts
-    audit_attempts(root, state, records)
+    if k.get("recovery_authority") or k.get("owner_transfers"):
+        from knowledge_owner_recovery import verify_historical_owner_epochs
+        verify_historical_owner_epochs(root,state,records)
     current = k.get("intent")
     intents = {}
     intent_refs={}
@@ -1365,6 +1372,7 @@ def s_idle_evidence(root, state, *, own_lock=None, guard=None):
     """An idle proof admits only exact closed authority, never absence of telemetry."""
     from check_knowledge_targets import ignored_runtime_ref, read_optional_bytes
     from knowledge_finalization import verify_committed, journal_ref, require_unprepared
+    from knowledge_lifecycle import current_binding, inspect_lifecycle
     from runtime_state_publication import lock_path
     k = state["execution"]["project_knowledge"]
     if not s_profile(k):
@@ -1372,6 +1380,9 @@ def s_idle_evidence(root, state, *, own_lock=None, guard=None):
     workflow = state["workflow_id"]
     require_unfenced(root, workflow)
     require_unprepared(root, state, "S idle proof")
+    binding = current_binding(root, workflow)
+    if not binding:
+        reject("S idle proof requires original durable binding")
     records = closed(root, workflow, k)
     known = {}
     claims = {}
@@ -1387,10 +1398,11 @@ def s_idle_evidence(root, state, *, own_lock=None, guard=None):
         if claim:
             claims[claim["sha256"]] = (boundary, resolution)
             remember(claim)
-        chain = inspect_lifecycle(root, workflow, resolution["boundary"], boundary, claim)
+        chain = inspect_lifecycle(root, workflow, resolution["boundary"], boundary, claim,
+                                  owner=boundary.get("native_owner"))
         if resolution.get("native_lifecycle") is not None and chain != resolution["native_lifecycle"]:
             reject("Closed native lifecycle differs during S idle proof")
-        if not resolution.get("interruption") and chain["status"] not in ("unclaimed", "completed", "failed", "aborted", "vetoed"):
+        if not resolution.get("takeover_cessation") and chain["status"] not in ("unclaimed", "completed", "failed", "aborted", "vetoed"):
             reject("Unsettled historical native lifecycle")
         for name in ("admission", "started", "terminal", "veto"):
             remember(chain.get(name))
@@ -1400,11 +1412,6 @@ def s_idle_evidence(root, state, *, own_lock=None, guard=None):
             if value.get("contract_profile") != k["contract_profile"] or pin["ref"] != journal_ref(workflow, resolution["boundary"]):
                 reject("Historical journal differs from S profile")
             journals[pin["ref"]] = pin["sha256"]
-        for correction in k.get("correction_lineage", {}).get(boundary["dispatch_id"], []):
-            child = pointer(root, workflow, correction["resolution"])
-            remember(child["claim"])
-            for name in ("admission", "started", "terminal", "veto"):
-                remember(child["native_lifecycle"].get(name))
     prefix = f".agents/orchestration/runtime/{workflow}-evidence/"
     files = {}
     directory = root / prefix
@@ -1448,14 +1455,9 @@ def s_idle_evidence(root, state, *, own_lock=None, guard=None):
             pair = claims.get(digest) if isinstance(digest, str) else None
             if not pair:
                 reject("Unterminated reservation or unmatched writer terminal")
-            if (set(value) != {"contract", "workflow_id", "parent_id", "child_id", "parent_tool_call_id",
-                               "claim", "allowed_paths", "attempt_id", "role", "workspace", "workspace_record"}
-                    or value["role"] != "worker" or value["attempt_id"] != pair[0]["attempt_id"]
-                    or value["workspace_record"]["path"] != value["workspace"]
-                    or value["workspace_record"]["attempt_id"] != canonical_digest(
-                        {"attempt_id": value["attempt_id"], "child_id": value["child_id"]})):
+            if set(value) != {"contract", "workflow_id", "parent_id", "child_id", "parent_tool_call_id", "claim", "allowed_paths"}:
                 reject("Malformed writer reservation")
-            expected_ref = _worker_ref(workflow, value)
+            expected_ref = prefix + "core-writer-" + digest_bytes(value["child_id"].encode()) + ".json"
             if ref != expected_ref or value.get("workflow_id") != workflow or pair[1].get("claim") != claim:
                 reject("Orphan delegated writer reservation")
             chain = pair[1].get("native_lifecycle") or {}
@@ -1468,7 +1470,7 @@ def s_idle_evidence(root, state, *, own_lock=None, guard=None):
             marker = value.get("marker", {})
             if (ref != prefix + "core-writer-terminal-" + marker.get("sha256", "") + ".json"
                     or value.get("workflow_id") != workflow or value.get("status") not in ("completed", "failed", "aborted")
-                    or set(value) != {"contract", "workflow_id", "marker", "reservation", "status", "handback"}):
+                    or set(value) != {"contract", "workflow_id", "marker", "reservation", "status"}):
                 reject("Malformed delegated terminal")
             terminals[marker["sha256"]] = value
         elif contract.startswith("knowledge-core-native-") or contract == "knowledge-core-dispatch-claim/v1":
@@ -1481,12 +1483,14 @@ def s_idle_evidence(root, state, *, own_lock=None, guard=None):
         reject("Unmatched writer terminal")
     for sha, (ref, reservation, resolution) in reservations.items():
         if sha not in terminals:
-            # Interruption retires the exact reservation without inventing a terminal.
-            if resolution.get("interruption"):
+            # Confirmed cessation covers the stopped parent's children, not a
+            # synthetic terminal. The immutable reservation remains auditable.
+            if resolution.get("takeover_cessation"):
                 continue
             reject("Unterminated reservation or unmatched writer terminal")
         terminal = terminals[sha]
-        _verify_worker_terminal(workflow, {"ref": ref, "sha256": sha}, reservation, terminal)
+        if terminal["marker"] != {"ref": ref, "sha256": sha} or terminal["reservation"] != reservation:
+            reject("Writer terminal does not match exact reservation")
     lock_ref = lock_path(root / f".agents/orchestration/runtime/{workflow}.json").relative_to(root).as_posix()
     raw = read_optional_bytes(root, lock_ref)
     if raw is not None:

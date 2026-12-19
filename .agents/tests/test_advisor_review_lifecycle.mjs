@@ -4,18 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import advisorReconciliationGate from '../../.omp/extensions/advisor-reconciliation-gate.mjs';
-import * as advisorCore from '../scripts/advisor-reconciliation-core.mjs';
-import * as advisorEnforcement from '../scripts/advisor-reconciliation-enforcement.mjs';
-
-const requireExport = (module, name) => (...args) => {
-  if (typeof module[name] !== 'function') throw new Error(`${name} unavailable`);
-  return module[name](...args);
-};
-const loadLedger = requireExport(advisorCore, 'loadLedger');
-const newLedger = requireExport(advisorCore, 'newLedger');
-const registerInventory = requireExport(advisorCore, 'registerInventory');
-const saveLedger = requireExport(advisorCore, 'saveLedger');
-const completionAssessment = requireExport(advisorEnforcement, 'completionAssessment');
+import { findBoundLedger, loadLedger, newLedger, registerInventory, saveLedger } from '../scripts/advisor-reconciliation-core.mjs';
 
 function fixture(t, { bind = true, state = 'CODE_REVIEW' } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'advisor-review-event-'));
@@ -114,7 +103,7 @@ test('unknown native reviewer invocation identity cannot write a marker', t => {
   try { f.lifecycle({ sessionFile: undefined }); }
   finally { console.warn = warning; }
   assert.equal(f.getLedger().pending_review, undefined);
-  assert.match(seen.join(' '), /native_child_not_recorded|identity_unknown/);
+  assert.match(seen.join(' '), /identity_unknown/);
 });
 
 test('reviewer event is tied to its original verified review state', t => {
@@ -128,12 +117,12 @@ test('damaged advisor ledger does not veto main or child task dispatch', t => {
   const f = fixture(t);
   const corrupted = Buffer.from('{"invalid":');
   fs.writeFileSync(f.ledgerFile, corrupted);
-  const main = f.dispatch('damaged-main', {agent:'code_reviewer',task:'review'});
-  const child = f.dispatch('damaged-child', {agent:'code_reviewer',task:'review'}, {...f.ctx, agent:{kind:'sub'}});
+  const main = f.dispatch('damaged-main', {agent:'tester'});
+  const child = f.dispatch('damaged-child', {agent:'tester'}, {...f.ctx, agent:{kind:'sub'}});
   assert.equal(main, undefined);
   assert.equal(child, undefined);
   assert.deepEqual(fs.readFileSync(f.ledgerFile), corrupted);
-  const store = path.join(f.root, '.agents', 'orchestration', 'runtime', '.advisor-unassigned');
+  const store = path.join(f.root, '.agents', 'orchestration', 'runtime', '.advisor-sessions');
   assert.ok(fs.existsSync(store), 'damaged-ledger diagnostics must survive outside the ledger');
   const documents = [];
   const visit = dir => {
@@ -147,74 +136,19 @@ test('damaged advisor ledger does not veto main or child task dispatch', t => {
   };
   visit(store);
   const warnings = documents.filter(value => value.contract === 'advisor-warning/v1');
-  assert.ok(warnings.length >= 1, 'damaged-ledger diagnostic must be persisted outside the ledger');
-  assert.ok(warnings.length <= 2, 'main and child dispatches must not duplicate warnings');
+  assert.ok(warnings.length >= 2, 'main and child dispatches each need a durable warning');
   for (const warning of warnings) assert.equal(warning.workflow_id, undefined);
 });
 
-test('workflow lookup isolates two ledgers without session binding', t => {
+test('two ledger bindings to one main session are refused rather than guessing', t => {
   const f = fixture(t);
   const other = newLedger('OTHER_WF');
   registerInventory(other, { sessions_root: path.dirname(f.mainFile), expected_dispatch_ids: [],
     sessions: [{ session_id: 'main_2', kind: 'main', role: 'main', session_file: 'main.jsonl', advisor_state: 'disabled' }] });
   saveLedger(f.root, other);
-  assert.equal(loadLedger(f.root, f.workflowId).workflow_id, f.workflowId);
-  assert.equal(loadLedger(f.root, 'OTHER_WF').workflow_id, 'OTHER_WF');
+  assert.throws(() => findBoundLedger(f.root, f.mainFile), /ambiguous_main_session_binding/);
 });
 
-test('p1-v010: checkpoint review stays with its workflow across main session change without binding transfer', async t => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'advisor-review-p1-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const workflowId = 'P1_ADV';
-  const sessions = path.join(root, 'sessions');
-  fs.mkdirSync(sessions, { recursive: true });
-  const mainA = path.join(sessions, 'main-a.jsonl');
-  const mainB = path.join(sessions, 'main-b.jsonl');
-  fs.writeFileSync(mainA, '{"type":"session"}\n');
-  fs.writeFileSync(mainB, '{"type":"session"}\n');
-  const runtimeDir = path.join(root, '.agents', 'orchestration', 'runtime');
-  const evidenceDir = path.join(runtimeDir, `${workflowId}-evidence`);
-  fs.mkdirSync(evidenceDir, { recursive: true });
-  const ledgerRef = `.agents/orchestration/runtime/${workflowId}-evidence/advisor-concerns.json`;
-  const runtime = {
-    workflow_id: workflowId, workflow_name: 'wf_quick_update', workflow_definition_version: 6,
-    current_state: 'CODE_REVIEW', active_agent: 'code_reviewer', status: 'running',
-    approval: { status: 'approved' }, history: [], artifacts: {},
-    metadata: { raw_context: { agent_outputs: [] } },
-    execution: { review_cycle: 0, advisor_reconciliation: { mode: 'checkpoint', ledger_ref: ledgerRef } }
-  };
-  fs.writeFileSync(path.join(runtimeDir, `${workflowId}.json`), JSON.stringify(runtime));
-  const ledger = newLedger(workflowId);
-  saveLedger(root, ledger);
-  const hooks = new Map(), events = new Map();
-  advisorReconciliationGate({
-    on: (name, callback) => hooks.set(name, callback),
-    events: { on: (name, callback) => events.set(name, callback) }
-  });
-  const ctx = file => ({ cwd: root, agent: { kind: 'main' }, sessionManager: { getSessionFile: () => file } });
-  const childFile = path.join(sessions, 'reviewer-child.jsonl');
-  fs.writeFileSync(childFile, '{}\n');
-  const callback = id => ({
-    parentToolCallId: id, index: 0, agent: 'code_reviewer', id: 'reviewer-child-1',
-    status: 'completed', sessionFile: childFile
-  });
-  assert.equal(hooks.get('tool_call')({
-    toolName: 'task', toolCallId: 'review-call-a',
-    input: { context: 'review', tasks: [{ agent: 'code_reviewer', task: 'review' }] }
-  }, ctx(mainA)), undefined);
-  events.get('task:subagent:lifecycle')(callback('review-call-a'));
-  assert.equal(loadLedger(root, workflowId).pending_review?.state, 'pending',
-    'workflow-scoped checkpoint review must be retained without a session binding');
-  const ledgerFile = path.join(root, ledgerRef);
-  const before = fs.readFileSync(ledgerFile);
-  const assessment = completionAssessment(root, workflowId);
-  assert.equal(assessment.workflow_id, workflowId);
-  assert.deepEqual(fs.readFileSync(ledgerFile), before,
-    'observing from another main session must not transfer or rewrite the workflow ledger');
-  events.get('task:subagent:lifecycle')(callback('review-call-a'));
-  assert.deepEqual(fs.readFileSync(ledgerFile), before, 'exact duplicate completion is idempotent');
-  assert.equal(fs.existsSync(path.join(evidenceDir, 'core-session-binding.json')), false);
-});
 test('read-only session_stop remains inert for a running checkpoint/observe workflow', async t => {
   const f = fixture(t);
   f.dispatch(); f.lifecycle();

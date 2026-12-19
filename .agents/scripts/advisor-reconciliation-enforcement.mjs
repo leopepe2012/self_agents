@@ -7,7 +7,7 @@ import {
   assess, reviewCheckpointIssues, unresolvedConcerns, reviewEventId, loadLedger, loadWorkflowRuntime, ledgerPath, nativeDispatchId
   } from './advisor-reconciliation-core.mjs';
 
-import { canonical, workflowInventory } from './advisor-session.mjs';
+import { canonical, sessionInventory } from './advisor-session.mjs';
 const sha = value => createHash('sha256').update(value).digest('hex');
 const isObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const within = (base, p) => { const r = path.relative(base, p); return r === '' || (r !== '..' && !r.startsWith(`..${path.sep}`) && !path.isAbsolute(r)); };
@@ -187,7 +187,8 @@ export function checkpointVerdict(root, ledger, runtime, {observations = null, r
       problems.push('reviewer_receipt_binding_mismatch');
   } catch { problems.push('reviewer_receipt_binding_mismatch'); }
   const inventory = ledger.inventory || {};
-  if (!Array.isArray(inventory.sessions)) problems.push('workflow_inventory_missing');
+  if (!Array.isArray(inventory.sessions) || !inventory.sessions.some(s => s.kind === 'main'))
+    problems.push('main_session_inventory_missing');
   if (inventory.attestation !== 'verified') coverage_warnings.push('session_lineage_unverified');
   if (inventory.dispatch_index?.exhaustive !== true) coverage_warnings.push('dispatch_inventory_not_exhaustive');
   if (inventory.dispatch_index?.gaps?.length) problems.push('known_dispatch_inventory_gaps');
@@ -373,8 +374,6 @@ function originalObligation(root, ledger, runtime, concern, retained = null, raw
     const terminal=readProof({ref:prefix+'-terminal.json'});
     if(boundary.value.contract!=='knowledge-core-review-boundary/v1' ||
         admitted.value.contract!=='knowledge-core-native-admission/v1' ||
-        !boundary.value.attempt_id || admitted.value.attempt_id!==boundary.value.attempt_id ||
-        admitted.value.workflow_id!==ledger.workflow_id || admitted.value.dispatch_id!==boundary.value.dispatch_id ||
         started.value.contract!=='knowledge-core-native-start/v1' ||
         terminal.value.contract!=='knowledge-core-native-terminal/v1' ||
         canonical(admitted.value.boundary)!==canonical(coreReview.boundary) ||
@@ -408,7 +407,7 @@ function originalObligation(root, ledger, runtime, concern, retained = null, raw
 }
 
 /** Query time, prompt text, final-report output and terminal status are not item identity. */
-export function completionAssessment(root, workflowId, {decision_pointer=null,requireAnswer=false}={}) {
+export function completionAssessment(root, workflowId, {session_sha256=null,decision_pointer=null}={}) {
   let ledger, runtime, raw, mode=null, failure=null;
   const observations={};
   try {
@@ -429,7 +428,7 @@ export function completionAssessment(root, workflowId, {decision_pointer=null,re
   const boundary={review_cycle:runtime?.execution?.review_cycle??null,
     review_ref:ledger?.checkpoint?.review_ref??null,review_sha256:ledger?.checkpoint?.review_sha256??null,
     invocation_key:ledger?.pending_review?.invocation_key??null};
-  const inventory=workflowInventory(root,workflowId);
+  const inventory=sessionInventory(root,{session_sha256:null,workflow_id:workflowId});
   const diagnosticsFor=id=>inventory.records.filter(w=>w.contract==='advisor-warning/v1' &&
     w.evidence?.problems?.some(p=>p===id || p.includes(id))).map(w=>({
       category:w.category,reason:w.reason,correlation:w.correlation,evidence:w.evidence}));
@@ -465,7 +464,7 @@ export function completionAssessment(root, workflowId, {decision_pointer=null,re
   }
   // Workflow correlation is mandatory; unassigned diagnostics are a separate view.
   // A warning stays open until settled: derived from repaired ledger/verdict state, or by an
-  // explicit user acknowledgement recorded through workflow-answer (applied after the recorded
+  // explicit user acknowledgement recorded through session-answer (applied after the recorded
   // answers are read below). Agent-authored repair notes never settle. Observe/unenrolled
   // workflows keep every actual warning visible; the absence of checkpoint obligations never
   // settles one. Originals are retained and settled ones are listed in settled_warnings.
@@ -484,22 +483,18 @@ export function completionAssessment(root, workflowId, {decision_pointer=null,re
     add(w.occurrence_id,'warning',{occurrence_id:w.occurrence_id,record_sha256:w.record_sha256,
       category:w.category,reason:w.reason,correlation:w.correlation,evidence:w.evidence},
       {eligible:false,excluded_reason:'diagnostic_requires_resolution'});
-  for(const reason of inventory.diagnostics) add(reason,'gap',{reason},{eligible:false,excluded_reason:'workflow_inventory_unverified'});
+  for(const reason of inventory.diagnostics) add(reason,'gap',{reason},{eligible:false,excluded_reason:'session_inventory_unverified'});
   const accepted=new Map();
-  if(requireAnswer && !decision_pointer) throw Error('verified_individual_answers_required');
-  const pointers=[runtime?.execution?.advisor_reconciliation?.completion_decision,
-    ...inventory.records.filter(v=>v.contract==='advisor-workflow-answer/v1').map(v=>v.decision),decision_pointer].filter(Boolean);
+  const pointers=[runtime?.execution?.advisor_reconciliation?.completion_decision,decision_pointer,
+    ...inventory.records.filter(v=>v.contract==='advisor-session-answer/v1').map(v=>v.decision)].filter(Boolean);
   for(const p of pointers) {
     try {
-      const verified=approvedCompletionItems(root,runtime,items,p);
-      if(requireAnswer && p===decision_pointer && !verified.length) throw Error('verified_individual_answers_required');
-      for(const item of verified) {
+      for(const item of approvedCompletionItems(root,runtime,items,p)) {
         const prior=accepted.get(item.key);
         if(prior && canonical(prior)!==canonical(item)) throw Error('conflicting_recorded_answers');
         accepted.set(item.key,item);
       }
-    } catch(error) {
-      if(requireAnswer && p===decision_pointer) throw error;
+    } catch {
       add('recorded_decision_unverified:'+p.sha256,'gap',{pointer:p},
         {eligible:false,excluded_reason:'recorded_answer_requires_reconciliation'});
     }
@@ -518,8 +513,8 @@ export function completionAssessment(root, workflowId, {decision_pointer=null,re
     profile_pin:enrollment,boundary,raw_verdict:raw,observations,coverage_certified:false,items,
     decision_required:unanswered.length>0,unanswered_keys:unanswered.map(i=>i.key),
     question:unanswered.length?COMPLETION_QUESTION:null,
-    available_actions:['resolve_now','settled_cancel','isolated_successor'],
-    unassigned:workflowInventory(root,null),
+    available_actions:['resolve_now','detach','settled_cancel','isolated_successor'],
+    unassigned:sessionInventory(root,{unassigned:true}),
     answered_keys:[...accepted.keys()],settled_warnings:settled,
     ledger_sha256:(()=>{try{return ledger?sha(fs.readFileSync(ledgerPath(root,workflowId))):null;}catch{return null;}})()};
 }

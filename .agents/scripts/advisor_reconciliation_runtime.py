@@ -26,8 +26,6 @@ def enrollment_errors(root, state, *, allow_pristine=False):
     workflow = state.get("workflow_id")
     block = state.get("execution", {}).get("advisor_reconciliation") or {}
     profile = block.get("completion_profile")
-    if allow_pristine and block and block.get("mode") != "checkpoint":
-        return ["Only checkpoint mode is supported for new advisor enrollment"]
     ref = enrollment_ref(workflow)
     try:
         retained = read_optional_bytes(root, ref)
@@ -89,36 +87,29 @@ def bootstrap_enrollment(root, state):
     issues = enrollment_errors(root, state, allow_pristine=True)
     if issues:
         raise ValueError("; ".join(issues))
-    if not block or block.get("completion_policy"):
+    if block.get("completion_profile") != PROFILE or block.get("completion_policy"):
         return {"files": []}
     workflow = state["workflow_id"]
-    ledger_ref = f".agents/orchestration/runtime/{workflow}-evidence/advisor-concerns.json"
-    if block.get("ledger_ref") != ledger_ref:
-        raise ValueError("checkpoint requires an explicit canonical ledger_ref")
     ref = enrollment_ref(workflow)
     source_ref = ref.replace("policy.json", "initial-state.json")
     initial_raw = canonical_bytes(state)
+    policy = {"contract": "advisor-completion-policy/v1",
+              **{k: state[k] for k in ("workflow_id", "workflow_name", "workflow_definition_version")},
+              **{k: block[k] for k in ("mode", "ledger_ref", "completion_profile")},
+              "initial_state": {"ref": source_ref, "sha256": digest_bytes(initial_raw)}}
+    policy_raw = canonical_bytes(policy)
     ledger = {"contract": "advisor-reconciliation/v1", "workflow_id": workflow, "mode": "observe",
               "inventory": {"attestation": "unverified", "sessions_root": None, "expected_dispatch_ids": [], "sessions": []},
               "scan": {"watermarks": {}, "issues": []}, "concerns": [],
               "checkpoint": {"status": "pending", "review_ref": None, "review_digest": None}}
-    files = [{"ref": ledger_ref, "bytes": canonical_bytes(ledger).decode()}]
-    result = {"files": files}
-    # Basic checkpoint opt-in needs the ledger, not the optional completion policy.
-    if block.get("completion_profile") == PROFILE:
-        policy = {"contract": "advisor-completion-policy/v1",
-                  **{k: state[k] for k in ("workflow_id", "workflow_name", "workflow_definition_version")},
-                  **{k: block[k] for k in ("mode", "ledger_ref", "completion_profile")},
-                  "initial_state": {"ref": source_ref, "sha256": digest_bytes(initial_raw)}}
-        policy_raw = canonical_bytes(policy)
-        files.extend([{"ref": source_ref, "bytes": initial_raw.decode()},
-                      {"ref": ref, "bytes": policy_raw.decode()}])
-        result["policy"] = {"ref": ref, "sha256": digest_bytes(policy_raw)}
+    files = [{"ref": source_ref, "bytes": initial_raw.decode()},
+             {"ref": ref, "bytes": policy_raw.decode()},
+             {"ref": block["ledger_ref"], "bytes": canonical_bytes(ledger).decode()}]
     for item in files:
         old = read_optional_bytes(root, item["ref"])
         if old is not None and old != item["bytes"].encode():
             raise ValueError("divergent advisor bootstrap publication")
-    return result
+    return {"files": files, "policy": {"ref": ref, "sha256": digest_bytes(policy_raw)}}
 
 
 def advisor_reconciliation_errors(root: Path, state: dict[str, Any], *, allow_pristine=False) -> list[str]:
