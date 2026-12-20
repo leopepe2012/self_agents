@@ -269,6 +269,45 @@ test('main session_stop does not veto incomplete enforce or DIRECT',async t=>{
   assert.equal(await stop({},ctx),undefined);
 });
 
+test('session_stop skips cancelled checkpoint assessments but not active ones', async t => {
+  const f = fixture(t);
+  f.runtime.execution.advisor_reconciliation.mode = 'checkpoint';
+  f.runtime.status = 'cancelled';
+  f.runtime.current_state = 'CANCELLED';
+  fs.writeFileSync(f.runtimePath, JSON.stringify(f.runtime));
+  assert.equal(run(['completion-assessment','--root',f.root,'--workflow-id',f.workflowId]).decision_required, true);
+  const inventoryDir = path.join(f.dir, `${f.workflowId}-evidence`, 'advisor-inventory');
+  const inventoryFiles = () => fs.existsSync(inventoryDir) ? fs.readdirSync(inventoryDir, {recursive:true}).sort() : [];
+  const before = inventoryFiles();
+  const notifications = [];
+  const events = new Map();
+  advisorReconciliationGate({on:(event,fn)=>events.set(event,fn)});
+  const ctx = {
+    agent:{kind:'main'}, cwd:f.root,
+    sessionManager:{getSessionFile:()=>f.mainSession},
+    ui:{notify:(message,level)=>notifications.push({message,level})},
+  };
+  const assessmentNotifications = () => notifications.filter(({message}) => {
+    try { return JSON.parse(message).contract === 'advisor-completion-assessment/v1'; }
+    catch { return false; }
+  });
+
+  const cancelledResult = await events.get('session_stop')({},ctx);
+  const cancelledNotifications = assessmentNotifications().length;
+  const afterCancelled = inventoryFiles();
+
+  notifications.length = 0;
+  f.runtime.status = 'running';
+  f.runtime.current_state = 'CODE_REVIEW';
+  fs.writeFileSync(f.runtimePath, JSON.stringify(f.runtime));
+  assert.equal(await events.get('session_stop')({},ctx), undefined);
+  assert.equal(assessmentNotifications().length, 1, 'active checkpoint must notify');
+
+  assert.equal(cancelledResult, undefined);
+  assert.equal(cancelledNotifications, 0, 'cancelled checkpoint must not notify');
+  assert.deepEqual(afterCancelled, before, 'cancelled checkpoint must not create inventory files');
+});
+
 test('workspace fingerprint catches content edits without HEAD movement',t=>{
   const f=fixture(t);
   assert.equal(call(['init','-q'],f.root).status,0);

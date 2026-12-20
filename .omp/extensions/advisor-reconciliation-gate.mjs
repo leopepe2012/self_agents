@@ -15,6 +15,7 @@ import { completionAssessment, dispatchCheckpointVerdict, advisorEnrollmentIssue
 
 const script=fileURLToPath(new URL('../../.agents/scripts/knowledge_runtime.py',import.meta.url));
 const reviewStates=new Set(['CODE_REVIEW','DIFF_REVIEW','RE_REVIEW']);
+const terminalStates=new Set(['COMPLETED','CANCELLED','DEFERRED']);
 const failure=message=>({block:true,reason:`${message}; inspect the workflow before retrying.`});
 const toolResult=(details,isError=false)=>({details,content:[{type:'text',text:JSON.stringify(details)}],...(isError?{isError:true}:{})});
 
@@ -305,6 +306,7 @@ export default function advisorReconciliationGate(pi) {
     if(blocked) return {decision:'block',reason:blocked.reason};
     try {
       for(const runtime of enrolled(ctx.cwd)) {
+        if(terminalStates.has(runtime.current_state)) continue;
         if(runtime.execution?.advisor_reconciliation?.mode!=='checkpoint') continue;
         const assessment=completionAssessment(ctx.cwd,runtime.workflow_id);
         if(assessment.decision_required) { recordQuestion(ctx.cwd,assessment); visible(ctx,assessment); }

@@ -3,6 +3,7 @@ __pycache__/
 
 # Generated workflow state and reports.
 /.agents/orchestration/runtime/
+/.agents/orchestration/runtime-archive/
 
 .omp/extensions/jev/node_modules/
 
