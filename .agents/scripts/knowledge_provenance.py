@@ -8,7 +8,6 @@ from check_knowledge_targets import (CheckError, canonical_digest, digest_bytes,
     evidence_bytes, ignored_runtime_ref, direct_plan_content_only)
 from knowledge_bootstrap import canonical_bytes, _temporary, _sync_dir
 from knowledge_core import pointer, approved_scope, PASS
-from knowledge_lifecycle import current_binding
 
 SCOPE_KEYS=("approved_scope","approved_verification_scope",
             "approved_remediation_scope","approved_remediation_verification_scope")
@@ -50,18 +49,15 @@ def capture(root,state,request):
     workflow=state["workflow_id"]
     k=state["execution"]["project_knowledge"]
     history=state.get("history",[])
-    binding=current_binding(root,workflow)
-    owner=binding["session_sha256"] if binding else None
+    from knowledge_operations import authorization
     value={"contract":"knowledge-core-intent-provenance/v1","workflow_id":workflow,
            "intent":request["intent"],"plan_check":request["plan_check"],
            "previous_intent":k.get("intent"),"approval":copy.deepcopy(state["approval"]),
            "source_state":state["current_state"],"entry_sequence":len(history),
            "history_digest":canonical_digest(history),"revision_decision":request.get("revision_decision"),
-           "native_owner":owner}
+           "authorization":authorization(root, workflow, "bind")}
     if "contract_profile" in k:
         value["contract_profile"]=k["contract_profile"]
-    if k.get("recovery_authority"):
-        value["owner_epoch"]=len(k.get("owner_transfers",[]))
     from workflow_definition import s_profile
     if s_profile(k):
         value["correction_head"]=k.get("correction_head")
@@ -118,16 +114,56 @@ def check_live(root,state,intent):
         reject("Current intent provenance differs from the verified correction head")
     if "plan_snapshot" in value:
         reject("Unsupported plan snapshot in provenance")
-    owner=value.get("native_owner")
-    if k.get("recovery_authority"):
-        binding=current_binding(root,workflow)  # Validate retained recovery lineage, not writer ownership.
-        if binding is None:
-            reject("Enrolled owner requires original durable binding")
-        from knowledge_owner_recovery import owner_for_boundary
-        owner=owner_for_boundary(root,workflow,k,len(k.get("owner_transfers",[])),len(k.get("boundary_history",[])))
-        if binding["session_sha256"]!=owner:
-            reject("Effective binding owner differs from current lineage epoch")
-    return ref,owner
+    from knowledge_operations import verify_authorization
+    verify_authorization(workflow, value.get("authorization"))
+    return ref
+
+
+def _historical_binding(root, state, k):
+    """Read retained idle bind takeovers only. Never inspect or create a live binding."""
+    from check_knowledge_targets import strict_json
+    from knowledge_lifecycle import SHA
+    workflow = state["workflow_id"]
+    authority = pointer(root, workflow, k["recovery_authority"], historical=True)
+    prefix = ".agents/orchestration/runtime/" + workflow
+    def snapshot(kind, digest):
+        ref = prefix + "-evidence/core-owner-" + kind + "-" + digest + ".bin"
+        raw = pointer(root, workflow, {"ref": ref, "sha256": digest}, json=False, historical=True)
+        return strict_json(raw, ref, "core_provenance_invalid")
+
+    binding = snapshot("binding", authority["binding_sha256"])
+    owner = binding["session_sha256"]
+    if (authority.get("contract") != "knowledge-core-recovery-authority/bind-v1"
+            or authority.get("mode") != "local_bind_confirmation" or authority.get("workflow_id") != workflow
+            or binding.get("contract") != "knowledge-core-session-binding/v1"
+            or binding.get("workflow_id") != workflow or binding.get("state_ref") != prefix + ".json"
+            or authority.get("initial_owner") != owner or not SHA.fullmatch(owner) or not k.get("owner_transfers")):
+        reject("Historical bind authority differs from retained binding")
+    owners = [owner]
+    history = state["history"]
+    for i, ref in enumerate(k["owner_transfers"]):
+        transfer = pointer(root, workflow, ref, historical=True)
+        prior = snapshot("state", transfer["state_sha256"])
+        prior_k = prior["execution"]["project_knowledge"]
+        if (transfer.get("contract") != "knowledge-core-bind-takeover/v1"
+                or transfer.get("workflow_id") != workflow or transfer.get("authority") != k["recovery_authority"]
+                or transfer.get("binding_sha256") != authority["binding_sha256"]
+                or transfer.get("confirmed") is not True or transfer.get("prompt") != authority["prompt"]
+                or transfer.get("assurance") != authority["mode"] or transfer.get("independently_attested") is not False
+                or transfer.get("previous_transfer") != (k["owner_transfers"][i-1] if i else None)
+                or transfer.get("old_owner") != owners[-1] or transfer["new_owner"] in owners
+                or not SHA.fullmatch(transfer["new_owner"]) or prior.get("workflow_id") != workflow
+                or prior_k.get("owner_transfers", []) != k["owner_transfers"][:i]
+                or prior_k.get("intent") != transfer["intent"] or prior_k.get("boundary_history")
+                or transfer.get("boundary_count") != 0 or transfer.get("markers") != []
+                or any(transfer[n] is not None for n in ("boundary", "claim", "native_lifecycle", "observed_snapshot"))
+                or any(prior_k.get(n) for n in ("expected_review", "outstanding_boundary", "dispatch_claim"))
+                or len(prior["history"]) != transfer["history_count"]
+                or history[:transfer["history_count"]] != prior["history"]
+                or canonical_digest(prior["history"]) != transfer["history_digest"]):
+            reject("Historical idle takeover differs from retained state")
+        owners.append(transfer["new_owner"])
+    return owners[-1], len(owners) - 1
 
 
 def verify(root,state,intents,intent_refs,ordered,records,*,effective=None):
@@ -147,6 +183,14 @@ def verify(root,state,intents,intent_refs,ordered,records,*,effective=None):
     refs=k.get("intent_provenance",[])
     if not isinstance(refs,list) or len(refs)!=len(ordered):
         reject("Historical intent provenance coverage differs from intent chain")
+    from knowledge_lifecycle import historical_owner
+    from workflow_definition import TERMINAL
+    legacy = any("native_owner" in b and "attempt_id" not in b for b, _ in records)
+    if legacy and (state.get("current_state") not in TERMINAL or "operation_head" in state or "attempts" in k):
+        reject("Owner-only records cannot authorize an active or attempt-based workflow")
+    binding = None
+    if legacy and (k.get("recovery_authority") or k.get("owner_transfers")):
+        binding = _historical_binding(root, state, k)
     values={}
     prior=None
     previous_end=0
@@ -258,9 +302,17 @@ def verify(root,state,intents,intent_refs,ordered,records,*,effective=None):
         first=min((b["entry_sequence"] for b,e in associated),default=len(history)+1)
         if first<=entry:
             reject("Historical dispatch predates intent binding")
-        actual_bound=value.get("native_owner") is not None
-        if actual_bound and (not isinstance(value["native_owner"],str) or len(value["native_owner"])!=64):
-            reject("Invalid historical session owner")
+        if legacy:
+            owner = historical_owner(value, historical=True)
+            epoch = value.get("owner_epoch")
+            if (not owner or "authorization" in value or (binding and binding != (owner, epoch))
+                    or (not binding and epoch is not None)
+                    or any(historical_owner(b, historical=True) != owner or b.get("owner_epoch") != epoch
+                           for b, _ in associated)):
+                reject("Historical owner differs from retained dispatch or binding")
+        else:
+            from knowledge_operations import verify_authorization
+            verify_authorization(workflow, value.get("authorization"))
         revision=value.get("revision_decision")
         same_approval=prior is not None and prior["approval"]["knowledge_approval_ref"]==intent["approval_ref"]
         if same_approval:
@@ -298,8 +350,6 @@ def verify(root,state,intents,intent_refs,ordered,records,*,effective=None):
                     or old["declaration"]!=intent["declaration"] or intent.get("superseded_rationales")):
                 reject("Historical same approval cannot silently revise scope/plan")
         elif associated:
-            # A real bound execution must have a recorded ordinary approval
-            # transition. Unbound synthetic fixtures deliberately omit it.
             approval_entries=[h for h in history[entry:first] if h.get("event")=="approved"
                               and h.get("from_state") in ("PLAN_REVIEW","REMEDIATION_APPROVAL")]
             for h in approval_entries:
@@ -315,26 +365,12 @@ def verify(root,state,intents,intent_refs,ordered,records,*,effective=None):
                     reject("Historical ordinary approval decision differs")
                 for ptr in decision["evidence"]:
                     pointer(root,workflow,retained_evidence_pointer(ptr,retained),json=False,historical=True)
-            if actual_bound and len(approval_entries)!=1:
-                reject("Bound historical intent lacks unique ordinary approval transition")
+            if len(approval_entries)!=1:
+                reject("Historical intent lacks unique ordinary approval transition")
         for b,e in associated:
             if (b.get("intent_provenance")!=ref
-                    or scope_identity(b["approval_snapshot"])!=scope_identity(approval)
-                    or (actual_bound and not k.get("recovery_authority") and b.get("native_owner")!=value["native_owner"])):
+                    or scope_identity(b["approval_snapshot"])!=scope_identity(approval)):
                 reject("Historical boundary differs from immutable intent approval")
-        if k.get("recovery_authority"):
-            from knowledge_owner_recovery import lineage_authority,transfers
-            chain=transfers(root,workflow,k,historical=True)
-            epoch=value.get("owner_epoch")
-            if "owner_epoch" not in value:
-                from knowledge_owner_recovery import pre_pin_owner
-                expected=pre_pin_owner(root,workflow,k,"intent_provenance",ref,historical=True)
-            elif type(epoch) is int and 0<=epoch<=len(chain):
-                expected=chain[epoch-1][1]["new_owner"] if epoch else lineage_authority(root,workflow,k,historical=True)["initial_owner"]
-            else:
-                reject("Invalid historical intent ownership epoch")
-            if value["native_owner"]!=expected:
-                reject("Historical intent owner differs from recovery epoch")
         values[digest]=value
         prior=value
     if ordered and k.get("plan_check")!=values[ordered[-1]]["plan_check"]:

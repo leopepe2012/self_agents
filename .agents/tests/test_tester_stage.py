@@ -25,27 +25,50 @@ from test_check_knowledge_targets import WORKFLOW_ID
 
 NOW = "2026-10-24T12:00:00+00:00"
 USAGE_KEYS = ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_tokens", "total_tokens", "cost")
+HOST_REQUIRED = "Use the main host tester-stage operation for v6 stage changes"
 
 
-def fail_state_replace(workflow_id):
-    """Runs tester_stage.py with only the runtime-state replace made to fail (CR-003). The script itself is
-    untouched: the wrapper patches os.replace in the child process, so validate_runtime_state.py still runs normally."""
-    return (
-        "import os, runpy, sys\n"
-        "real = os.replace\n"
-        "def replace(src, dst, *args, **kwargs):\n"
-        f"    if os.path.basename(str(dst)) == '{workflow_id}.json':\n"
-        "        raise PermissionError(13, 'simulated state replace failure')\n"
-        "    return real(src, dst, *args, **kwargs)\n"
-        "os.replace = replace\n"
-        "sys.argv = sys.argv[1:]\n"
-        "sys.path.insert(0, os.path.dirname(sys.argv[0]))\n"
-        "runpy.run_path(sys.argv[0], run_name='__main__')\n"
-    )
+HOST_HANDLER = (
+    "import sys\n"
+    "sys.path.insert(0, sys.argv[1])\n"
+    "import tester_stage\n"
+    "raise SystemExit(tester_stage.main(sys.argv[2:]))\n"
+)
 
+def stage_command(*args):
+    return [sys.executable, "-c", HOST_HANDLER, str(SCRIPTS), *args]
 
 def run_script(command):
     return subprocess.run(command, capture_output=True, text=True, encoding="utf-8", cwd=str(ROOT))
+
+
+def host_call(root, method, params, *, actor=None, envelope_root=None):
+    """Invoke one authenticated host dispatcher request from a fixture."""
+    import os
+    import knowledge_operations as operations
+    import knowledge_process as process
+    root = Path(root).resolve(strict=True)
+    capability = "a" * 64
+    envelope = {"capability": capability, "root": str(envelope_root or root),
+                "actor": actor or {"kind": "main"}, "method": method, "params": params}
+    return operations._serve_request(
+        root, process.host_identity(os.getppid()), capability.encode(),
+        json.dumps(envelope).encode("utf-8"))
+
+
+def host_stage(root, workflow, action, *args):
+    """Run a v6 stage change through the private main-host bridge (no --root in the bridge argv)."""
+    root = Path(root).resolve()
+    argv = [action, "--workflow-id", workflow, *(str(arg) for arg in args)]
+    result = host_call(root, "tester-stage", {"argv": argv})["result"]
+    return subprocess.CompletedProcess(
+        argv, result["exit_code"], json.dumps(result["output"], indent=2), "")
+
+
+def runtime_snapshot(root):
+    runtime = Path(root) / ".agents/orchestration/runtime"
+    return {path.relative_to(runtime).as_posix(): path.read_bytes()
+            for path in runtime.rglob("*") if path.is_file()}
 
 
 class StageFixture(unittest.TestCase):
@@ -57,7 +80,11 @@ class StageFixture(unittest.TestCase):
     def build(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True, capture_output=True)
+        exclude = self.root / ".git" / "info" / "exclude"
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        exclude.write_text(".agents/orchestration/runtime/\n", encoding="utf-8")
         orchestration = self.root / ".agents/orchestration"
         orchestration.mkdir(parents=True)
         shutil.copytree(ROOT / ".agents/orchestration/wf_feature_development",
@@ -118,12 +145,23 @@ class StageFixture(unittest.TestCase):
         self.plan.write_text(json.dumps(plan), encoding="utf-8")
 
     def run_stage(self, action, *args):
-        command = [sys.executable, str(SCRIPTS / "tester_stage.py"), action,
-                   "--root", str(self.root), "--workflow-id", "wf-test"]
-        if action != "summary":
-            command += ["--now", NOW]
-        result = run_script(command + list(args))
-        return result, json.loads(result.stdout)
+        import tester_stage
+        from check_knowledge_targets import CheckError
+        root = Path(self.root).resolve()
+        argv = [action, "--workflow-id", "wf-test"]
+        if action not in ("summary", "abandon"):
+            argv += ["--now", NOW]
+        full_argv = [*argv, *(str(arg) for arg in args)]
+        try:
+            result = host_call(root, "tester-stage", {"argv": full_argv})["result"]
+            code, output = result["exit_code"], result["output"]
+        except (tester_stage.Refusal, CheckError, ValueError) as exc:
+            code = 2
+            output = {"errors": [str(exc)], "valid": False, "dispatch_authorized": False,
+                      "runtime_updated": False, "delivered": False, "cycle_token": None,
+                      "envelope_path": None, "stage_clock": None, "intake": None}
+        completed = subprocess.CompletedProcess(argv, code, json.dumps(output), "")
+        return completed, output
 
     def open(self, *extra, report=True):
         args = ["--case-id", "VP-001", "--requirement-id", "REQ-001", "--testing-source-state", "IMPLEMENTATION"]
@@ -178,15 +216,13 @@ class CoreStageFixture(unittest.TestCase):
 
     def snapshot(self, capture=None):
         from test_knowledge_candidate_integration import remove_git_dir
-        self.root = Path(tempfile.mkdtemp(prefix="core-stage-"))
+        self.root = Path(tempfile.mkdtemp(prefix="core-stage-")).resolve()
         self.addCleanup(remove_git_dir, self.root)
         shutil.copytree(self.captures[capture or self.CAPTURE], self.root, dirs_exist_ok=True)
         self.workflow = WORKFLOW_ID
         runtime = self.root / ".agents/orchestration/runtime"
         self.path = runtime / f"{self.workflow}.json"
         self.evidence = runtime / f"{self.workflow}-evidence"
-        if (runtime / ".knowledge-core-session-binding.json").is_file():
-            self.rebind_workspace()
         self.envelope_path = self.evidence / "tester-dispatch-envelope.json"
         self.metrics = self.evidence / "dispatch-metrics.jsonl"
         self.state = json.loads(self.path.read_text(encoding="utf-8"))
@@ -199,15 +235,6 @@ class CoreStageFixture(unittest.TestCase):
 
     def write_state(self):
         self.path.write_text(json.dumps(self.state, indent=2) + "\n", encoding="utf-8")
-
-    def rebind_workspace(self):
-        """A copied capture must claim its new workspace; the original binding is path-bound."""
-        binding = self.root / ".agents/orchestration/runtime/.knowledge-core-session-binding.json"
-        if not binding.is_file():
-            binding = self.evidence / "core-session-binding.json"
-        data = json.loads(binding.read_text(encoding="utf-8"))
-        data["workspace"] = str(self.root.resolve())
-        binding.write_text(json.dumps(data), encoding="utf-8")
 
     def plan_path(self):
         slot = ("pre_test_execution_plan" if self.state["current_state"] == "PRE_IMPLEMENT_TESTING"
@@ -224,11 +251,12 @@ class CoreStageFixture(unittest.TestCase):
         path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
     def run_stage(self, action, *args):
-        command = [sys.executable, str(SCRIPTS / "tester_stage.py"), action,
-                   "--root", str(self.root), "--workflow-id", self.workflow]
-        if action != "summary":
-            command += ["--now", self.now]
-        result = run_script(command + list(args))
+        if action == "summary":
+            command = stage_command(action, "--root", str(self.root), "--workflow-id", self.workflow)
+            result = run_script(command + [str(arg) for arg in args])
+            return result, json.loads(result.stdout)
+        extra = ["--now", self.now] if action in ("open", "close") else []
+        result = host_stage(self.root, self.workflow, action, *extra, *args)
         return result, json.loads(result.stdout)
 
     def open(self, *extra, report=True):
@@ -239,23 +267,22 @@ class CoreStageFixture(unittest.TestCase):
         return self.run_stage("open", *args, *extra)
 
     def run_raw(self, action, *args):
-        command = [sys.executable, str(SCRIPTS / "tester_stage.py"), action,
-                   "--root", str(self.root), "--workflow-id", self.workflow]
-        if action != "summary":
-            command += ["--now", self.now]
-        return run_script(command + list(args))
+        if action == "summary":
+            command = stage_command(action, "--root", str(self.root), "--workflow-id", self.workflow)
+            return run_script(command + [str(arg) for arg in args])
+        extra = ["--now", self.now] if action in ("open", "close") else []
+        return host_stage(self.root, self.workflow, action, *extra, *args)
 
     def require_abandon(self):
-        result = self.run_raw("abandon", "--help")
+        result = run_script(stage_command("abandon", "--help"))
         self.assertEqual(result.returncode, 0,
                          "approved tester_stage abandon command is missing: " + (result.stderr or result.stdout))
         return result
 
     def abandon(self, token, state_sha):
         # production abandon has no --now argument; it records the observed clock.
-        return run_script([sys.executable, str(SCRIPTS / "tester_stage.py"), "abandon",
-                           "--root", str(self.root), "--workflow-id", self.workflow,
-                           "--cycle-token", token, "--expected-state-sha256", state_sha])
+        return host_stage(self.root, self.workflow, "abandon",
+                          "--cycle-token", token, "--expected-state-sha256", state_sha)
 
     def open_pre(self, *extra):
         return self.run_stage("open", "--case-id", "VP-001", "--requirement-id", "REQ-001", *extra)
@@ -550,15 +577,12 @@ class OpenTests(CoreStageFixture):
                 state_before = self.path.read_bytes()
                 envelope_before = self.envelope_path.read_bytes() if self.envelope_path.exists() else None
                 metrics_before = self.metrics.read_bytes() if self.metrics.exists() else None
-                result = run_script([
-                    sys.executable, "-c", fail_state_replace(self.workflow), str(SCRIPTS / "tester_stage.py"), "open",
-                    "--root", str(self.root), "--workflow-id", self.workflow, "--now", self.now,
-                    "--case-id", "VP-001", "--requirement-id", "REQ-001",
-                    "--testing-source-state", self.state["testing"]["source_state"],
-                    "--report", self.state["artifacts"]["implementation_report"],
-                ])
+                import tester_stage
+                from unittest.mock import patch
+                with patch.object(tester_stage, "replace_locked",
+                                  side_effect=PermissionError(13, "simulated state replace failure")):
+                    result, output = self.open()
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-                output = json.loads(result.stdout)
                 self.assertFalse(output["valid"])
                 self.assertFalse(output["dispatch_authorized"])
                 self.assertIn("simulated state replace failure", json.dumps(output["errors"]))
@@ -783,7 +807,6 @@ class SAbandonTests(CoreStageFixture):
         guard.__enter__()
         self.addCleanup(guard.__exit__, None, None, None)
         super().setUp()
-        self.rebind_workspace()
         knowledge = self.state["execution"]["project_knowledge"]
         self.assertEqual(knowledge.get("contract_profile"), self.S_PROFILE)
         self.assertIsInstance(knowledge.get("policy"), dict)
@@ -961,13 +984,16 @@ class TelemetryTests(CoreStageFixture):
         self.assertEqual(recorded["last_verdict"], "delivered")
 
     def test_vp006_redispatch_appends_and_marks_superseded_attempt(self):
-        from knowledge_activation import publish_update
+        from test_runtime_state_publication import host_request, submit_request
         from knowledge_bootstrap import canonical_bytes
         from test_check_knowledge_targets import sha256
         from knowledge_core import prepare, CLAIM
         from test_check_result_contract import build_dispatch
 
         self.snapshot("pre_open_testing")
+        for key, value in (("user.name", "Fixture"), ("user.email", "fixture@example.invalid")):
+            subprocess.run(["git", "-C", str(self.root), "config", key, value],
+                           check=True, capture_output=True)
         open_args = ("--case-id", "VP-001", "--requirement-id", "REQ-001",
                      "--testing-source-state", self.state["testing"]["source_state"],
                      "--report", self.state["artifacts"]["implementation_report"])
@@ -1026,12 +1052,41 @@ class TelemetryTests(CoreStageFixture):
         request["boundary"] = save(f".agents/orchestration/runtime/{self.workflow}-evidence/{did}-boundary.json",
                                    boundary)
         state_ref = f".agents/orchestration/runtime/{self.workflow}.json"
-        armed = publish_update(self.root, state_ref, sha256(self.path.read_bytes()), "arm", request)
+        armed = submit_request(self.root, self.workflow, sha256(self.path.read_bytes()),
+                               f"{self.workflow}:redispatch-arm", "arm", request)
+        self.assertEqual(armed["status"], "committed")
         claim = save(f".agents/orchestration/runtime/{self.workflow}-evidence/{did}-claim.json",
             {"contract": CLAIM, "workflow_id": self.workflow, "boundary": request["boundary"],
              "dispatch_id": did, "intent_digest": state["execution"]["project_knowledge"]["intent"]["sha256"]})
-        publish_update(self.root, state_ref, armed["state_sha256"], "claim",
-                       {"boundary": request["boundary"], "claim": claim})
+        served = host_request(self.root, "submit", {
+            "workflow_id": self.workflow, "expected_revision": armed["revision"],
+            "operation_id": f"{self.workflow}:redispatch-claim", "action": "claim",
+            "payload": {"boundary": request["boundary"], "claim": claim}})
+        claimed = served["result"]
+        self.assertEqual(claimed["status"], "committed")
+        attempt_id = claimed["result"]["attempt_id"]
+        sessions = tempfile.TemporaryDirectory()
+        self.addCleanup(sessions.cleanup)
+        session = Path(sessions.name) / (did + "-session.jsonl")
+        session.write_text("{}\n", encoding="utf-8")
+        native = {"tool_call_id": did, "index": 0, "role": "tester"}
+        host_request(self.root, "native-event", {
+            "workflow_id": self.workflow, "attempt_id": attempt_id,
+            "event": {**native, "status": "admitted"}}, reservation=served["reservation"])
+        host_request(self.root, "native-event", {
+            "workflow_id": self.workflow, "attempt_id": attempt_id,
+            "event": {**native, "status": "started", "child_id": did,
+                      "session_file": str(session.resolve())}})
+        frozen = host_request(self.root, "native-event", {
+            "workflow_id": self.workflow, "attempt_id": attempt_id,
+            "event": {**native, "status": "completed", "child_id": did,
+                      "session_file": str(session.resolve())}})["result"]
+        snapshot = frozen["snapshot"]
+        reconciled = submit_request(self.root, self.workflow, sha256(self.path.read_bytes()),
+            f"{self.workflow}:redispatch-integrate", "reconcile-snapshot",
+            {"attempt_id": attempt_id, "oid": snapshot["oid"],
+             "expected_old_oid": snapshot["base_oid"], "decision": "integrate"})
+        self.assertEqual(reconciled["status"], "committed")
 
         result, output = self.run_stage("close")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -1153,6 +1208,7 @@ class ActiveV6OwnershipTests(StageFixture):
 
     def test_close_refuses_outstanding_correction_without_mutation(self):
         self.state["execution"]["project_knowledge"] = {
+            **self.state["execution"]["project_knowledge"],
             "contract_profile": "knowledge-core/harness-v1",
             "correction_boundary": {"ref": "held", "sha256": "a"*64}}
         self.write_state()
@@ -1163,6 +1219,204 @@ class ActiveV6OwnershipTests(StageFixture):
         self.assertFalse(output["runtime_updated"])
         self.assertEqual(self.path.read_bytes(), before)
         self.assertFalse(self.metrics.exists())
+
+
+class HostBoundaryTests(CoreStageFixture):
+    CAPTURE = "pre_open_testing"
+
+    def open_args(self):
+        return ["--now", self.now, "--testing-source-state", self.state["testing"]["source_state"],
+                "--report", self.state["artifacts"]["implementation_report"],
+                "--case-id", "VP-001", "--requirement-id", "REQ-001"]
+
+    def action_args(self, action):
+        if action == "open":
+            return self.open_args()
+        if action == "close":
+            return ["--now", self.now]
+        return ["--cycle-token", "pre-" + "a" * 32,
+                "--expected-state-sha256", hashlib.sha256(self.path.read_bytes()).hexdigest()]
+
+    def test_cr002_standalone_and_import_refusals_preserve_runtime(self):
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+        import tester_stage
+        for action in ("open", "close", "abandon"):
+            for invocation in ("import", "handler", "standalone"):
+                with self.subTest(action=action, invocation=invocation):
+                    self.snapshot()
+                    args = self.action_args(action)
+                    argv = [action, "--root", str(self.root), "--workflow-id", self.workflow, *args]
+                    before = runtime_snapshot(self.root)
+                    state_before = self.path.read_bytes()
+                    if invocation == "import":
+                        stdout, stderr = io.StringIO(), io.StringIO()
+                        with redirect_stdout(stdout), redirect_stderr(stderr):
+                            code = tester_stage.main(argv)
+                        text = stdout.getvalue()
+                    elif invocation == "handler":
+                        parsed = tester_stage.build_parser().parse_args(argv)
+                        stdout, stderr = io.StringIO(), io.StringIO()
+                        with redirect_stdout(stdout), redirect_stderr(stderr):
+                            code = parsed.handler(parsed)
+                        text = stdout.getvalue()
+                    else:
+                        completed = subprocess.run(
+                            [sys.executable, str(SCRIPTS / "tester_stage.py"), *argv],
+                            capture_output=True, text=True, encoding="utf-8", cwd=str(ROOT))
+                        code, text = completed.returncode, completed.stdout
+                    output = json.loads(text)
+                    self.assertEqual(code, 2, text)
+                    self.assertEqual(output["errors"], [HOST_REQUIRED])
+                    self.assertEqual(self.path.read_bytes(), state_before)
+                    self.assertEqual(runtime_snapshot(self.root), before)
+
+    def test_cr002_summary_and_non_v6_keep_existing_validation(self):
+        self.snapshot()
+        result = run_script([sys.executable, str(SCRIPTS / "tester_stage.py"),
+                             "summary", "--root", str(self.root), "--workflow-id", self.workflow])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(json.loads(result.stdout)["action"], "summary")
+        self.snapshot()
+        self.state["execution"].pop("project_knowledge", None)
+        self.state["workflow_definition_version"] = 5
+        self.write_state()
+        before = runtime_snapshot(self.root)
+        for action in ("open", "close"):
+            with self.subTest(action=action):
+                args = self.action_args(action)
+                result = run_script([sys.executable, str(SCRIPTS / "tester_stage.py"),
+                                     action, "--root", str(self.root), "--workflow-id", self.workflow, *args])
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                output = json.loads(result.stdout)
+                self.assertNotEqual(output["errors"], [HOST_REQUIRED])
+                self.assertIn("current definition is 6", json.dumps(output["errors"]))
+                self.assertEqual(runtime_snapshot(self.root), before)
+
+    def test_cr002_hosted_success_and_authorization_refusals(self):
+        import shutil
+        import tempfile
+        from unittest.mock import patch
+        import knowledge_operations as operations
+        import tester_stage
+        from check_knowledge_targets import CheckError
+        from knowledge_operations import OperationError, _REQUEST, verify_authorization
+        self.snapshot()
+        before = self.path.read_bytes()
+        open_argv = ["open", "--workflow-id", self.workflow, *self.open_args()]
+        parsed = tester_stage.build_parser().parse_args(
+            ["open", "--root", str(self.root), "--workflow-id", self.workflow, *self.open_args()])
+        revision = hashlib.sha256(before).hexdigest()
+        real_load = operations._load
+        def stale_load(root, workflow):
+            ref, state, _ = real_load(root, workflow)
+            return ref, state, "0" * 64
+        with patch.object(operations, "_load", side_effect=stale_load):
+            with self.assertRaises(OperationError) as stale:
+                host_call(self.root, "tester-stage", {"argv": open_argv})
+        self.assertEqual(stale.exception.code, "stale_revision")
+        self.assertIn("Tester stage revision changed", str(stale.exception))
+        self.assertEqual(self.path.read_bytes(), before)
+        with self.assertRaisesRegex(tester_stage.Refusal, re.escape(HOST_REQUIRED)):
+            tester_stage.run_host_stage(parsed, None, revision)
+        class ForeignHost:
+            root = self.root
+
+            def actor(self):
+                return {"kind": "main"}
+        with self.assertRaisesRegex(tester_stage.Refusal, re.escape(HOST_REQUIRED)):
+            tester_stage.run_host_stage(parsed, ForeignHost(), revision)
+        child = {"kind": "child", "role": "tester", "child_id": "child-1"}
+        with self.assertRaises(OperationError) as denied:
+            host_call(self.root, "tester-stage", {"argv": open_argv}, actor=child)
+        self.assertEqual(denied.exception.code, "not_authorized")
+        other = Path(tempfile.mkdtemp(prefix="foreign-root-")).resolve()
+        self.addCleanup(shutil.rmtree, other, ignore_errors=True)
+        with self.assertRaises(OperationError) as foreign:
+            host_call(self.root, "tester-stage", {"argv": open_argv}, envelope_root=other)
+        self.assertEqual(foreign.exception.code, "not_authorized")
+        token = _REQUEST.set({"workflow_id": "other-workflow", "action": "tester-stage",
+                              "operation_id": "other-workflow:tester-stage",
+                              "expected_revision": "0" * 64})
+        try:
+            with self.assertRaisesRegex(CheckError, "Wrong operation for this workflow frontier"):
+                host_call(self.root, "tester-stage", {"argv": open_argv})
+        finally:
+            _REQUEST.reset(token)
+        with self.assertRaisesRegex(CheckError, "Missing exact operation and revision provenance"):
+            verify_authorization(self.workflow, None)
+        self.assertEqual(self.path.read_bytes(), before)
+        result, output = self.open()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(output["valid"])
+        self.assertRegex(output["cycle_token"], r"^test-[0-9a-f]{32}$")
+
+
+class CommitCandidateRefusalTests(CoreStageFixture):
+    """Rejected default-v6 replacements refuse without changing runtime bytes or leaking staged .tmp."""
+
+    def stage_default_v6_candidate(self):
+        import tester_stage
+        staged, errors = tester_stage.stage_candidate(self.root, self.path, copy.deepcopy(self.state))
+        self.assertEqual(errors, [])
+        self.assertIsNotNone(staged)
+        self.assertEqual(staged.parent, self.path.parent)
+        self.assertTrue(staged.exists())
+        return staged
+
+    def runtime_without(self, staged):
+        return {key: raw for key, raw in runtime_snapshot(self.root).items()
+                if key != staged.relative_to(self.path.parent).as_posix()}
+
+    def assert_refused_clean(self, staged, errors, state_before):
+        self.assertEqual(errors, [HOST_REQUIRED])
+        self.assertEqual(self.path.read_bytes(), state_before)
+        self.assertFalse(staged.exists())
+        self.assertEqual(list(self.path.parent.glob(f"{self.path.name}.*.tmp")), [])
+
+    def test_commit_candidate_missing_host_stage_refuses_and_removes_staged(self):
+        import tester_stage
+        self.snapshot()
+        state_before = self.path.read_bytes()
+        expected_sha = hashlib.sha256(state_before).hexdigest()
+        staged = self.stage_default_v6_candidate()
+        other_before = self.runtime_without(staged)
+        token = tester_stage._HOST_STAGE.set(None)
+        try:
+            errors = tester_stage.commit_candidate(staged, self.path, expected_sha)
+        finally:
+            tester_stage._HOST_STAGE.reset(token)
+        self.assert_refused_clean(staged, errors, state_before)
+        self.assertEqual(self.runtime_without(staged), other_before)
+
+    def test_commit_candidate_mismatched_host_stage_refuses_and_removes_staged(self):
+        import tester_stage
+        self.snapshot()
+        state_before = self.path.read_bytes()
+        expected_sha = hashlib.sha256(state_before).hexdigest()
+        staged = self.stage_default_v6_candidate()
+        other_before = self.runtime_without(staged)
+        token = tester_stage._HOST_STAGE.set((self.path, "0" * 64))
+        try:
+            errors = tester_stage.commit_candidate(staged, self.path, expected_sha)
+        finally:
+            tester_stage._HOST_STAGE.reset(token)
+        self.assert_refused_clean(staged, errors, state_before)
+        self.assertEqual(self.runtime_without(staged), other_before)
+
+    def test_commit_candidate_downgrade_refusal_removes_staged(self):
+        import tester_stage
+        self.snapshot()
+        state_before = self.path.read_bytes()
+        expected_sha = hashlib.sha256(state_before).hexdigest()
+        staged = self.stage_default_v6_candidate()
+        downgraded = json.loads(staged.read_text(encoding="utf-8"))
+        downgraded["workflow_definition_version"] = 5
+        staged.write_text(json.dumps(downgraded, indent=2) + "\n", encoding="utf-8")
+        other_before = self.runtime_without(staged)
+        errors = tester_stage.commit_candidate(staged, self.path, expected_sha)
+        self.assert_refused_clean(staged, errors, state_before)
+        self.assertEqual(self.runtime_without(staged), other_before)
 
 
 class SummaryTests(unittest.TestCase):
@@ -1196,8 +1450,7 @@ class SummaryTests(unittest.TestCase):
             (directory / "dispatch-metrics.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     def summary(self, *args, code=0):
-        result = run_script([sys.executable, str(SCRIPTS / "tester_stage.py"), "summary", "--root", str(self.root),
-                             *args])
+        result = run_script(stage_command("summary", "--root", str(self.root), *args))
         self.assertEqual(result.returncode, code, result.stdout + result.stderr)
         return json.loads(result.stdout)
 
@@ -1316,6 +1569,10 @@ class SummaryTests(unittest.TestCase):
         invalid = self.summary("--workflow-id", "wf-sum")
         self.assertEqual((invalid["records"], invalid["invalid_lines"]), (3, 2))
         self.summary("--workflow-id", "../x", code=2)
+
+
+# CR-002 tester-stage reconciliation gate vectors.
+from inventory_cr010_vectors import TesterStageReconcileGateTests  # noqa: E402
 
 
 if __name__ == "__main__":

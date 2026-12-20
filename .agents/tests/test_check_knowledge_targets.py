@@ -1679,8 +1679,13 @@ class KnowledgeV2EnforcementTests(unittest.TestCase):
         intent_value = {"contract": "knowledge-intent/v2", "workflow_id": workflow,
                         "staging_schedule": prior}
         intent = write("kgf-intent.json", intent_value)
-        provenance = write("kgf-provenance.json", {"intent": intent,
-                                                   "native_owner": "a" * 64})
+        provenance = write("kgf-provenance.json", {
+            "intent": intent,
+            "authorization": {
+                "operation_id": f"{workflow}:bind-{'a' * 64}",
+                "revision": "a" * 64,
+            },
+        })
         boundary = write("kgf-boundary.json", {"dispatch_id": "P1", "entry_sequence": 0})
         resolution = write("kgf-resolution.json", {"boundary": boundary})
 
@@ -1696,7 +1701,12 @@ class KnowledgeV2EnforcementTests(unittest.TestCase):
                         boundary_prefix if boundary_prefix is not None else [resolution][:count]),
                     "entry_sequence": sequence,
                     "history_digest": canonical_digest(list(history)),
-                    "owner": {"native_owner": "a" * 64}, "reason": "fixture amendment"}
+                    "intent_provenance": provenance,
+                    "authorization": {
+                        "operation_id": f"{workflow}:amend-staging-schedule-{'c' * 64}",
+                        "revision": "c" * 64,
+                    },
+                    "reason": "fixture amendment"}
             approval = write(name + "-approval.json", {"contract": APPROVAL,
                                                        "confirmed": True,
                                                        "approval_ref": approval_ref,

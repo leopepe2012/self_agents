@@ -42,23 +42,22 @@ Never delete, transfer or repin them. A different clean ID can bootstrap indepen
 
 1. Ship compatible Python readers and the native publication fence together, held. Obtain separate
    authorization for isolated installed acceptance and a settled OMP restart. Require installed
-   **interactive and headless** evidence (real bind, stop, one authorized dispatch, renewed stop,
-   detach, competing-writer denial, closure and pinned continuation) and passing required CI jobs
+   **interactive and headless** evidence (bootstrap, stop, one authorized dispatch, renewed stop,
+   reopen by ID, competing-writer denial, closure and pinned continuation) and passing required CI jobs
    and shards at the **exact candidate SHA**. Then obtain explicit authorization for this worktree.
    Plan approval, fixtures, restart or green CI alone never activate a trial.
 2. Inventory and quiesce **every nonterminal workflow and launcher sharing the checkout**, all writers
-   and incompatible sessions. Account for pins, partial evidence, edits, controls and pending takeover
+   and incompatible sessions. Account for pins, partial evidence, edits, controls and pending attempt
    cleanup per workflow. Reconcile edits and finish cleanup through authorized workflow-specific routes.
    Require no outstanding operation, unresolved lock, claim, publication or competing writer authority.
-   Confirmed takeover, detach and restart neither settle work nor change rollout. Old readers may
+   Reopening or restarting neither settles work nor changes rollout. Old readers may
    ignore `closed`; never mix versions. Hold on uncertain settlement, unreadable settings or pin mismatch.
 3. Verify root, approved candidate bytes, ignored untracked destination and prior bytes or absence.
    Only the operator may install `{"writer_enabled":true,"mode":"default"}` by atomic replacement
    from a new same-directory regular temporary file. Record root, candidate, approval and before/after
    digests, verify readback and unchanged candidate bytes, and restart compatible OMP sessions at the
-   authorized settled frontier. In a separate eligible main session without competing core or advisor
-   selection, bind one new unmarked ID here and inspect its S profile and retry pin. Never repurpose
-   the delivery session; one actual main session selects one workflow.
+   authorized settled frontier. Create and bootstrap one new unmarked workflow here and inspect
+   its S profile and retry pin. Never repurpose the delivery workflow.
 4. For separately authorized rollback repeat the entire inventory, quiescence and settled replacement
    procedure changing only `mode` to `closed`. Verify live pinned continuation, fresh explicit refusal
    and ordinary clean bootstrap. Keep writer, compatible readers, evidence and locks through drain or
@@ -71,7 +70,7 @@ For a running S tester phase, an unchecked waiting open is not proof of a child 
 To stop that open explicitly, the orchestrator uses:
 
 ```text
-python .agents/scripts/tester_stage.py abandon --root . --workflow-id <id> --cycle-token <token> --expected-state-sha256 <raw-sha>
+tester_stage({argv:["abandon","--workflow-id","<id>","--cycle-token","<token>","--expected-state-sha256","<raw-sha>"]})
 ```
 
 The command proves the exact entry, token, open plan/input pins, intent and approval frontier
@@ -83,12 +82,9 @@ Abandonment and removal of the two optional open blocks commit in one state repl
 the protected chained `tester_abandonments` rows retain the original identity and input
 snapshots. No report, boundary, resolution, transition, attempt or counter is manufactured.
 
-Only an interactive main may [confirm takeover](./RUNTIME_APPENDIX_RECOVERY.md#confirmed-main-session-takeover)
-after the old owner and all children stop. Recheck authority, finish cleanup and bind explicitly.
-An armed S boundary retains partial edits and closes interrupted (`takeover_cessation`, `not_delivered`),
-not accepted, terminal or credited for retry. For S idle proof only, verified cessation can stand in
-for the missing native terminal on that boundary and its matching retained delegation. It creates
-no writer terminal. Other unresolved evidence and retained locks still veto idle.
+For an unresolved attempt use [guarded interruption](./RUNTIME_APPENDIX_RECOVERY.md#interrupted-work-and-retained-evidence).
+It preserves partial edits without acceptance, invented terminal or retry credit. Other unresolved
+evidence and retained locks still veto idle.
 
 A second S open cannot silently supersede an unused token: abandon first, then open a new
 cycle. Old envelopes and late results cannot arm, claim or deliver the new token. An envelope
@@ -110,7 +106,7 @@ Abandonment can leave an idle frontier even when redispatch is illegal. Only act
 explicit user confirmation permits the existing `cancelled → CANCELLED` publication; create
 confirmation from the post-abandonment SHA/history/intent/tail. A genuine independent tooling
 failure may use the existing operational BLOCKED route, never a retry refusal or fabricated
-tester result. Release and quarantine remain independent. Never strip the profile or delete evidence.
+tester result. Never strip the profile or delete evidence.
 
 ### Protected returns and interruption
 
@@ -123,29 +119,11 @@ and explicit blocker. Never fabricate an ordinary payload. CODE_REVIEW and REMED
 have no matching direct BLOCKED resume. Keep schedule and review limits.
 Account for sealed successors and retry after rejection through the verified S fold.
 
-For a sealed tester boundary without an indexed ordinary return, `core-interrupted` and
-`activation-publish --publish-operation interrupted` require:
-
-- Positive native terminal evidence and explicit `return_unavailable_reason`.
-- Idle delegation and exact original baseline restoration. Retain recorded partial-mutation evidence.
-- The same delivery revision and claim in the diagnostic and resolution.
-
 `not_delivered` refers only to the ordinary return, not the report seal. Resolve valid ordinary
-returns normally. Use exact rejection for invalid returns. Never bypass an indexed result with interruption.
-A seal cannot prove native cessation. The separate [confirmed bind](./RUNTIME_APPENDIX_RECOVERY.md#confirmed-main-session-takeover)
-retains the revision, reason and observed delta without restoration, result acceptance or retry credit.
-Otherwise, without native terminal, owner retirement requires either:
-
-- Pre-provisioned signed authority with independent cessation and restart-prevention assertion.
-- A committed, explicitly enrolled local operator declaration.
-
-Both require exact retained pre-retirement state, no indexed result and restored baseline.
-The state SHA binds the revision without changing the signed retirement format. Outside committed
-recovery routes, keep the no-start veto and refuse unknown lifecycle. `recover-lease` checks the
-exact latest committed boundary in history; it neither reads nor removes a checkout lease.
-Owner cleanup remains replayable at the exact unchanged frontier.
-Foreign identity, missing retained bytes, unresolved mutation, integrity or advisor obligations
-gain no automatic recovery.
+returns normally and use exact rejection for invalid ones. Never bypass a seal, delivery revision,
+indexed return or recorded terminal with `interrupted`. A seal cannot prove cessation. Preserve
+the original claim and evidence under hold if reconciliation is uncertain. A positive veto, signed
+infrastructure absence and an interrupted attempt have distinct proofs and accounting.
 
 ### Capacity and corrections
 
@@ -160,9 +138,8 @@ replacements and N no-start replacements. Only signed infrastructure absence qua
 
 S receipts share one frontier frame (workflow, request ID, policy digest, prior correction head,
 settled-prefix digest, stage entry, intent, slot, role, dispatch, open roots, stop reasons); a
-mismatch is `correction_frontier_stale`, live or uncertain work is `correction_held`. Routes, all
-through `knowledge_runtime.py --phase activation-publish` with `--expected-state-sha256` and
-`transition_authorized=false`:
+mismatch is `correction_frontier_stale`, live or uncertain work is `correction_held`. Use read-only
+`core-*` proposals and publish actions through `submit` at the inspected revision. No transition authority:
 
 | Route | Request | Effect |
 |---|---|---|
@@ -263,7 +240,7 @@ dependencies and the single designated writer covers every knowledge document an
 | Crash before arm / armed without settlement / prepared journal / after CAS | Reprepare / recover exact reservation and lifecycle / journal only / return committed result | None new | Never redispatch on uncertainty |
 | Concurrent edit, duplicate or changed claim, pin, seal or approval | Stop; reload and reconcile | Keep reservation | Same ID and digest replays; conflict refuses |
 | Concurrent unit edit, duplicate request or changed request | Stop; an unrelated edit or uncertain recovery never overwritten | Keep reservation | Committed duplicate inert; changed request or history refuses |
-| Unknown lifecycle, unprovable provenance or irreplayable replacement | No correction, defer or advancement; safe recovery, cancel when settled, detach/isolate | No refund | Preserve bytes and owner |
+| Unknown lifecycle, unprovable provenance or irreplayable replacement | No correction, defer or advancement; guarded recovery, cancel when settled or isolate | No refund | Preserve bytes and attempt |
 
 C = one workflow dispatch, one slot correction and one round per targeted root; D/E = dispatch
 and execution capacity. Admission blocked by a root, slot or workflow limit returns
@@ -272,5 +249,5 @@ and execution capacity. Admission blocked by a root, slot or workflow limit retu
 findings `correction_uncertain`, unsafe delta `correction_baseline_mismatch`, unresolved
 lifecycle `correction_held`. A correction never mints a successor by rerunning work, changes a
 result, status, command, finding, scope or approval, or creates a review cycle. Rollback stops new S
-creation and keeps compatible readers, snapshots, locks, owner recovery and debt through drain
+creation and keeps compatible readers, snapshots, locks, attempt recovery and debt through drain
 or quarantine.

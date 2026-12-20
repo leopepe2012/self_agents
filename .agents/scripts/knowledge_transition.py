@@ -506,6 +506,7 @@ def proposal(root, state, request, *, audit=None):
     if event=="plan_revision_ready" and target=="PRE_IMPLEMENT_TESTING":
         result["execution"]["project_knowledge"].pop("direct_revision",None)
     if target == "COMPLETED":
+        settled_frontier(root,state,own_lock=audit.get("publication_lock"),guard=audit.get("publication_guard"))
         final_test(root,state)
         receipt = complete(root,state)
         if not same_reconciliation(receipt, pointer(root,workflow,request["completion"])) or receipt.get("outcome") not in PASS:
@@ -579,6 +580,10 @@ def ordinary_update(root,state,request):
     from knowledge_request_validation import validate_request
     validate_request("ordinary-publish",request)
     updated=pointer(root,workflow,request["candidate"])
+    if state["current_state"] in ("PLAN_REVIEW", "REMEDIATION_APPROVAL"):
+        from knowledge_plan_controls import PLAN_SLOTS
+        if any(state["artifacts"].get(slot) != updated["artifacts"].get(slot) for slot in PLAN_SLOTS):
+            reject("Present a new planning package for review before changing its artifact slots")
     allowed={"request","artifacts","approval","testing","execution","metadata",
              "quick_update","bug","design","analysis","planning"}
     if any(state.get(key)!=updated.get(key) for key in set(state)|set(updated) if key not in allowed):
@@ -687,6 +692,8 @@ def publish(root, ref, expected, request, *, update=False, _source_raw=None, _re
     remaining budget or previous commit status. Hold until durable proof is
     available; no new persisted identity, automatic rebase, or dispatch.
     """
+    from knowledge_operations import require_publication
+    require_publication(root, ref, expected, "ordinary-publish" if update else "transition-publish", request)
     try:
         try:
             original=read_expected_state(root,ref,expected) if _source_raw is None else _source_raw
@@ -720,6 +727,8 @@ def publish(root, ref, expected, request, *, update=False, _source_raw=None, _re
 
 @observe_state_commit
 def _publish(root, ref, expected, request, *, update=False):
+    from knowledge_operations import require_publication
+    require_publication(root, ref, expected, "ordinary-publish" if update else "transition-publish", request)
     boundary="read"
     try:
         state = strict_json(read_expected_state(root,ref,expected),ref,"candidate_transition_invalid")
@@ -743,6 +752,16 @@ def _publish(root, ref, expected, request, *, update=False):
                 if default_live_enabled():
                     verify_appended(root,state,updated,request,audit,proof,strict=True)
             validate(root,updated,target)
+            from knowledge_operations import link_result
+            if updated["current_state"] == "COMPLETED":
+                from knowledge_recovery import historical
+                historical(root, updated)
+            result = {"outcome": "ordinary_updated" if update else "transition_published",
+                      "current_state": updated["current_state"], "transition_authorized": False}
+            if update and updated["approval"] != state["approval"]:
+                from knowledge_operations import publish_approval
+                expected = publish_approval(root, updated, expected, result)
+            link_result(root, updated, result)
             committed_bytes=canonical_bytes(updated)
             staged = _temporary(target.parent,committed_bytes)
             try:

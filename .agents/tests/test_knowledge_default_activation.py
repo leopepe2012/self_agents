@@ -16,12 +16,18 @@ from pathlib import Path
 import test_knowledge_candidate_integration as integration
 from test_check_knowledge_targets import Workspace, REPO_ROOT, sha256
 from knowledge_bootstrap import canonical_bytes, fragment
-from knowledge_lifecycle import BINDING
 from knowledge_transition import model
 from workflow_definition import DELIVERY, CURRENT_DEFINITION_VERSION
 
 SCRIPTS=REPO_ROOT/".agents/scripts"
 RUNTIME=".agents/orchestration/runtime/"
+
+
+def _host_publish(root, ref, expected, action, request):
+    workflow = Path(ref).stem
+    response = integration._submit_request(root, workflow, expected,
+        f"{workflow}:{action}-fixture", action, request)
+    return response["result"]
 
 
 class DefaultActivationTests(unittest.TestCase):
@@ -106,9 +112,7 @@ class DefaultActivationTests(unittest.TestCase):
                 ref=RUNTIME+workflow+".json"
                 expected=self.save(ws,ref,state)
                 self.cli(root,"validate_runtime_state.py","--state",ref,ok=False)
-                initialized=self.cli(root,"knowledge_runtime.py","--state",ref,"--phase","bootstrap-publish",
-                                     "--expected-state-sha256",expected)
-                proposal=json.loads(initialized.stdout)
+                proposal=_host_publish(root, ref, expected, "bootstrap-publish", {})
                 self.assertEqual(proposal["outcome"],"ready")
                 self.assertEqual(proposal["policy_snapshot"]["policy_mode"],"auto")
                 self.assertEqual(proposal["policy_snapshot"]["initial_registry_status"],"missing")
@@ -173,22 +177,18 @@ class DefaultActivationTests(unittest.TestCase):
         ref=RUNTIME+workflow+".json"
         folder=RUNTIME+workflow+"-evidence/"
         expected=self.save(ws,ref,state)
-        self.cli(root,"knowledge_runtime.py","--state",ref,"--phase","bootstrap-publish",
-                 "--expected-state-sha256",expected)
+        self.assertEqual(_host_publish(root, ref, expected, "bootstrap-publish", {})["outcome"], "ready")
         state=json.loads((root/ref).read_text(encoding="utf-8"))
         expected=sha256((root/ref).read_bytes())
-        self.save(ws,BINDING,{"contract":"knowledge-core-session-binding/v1","workflow_id":workflow,
-                              "state_ref":ref,"workspace":str(root.resolve()),"session_sha256":"a"*64})
-        from knowledge_transition import publish
         decision={"contract":"orchestrator-transition-decision/v1","workflow_id":workflow,
                   "from_state":"QUICK_ANALYSIS","event":"cancelled","to_state":"CANCELLED",
                   "guard":"user_cancelled","rationale":"fixture cancellation",
                   "evidence":[state["execution"]["project_knowledge"]["policy"]]}
         decision_ref=folder+"cancel.json"
         pointer={"ref":decision_ref,"sha256":self.save(ws,decision_ref,decision)}
-        publish(root,ref,expected,{"event":"cancelled","target":"CANCELLED","decision":pointer})
+        _host_publish(root,ref,expected,"transition-publish",
+                      {"event":"cancelled","target":"CANCELLED","decision":pointer})
         terminal=json.loads((root/ref).read_text(encoding="utf-8"))
-        (root/BINDING).unlink()
         integration.remove_git_dir(root/".git")  # Windows Git objects are read-only
         self.cli(root,"validate_runtime_state.py","--state",ref)
         self.cli(root,"knowledge_runtime.py","--state",ref,"--phase","verify")
@@ -287,9 +287,6 @@ class DefaultActivationTests(unittest.TestCase):
     def test_s_profile_protected_index_lifecycle(self):
         integration.CandidateIntegrationTests.run_s_stages(self)
 
-    def test_s_profile_sealed_owner_retirement(self):
-        integration.CandidateIntegrationTests.run_s_stages(self,owner_recovery="sealed")
-
     def test_s_protected_tester_delivery_lifecycle(self):
         integration.CandidateIntegrationTests.run_s_stages(self,tester_facade=True)
 
@@ -309,11 +306,11 @@ class DefaultActivationTests(unittest.TestCase):
         integration.CandidateIntegrationTests.run_s_stages(self,reject_artifact="dependency")
 
     def test_s_profile_sealed_interruption_and_recovery(self):
-        integration.CandidateIntegrationTests.run_s_stages(self,sealed_recovery=True)
+        integration.CandidateIntegrationTests.run_s_stages(self,sealed_host_probe=True)
 
     def test_s_signed_infrastructure_retry_replacement_and_historical_replay(self):
         # Signed infrastructure absence on a genuinely claimed S mutation; no B3 writer flag or v1 grant is involved.
-        integration.CandidateIntegrationTests.run_s_stages(self,preparation=True,owner_recovery="sealed",s_infrastructure=True)
+        integration.CandidateIntegrationTests.run_s_stages(self,preparation=True,s_infrastructure=True)
 
     def test_s_profile_no_start_disposition(self):
         integration.CandidateIntegrationTests.run_s_stages(self,recovery_cancel=True)

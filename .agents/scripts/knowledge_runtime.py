@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Runtime-owned knowledge-v2 pilot checkpoint adapter.
+"""Read-only checkpoint commands and the private host-server entry point.
 
-Read-only. Validate stored evidence without replaying history; run live
-reconciliation only on an explicit checkpoint command. No approval authority,
-native dispatch interception, or automatic production activation.
+Only the server accepts workflow mutations from its adapter's capability pipe.
+Ordinary command-line flags can inspect or preview but cannot publish state.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -477,18 +477,286 @@ def correction_assessment(root: Path, state: dict) -> dict | None:
             "streak": view["streak"], "deferred_keys": view["deferred_keys"], "options": options}
 
 
+def _writers_settled(root, workflow, knowledge, files):
+    """A removed live marker is not a handback. Pair each durable reservation with its own proof."""
+    from knowledge_core import pointer
+    from knowledge_operations import _attempts
+    from knowledge_recovery import _worker_ref, _verify_worker_terminal
+    parents = {attempt["attempt_id"]: (attempt, chain)
+               for attempt, _, chain in _attempts(root, workflow, knowledge, historical=True)}
+    prefix = f".agents/orchestration/runtime/{workflow}-evidence/"
+    terminals = {name for name in files if name.startswith("core-writer-terminal-")}
+    for name in files - terminals:
+        ref = prefix + name
+        raw = evidence_bytes(root, ref)
+        writer = strict_json(raw, ref, "invalid_attempt")
+        parent = parents.get(writer["attempt_id"])
+        if not parent or writer["contract"] != "knowledge-core-delegated-writer/v1":
+            return False
+        attempt, chain = parent
+        identity = canonical_digest({"attempt_id": writer["attempt_id"], "child_id": writer["child_id"]})
+        if (ref != _worker_ref(workflow, writer) or writer["workflow_id"] != workflow
+                or writer["role"] != "worker" or attempt["role"] != "implementer"
+                or writer["claim"] != attempt["claim"] or not chain.get("started")
+                or writer["parent_id"] != pointer(root, workflow, chain["started"], historical=True)["child_id"]
+                or not writer["child_id"].startswith(writer["parent_id"] + ".")
+                or not writer["allowed_paths"] or not set(writer["allowed_paths"]) <= set(attempt["allowed_paths"])
+                or writer["workspace_record"]["attempt_id"] != identity
+                or writer["workspace_record"]["path"] != writer["workspace"]):
+            return False
+        digest = digest_bytes(raw)
+        terminal = "core-writer-terminal-" + digest + ".json"
+        if terminal in terminals:
+            terminals.remove(terminal)
+            value = strict_json(evidence_bytes(root, prefix + terminal), prefix + terminal, "invalid_attempt")
+            _verify_worker_terminal(workflow, {"ref": ref, "sha256": digest}, writer, value)
+        else:
+            marker = {"ref": prefix + "core-delegated-writer-live.json", "sha256": digest, "value": writer}
+            if attempt["status"] != "interrupted" or marker not in attempt["retired_markers"]:
+                return False
+    return not terminals
+
+
+def _inventory_workflow(root, path, controls, *, audit=False):
+    """Separate live controls from retained terminal audit diagnostics."""
+    from knowledge_transition import model
+    from validate_runtime_state import validate_model_state
+    from knowledge_operations import _pending_integration, _pending_interruptions, _records
+    from knowledge_candidate_validation import candidate_errors
+    from knowledge_core import pointer
+    workflow = path.stem
+    valid_workflow_id(workflow)
+    ref = path.relative_to(root).as_posix()
+    raw = evidence_bytes(root, ref)
+    state = strict_json(raw, ref, "invalid_request")
+    if (state["workflow_id"] != workflow or state.get("workflow_definition_version") != 6
+            or not re.fullmatch(r"wf_[a-z0-9_]+", state["workflow_name"]) or validate_model_state(root, path)):
+        refuse("Incomplete workflow model or state")
+    kind = lifecycle_kind(state, bootstrap=True)
+    phase = state["current_state"]
+    owner, _, terminal = model(root, state["workflow_name"])[0][phase]
+    reasons = list(controls)
+    if not terminal or phase not in ("COMPLETED", "CANCELLED"):
+        reasons.append("nonterminal" if not terminal else "deferred")
+    k = state["execution"].get("project_knowledge", {})
+    for key in ("outstanding_boundary", "expected_review", "dispatch_claim", "correction_boundary",
+                "correction_claim", "plan_control_window", "partial_recovery"):
+        if k.get(key):
+            reasons.append(key)
+    if _pending_integration(root, state, historical=True):
+        reasons.append("pending_publication")
+    claimed = {record["result"]["attempt_id"] for _, record in _records(root, state, historical=True)
+               if record["status"] == "committed" and record["request"]["action"] in ("claim", "correction-claim")}
+    if claimed != k.get("attempts", {}).keys():
+        reasons.append("unmatched_claim")
+    for aid, pin in k.get("attempts", {}).items():
+        attempt = pointer(root, workflow, pin, historical=True)
+        if attempt["attempt_id"] != aid or attempt["workflow_id"] != workflow:
+            refuse("Attempt does not belong to this workflow")
+        if attempt["status"] not in ("integrated", "rejected", "interrupted"):
+            reasons.append("outstanding_attempt")
+            break
+    if any(_pending_interruptions(root, state, historical=True)):
+        reasons.append("interruption_cleanup_pending")
+    evidence = path.with_name(workflow + "-evidence")
+    journals = set()
+    writers = set()
+    if evidence.is_dir():
+        for item in evidence.iterdir():
+            name = item.name
+            if (name in ("core-parent-live.json", "core-delegated-writer-live.json")
+                    or name.startswith("core-stop-fence-") or name.endswith(".lock")):
+                reasons.append(name)
+            elif name.startswith(("core-finalization-journal-", "core-finalization-indexed-hold-")):
+                journals.add(item.relative_to(root).as_posix())
+            elif name.startswith("core-writer-"):
+                writers.add(name)
+    if writers and not _writers_settled(root, workflow, k, writers):
+        reasons.append("unsettled_delegated_writer")
+    if journals:
+        for pin in k.get("boundary_history", []):
+            resolution = pointer(root, workflow, pin, historical=True)
+            journal_pin = resolution.get("finalization_journal")
+            if journal_pin:
+                journals.discard(journal_pin["ref"])
+                value = pointer(root, workflow, journal_pin, historical=True)
+                if value.get("indexed_hold"):
+                    journals.discard(value["indexed_hold"]["ref"])
+        if journals:
+            reasons.append("unresolved_finalization")
+    # Historical quality is diagnostic, not a live writer. Never let this
+    # audit short-circuit the independent control checks above.
+    warnings = []
+    if terminal and audit:
+        validate = candidate_errors if kind == "core" else knowledge_runtime_errors
+        warnings = ["terminal_audit_failed: " + issue for issue in validate(root, state)]
+    if path.read_bytes() != raw:
+        refuse("Workflow changed during inventory")
+    return {"root": str(root), "workflow_id": workflow, "revision": digest_bytes(raw),
+            "state": phase, "status": state["status"], "planner_permitted": owner == "planner",
+            "settled": not reasons, "reasons": reasons, "warnings": warnings}
+
+
+def _inventory_support(root, directory, entries, controls, result):
+    """Only the host-owned sibling record can settle a support allocation."""
+    import stat
+    from datetime import datetime
+    import knowledge_process as process
+
+    suffix = ".delegation.json"
+    files = {item.name: item for item in directory.iterdir()}
+    fields = {"delegation_id", "parent_kind", "workflow_id", "attempt_id", "parent_id", "child_id",
+              "host", "status", "started_at", "finished_at"}
+    for name, path in files.items():
+        info = path.lstat()
+        if getattr(info, "st_file_attributes", 0) & 0x400 or stat.S_ISLNK(info.st_mode):
+            refuse("Unsafe nested support entry")
+        if stat.S_ISDIR(info.st_mode):
+            if name + suffix not in files or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", name):
+                refuse("Orphan nested support directory")
+            continue
+        did = name.removesuffix(suffix)
+        if (not stat.S_ISREG(info.st_mode) or not name.endswith(suffix)
+                or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", did)):
+            refuse("Unknown nested support entry")
+        ref = path.relative_to(root).as_posix()
+        value = strict_json(evidence_bytes(root, ref), ref, "invalid_request")
+        if (not isinstance(value, dict) or set(value) != fields or value["delegation_id"] != did
+                or not isinstance(value["parent_id"], str) or not value["parent_id"].strip()
+                or value["child_id"] != value["parent_id"] + "." + did
+                or value["parent_kind"] not in ("workflow", "request", "review")
+                or value["status"] not in ("active", "finished")
+                or (value["status"] == "active") != (value["finished_at"] is None)):
+            refuse("Invalid nested support delegation")
+        process.validate_identity(value["host"])
+        started = datetime.fromisoformat(value["started_at"])
+        finished = (datetime.fromisoformat(value["finished_at"]) if value["status"] == "finished" else started)
+        if not started.tzinfo or not finished.tzinfo or finished < started:
+            refuse("Invalid nested support timestamps")
+        workflow = value["workflow_id"]
+        aid = value["attempt_id"]
+        if value["parent_kind"] == "workflow":
+            if not isinstance(workflow, str) or workflow + ".json" not in entries:
+                refuse("Unknown nested support workflow")
+            valid_workflow_id(workflow)
+            if aid is not None:
+                state_ref = entries[workflow + ".json"].relative_to(root).as_posix()
+                state = strict_json(evidence_bytes(root, state_ref), state_ref, "invalid_request")
+                if not isinstance(aid, str) or aid not in state["execution"]["project_knowledge"].get("attempts", {}):
+                    refuse("Unknown nested support attempt")
+        elif workflow is not None or aid is not None:
+            refuse("Unexpected workflow on standalone support")
+        if value["status"] == "active":
+            if workflow:
+                controls.setdefault(workflow, []).append("nested_support_active")
+                continue
+            if process.liveness(value["host"])["status"] != "exited":
+                result["controls"].append({"root": str(root), "delegation_id": did, "reason": "nested_support_active"})
+                continue
+        result["ignored"].append(str(files.get(did, path)))
+    if files.keys() != {entry.name for entry in directory.iterdir()}:
+        refuse("Nested support changed during inventory")
+
+
+def _inventory_root(root, result, *, audit=False):
+    import stat
+    directory = root
+    for part in (".agents", "orchestration", "runtime"):
+        directory /= part
+        try:
+            entry = directory.lstat()
+        except FileNotFoundError:
+            return
+        if not stat.S_ISDIR(entry.st_mode) or getattr(entry, "st_file_attributes", 0) & 0x400:
+            refuse("Unsafe runtime directory")
+    entries = {entry.name: entry for entry in directory.iterdir()}
+    controls = {}
+    for name, path in entries.items():
+        entry = path.lstat()
+        if stat.S_ISLNK(entry.st_mode) or getattr(entry, "st_file_attributes", 0) & 0x400:
+            refuse("Unsafe runtime entry")
+        if name == "__pycache__" and stat.S_ISDIR(entry.st_mode):
+            continue
+        if name == "nested-support" and stat.S_ISDIR(entry.st_mode):
+            _inventory_support(root, path, entries, controls, result)
+            continue
+        if name in (".advisor-sessions", "review-evidence") and stat.S_ISDIR(entry.st_mode):
+            result["ignored"].append(str(path))
+            continue
+        if name.endswith("-evidence") and stat.S_ISDIR(entry.st_mode):
+            if name.removesuffix("-evidence") + ".json" not in entries:
+                result["complete"] = False
+        elif not stat.S_ISREG(entry.st_mode):
+            result["complete"] = False
+        elif name.endswith(("-core-update.lock", "-bootstrap.lock")):
+            suffix = "-core-update.lock" if name.endswith("-core-update.lock") else "-bootstrap.lock"
+            workflow = name.removesuffix(suffix)
+            if workflow + ".json" not in entries:
+                result["complete"] = False
+            controls.setdefault(workflow, []).append("publication_lock")
+        elif not name.endswith((".json", "-core-update.guard")) and name not in (".gitkeep", ".gitignore"):
+            result["complete"] = False
+    for name, path in entries.items():
+        if name.endswith(".json"):
+            try:
+                result["workflows"].append(_inventory_workflow(root, path, controls.get(path.stem, ()), audit=audit))
+            except (CheckError, OSError, ValueError, TypeError, KeyError, AttributeError, IndexError):
+                result["complete"] = False
+    if entries.keys() != {entry.name for entry in directory.iterdir()}:
+        result["complete"] = False
+
+
+def inventory(root, *, audit=False):
+    """Read each physical checkout independently; an ID shared across roots is not an exemption."""
+    from check_knowledge_targets import git, require_git_root, evidence_membership_pass
+    result = {"complete": True, "roots": [], "workflows": [], "ignored": [], "controls": []}
+    try:
+        root = root.resolve(strict=True)
+        require_git_root(root)
+        raw = git(root, "worktree", "list", "--porcelain", "-z").stdout
+        if not raw.endswith(b"\0\0"):
+            refuse("Incomplete worktree inventory")
+        for record in raw[:-2].split(b"\0\0"):
+            first, _, properties = record.partition(b"\0")
+            if (not first.startswith(b"worktree ") or not properties
+                    or any(item.startswith(b"prunable") for item in properties.split(b"\0"))):
+                refuse("Invalid linked worktree record")
+            checkout = Path(os.fsdecode(first[len(b"worktree "):])).resolve(strict=True)
+            if not checkout.is_dir() or str(checkout) in result["roots"]:
+                refuse("Missing or duplicate checkout")
+            result["roots"].append(str(checkout))
+            with evidence_membership_pass():
+                _inventory_root(checkout, result, audit=audit)
+        if str(root) not in result["roots"]:
+            result["complete"] = False
+    except (CheckError, OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError):
+        result["complete"] = False
+    result["unsettled"] = (not result["complete"] or bool(result["controls"])
+                           or any(not row["settled"] for row in result["workflows"]))
+    return result
+
+
 def main(argv: list[str] | None = None) -> int:
+    if "--inventory" in (sys.argv[1:] if argv is None else argv):
+        parser = ArgumentParser(description=__doc__, allow_abbrev=False)
+        parser.add_argument("--inventory", action="store_true", required=True)
+        parser.add_argument("--root", type=Path, required=True)
+        parser.add_argument("--audit", action="store_true", help="Also report historical terminal diagnostics")
+        args = parser.parse_args(argv)
+        print(json.dumps(inventory(args.root, audit=args.audit)))
+        return 0
+    if (sys.argv[1:] if argv is None else argv) == ["--host-server"]:
+        from knowledge_operations import host_server
+        return host_server()
     parser = ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--root", type=Path, default=Path("."))
     parser.add_argument("--state", required=True)
     parser.add_argument("--core-request",help="immutable request/source evidence; use core-request-build and core-request-preflight for non-authorizing previews")
     parser.add_argument("--expected-state-sha256", type=sha_arg,help="exact canonical state preimage; conflict requires reload/reconciliation, not blind retry")
-    from knowledge_request_validation import PUBLISH_OPERATIONS
-    parser.add_argument("--publish-operation", choices=PUBLISH_OPERATIONS)
-    parser.add_argument("--phase", choices=("bootstrap", "bootstrap-publish", "scope-plan", "plan", "preflight", "result", "review", "complete", "verify", "native-enrollment-check",
+    parser.add_argument("--phase", choices=("bootstrap", "scope-plan", "plan", "preflight", "result", "review", "complete", "verify", "native-enrollment-check",
                                          "core-correction-prepare", "core-correction-resolve", "core-uncorrectable", "core-admission-refusal", "core-prepare", "core-arm", "core-resolve", "core-commit",
                                          "core-review-prepare", "core-review-arm", "core-review-resolve",
-                                         "core-review-commit", "core-complete", "core-no-start", "core-recovery-status", "core-interrupted", "core-record-partial", "core-recover-parent", "core-recover-writer", "core-recover-lock", "core-recover-binding", "core-recover-orphan-arm", "core-observe-owner-recovery", "core-history", "core-reject-return", "core-request-build", "core-request-preflight", "activation-plan", "activation-intent", "activation-publish", "transition-publish", "ordinary-publish"), required=True)
+                                         "core-review-commit", "core-complete", "core-no-start", "core-recovery-status", "core-interrupted", "core-record-partial", "core-recover-parent", "core-recover-writer", "core-recover-lock", "core-recover-orphan-arm", "core-history", "core-reject-return", "core-request-build", "core-request-preflight", "activation-plan", "activation-intent"), required=True)
     parser.add_argument("--preflight-operation",choices=("transition-publish","ordinary-publish","activation-plan","activation-intent","core-prepare","core-review-prepare","amend-staging-schedule","finalize-return","record-correction-decision","replace-decision","extend-retry-budget"))
     parser.add_argument("--implementation-plan")
     parser.add_argument("--planned-path", action="append", default=[])
@@ -505,15 +773,11 @@ def main(argv: list[str] | None = None) -> int:
     output = {"outcome": "passed", "findings": [], "transition_authorized": False}
     args=root=state=None
     initial_sha=None
-    publication_attempted=False
-    publication_requested=False
     stale_precheck=False
     diagnostic_details=None
-    from knowledge_request_validation import validate_request, publication_observation
+    from knowledge_request_validation import validate_request
     try:
         args = parser.parse_args(argv)
-        publication_phases=("activation-publish","bootstrap-publish","transition-publish","ordinary-publish")
-        publication_requested=args.phase in publication_phases
         if (args.phase in ("core-request-build","core-request-preflight")) != bool(args.preflight_operation):
             refuse("Specify --preflight-operation only with core-request-build or core-request-preflight")
         root = args.root.resolve(strict=True)
@@ -521,11 +785,7 @@ def main(argv: list[str] | None = None) -> int:
         initial_sha=digest_bytes(raw)
         state = obj(strict_json(raw, args.state, "runtime_knowledge_invalid"), "Runtime state")
         try:
-            # A crash before the bootstrap CAS leaves a pristine state without
-            # enrollment. Only the exact lock recovery path may enter it.
-            routing_phase = ("core-recover-lock" if args.phase == "activation-publish"
-                             and args.publish_operation == "recover-lock" else args.phase)
-            kind = phase_kind(state, routing_phase, root=root)
+            kind = phase_kind(state, args.phase, root=root)
         except ValueError as exc:
             refuse(str(exc))
         if kind == "core":
@@ -537,8 +797,6 @@ def main(argv: list[str] | None = None) -> int:
             if args.state != f".agents/orchestration/runtime/{workflow}.json":
                 refuse("Core operation requires canonical state reference")
             journal(root,state)
-        if kind == "core" and args.phase == "activation-publish" and state.get("current_state") in TERMINAL and args.publish_operation not in ("recover-lock","recover-binding"):
-            refuse("Historical state is read-only except exact control cleanup")
         if args.phase != "scope-plan" and (args.control_path or args.staging_ref or args.verification_revision):
             refuse("Scope arguments apply only to staged scope-plan")
         if (args.phase.startswith(("activation-", "core-")) and any((args.implementation_plan,
@@ -547,18 +805,16 @@ def main(argv: list[str] | None = None) -> int:
                 args.allow_pending, args.capture_boundary))):
             refuse("Unexpected legacy checkpoint arguments for staged operation")
         preview_phases=("core-request-build","core-request-preflight")
-        if args.publish_operation and args.phase not in publication_phases:
-            refuse("Publication operation requires an explicit publication phase")
         if args.expected_state_sha256:
-            if args.phase not in publication_phases+preview_phases:
+            if args.phase not in preview_phases:
                 refuse("Expected state digest requires publication or request preview")
             if args.expected_state_sha256!=initial_sha:
                 stale_precheck=True
                 raise CheckError("state_precondition_mismatch","Stale runtime state digest; reload before retry","$.expected_state_sha256")
         if args.phase=="core-request-build":
             from knowledge_request_validation import build_request
-            if not args.core_request or args.publish_operation:
-                refuse("Request build requires explicit input evidence and no publish operation")
+            if not args.core_request:
+                refuse("Request build requires explicit input evidence")
             ignored_runtime_ref(root,state["workflow_id"],args.core_request)
             source=obj(strict_json(evidence_bytes(root,args.core_request),args.core_request,
                                    "runtime_knowledge_invalid"),"Request builder input")
@@ -566,8 +822,6 @@ def main(argv: list[str] | None = None) -> int:
                           outcome="request_draft",preflight_only=True,operation=args.preflight_operation,
                           transition_authorized=False,state_mutated=False)
         elif args.phase=="core-request-preflight":
-            if args.publish_operation:
-                refuse("Request preflight cannot publish")
             # Exact read-only request preview, not routing or cached authority.
             # The real publisher repeats all live checks under CAS.
             if not args.core_request:
@@ -618,20 +872,8 @@ def main(argv: list[str] | None = None) -> int:
                 prepare(root,state,request,review=operation=="core-review-prepare")
                 output.update(outcome="preflight_checked")
             output.update(preflight_only=True,operation=operation,transition_authorized=False,state_mutated=False)
-        elif args.phase in ("transition-publish","ordinary-publish"):
-            from knowledge_transition import publish
-            if not args.expected_state_sha256 or not args.core_request or args.publish_operation:
-                refuse("Transition publication requires expected state digest and immutable request")
-            ignored_runtime_ref(root, state["workflow_id"], args.core_request)
-            request_raw=evidence_bytes(root,args.core_request)
-            request = obj(strict_json(request_raw,args.core_request,
-                                      "candidate_transition_invalid"),"Transition request")
-            validate_request(args.phase,request)
-            publication_attempted=True
-            output.update(publish(root,args.state,args.expected_state_sha256,request,update=args.phase=="ordinary-publish",
-                                  _source_raw=raw,_request_snapshot=(args.core_request,digest_bytes(request_raw))))
         elif args.phase.startswith("activation-"):
-            from knowledge_activation import plan_check, bind_checked, publish_update
+            from knowledge_activation import plan_check, bind_checked
             if args.state != f".agents/orchestration/runtime/{state.get('workflow_id')}.json":
                 refuse("Activation operation requires canonical state reference")
             ignored_runtime_ref(root, state["workflow_id"], args.state)
@@ -640,15 +882,7 @@ def main(argv: list[str] | None = None) -> int:
             ignored_runtime_ref(root, state["workflow_id"], args.core_request)
             request = obj(strict_json(evidence_bytes(root, args.core_request), args.core_request,
                                       "runtime_knowledge_invalid"), "Activation request")
-            if args.phase == "activation-publish":
-                if not args.expected_state_sha256 or not args.publish_operation:
-                    refuse("Publication requires expected state digest and operation")
-                validate_request(args.publish_operation,request)
-                publication_attempted=True
-                output.update(publish_update(root, args.state, args.expected_state_sha256,
-                                              args.publish_operation, request))
-            else:
-                output.update((plan_check if args.phase == "activation-plan" else bind_checked)(root, state, request))
+            output.update((plan_check if args.phase == "activation-plan" else bind_checked)(root, state, request))
         elif args.phase == "core-history":
             from knowledge_recovery import historical
             if args.core_request:
@@ -669,6 +903,10 @@ def main(argv: list[str] | None = None) -> int:
                 assessment = correction_assessment(root, state)
                 if assessment is not None:
                     output["correction_assessment"] = assessment
+            elif args.phase == "core-recover-lock" and not args.core_request:
+                # A crash after terminal CAS may leave no pre-existing empty request.
+                from knowledge_recovery_control import retained_lock
+                output.update(retained_lock(root, state, {}))
             elif args.phase == "core-complete":
                 if args.core_request:
                     refuse("Completion has no caller-selected evidence")
@@ -693,13 +931,9 @@ def main(argv: list[str] | None = None) -> int:
                     from knowledge_return_rejection import proposal
                     output.update(proposal(root,state,request))
                     operation=None
-                elif args.phase=="core-observe-owner-recovery":
-                    from knowledge_owner_recovery import observe
-                    output.update({"retirement_observation":observe(root,state,request)})
-                    operation=None
-                elif args.phase in ("core-recover-lock","core-recover-binding","core-recover-orphan-arm"):
-                    from knowledge_recovery_control import retained_lock,retained_binding,orphan_arm
-                    output.update({"core-recover-lock":retained_lock,"core-recover-binding":retained_binding,
+                elif args.phase in ("core-recover-lock","core-recover-orphan-arm"):
+                    from knowledge_recovery_control import retained_lock,orphan_arm
+                    output.update({"core-recover-lock":retained_lock,
                                    "core-recover-orphan-arm":orphan_arm}[args.phase](root,state,request))
                     operation=None
                 elif args.phase in ("core-no-start","core-interrupted","core-record-partial","core-recover-parent","core-recover-writer"):
@@ -743,19 +977,12 @@ def main(argv: list[str] | None = None) -> int:
                           k["policy"]["sha256"], args.planned_path, obj(state.get("artifacts"), "Artifacts"),
                           args.control_path, args.staging_ref,
                           verification_revision=verification_revision,revision_state=state), outcome="scope_checked")
-        elif args.phase in ("bootstrap", "bootstrap-publish"):
+        elif args.phase == "bootstrap":
             if any((args.implementation_plan, args.planned_path, args.propose_opt_in_bootstrap,
                     args.supersede_rationale, args.dispatch_id, args.dispatch_baseline,
                     args.dispatch_baseline_sha256, args.allow_pending, args.capture_boundary)):
                 refuse("Unexpected checkpoint arguments for bootstrap")
-            if args.phase == "bootstrap-publish":
-                from knowledge_bootstrap import publish_checked
-                if not args.expected_state_sha256 or args.publish_operation:
-                    refuse("Bootstrap publication requires expected state digest only")
-                publication_attempted=True
-                output.update(publish_checked(root, args.state, args.expected_state_sha256))
-            else:
-                output.update(propose(root, args.state, state))
+            output.update(propose(root, args.state, state))
         elif args.phase == "native-enrollment-check":
             # Legacy native enrollment must pass the shared version gate
             # before creating its journal. This check is read-only.
@@ -775,8 +1002,6 @@ def main(argv: list[str] | None = None) -> int:
             output.update(outcome="verified")
         else:
             live(root, args, state, output)
-        if publication_attempted:
-            output.update(publication_observation(root,args.state,initial_sha,confirmed_sha=output.get("state_sha256")))
         code = 1 if output["findings"] else 0
         if code:
             output["outcome"] = "failed"
@@ -785,8 +1010,7 @@ def main(argv: list[str] | None = None) -> int:
             from runtime_state_publication import failure_operation_outcome
             output["operation_outcome"] = failure_operation_outcome(
                 output["findings"][0]["code"],
-                publication_requested=publication_requested,
-                publication_attempted=publication_attempted,
+                publication_requested=False, publication_attempted=False,
                 read_only_validation=args.phase in ("activation-plan","activation-intent",
                                                     "core-request-build","core-request-preflight"))
     except (CheckError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
@@ -817,10 +1041,7 @@ def main(argv: list[str] | None = None) -> int:
             finding.update(exc.finding_details)
             finding.update(recovery_action="successor_reapproval", retryable=False)
         committed_sha=getattr(exc,"committed_state_sha256",None)
-        if publication_attempted:
-            output.update(publication_observation(root,args.state,initial_sha,confirmed_sha=committed_sha))
-        else:
-            output["state_mutated"]=False
+        output["state_mutated"]=False
         output.update(outcome="failed" if code == 1 else "error",findings=[finding])
         if finding["code"] in STOP_CODES and root is not None and isinstance(state, dict):
             # A stop must be actionable: show the frontier instead of a bare refusal.
@@ -839,16 +1060,11 @@ def main(argv: list[str] | None = None) -> int:
         if hasattr(exc,"publication_retry_count"):
             output["publication_retry_count"]=exc.publication_retry_count
         retry_stop=getattr(exc,"publication_retry_stop",None)
-        if publication_requested and committed_sha is None and (conflict or stale_precheck):
-            # Other publishers and the initial stale CLI check cannot prove
-            # a durable remaining publication budget either.
-            retry_stop=retry_stop or ("original_preimage_unavailable" if stale_precheck
-                                      else "durable_retry_budget_unverified")
         if retry_stop is not None:
             output["publication_retry_stop"]=retry_stop
         output["operation_outcome"] = failure_operation_outcome(
-            finding["code"], publication_requested=publication_requested,
-            publication_attempted=publication_attempted, stale_precheck=stale_precheck,
+            finding["code"], publication_requested=False,
+            publication_attempted=False, stale_precheck=stale_precheck,
             request_action=(exc.recovery_action if getattr(exc,"request_operation",None) else None),
             read_only_validation=(args is not None and args.phase in ("activation-plan","activation-intent",
                                                                     "core-request-build","core-request-preflight")),
@@ -862,7 +1078,7 @@ def main(argv: list[str] | None = None) -> int:
                 successor_requires_explicit_approval=True)
     if output.get("findings"):
         from knowledge_diagnostics import guidance
-        operation=(args.publish_operation or args.preflight_operation or args.phase) if args is not None else None
+        operation=(args.preflight_operation or args.phase) if args is not None else None
         # Presentation only: do not modify the original finding list, checker
         # receipt, immutable journal or publication outcome.
         output["diagnostics"]=[guidance(finding,output.get("operation_outcome"),

@@ -170,7 +170,10 @@ def _propose(root, workflow, state):
         retry_policy=k.get("retry_policy")
         retry_ref=k.get("retry_policy_ref")
         identity = k.get("worktree_identity")
-        if k != fragment(k["policy"],profile=profile,retry_policy=retry_policy,retry_ref=retry_ref,worktree_identity=identity):
+        initial = fragment(k["policy"],profile=profile,retry_policy=retry_policy,retry_ref=retry_ref,worktree_identity=identity)
+        if "infrastructure_authority" in k:
+            initial["infrastructure_authority"] = k["infrastructure_authority"]
+        if k != initial:
             reject("Bootstrap cannot replace initialized execution evidence")
         raw = canonical_bytes(snapshot)
         pointer = k["policy"]
@@ -205,8 +208,22 @@ def _propose(root, workflow, state):
     # Native journal is never created or accepted by the core bootstrap.
     if read_optional_bytes(root, f"{RUNTIME}/{workflow}-evidence/knowledge-native.json") is not None:
         reject("Unexpected native journal")
+    knowledge = fragment(pointer,profile=profile,retry_policy=retry_policy,retry_ref=retry_ref,worktree_identity=identity)
+    if profile == S_CONTRACT_PROFILE:
+        # An external verifier may provision a public key only before initial
+        # enrollment. Never select a replacement from a later failure report.
+        from knowledge_owner_recovery import authority, verify_signature
+        key_ref = f"{RUNTIME}/{workflow}-evidence/core-infrastructure-authority.json"
+        if outcome == "ready":
+            key_raw = read_optional_bytes(root, key_ref)
+            if key_raw is not None:
+                knowledge["infrastructure_authority"] = {"ref": key_ref, "sha256": digest_bytes(key_raw)}
+        elif k.get("infrastructure_authority"):
+            knowledge["infrastructure_authority"] = k["infrastructure_authority"]
+        if knowledge.get("infrastructure_authority"):
+            verify_signature(authority(root, workflow, knowledge)["public_key"], None)
     return {"outcome": outcome, "policy_snapshot": snapshot, "policy_bytes": raw.decode("utf-8"),
-            "project_knowledge": fragment(pointer,profile=profile,retry_policy=retry_policy,retry_ref=retry_ref,worktree_identity=identity),
+            "project_knowledge": knowledge,
             "advisor_publications": advisor_publications, "transition_authorized": False}, rollout
 
 
@@ -245,6 +262,8 @@ def publish(root, ref, expected_state_sha256):
 
 
 def _publish(root, ref, expected_state_sha256, *, checked):
+    from knowledge_operations import require_publication
+    require_publication(root, ref, expected_state_sha256, "bootstrap-publish", {})
     from check_knowledge_targets import ignored_runtime_ref
     from workflow_definition import S_CONTRACT_PROFILE
     raw_state = read_expected_state(root, ref, expected_state_sha256)
@@ -324,6 +343,8 @@ def _publish(root, ref, expected_state_sha256, *, checked):
         if proposal["advisor_publications"].get("policy"):
             state["execution"]["advisor_reconciliation"]["completion_policy"] = proposal["advisor_publications"]["policy"]
         state["execution"]["project_knowledge"] = knowledge
+        from knowledge_operations import link_result
+        link_result(root, state, proposal)
         temp = _temporary(parent, canonical_bytes(state))
         try:
             read_expected_state(root, ref, expected_state_sha256)
@@ -338,6 +359,8 @@ def _publish(root, ref, expected_state_sha256, *, checked):
 
 
 def publish_checked(root, ref, expected_state_sha256):
+    from knowledge_operations import require_publication
+    require_publication(root, ref, expected_state_sha256, "bootstrap-publish", {})
     try:
         return _publish_checked(root,ref,expected_state_sha256)
     except (CheckError,OSError,ValueError,TypeError,KeyError,AttributeError) as error:

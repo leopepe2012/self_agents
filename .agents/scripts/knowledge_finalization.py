@@ -57,7 +57,9 @@ def read_prepared(root, workflow, active):
 
 def check_prepared(root, workflow, active, request, expected):
     found = read_prepared(root, workflow, active)
-    if found and (found[1].get("request") != request or found[1]["source_state_sha256"] != expected):
+    from knowledge_operations import same_frontier
+    if found and (found[1].get("request") != request or not same_frontier(
+            root, workflow, found[1]["source_state_sha256"], expected)):
         reject("Prepared finalization differs from original input or state preimage")
     return found
 
@@ -188,7 +190,11 @@ def normalized_nonprotected_v3(root,workflow,boundary,resolution,*,historical=Fa
 
 
 def record(workflow, boundary, base_resolution, entry, source_sha, *, indexed=False, indexed_hold=None, profile=None,
-           normalized_return=None):
+           normalized_return=None, historical=False):
+    from knowledge_lifecycle import historical_owner
+    owner = historical_owner(boundary, historical=historical)
+    identity = ({"owner": owner, "owner_epoch": boundary.get("owner_epoch")} if owner
+                else {"attempt_id": boundary["attempt_id"]})
     active = base_resolution["boundary"]
     request = {"boundary": active, "return": base_resolution["return"],
                "ordinary_evidence": base_resolution["diagnostic"]}
@@ -208,8 +214,8 @@ def record(workflow, boundary, base_resolution, entry, source_sha, *, indexed=Fa
                  "claim": base_resolution["claim"], "raw_return_sha256": request["return"]["sha256"]}
     value = {**operation, "operation_id": canonical_digest(operation),
             "source_state_sha256": source_sha, "request": request,
-            "intent_digest": boundary["intent_digest"], "owner": boundary.get("native_owner"),
-            "owner_epoch": boundary.get("owner_epoch"), "native_lifecycle": base_resolution.get("native_lifecycle"),
+            "intent_digest": boundary["intent_digest"], **identity,
+            "native_lifecycle": base_resolution["native_lifecycle"],
             "index_entry": entry, "receipt": base_resolution["receipt"],
             "resolution_digest": canonical_digest(base_resolution)}
     if normalized_return is not None:
@@ -256,7 +262,8 @@ def prepare(root, workflow, boundary, request, base_resolution, entry, expected,
             normalized=normalized_preparation_v2(root,workflow,boundary,base_resolution,normalized)
     elif not indexed and "result_candidate" not in base_resolution and normalize and (not found or found[1]["contract"]==CONTRACT_V4):
         normalized=normalized_nonprotected_v3(root,workflow,boundary,base_resolution,stage=True)
-    value = record(workflow, boundary, base_resolution, entry, expected,indexed=indexed,indexed_hold=hold,
+    source = found[1]["source_state_sha256"] if found else expected
+    value = record(workflow, boundary, base_resolution, entry, source,indexed=indexed,indexed_hold=hold,
                    profile=profile,normalized_return=normalized)
     if value["request"] != request:
         reject("Prepared journal differs from finalization request")
@@ -306,7 +313,7 @@ def verify_committed(root, workflow, boundary, resolution, *, historical=False):
         normalized=normalized_nonprotected_v3(root,workflow,boundary,base,historical=historical)
     if value != record(workflow, boundary, base, entry, value["source_state_sha256"],
                        indexed=indexed,indexed_hold=hold,profile=value.get("contract_profile"),
-                       normalized_return=normalized):
+                       normalized_return=normalized,historical=historical):
         reject("Committed resolution differs from prepared finalization journal")
     if hold is not None:
         if not indexed:
@@ -334,7 +341,8 @@ def prepared_status(root, state, active):
     ref, value = found
     k = state["execution"]["project_knowledge"]
     current = digest_bytes(evidence_bytes(root, f".agents/orchestration/runtime/{workflow}.json"))
-    exact = (current == value["source_state_sha256"] and k.get("dispatch_claim") == value.get("claim")
+    from knowledge_operations import same_frontier
+    exact = (same_frontier(root, workflow, value["source_state_sha256"], current) and k.get("dispatch_claim") == value.get("claim")
              and k.get("intent", {}).get("sha256") == value.get("intent_digest"))
     return {"status": "prepared" if exact else "conflict", "journal": ref,
             "operation_id": value.get("operation_id"), "retry_safe": False,
@@ -346,7 +354,6 @@ def committed_status(root,state,*,request=None):
     """Only a state-linked, verified resolution can acknowledge a journal."""
     from knowledge_core import closed
     from knowledge_result_lineage import matches
-    from knowledge_lifecycle import current_binding
     workflow=state["workflow_id"]
     k=state["execution"]["project_knowledge"]
     records=closed(root,workflow,k)
@@ -367,10 +374,8 @@ def committed_status(root,state,*,request=None):
     if request is not None:
         if request!=value["request"]:
             reject("Committed finalization differs from original input")
-        binding=current_binding(root,workflow)
-        if ((binding["session_sha256"] if binding else None)!=value["owner"]
-                or (k.get("recovery_authority") and value["owner_epoch"]!=len(k.get("owner_transfers",[])))):
-            reject("Committed finalization owner epoch differs from current binding")
+        if value["attempt_id"] != boundary["attempt_id"]:
+            reject("Committed finalization differs from original attempt")
     result={"status":"committed","operation_id":value["operation_id"],
             "journal":resolution["finalization_journal"],"resolution":ref,
             "receipt":resolution["receipt"],"acceptance":resolution["acceptance"],

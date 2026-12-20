@@ -8,9 +8,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import knowledge_core as core
 import knowledge_delivery as delivery
-import knowledge_activation as activation
 from knowledge_bootstrap import canonical_bytes
-from check_knowledge_targets import CheckError, digest_bytes
+from check_knowledge_targets import CheckError
 import workflow_definition as definitions
 import knowledge_runtime as runtime
 import tester_stage
@@ -113,28 +112,6 @@ class CandidateRoutingTests(unittest.TestCase):
         with self.assertRaises(CheckError):
             core.require_claim(Path("."), "w", {}, {}, {})
 
-    def test_claim_publication_is_cas_only_and_rejects_stale_state(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            ref = ".agents/orchestration/runtime/w.json"
-            target = root / ref
-            target.parent.mkdir(parents=True)
-            boundary = {"ref": "boundary", "sha256": "a"*64}
-            k = {"outstanding_boundary": boundary}
-            raw = canonical_bytes({"workflow_id":"w","execution": {"project_knowledge": k}})
-            target.write_bytes(raw)
-            with patch.object(activation, "candidate", return_value=(k, "w")), \
-                    patch.object(activation, "ignored_runtime_ref"), \
-                    patch.object(activation, "claim_dispatch", return_value={
-                        "outcome": "claimed", "project_knowledge": {**k, "dispatch_claim": {"ref": "claim"}}}):
-                result = activation.publish_update(root, ref, digest_bytes(raw), "claim", {"boundary": boundary})
-                self.assertFalse(result["transition_authorized"])
-                self.assertIn(b'"dispatch_claim"', target.read_bytes())
-                published = target.read_bytes()
-                with self.assertRaises(CheckError):
-                    activation.publish_update(root, ref, digest_bytes(raw), "claim", {"boundary": boundary})
-                self.assertEqual(target.read_bytes(), published)
-
     def test_core_epoch_unavailable_during_armed_dispatch(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -148,11 +125,9 @@ class CandidateRoutingTests(unittest.TestCase):
                          "execution": {"project_knowledge": {**fragment({"ref":"policy","sha256":"a"*64}),
                                                              key: {"ref": "x"}}}}
                 target.write_bytes(canonical_bytes(state))
-                binding = dict(session_sha256="b" * 64)
                 with (
                     patch("knowledge_bootstrap.verify_default_policy"),
                     patch.object(delivery, "journal", return_value=None),
-                    patch("knowledge_lifecycle.current_binding", return_value=binding),
                 ):
                     self.assertIsNone(delivery.runtime_epoch(root, ref, "w")[1])
 

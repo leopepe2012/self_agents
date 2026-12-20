@@ -2,6 +2,7 @@
 The previously approved plan/context lookup is stubbed; worktree, claim,
 baselines, report validation, observations, immutable stores and CAS are real.
 """
+import argparse
 import copy
 import json
 import re
@@ -10,21 +11,75 @@ import sys
 from unittest.mock import patch
 from pathlib import Path
 
-from harness_evidence_fixture import (NativeEvidenceFixture, PREFIX, STATE_REF, WORKFLOW, OWNER, SCRIPTS)
+from harness_evidence_fixture import (NativeEvidenceFixture, PREFIX, STATE_REF, WORKFLOW, SCRIPTS)
 from workflow_definition import default_live_enabled
-from check_knowledge_targets import CheckError, capture_v2_baseline, digest_bytes
+from check_knowledge_targets import CheckError, canonical_digest, capture_v2_baseline, digest_bytes, status_preview
 from knowledge_core import pointer
 from knowledge_lifecycle import lifecycle_ref
-from knowledge_activation import publish_update
+from knowledge_activation import publish_update as _raw_publish_update
 from knowledge_stage_evidence import tester_inputs, validate_tester_delivery
+
+
+def publish_update(root, state_ref, expected, operation, request):
+    from knowledge_operations import _scaffold_authority
+    with _scaffold_authority(Path(root).resolve()):
+        return _raw_publish_update(root, state_ref, expected, operation, request)
 import knowledge_worktree as worktree
 import knowledge_return_correction as correction
 import unittest
 from test_knowledge_candidate_integration import SLifecycle
 
 
+class CorrectionHostFixture(NativeEvidenceFixture):
+    def setUp(self):
+        super().setUp()
+        self.correction_sessions = {}
+
+    def begin_correction(self, active, boundary, *, veto=False):
+        from test_runtime_state_publication import host_request
+        did = boundary["dispatch_id"]
+        event = {"tool_call_id": "call-" + did, "index": 0, "role": boundary["role"]}
+        session = self.folder / (did + ".jsonl")
+        session.write_bytes(self.transcript())
+        self.correction_sessions[active["ref"]] = (boundary, event, session, veto)
+        if veto:
+            return
+        host_request(self.root, "native-event", {
+            "workflow_id": WORKFLOW, "attempt_id": boundary["attempt_id"],
+            "event": {**event, "status": "admitted"}}, reservation=self.correction_reservation)
+        host_request(self.root, "native-event", {
+            "workflow_id": WORKFLOW, "attempt_id": boundary["attempt_id"],
+            "event": {**event, "status": "started", "child_id": "child-" + did,
+                      "session_file": str(session.resolve())}})
+
+    def chain(self, active, boundary, claim, *, status="completed", transcript=None, attempt_id=None):
+        child = self.correction_sessions.get(active["ref"])
+        if child is None:
+            return super().chain(active, boundary, claim, status=status,
+                                 transcript=transcript, attempt_id=attempt_id)
+        from test_runtime_state_publication import host_request
+        recorded, event, session, veto = child
+        self.assertEqual(recorded, boundary)
+        self.assertIsNone(attempt_id)
+        if transcript is not None:
+            session.write_bytes(transcript)
+        if status == "vetoed":
+            self.assertTrue(veto)
+            return host_request(self.root, "native-event", {
+                "workflow_id": WORKFLOW, "attempt_id": boundary["attempt_id"],
+                "event": {**event, "status": "vetoed", "reason": "fixture veto"}},
+                reservation=self.correction_reservation)["result"]["pointer"]
+        self.assertFalse(veto)
+        if status != "started":
+            host_request(self.root, "native-event", {
+                "workflow_id": WORKFLOW, "attempt_id": boundary["attempt_id"],
+                "event": {**event, "status": status, "child_id": "child-" + boundary["dispatch_id"],
+                          "session_file": str(session.resolve())}})
+        return session
+
+
 @unittest.skipUnless(default_live_enabled(), "Harness correction requires active v6")
-class CorrectionLifecycleTests(NativeEvidenceFixture):
+class CorrectionLifecycleTests(CorrectionHostFixture):
     def setUp(self):
         super().setUp()
         self.report = PREFIX + "pre-test-report.md"
@@ -54,16 +109,24 @@ class CorrectionLifecycleTests(NativeEvidenceFixture):
         baseline = self.store("fixture-parent-baseline", capture_v2_baseline(self.root))
         self.parent_boundary = {"contract": "knowledge-core-boundary/v1", "workflow_id": WORKFLOW,
             "dispatch_id": "tester-1", "dispatch": self.dispatch("tester-1"),
-            "state": "PRE_IMPLEMENT_TESTING", "role": "tester", "native_owner": OWNER,
+            "state": "PRE_IMPLEMENT_TESTING", "role": "tester",
+            "attempt_id": canonical_digest({"workflow_id": WORKFLOW, "dispatch_id": "tester-1"}),
             "intent_digest": "b"*64, "baseline": baseline, "allowed_paths": [],
-            "tester_plan": plan, "attempt": 1, "slot_id": "parent-slot"}
+            "approval_snapshot": {"knowledge_approval_ref": "fixture-approval"},
+            "entry_sequence": 0, "tester_plan": plan, "attempt": 1, "slot_id": "parent-slot"}
         self.active = self.store("fixture-parent-boundary", self.parent_boundary)
         self.parent_claim = self.claim_pointer(self.active, self.parent_boundary)
-        k = {"contract_profile": "knowledge-core/harness-v1", "worktree_identity": identity,
+        status = {}
+        status_preview(self.root, argparse.Namespace(policy_snapshot=None), status)
+        policy = self.save(PREFIX + "knowledge-policy.json", status["policy_snapshot"])
+        k = {"mode": "knowledge-v2", "policy": policy,
+             "adoption_ref": "workflow-definition:6/default-knowledge-v2",
+             "contract_profile": "knowledge-core/harness-v1", "worktree_identity": identity,
              "outstanding_boundary": self.active, "dispatch_claim": self.parent_claim,
              "results": [], "boundary_history": []}
         state = {"workflow_id": WORKFLOW, "workflow_name": "wf_feature_development",
             "workflow_definition_version": 6, "current_state": "PRE_IMPLEMENT_TESTING",
+            "status": "running", "approval": {"knowledge_approval_ref": "fixture-approval"},
             "active_agent": "tester", "execution": {"project_knowledge": k,
                 "dispatch_return": {"cycle_token": "pre-fixture", "plan": plan}},
             "artifacts": {"verification_plan": "verification.md", "pre_test_execution_plan": plan_ref,
@@ -80,12 +143,40 @@ class CorrectionLifecycleTests(NativeEvidenceFixture):
                           side_effect=lambda root, value: (value["execution"]["project_knowledge"], WORKFLOW))
         candidate.start()
         self.addCleanup(candidate.stop)
+        def native_context(root, value):
+            from knowledge_bootstrap import verify_default_policy
+            verify_default_policy(root, value)
+            return value["execution"]["project_knowledge"], {}, WORKFLOW
+        for target, options in (
+                ("knowledge_core.context", {"side_effect": native_context}),
+                ("knowledge_provenance.check_live", {"return_value": None})):
+            mocked = patch(target, **options)
+            mocked.start()
+            self.addCleanup(mocked.stop)
 
     def knowledge(self):
         return self.state()["execution"]["project_knowledge"]
 
     def publish(self, operation, request):
-        return publish_update(self.root, STATE_REF, digest_bytes((self.root / STATE_REF).read_bytes()), operation, request)
+        expected = digest_bytes((self.root / STATE_REF).read_bytes())
+        if operation == "correction-claim":
+            from test_runtime_state_publication import host_request
+            served = host_request(self.root, "submit", {
+                "workflow_id": WORKFLOW, "expected_revision": expected,
+                "operation_id": f"{WORKFLOW}:correction-claim-{expected[:16]}",
+                "action": operation, "payload": request})
+            response = served["result"]
+            self.assertEqual(response["status"], "committed")
+            self.correction_reservation = served["reservation"]
+            return response["result"]
+        if operation in ("correction-arm", "correction-commit"):
+            from test_runtime_state_publication import submit_request
+            response = submit_request(self.root, WORKFLOW, expected,
+                                      f"{WORKFLOW}:{operation}-{expected[:16]}",
+                                      operation, request)
+            self.assertEqual(response["status"], "committed")
+            return response["result"]
+        return publish_update(self.root, STATE_REF, expected, operation, request)
 
     def assert_parent_held(self):
         k = self.knowledge()
@@ -95,16 +186,22 @@ class CorrectionLifecycleTests(NativeEvidenceFixture):
         self.assertEqual(self.state()["execution"]["dispatch_return"]["cycle_token"], "pre-fixture")
         self.assertEqual(self.state()["metadata"]["raw_context"]["agent_outputs"], [])
 
-    def prepare_arm_claim(self, index):
+    def prepare_arm_claim(self, index, *, veto=False):
         request = {"context_observation": self.parent_observation, "dispatch": self.dispatch(f"tester-1-c{index}")}
         boundary = correction.prepare(self.root, self.state(), request)["boundary"]
         active = self.store("fixture-correction-boundary", boundary)
-        self.assertEqual(self.publish("correction-arm", {"boundary": active})["outcome"], "correction_armed")
+        armed = self.publish("correction-arm", {"boundary": active})
+        self.assertEqual(armed["outcome"], "correction_armed")
         before = (self.root / STATE_REF).read_bytes()
-        self.assertEqual(self.publish("correction-arm", {"boundary": active})["outcome"], "correction_already_armed")
+        from test_runtime_state_publication import host_request
+        operation = pointer(self.root, WORKFLOW, self.state()["operation_head"])
+        replayed = host_request(self.root, "submit", operation["request"])["result"]
+        self.assertEqual(replayed["status"], "committed")
+        self.assertEqual(replayed["result"]["outcome"], "correction_armed")
         self.assertEqual((self.root / STATE_REF).read_bytes(), before)
         claim = self.claim_pointer(active, boundary)
         self.publish("correction-claim", {"boundary": active, "claim": claim})
+        self.begin_correction(active, boundary, veto=veto)
         self.assert_parent_held()
         return active, boundary, claim
 
@@ -113,9 +210,14 @@ class CorrectionLifecycleTests(NativeEvidenceFixture):
         value = correction.resolve(self.root, self.state(), request)["resolution"]
         ref = self.store("fixture-correction-resolution", value)
         request["resolution"] = ref
-        self.assertEqual(self.publish("correction-commit", request)["outcome"], "correction_committed")
+        committed = self.publish("correction-commit", request)
+        self.assertEqual(committed["outcome"], "correction_committed")
         before = (self.root / STATE_REF).read_bytes()
-        self.assertEqual(self.publish("correction-commit", request)["outcome"], "correction_already_committed")
+        from test_runtime_state_publication import host_request
+        operation = pointer(self.root, WORKFLOW, self.state()["operation_head"])
+        replayed = host_request(self.root, "submit", operation["request"])["result"]
+        self.assertEqual(replayed["status"], "committed")
+        self.assertEqual(replayed["result"]["outcome"], "correction_committed")
         self.assertEqual((self.root / STATE_REF).read_bytes(), before)
         self.assertNotIn("correction_boundary", self.knowledge())
         self.assertNotIn("correction_claim", self.knowledge())
@@ -213,11 +315,22 @@ class CorrectionLifecycleTests(NativeEvidenceFixture):
         self.assertEqual(self.knowledge()["results"], [])
 
     def test_vp035_started_without_terminal_holds_and_veto_is_charged(self):
+        import json
+        import os
+        import tester_stage
+        from knowledge_operations import _serve_request
+        import knowledge_process as process
         active, boundary, claim = self.prepare_arm_claim(1)
-        result = subprocess.run([sys.executable, str(SCRIPTS / "tester_stage.py"), "close", "--root",
-            str(self.root), "--workflow-id", WORKFLOW], capture_output=True, text=True, encoding="utf-8")
-        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-        self.assertIn("Outstanding correction", result.stdout)
+        root = Path(self.root).resolve()
+        capability = "a" * 64
+        envelope = {"capability": capability, "root": str(root), "actor": {"kind": "main"},
+                    "method": "tester-stage",
+                    "params": {"argv": ["close", "--workflow-id", WORKFLOW]}}
+        from knowledge_operations import OperationError
+        with self.assertRaises(OperationError) as refused:
+            _serve_request(root, process.host_identity(os.getppid()),
+                           capability.encode(), json.dumps(envelope).encode("utf-8"))
+        self.assertEqual(refused.exception.code, "slot_busy")
         self.chain(active, boundary, claim, status="started")
         before = (self.root / STATE_REF).read_bytes()
         for fn, request in ((correction.resolve, {}), (correction.prepare, {}), (correction.uncorrectable, {"reason": "held"})):
@@ -228,7 +341,7 @@ class CorrectionLifecycleTests(NativeEvidenceFixture):
         self.assert_parent_held()
 
     def test_vp035_exact_veto_empty_delta_is_charged(self):
-        active, boundary, claim = self.prepare_arm_claim(1)
+        active, boundary, claim = self.prepare_arm_claim(1, veto=True)
         self.chain(active, boundary, claim, status="vetoed")
         value, _ = self.settle()
         self.assertEqual(value["outcome"], "correction_not_started")
@@ -386,7 +499,7 @@ class CorrectionLifecycleTests(NativeEvidenceFixture):
 
 
 @unittest.skipUnless(default_live_enabled(), "Harness correction requires active v6")
-class OrdinaryReturnCorrectionTests(NativeEvidenceFixture):
+class OrdinaryReturnCorrectionTests(CorrectionHostFixture):
     """Real schema checker, native records and CAS; upstream intent lookup is stubbed."""
     def setUp(self):
         super().setUp()
@@ -407,13 +520,21 @@ class OrdinaryReturnCorrectionTests(NativeEvidenceFixture):
                                                         "repository_root": str(self.root)}))
         self.boundary = {"contract": "knowledge-core-boundary/v1", "workflow_id": WORKFLOW,
             "dispatch_id": did, "dispatch": dispatch, "state": "IMPLEMENTATION", "role": "implementer",
-            "native_owner": OWNER, "intent_digest": "b"*64, "baseline": baseline,
-            "allowed_paths": ["src.py"], "attempt": 1, "slot_id": "parent-slot"}
+            "attempt_id": canonical_digest({"workflow_id": WORKFLOW, "dispatch_id": did}),
+            "intent_digest": "b"*64, "baseline": baseline,
+            "approval_snapshot": {"knowledge_approval_ref": "fixture-approval"},
+            "entry_sequence": 0, "allowed_paths": ["src.py"], "attempt": 1, "slot_id": "parent-slot"}
         self.active = self.store("parent-boundary", self.boundary)
         self.claim = self.claim_pointer(self.active, self.boundary)
+        status = {}
+        status_preview(self.root, argparse.Namespace(policy_snapshot=None), status)
+        policy = self.save(PREFIX + "knowledge-policy.json", status["policy_snapshot"])
         self.persist({"workflow_id": WORKFLOW, "workflow_name": "wf_feature_development",
             "workflow_definition_version": 6, "current_state": "IMPLEMENTATION", "active_agent": "implementer",
-            "execution": {"project_knowledge": {"contract_profile": "knowledge-core/harness-v1",
+            "status": "running", "approval": {"knowledge_approval_ref": "fixture-approval"},
+            "execution": {"project_knowledge": {"mode": "knowledge-v2", "policy": policy,
+                "adoption_ref": "workflow-definition:6/default-knowledge-v2",
+                "contract_profile": "knowledge-core/harness-v1",
                 "worktree_identity": identity, "outstanding_boundary": self.active,
                 "dispatch_claim": self.claim, "results": [], "boundary_history": []}},
             "metadata": {"raw_context": {"agent_outputs": []}}, "history": []})
@@ -439,9 +560,37 @@ class OrdinaryReturnCorrectionTests(NativeEvidenceFixture):
             mocked = patch(target, side_effect=callback)
             mocked.start()
             self.addCleanup(mocked.stop)
+        def native_context(root, value):
+            from knowledge_bootstrap import verify_default_policy
+            verify_default_policy(root, value)
+            return value["execution"]["project_knowledge"], {}, WORKFLOW
+        for target, options in (
+                ("knowledge_core.context", {"side_effect": native_context}),
+                ("knowledge_provenance.check_live", {"return_value": None})):
+            mocked = patch(target, **options)
+            mocked.start()
+            self.addCleanup(mocked.stop)
 
     def publish(self, operation, request):
-        return publish_update(self.root, STATE_REF, digest_bytes((self.root / STATE_REF).read_bytes()), operation, request)
+        expected = digest_bytes((self.root / STATE_REF).read_bytes())
+        if operation == "correction-claim":
+            from test_runtime_state_publication import host_request
+            served = host_request(self.root, "submit", {
+                "workflow_id": WORKFLOW, "expected_revision": expected,
+                "operation_id": f"{WORKFLOW}:correction-claim-{expected[:16]}",
+                "action": operation, "payload": request})
+            response = served["result"]
+            self.assertEqual(response["status"], "committed")
+            self.correction_reservation = served["reservation"]
+            return response["result"]
+        if operation in ("correction-arm", "correction-commit"):
+            from test_runtime_state_publication import submit_request
+            response = submit_request(self.root, WORKFLOW, expected,
+                                      f"{WORKFLOW}:{operation}-{expected[:16]}",
+                                      operation, request)
+            self.assertEqual(response["status"], "committed")
+            return response["result"]
+        return publish_update(self.root, STATE_REF, expected, operation, request)
 
     def request(self, index):
         return {"raw_return": self.raw, "ordinary_evidence": self.ordinary,
@@ -455,6 +604,7 @@ class OrdinaryReturnCorrectionTests(NativeEvidenceFixture):
         self.assertEqual(self.publish("correction-arm", {"boundary": active})["outcome"], "correction_armed")
         claim = self.claim_pointer(active, boundary)
         self.publish("correction-claim", {"boundary": active, "claim": claim})
+        self.begin_correction(active, boundary)
         corrected = self.save(self.raw["ref"], payload)
         observation = self.capture(active, self.chain(active, boundary, claim,
                                          transcript=self.transcript(action_path=self.raw["ref"])))

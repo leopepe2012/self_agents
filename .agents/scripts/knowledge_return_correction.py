@@ -15,7 +15,7 @@ import re
 from check_knowledge_targets import (CheckError, canonical_digest, capture_v2_baseline,
     changed_paths_v2, digest_bytes, evidence_bytes, optional_regular_path, strict_json)
 from knowledge_artifact_history import retain_bytes
-from knowledge_core import context, pointer, require_claim
+from knowledge_core import attempt_identity, context, pointer, require_claim
 from knowledge_lifecycle import inspect_lifecycle
 from knowledge_provenance import store
 from workflow_definition import harness_profile, s_profile
@@ -35,14 +35,6 @@ def reject(code, message):
     raise CheckError(code, message)
 
 
-def lifecycle_owner(root, workflow, boundary, k):
-    """Resolve the native owner from the workflow's session binding."""
-    owner = boundary.get("native_owner")
-    if owner is None and s_profile(k):
-        from knowledge_lifecycle import current_binding
-        binding = current_binding(root, workflow)
-        owner = binding["session_sha256"] if binding else None
-    return owner
 
 
 def parent(root, state, *, outstanding=False):
@@ -63,7 +55,7 @@ def parent(root, state, *, outstanding=False):
     claim = require_claim(root, workflow, k, active, boundary)
     if boundary.get("contract") != "knowledge-core-boundary/v1":
         reject("correction_ineligible", "Correction requires the parent's pinned mutation baseline and allowed paths")
-    lifecycle = inspect_lifecycle(root, workflow, active, boundary, claim, owner=lifecycle_owner(root, workflow, boundary, k))
+    lifecycle = inspect_lifecycle(root, workflow, active, boundary, claim)
     if lifecycle["status"] != "completed":
         reject("correction_uncertain", "Parent native terminal must be completed; retain boundary for interrupted/partial recovery")
     pointer(root, workflow, boundary["baseline"])
@@ -84,7 +76,7 @@ def review_parent(root, state, k, intent, workflow):
     if boundary.get("contract") != REVIEW or boundary.get("role") != "code_reviewer":
         reject("correction_ineligible", "Reviewer correction requires the pinned review boundary")
     claim = require_claim(root, workflow, k, active, boundary)
-    lifecycle = inspect_lifecycle(root, workflow, active, boundary, claim, owner=lifecycle_owner(root, workflow, boundary, k))
+    lifecycle = inspect_lifecycle(root, workflow, active, boundary, claim)
     if lifecycle["status"] != "completed":
         reject("correction_uncertain", "Reviewer native terminal must be completed; retain boundary for interrupted recovery")
     return k, intent, workflow, active, boundary, claim, lifecycle, set()
@@ -93,7 +85,7 @@ def review_parent(root, state, k, intent, workflow):
 def dormant_parent(root, state):
     """Proof that the retained claim belongs to a completed parent whose corrections are all settled.
 
-    Native completed lifecycle, owner, scope and the original claim come from `parent`; every
+    Native completed lifecycle, attempt, scope and the original claim come from `parent`; every
     child must be committed and settled by `verify_lineage`. Row presence alone proves nothing,
     and live, unsettled or uncertain work raises `correction_held`.
     """
@@ -275,7 +267,7 @@ def check_context(root, state, boundary, observation_ref, payload=None):
     claim = k.get("correction_claim" if correcting else "dispatch_claim")
     if not active or observation.get("boundary") != active or pointer(root, workflow, active) != boundary:
         reject("correction_uncertain", "Context observation differs from exact current boundary")
-    chain = inspect_lifecycle(root, workflow, active, boundary, claim, owner=lifecycle_owner(root, workflow, boundary, k))
+    chain = inspect_lifecycle(root, workflow, active, boundary, claim)
     if observation.get("native_lifecycle") != chain:
         reject("correction_uncertain", "Context observation differs from exact native lifecycle")
     dispatch = pointer(root, workflow, boundary["dispatch"])
@@ -654,7 +646,9 @@ def prepare(root, state, request, *, eligibility_only=False, baseline_frontier=N
     value = {"contract": BOUNDARY, "workflow_id": workflow, "parent_boundary": active, "parent_claim": claim,
              "parent_dispatch_id": did, "dispatch_id": dispatch["dispatch_id"], "dispatch": dispatch_ref,
              "index": index, "role": boundary["role"], "state": boundary["state"],
-             "intent_digest": boundary["intent_digest"], "native_owner": boundary.get("native_owner"),
+             "intent_digest": boundary["intent_digest"], "parent_attempt_id": boundary["attempt_id"],
+             "attempt_id": attempt_identity(workflow, dispatch["dispatch_id"]),
+             "slot_id": boundary["slot_id"], "correction_head": k.get("correction_head"),
              "originals": originals, "kind": kind, "facts": facts, "ref_repairs": repairs, "evidence": evidence,
              "failure_diagnostic": failure if failure is not None else first["failure_diagnostic"],
              "allowed_paths": allowed, "baseline": baseline_pointer,
@@ -665,8 +659,7 @@ def prepare(root, state, request, *, eligibility_only=False, baseline_frontier=N
              "report_identity": identities,
              "context_observation": observation, "request": copy.deepcopy(request)}
     if s:
-        value.update(mode=mode, slot_id=boundary["slot_id"], root_ids=s_request["root_ids"],
-                     correction_head=k.get("correction_head"), correction=s_ref,
+        value.update(mode=mode, root_ids=s_request["root_ids"], correction=s_ref,
                      supersedes=supersedes, index_pin=index_pin)
     result = {"boundary": value, "transition_authorized": False}
     if correction_policy is not None:
@@ -897,7 +890,8 @@ def prepare_review(root, state, k, workflow, active, boundary, claim, lifecycle,
     value = {"contract": BOUNDARY, "workflow_id": workflow, "parent_boundary": active, "parent_claim": claim,
              "parent_dispatch_id": did, "dispatch_id": dispatch["dispatch_id"], "dispatch": dispatch_ref,
              "index": index, "role": boundary["role"], "state": boundary["state"],
-             "intent_digest": boundary["intent_digest"], "native_owner": boundary.get("native_owner"),
+             "intent_digest": boundary["intent_digest"], "parent_attempt_id": boundary["attempt_id"],
+             "attempt_id": attempt_identity(workflow, dispatch["dispatch_id"]),
              "originals": originals, "kind": "review", "facts": facts, "ref_repairs": {}, "evidence": {},
              "failure_diagnostic": {"code": code, "detail": checker}, "allowed_paths": [], "baseline": None,
              "artifact_baseline": {}, "remaining_workspace_digest": None, "parent_delta": [],
@@ -1014,7 +1008,7 @@ def resolve(root, state, request):
         verify_tester_correction_inputs(root, state, pointer(root, workflow, boundary["parent_boundary"]), boundary,
                                         child_editable=set(boundary["allowed_paths"]))
     claim_ref = k.get("correction_claim")
-    chain = inspect_lifecycle(root, workflow, active, boundary, claim_ref, owner=lifecycle_owner(root, workflow, boundary, k))
+    chain = inspect_lifecycle(root, workflow, active, boundary, claim_ref)
     review = boundary["kind"] == "review"
     if review:
         delta = set()  # return-only: there is no mutation baseline to compare
@@ -1097,6 +1091,31 @@ def resolve(root, state, request):
     if "mode" in boundary:
         value["successor"] = successor if outcome == "corrected" else None
     return {"resolution": value, "transition_authorized": False}
+
+
+def interrupt_correction(root, k, boundary, attempt, chain, proof):
+    """Charge a failed correction child, never retire or relabel its parent."""
+    workflow = boundary["workflow_id"]
+    did = boundary["parent_dispatch_id"]
+    lineage = k["correction_lineage"][did]
+    if (lineage[-1] != {"index": boundary["index"], "boundary": attempt["boundary"], "resolution": None}
+            or k["correction_claim"] != attempt["claim"] or boundary["index"] != len(lineage)):
+        reject("correction_held", "Interruption requires the exact charged child tail")
+    value = {"contract": RESOLUTION, "workflow_id": workflow, "boundary": attempt["boundary"],
+             "parent_boundary": boundary["parent_boundary"], "dispatch_id": did,
+             "index": boundary["index"], "outcome": "correction_failed", "native_lifecycle": chain,
+             "claim": attempt["claim"], "attempt_snapshots": [], "diagnostic": {"code": "interrupted"},
+             "interruption": proof, "attempt": k["attempts"][attempt["attempt_id"]],
+             "context_observation": None, "delta": [], "successor": None}
+    lineage[-1]["resolution"] = store(root, workflow, "correction-interrupted", value)
+    k.pop("correction_claim")
+    k.pop("correction_boundary")
+    verify_lineage(root, workflow, lineage, boundary["parent_boundary"], k=k)
+    if s_profile(k):
+        from knowledge_delivery_revision import correction_limit
+        parent_value = pointer(root, workflow, boundary["parent_boundary"])
+        return len(lineage) < correction_limit(root, k, parent_value)
+    return len(lineage) < HARNESS_CORRECTION_LIMIT
 
 
 def commit(root, state, request):
@@ -1252,7 +1271,9 @@ def verify_lineage(root, workflow, lineage, parent_boundary, *, historical=False
                 or boundary.get("parent_dispatch_id") != original_parent["dispatch_id"]
                 or boundary.get("dispatch_id") != f"{original_parent['dispatch_id']}-c{index}"
                 or any(boundary.get(field) != original_parent.get(field)
-                       for field in ("role", "state", "intent_digest", "native_owner"))):
+                       for field in ("role", "state", "intent_digest"))
+                or boundary.get("parent_attempt_id") != original_parent["attempt_id"]
+                or boundary.get("attempt_id") != attempt_identity(workflow, boundary["dispatch_id"])):
             reject("correction_lineage_invalid", "Correction parent or index differs")
         if first is None:
             first = boundary
@@ -1271,8 +1292,7 @@ def verify_lineage(root, workflow, lineage, parent_boundary, *, historical=False
                             "intent_digest": original_parent["intent_digest"]}:
             reject("correction_lineage_invalid", "Correction parent claim differs")
         parent_chain = inspect_lifecycle(root, workflow, parent_boundary, original_parent,
-                                         boundary["parent_claim"], historical=historical,
-                                         owner=lifecycle_owner(root, workflow, original_parent, k) if s else original_parent.get("native_owner"))
+                                         boundary["parent_claim"], historical=historical)
         if parent_chain["status"] != "completed" or boundary.get("parent_lifecycle") != parent_chain:
             reject("correction_lineage_invalid", "Correction parent lifecycle differs")
         for pair in boundary["originals"]:
@@ -1290,9 +1310,18 @@ def verify_lineage(root, workflow, lineage, parent_boundary, *, historical=False
                 or value.get("index") != index or value.get("outcome") not in ("corrected", "correction_failed", "correction_not_started")):
             reject("correction_lineage_invalid", "Correction settlement differs")
         chain = inspect_lifecycle(root, workflow, row["boundary"], boundary, value.get("claim"),
-                                  historical=historical, owner=lifecycle_owner(root, workflow, boundary, k) if s else boundary.get("native_owner"))
+                                  historical=historical)
         if chain != value.get("native_lifecycle"):
             reject("correction_lineage_invalid", "Correction lifecycle changed")
+        if value.get("interruption"):
+            if (value["outcome"] != "correction_failed" or value.get("attempt_snapshots") != []
+                    or value.get("diagnostic") != {"code": "interrupted"} or value.get("context_observation")
+                    or value.get("successor") or value.get("delta") != []):
+                reject("correction_lineage_invalid", "Interrupted child cannot supply correction evidence")
+            from knowledge_operations import verify_interruption
+            retained = {"attempts": {boundary["attempt_id"]: value["attempt"]}}
+            verify_interruption(root, workflow, retained, boundary, value, historical=historical)
+            continue
         # Attempt paths and snapshots are verified first: a sealed or indexed successor
         # is proven from these retained bytes, never from the reusable canonical slot.
         attempts = value.get("attempt_snapshots", [])

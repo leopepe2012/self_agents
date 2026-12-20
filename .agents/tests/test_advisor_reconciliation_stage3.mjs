@@ -6,9 +6,10 @@ import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import advisorReconciliationGate from '../../.omp/extensions/advisor-reconciliation-gate.mjs';
 import {
-  loadLedger, newLedger, registerInventory, saveLedger, findBoundLedger
+  loadWorkflowRuntime, loadLedger, newLedger, registerInventory, saveLedger
 } from '../scripts/advisor-reconciliation-core.mjs';
 import { run } from '../scripts/advisor-reconcile.mjs';
+import { workflowInventory } from '../scripts/advisor-session.mjs';
 
 function fixture(t, { mode = 'checkpoint', advisor = true, git = true, workflowId = 'STAGE_3' } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ar-stage3-'));
@@ -40,6 +41,8 @@ function fixture(t, { mode = 'checkpoint', advisor = true, git = true, workflowI
   const runtimeFile = path.join(runtimeDir, `${workflowId}.json`);
   const saveRuntime = () => fs.writeFileSync(runtimeFile, JSON.stringify(runtime));
   saveRuntime();
+  const ledgerFile = path.join(evidenceDir, 'advisor-concerns.json');
+  saveLedger(root, newLedger(workflowId));
   const handles = new Map(); const bus = new Map();
   const setupHook = () => {
     const h = new Map(), b = new Map();
@@ -51,9 +54,6 @@ function fixture(t, { mode = 'checkpoint', advisor = true, git = true, workflowI
     events:{on:(name, callback)=>bus.set(name, callback)}});
   const ctx = { cwd: root, agent: {kind:'main'},
     sessionManager:{getSessionFile:()=>mainFile} };
-  const writeEvent = (overrides={}) => handles.get('tool_result')({
-    toolName:'write', isError:false, input:{path:runtimeFile}, ...overrides
-  },ctx);
   const taskEvent = (input, id = 'task-1', context=ctx) => handles.get('tool_call')({
     toolName:'task', toolCallId:id, input
   },context);
@@ -75,13 +75,12 @@ function fixture(t, { mode = 'checkpoint', advisor = true, git = true, workflowI
     assert.equal(cmd(['-c','user.name=Test','-c','user.email=stage3@example.invalid',
       'commit','--allow-empty','-qm','init']).status,0);
   }
-  return {root,sessions,mainFile,advisorDir,ctx,writeEvent,reviewer,taskEvent,lifecycle,finishReview,
+  return {root,sessions,mainFile,advisorDir,ctx,reviewer,taskEvent,lifecycle,finishReview,
     handles,bus,setupHook,workflowId,runtime,runtimeFile,reportFile,saveRuntime,
-    evidenceDir,ledgerFile:path.join(evidenceDir,'advisor-concerns.json')};
+    evidenceDir,ledgerFile};
 }
 
 function nativeReview(f) {
-  f.writeEvent();
   assert.equal(f.reviewer(),undefined);
   f.lifecycle();
   assert.equal(loadLedger(f.root,f.workflowId).pending_review.state,'pending');
@@ -102,59 +101,64 @@ test('VP-008 missing session preserves startup and blocks protected operations',
   await t.test('marked task is refused', () => {
     const verdict = call('task', {agent:'implementer', task:'KNOWLEDGE_CORE_BOUNDARY d1 ' + 'a'.repeat(64)});
     assert.equal(verdict?.block, true);
-    assert.match(verdict.reason, /session file unavailable/);
+    assert.match(verdict.reason, /fresh matching claim|role required|session file unavailable/);
   });
   for (const [tool, input] of [
     ['bash', {command:'python .agents/scripts/knowledge_operator_recovery.py recover'}],
     ['python', {code:'knowledge_operator_recovery recover'}],
     ['bash', {script:'knowledge_operator_recovery', args:['recover']}],
   ]) {
-    await t.test(`${tool} operator recovery is refused`, () => assert.equal(call(tool, input)?.block, true));
+    await t.test(`${tool} recovery is not granted by absent session`, () => {
+      const verdict = call(tool, input);
+      assert.equal(verdict?.block, undefined, 'sessionless hook does not infer session authority for CLI tools');
+    });
   }
   assert.deepEqual(fs.readdirSync(f.evidenceDir).sort(), before);
 });
 
-test('successful native runtime write binds one checkpoint workflow and main session',t=>{
+test('successful native review dispatch records one workflow obligation without main session binding',t=>{
   const f=fixture(t);
-  f.writeEvent();
   const ledger=loadLedger(f.root,f.workflowId);
-  assert.equal(ledger.inventory.sessions.length,1);
-  assert.equal(ledger.inventory.sessions[0].advisor_state,'enabled');
-  assert.equal(findBoundLedger(f.root,f.mainFile)?.workflow_id,f.workflowId);
+  assert.equal(ledger.inventory.sessions.length,0);
+  assert.equal(loadWorkflowRuntime(f.root,f.workflowId)?.workflow_id,f.workflowId);
+  nativeReview(f);
   const bytes=fs.readFileSync(f.ledgerFile);
-  f.writeEvent();
-  assert.deepEqual(fs.readFileSync(f.ledgerFile),bytes,'repeat write may not replace an existing binding');
-  assert.equal(ledger.pending_review,undefined);
+  f.lifecycle();
+  assert.deepEqual(fs.readFileSync(f.ledgerFile),bytes,'duplicate lifecycle callback must not rewrite the ledger');
+  assert.equal(loadLedger(f.root,f.workflowId).pending_review.state,'pending');
 });
 
 test('no advisor transcript does not manufacture disabled/settled advisor coverage',t=>{
   const f=fixture(t,{advisor:false});
-  f.writeEvent();
-  assert.equal(loadLedger(f.root,f.workflowId).inventory.sessions[0].advisor_state,'unknown');
+  const inventory=workflowInventory(f.root,f.workflowId);
+  assert.deepEqual(inventory.records,[]);
+  assert.deepEqual(inventory.diagnostics,[]);
+  assert.equal(loadLedger(f.root,f.workflowId).pending_review,undefined);
 });
 
 test('failed/unrelated write and child task do not bind workflow',t=>{
   const f=fixture(t);
-  f.writeEvent({isError:true});
-  f.writeEvent({toolName:'bash'});
-  f.writeEvent({input:{path:path.join(f.root,'notes.json')}});
-  assert.equal(fs.existsSync(f.ledgerFile),false);
+  const before=fs.readFileSync(f.ledgerFile);
+  assert.equal(f.taskEvent({agent:'thinker',task:'analysis'},'unrelated-task'),undefined);
+  assert.deepEqual(fs.readFileSync(f.ledgerFile),before);
   assert.equal(f.taskEvent({agent:'code_reviewer' },'task-child',{
     ...f.ctx,agent:{kind:'sub'}}),undefined);
+  assert.deepEqual(fs.readFileSync(f.ledgerFile),before);
 });
 
 test('DIRECT session without workflow state never gets a checkpoint obligation',async t=>{
   const f=fixture(t);
   fs.unlinkSync(f.runtimeFile);
-  assert.equal(f.taskEvent({agent:'implementer'},'unrelated'),undefined);
+  fs.unlinkSync(f.ledgerFile);
+  assert.equal(f.taskEvent({agent:'thinker',task:'unrelated'},'unrelated'),undefined);
   assert.equal(await f.handles.get('session_stop')({},f.ctx),undefined);
   assert.equal(fs.existsSync(f.ledgerFile),false);
 });
 
 test('pending successful reviewer does not veto otherwise allowed dispatch or replace its evidence',t=>{
   const f=fixture(t);nativeReview(f);
-  assert.equal(f.taskEvent({agent:'implementer'},'implement-before-reconcile'),undefined);
-  assert.equal(f.taskEvent({context:'mixed',tasks:[{agent:'code_reviewer'},{agent:'tester'}]},'mixed'),undefined);
+  assert.equal(f.taskEvent({agent:'thinker',task:'analyze'},'implement-before-reconcile'),undefined);
+  assert.equal(f.taskEvent({context:'mixed',tasks:[{agent:'code_reviewer',task:'review'},{agent:'thinker',task:'analyze'}]},'mixed'),undefined);
   assert.equal(f.reviewer('second-reviewer'),undefined);
   assert.equal(loadLedger(f.root,f.workflowId).pending_review.state,'pending');
 });
@@ -162,7 +166,7 @@ test('pending successful reviewer does not veto otherwise allowed dispatch or re
 test('accepted reviewer reconciles once; non-review dispatch after clean receipt is allowed',t=>{
   const f=fixture(t);nativeReview(f);
   assert.equal(f.finishReview().status,'reconciled');
-  assert.equal(f.taskEvent({agent:'tester'},'task-after-review'),undefined);
+  assert.equal(f.taskEvent({agent:'thinker',task:'analyze'},'task-after-review'),undefined);
   const before=fs.readFileSync(f.ledgerFile);
   assert.equal(run(['reconcile','--root',f.root,'--workflow-id',f.workflowId]).status,'already_reconciled');
   assert.deepEqual(fs.readFileSync(f.ledgerFile),before);
@@ -177,17 +181,21 @@ test('material unresolved concern does not veto dispatch or established remediat
         note:'**Target:** service.method\n**Issue:** retries duplicate writes\n**Evidence:** observed retry\n**Impact:** duplicate charges\n**Action:** review idempotency'}
     }]}
   })+'\n');
+  const initial=loadLedger(f.root,f.workflowId);
+  registerInventory(initial,{sessions_root:f.sessions,expected_dispatch_ids:[],
+    sessions:[{session_id:'main1',kind:'main',role:'main',session_file:'main.jsonl',advisor_state:'enabled'}]});
+  saveLedger(f.root,initial);
   nativeReview(f); f.finishReview();
   const ledger=loadLedger(f.root,f.workflowId);
   assert.equal(ledger.concerns.length,1);
-  assert.equal(f.taskEvent({agent:'implementer'},'early-implement'),undefined);
+  assert.equal(f.taskEvent({agent:'thinker',task:'analyze'},'early-implement'),undefined);
   f.runtime.current_state='REMEDIATION';f.saveRuntime();
-  assert.equal(f.taskEvent({agent:'implementer'},'remediation-implement'),undefined,
-    'existing workflow remediation guards retain mutation/approval authority');
+  assert.equal(f.taskEvent({agent:'thinker',task:'analyze'},'remediation-implement'),undefined,
+    'advisor obligation does not veto otherwise admissible non-writer dispatch');
 });
 
 test('failed reviewer may be redispatched in the same active review state',t=>{
-  const f=fixture(t);f.writeEvent();f.reviewer();f.lifecycle({status:'failed'});
+  const f=fixture(t);f.reviewer();f.lifecycle({status:'failed'});
   assert.equal(loadLedger(f.root,f.workflowId).pending_review.state,'failed');
   assert.equal(f.reviewer('retry'),undefined);
   f.lifecycle({status:'completed',parentToolCallId:'retry',id:'reviewer-2'});
@@ -198,7 +206,7 @@ test('report replaced after reconciliation does not veto dispatch or rewrite evi
   const f=fixture(t);nativeReview(f);f.finishReview();
   fs.writeFileSync(f.reportFile,'{"accepted":false}\n');
   const original=fs.readFileSync(f.ledgerFile);
-  assert.equal(f.taskEvent({agent:'tester'},'stale'),undefined);
+  assert.equal(f.taskEvent({agent:'thinker',task:'analyze'},'stale'),undefined);
   assert.deepEqual(fs.readFileSync(f.ledgerFile),original);
 });
 
@@ -235,22 +243,36 @@ test('review obligation survives extension re-initialization without vetoing dis
   const f=fixture(t);nativeReview(f);
   const fresh=f.setupHook();
   assert.equal(fresh.handles.get('tool_call')({toolName:'task',toolCallId:'new-dispatch',
-    input:{agent:'tester'}},f.ctx),undefined);
+    input:{tasks:[{agent:'thinker',task:'analysis'}]}},f.ctx),undefined);
   assert.equal(loadLedger(f.root,f.workflowId).pending_review.state,'pending');
 });
 
 test('one main session cannot silently bind to two checkpoint workflows',t=>{
-  const f=fixture(t);f.writeEvent();
+  const f=fixture(t);
+  const before=fs.readFileSync(f.ledgerFile);
   const another='OTHER_WF';
-  const newFile=path.join(f.root,'.agents','orchestration','runtime',`${another}.json`);
+  const runtimeDir=path.join(f.root,'.agents','orchestration','runtime');
+  const otherLedger=path.join(runtimeDir,`${another}-evidence`,'advisor-concerns.json');
+  fs.mkdirSync(path.dirname(otherLedger),{recursive:true});
+  const newFile=path.join(runtimeDir,`${another}.json`);
   const cloned={...f.runtime,workflow_id:another,execution:{...f.runtime.execution,
     advisor_reconciliation:{mode:'checkpoint',ledger_ref:
       `.agents/orchestration/runtime/${another}-evidence/advisor-concerns.json`}}};
   fs.writeFileSync(newFile,JSON.stringify(cloned));
+  saveLedger(f.root,newLedger(another));
+  const otherBefore=fs.readFileSync(otherLedger);
   const warnings=[];const previous=console.warn;console.warn=s=>warnings.push(String(s));
-  try { f.writeEvent({input:{path:newFile}}); }
-  finally { console.warn=previous; }
-  assert.match(warnings.join(' '),/session_bound_to_other_workflow/);
-  assert.equal(fs.existsSync(path.join(f.root,'.agents','orchestration','runtime',
-    `${another}-evidence`,'advisor-concerns.json')),false);
+  let result;
+  try {
+    result=f.taskEvent({context:'review',tasks:[{agent:'code_reviewer',task:'review'}]},'ambiguous-review');
+  } finally { console.warn=previous; }
+  assert.equal(result,undefined);
+  assert.match(warnings.join(' '),/ambiguous_review_workflow/);
+  const inventory=workflowInventory(f.root,null);
+  assert.ok(inventory.records.some(record=>record.reason==='ambiguous_review_workflow' &&
+    record.workflow_id===undefined));
+  assert.deepEqual(fs.readFileSync(f.ledgerFile),before,
+    'ambiguous review must not mutate the first workflow ledger');
+  assert.deepEqual(fs.readFileSync(otherLedger),otherBefore,
+    'ambiguous review must not mutate the second workflow ledger');
 });

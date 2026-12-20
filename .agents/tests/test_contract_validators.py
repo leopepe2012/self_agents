@@ -287,8 +287,8 @@ class ContractValidatorTests(unittest.TestCase):
             ("retry: budget extension is a distinct wire term", r"`extend-retry-budget`"),
             ("refusal: unknown or duplicate IDs refuse", r"Unknown IDs, duplicate IDs and partial versioned packages refuse"),
             ("refusal: unresolved tester failures block", r"route to the workflow's `BLOCKED` handling instead of guessing or mutating production code"),
-            ("finalization: lost acknowledgment replays original request",
-             r"After a lost acknowledgment, reload the current runtime digest and replay the exact original request"),
+            ("finalization: lost acknowledgment looks up operation before reconciliation",
+             r"After a lost acknowledgment, look up the operation before exact reconciliation"),
             ("finalization: unsupported profiled finalization refused", r"unsupported review or profiled finalization is explicitly refused"),
             ("finalization: wire term", r"`finalize-return`"),
         )
@@ -306,14 +306,14 @@ class ContractValidatorTests(unittest.TestCase):
             ("S writer stays disabled", s_app, r"`S_PROFILE_WRITER_ENABLED` stays false"),
             ("S replays pinned bytes", s_app, r"Initialized S instances replay their pinned bytes; no migration, relabelling or downgrade exists"),
             ("S creation guard anchor", s_app, r"s-flexible-guard-profile-creation-disabled"),
-            ("Harness identity", harness, r"`knowledge-core/harness-v1` is a separate raw profile"),
+            ("Harness identity", harness, r"`knowledge-core/harness-v1` is distinct from \[S\]"),
             ("Harness enrollment disabled", harness, r"`HARNESS_ENROLLMENT_ENABLED` remains false"),
         )
         for label, appendix, pattern in owner_pins:
             with self.subTest(pin=label, destination=appendix):
                 self.assertRegex(self.normalized_contracts(REPO_ROOT, "RUNTIME_CONTRACT.md", appendix), pattern)
-        self.assertRegex(self.normalized_contracts(REPO_ROOT, recovery), r"No restore hold or rollback\.")
-        self.assertRegex(self.normalized_contracts(REPO_ROOT, recovery), r"Do not fabricate a terminal, result, acceptance or refund\.")
+        self.assertRegex(self.normalized_contracts(REPO_ROOT, recovery), r"partial record is not rollback authority\.")
+        self.assertRegex(self.normalized_contracts(REPO_ROOT, recovery), r"Do not fabricate a diagnostic, result, acceptance, veto or terminal\.")
         self.assertRegex(self.normalized_contracts(REPO_ROOT, recovery), r"No stage, scope or retry permission is implied\.")
 
         # S reads default plus its own appendix: shared restrictions present, abandonment and protection retained.

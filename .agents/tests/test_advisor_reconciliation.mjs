@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { assess, collect, extractAdvise, findBoundLedger, loadLedger, newLedger, registerInventory, saveLedger } from '../scripts/advisor-reconciliation-core.mjs';
+import { assess, collect, extractAdvise, loadLedger, newLedger, registerInventory, saveLedger } from '../scripts/advisor-reconciliation-core.mjs';
 
 function fixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'advisor-reconcile-'));
@@ -89,14 +89,14 @@ test('rejects traversal, duplicate dispatch, and unverified lineage even without
   assert.equal(assess(f.ledger).status, 'incomplete');
   assert.match(assess(f.ledger).problems.join(' '), /session_lineage_unverified/);
 });
-test('persistent ledger and exact main binding survive restart', t => {
+test('persistent ledger survives restart by workflow lookup', t => {
   const f = fixture(); t.after(() => fs.rmSync(f.root, { recursive: true, force: true }));
   f.register([f.mainSource]); f.addAdvisor(undefined, [note('m1', NOTE)]);
   collect(f.ledger); saveLedger(f.root, f.ledger);
-  assert.equal(loadLedger(f.root, 'WF_01').concerns.length, 1);
-  assert.equal(findBoundLedger(f.root, f.main)?.workflow_id, 'WF_01');
-  const other = path.join(f.sessions, 'other.jsonl'); fs.writeFileSync(other, '{"type":"session","id":"other"}\n');
-  assert.equal(findBoundLedger(f.root, other), null);
+  const reloaded = loadLedger(f.root, 'WF_01');
+  assert.equal(reloaded.workflow_id, 'WF_01');
+  assert.equal(reloaded.concerns.length, 1);
+  assert.equal(reloaded.inventory.sessions[0].session_file, 'main.jsonl');
 });
 test('malformed advise arguments cannot yield clean status', t => {
   const f = fixture(); t.after(() => fs.rmSync(f.root, { recursive: true, force: true }));

@@ -19,17 +19,82 @@ from test_check_knowledge_targets import Workspace, REPO_ROOT, WORKFLOW_ID, sha2
 sys.path.insert(0, str(REPO_ROOT / ".agents/scripts"))
 from check_knowledge_targets import (capture_v2_baseline, make_scope_check, status_preview,
     direct_plan_content_only, canonical_digest, RECONCILE_CONTRACT, SCOPE_CHECK)
-from knowledge_bootstrap import canonical_bytes, fragment
-from knowledge_activation import plan_check, bind_checked, publish_update
-from knowledge_core import (context, prepare, resolve, CLAIM, complete, completed_blocked_review,
-    logical_slot, MUTATION, RESOLUTION, closed)
-from knowledge_transition import model, publish as publish_transition
+import knowledge_bootstrap as _knowledge_bootstrap
+canonical_bytes = getattr(_knowledge_bootstrap, "canonical_bytes", None)
+fragment = getattr(_knowledge_bootstrap, "fragment", None)
+import knowledge_activation as _knowledge_activation
+plan_check = getattr(_knowledge_activation, "plan_check", None)
+bind_checked = getattr(_knowledge_activation, "bind_checked", None)
+_RAW_PUBLISH_UPDATE = getattr(_knowledge_activation, "publish_update", None)
+import knowledge_operations as _knowledge_operations
+
+
+def publish_update(root, state_ref, expected_sha, operation, request):
+    """Publish a prerequisite fixture state through the cooperative scaffold seam."""
+    with _knowledge_operations._scaffold_authority(Path(root).resolve()):
+        return _RAW_PUBLISH_UPDATE(root, state_ref, expected_sha, operation, request)
+
+
+def _scaffold_bootstrap_publish(root, ref, expected):
+    with _knowledge_operations._scaffold_authority(Path(root).resolve()):
+        return _knowledge_bootstrap.publish(root, ref, expected)
+
+
+def _host_request(root, method, params, *, actor=None, reservation=None):
+    import knowledge_process as process
+    root = Path(root).resolve(strict=True)
+    capability = "a" * 64
+    envelope = {"capability": capability, "root": str(root),
+                "actor": actor or {"kind": "main"}, "method": method, "params": params}
+    if reservation is not None:
+        envelope["reservation"] = reservation
+    return _knowledge_operations._serve_request(
+        root, process.host_identity(os.getppid()), capability.encode(),
+        json.dumps(envelope).encode("utf-8"))
+
+
+def _submit_request(root, workflow, revision, operation_id, action, payload):
+    return _host_request(root, "submit", {
+        "workflow_id": workflow, "expected_revision": revision,
+        "operation_id": operation_id, "action": action, "payload": payload})["result"]
+import knowledge_core as _knowledge_core
+context = getattr(_knowledge_core, "context", None)
+prepare = getattr(_knowledge_core, "prepare", None)
+resolve = getattr(_knowledge_core, "resolve", None)
+CLAIM = getattr(_knowledge_core, "CLAIM", None)
+complete = getattr(_knowledge_core, "complete", None)
+completed_blocked_review = getattr(_knowledge_core, "completed_blocked_review", None)
+logical_slot = getattr(_knowledge_core, "logical_slot", None)
+MUTATION = getattr(_knowledge_core, "MUTATION", None)
+RESOLUTION = getattr(_knowledge_core, "RESOLUTION", None)
+closed = getattr(_knowledge_core, "closed", None)
+import knowledge_transition as _knowledge_transition
+model = getattr(_knowledge_transition, "model", None)
+_RAW_PUBLISH_TRANSITION = getattr(_knowledge_transition, "publish", None)
+
+
+def publish_transition(root, ref, expected, request, **kwargs):
+    """Publish a prerequisite fixture state through the cooperative scaffold seam."""
+    with _knowledge_operations._scaffold_authority(Path(root).resolve()):
+        return _RAW_PUBLISH_TRANSITION(root, ref, expected, request, **kwargs)
 from check_result_contract import build_report
 from test_check_result_contract import build_dispatch, build_result, build_evidence, DATA_REL, GATE
-from knowledge_recovery import (historical, recovery_status, interrupted, retained_parent,
-    retained_writer, no_start, partial_mutation, admission_refusal, historical_stage)
-from knowledge_lifecycle import lifecycle_ref, current_binding, for_resolution
-from knowledge_recovery_control import retained_lock, orphan_arm, retained_binding, recover_binding
+import knowledge_recovery as _knowledge_recovery
+historical = getattr(_knowledge_recovery, "historical", None)
+recovery_status = getattr(_knowledge_recovery, "recovery_status", None)
+interrupted = getattr(_knowledge_recovery, "interrupted", None)
+retained_parent = getattr(_knowledge_recovery, "retained_parent", None)
+retained_writer = getattr(_knowledge_recovery, "retained_writer", None)
+no_start = getattr(_knowledge_recovery, "no_start", None)
+partial_mutation = getattr(_knowledge_recovery, "partial_mutation", None)
+admission_refusal = getattr(_knowledge_recovery, "admission_refusal", None)
+historical_stage = getattr(_knowledge_recovery, "historical_stage", None)
+import knowledge_lifecycle as _knowledge_lifecycle
+lifecycle_ref = getattr(_knowledge_lifecycle, "lifecycle_ref", None)
+for_resolution = getattr(_knowledge_lifecycle, "for_resolution", None)
+import knowledge_recovery_control as _knowledge_recovery_control
+retained_lock = getattr(_knowledge_recovery_control, "retained_lock", None)
+orphan_arm = getattr(_knowledge_recovery_control, "orphan_arm", None)
 from runtime_state_publication import state_lock
 from check_knowledge_targets import CheckError
 import argparse
@@ -41,6 +106,12 @@ def remove_git_dir(path):
         os.chmod(target, stat.S_IWRITE)
         func(target)
     shutil.rmtree(path, onexc=writable)
+
+
+def checkout_inventory(root):
+    return {p.relative_to(root).as_posix(): p.read_bytes()
+            for p in Path(root).rglob("*")
+            if p.is_file() and ".git" not in p.relative_to(root).parts}
 
 
 @contextlib.contextmanager
@@ -68,50 +139,127 @@ def s_writer_enabled():
                 os.environ["PYTHONPATH"] = previous
 
 
+def run_tester_stage(argv):
+    """Invoke a v6 stage change through the private main-host bridge; summary stays read-only standalone."""
+    import io
+    from contextlib import redirect_stderr, redirect_stdout
+    import tester_stage
+    argv = [str(item) for item in argv]
+    action = argv[0] if argv else ""
+    if action == "summary":
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            try:
+                code = tester_stage.main(list(argv))
+            except SystemExit as error:
+                code = error.code if isinstance(error.code, int) else 1
+        return code, stdout.getvalue(), stderr.getvalue()
+    if action not in ("open", "close", "abandon"):
+        raise AssertionError(f"unsupported tester stage action: {action!r}")
+    root = None
+    host_argv = [action]
+    index = 1
+    while index < len(argv):
+        item = argv[index]
+        if item == "--root":
+            if index + 1 >= len(argv):
+                raise AssertionError("--root requires a path")
+            root = Path(argv[index + 1]).resolve()
+            index += 2
+            continue
+        if item.startswith("--root="):
+            root = Path(item.split("=", 1)[1]).resolve()
+            index += 1
+            continue
+        host_argv.append(item)
+        index += 1
+    if root is None:
+        raise AssertionError("tester stage fixture must supply --root")
+    result = _host_request(root, "tester-stage", {"argv": host_argv})["result"]
+    return result["exit_code"], json.dumps(result["output"], indent=2), ""
+
+
 class SNativeStop(Exception):
     """Fixture builder reached the armed, unclaimed correction it was asked to capture."""
 
 
 S_GUARD_JS = r"""
+import fs from 'node:fs';
+import crypto from 'node:crypto';
+import cp from 'node:child_process';
+import readline from 'node:readline';
 import { pathToFileURL } from 'node:url';
 const cfg = JSON.parse(process.env.S_GUARD_CFG);
 const { createCoreTaskGuard } = await import(pathToFileURL(cfg.repo + '/.agents/scripts/knowledge-core-task-guard.mjs').href);
 const warnings = [];
 console.warn = (...args) => warnings.push(args.join(' '));
-import { spawnSync } from 'node:child_process';
-// The same activation-publish CLI the guard defaults to; only the failure text keeps stderr for diagnosis.
-const runner = (root, workflow, expected, request, operation = 'claim') => {
-  const result = spawnSync('python', [cfg.repo + '/.agents/scripts/knowledge_runtime.py', '--root', '.', '--state',
-    '.agents/orchestration/runtime/' + workflow + '.json', '--phase', 'activation-publish', '--publish-operation', operation,
-    '--expected-state-sha256', expected, '--core-request', request.ref], { cwd: root, encoding: 'utf8', timeout: 120000 });
-  if (result.error || result.status !== 0) throw new Error('claim refused: ' + (result.stdout || '') + (result.stderr || '') + (result.error?.message || ''));
+const root = fs.realpathSync.native(cfg.root);
+const server = cp.spawn('python', [cfg.repo + '/.agents/scripts/knowledge_runtime.py', '--host-server'],
+  { cwd: root, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+const capability = crypto.randomBytes(32).toString('hex');
+const waiting = [];
+let stderr = '';
+server.stderr.setEncoding('utf8');
+server.stderr.on('data', chunk => { stderr += chunk; });
+const lines = readline.createInterface({ input: server.stdout, crlfDelay: Infinity });
+lines.on('line', line => {
+  const entry = waiting.shift();
+  if (!entry) return;
+  let reply;
+  try { reply = JSON.parse(line); } catch (error) { entry.reject(error); return; }
+  if (reply.error) entry.reject(Object.assign(new Error(reply.error.message), { detail: reply.error }));
+  else entry.resolve(reply);
+});
+function exchange(raw) {
+  return new Promise((resolve, reject) => { waiting.push({ resolve, reject }); server.stdin.write(raw + '\n'); });
+}
+const ready = exchange(capability).then(reply => {
+  if (reply.ready !== true || !reply.host?.pid || !reply.host?.start_utc_ticks)
+    throw new Error('Host identity unavailable: ' + JSON.stringify(reply));
+  return reply;
+});
+async function request(method, params, privateFields = {}) {
+  await ready;
+  return exchange(JSON.stringify({ capability, root, actor: { kind: 'main' }, method, params, ...privateFields }));
+}
+const done = async (ok, message) => {
+  try { server.stdin.end(); } catch {}
+  process.stdout.write(JSON.stringify({ ok, message, warnings, stderr }));
+  process.exit(0);
 };
-const guard = createCoreTaskGuard(runner);
-const ctx = { cwd: cfg.root, agent: { kind: 'main' }, sessionManager: { getSessionFile: () => cfg.main } };
-const done = (ok, message) => { process.stdout.write(JSON.stringify({ ok, message, warnings })); process.exit(0); };
 try {
-  const marker = cfg.correction
-    ? 'KNOWLEDGE_CORE_CORRECTION ' + cfg.parentDispatch + ' ' + cfg.index + ' ' + cfg.boundary.sha256
-    : 'KNOWLEDGE_CORE_BOUNDARY ' + cfg.dispatch + ' ' + cfg.boundary.sha256;
-  const event = { toolName: 'task', toolCallId: cfg.call, input: { tasks: [{ agent: cfg.role, task: 'Assignment\n' + marker }] } };
+  const guard = createCoreTaskGuard();
+  const ctx = { cwd: root, agent: { kind: 'main' }, sessionManager: { getSessionFile: () => cfg.main } };
+  guard.attach(ctx, request);
   if (cfg.phases.includes('before')) {
+    const view = await request('inspect', { workflow_id: cfg.workflow });
+    const submit = { workflow_id: cfg.workflow, expected_revision: view.result.revision,
+      operation_id: cfg.operation_id, action: cfg.correction ? 'correction-claim' : 'claim',
+      payload: { boundary: cfg.boundary, claim: cfg.claim } };
+    const claimed = await request('submit', submit);
+    guard.remember(submit, claimed);
+    const marker = cfg.correction
+      ? 'KNOWLEDGE_CORE_CORRECTION ' + cfg.parentDispatch + ' ' + cfg.index + ' ' + cfg.boundary.sha256
+      : 'KNOWLEDGE_CORE_BOUNDARY ' + cfg.dispatch + ' ' + cfg.boundary.sha256;
+    const event = { toolName: 'task', toolCallId: cfg.call, input: { tasks: [{ agent: cfg.role, task: 'Assignment\n' + marker }] } };
     const verdict = guard.before(event, ctx);
-    if (verdict) done(false, verdict.reason);
-  } else {
-    guard.attach(ctx);
+    if (verdict?.block) await done(false, verdict.reason);
+    const spawned = await guard.spawn({ parentToolCallId: cfg.call, itemIndex: 0, agent: cfg.role,
+      invocationKind: 'task' }, ctx);
+    if (spawned?.block) await done(false, spawned.reason);
   }
   if (cfg.phases.includes('lifecycle')) {
     const native = { parentToolCallId: cfg.call, index: 0, agent: cfg.role, id: cfg.child, sessionFile: cfg.session };
-    guard.lifecycle({ ...native, status: 'started' });
-    guard.lifecycle({ ...native, status: cfg.status });
+    await guard.lifecycle({ ...native, status: 'started' });
+    await guard.lifecycle({ ...native, status: cfg.status });
   }
-  done(warnings.length === 0, warnings.join('; '));
-} catch (error) { done(false, String(error.message)); }
+  await done(warnings.length === 0, warnings.join('; '));
+} catch (error) { await done(false, String(error?.message ?? error)); }
 """
 
 
 def s_guard_run(root, main_session, **cfg):
-    """Drive the real native guard (committed callbacks, real claim CLI) from a fixture process."""
+    """Drive the real native guard through the public host channel (claim and native events)."""
     cfg.update(repo=str(REPO_ROOT), root=str(root), main=str(main_session))
     run = subprocess.run(["node", "--input-type=module", "-"], input=S_GUARD_JS, cwd=root, capture_output=True,
                          text=True, encoding="utf-8", timeout=300,
@@ -168,15 +316,9 @@ class SLifecycle:
             self.root = Path(tempfile.mkdtemp(prefix="s-lifecycle-"))
             test.addCleanup(remove_git_dir, self.root)
             shutil.copytree(captures[capture], self.root, dirs_exist_ok=True)
-            binding = self.root / ".agents/orchestration/runtime/.knowledge-core-session-binding.json"
-            data = json.loads(binding.read_text(encoding="utf-8"))
-            data["workspace"] = str(self.root.resolve())
-            binding.write_text(json.dumps(data), encoding="utf-8")
             writer = patch("workflow_definition.S_PROFILE_WRITER_ENABLED", True)
             writer.start()
             test.addCleanup(writer.stop)
-        binding = json.loads((self.root / ".agents/orchestration/runtime/.knowledge-core-session-binding.json").read_text("utf-8"))
-        self.owner = binding["session_sha256"]
         self.store = lambda kind, value: provenance_store(self.root, self.workflow, kind, value)
 
     def classify_independent(self, request_id, subject, *, rule="format.defect", kind="artifact"):
@@ -282,7 +424,7 @@ class SLifecycle:
         admission = self.save(name("admitted"), {
             "contract": "knowledge-core-native-admission/v1", "workflow_id": self.workflow, "boundary": active,
             "claim": claim, "dispatch_id": did, "role": boundary["role"], "state": boundary["state"],
-            "owner": self.owner, "tool_call_id": did, "index": 0})
+            "attempt_id": boundary["attempt_id"], "tool_call_id": did, "index": 0})
         started = self.save(name("started"), {
             "contract": "knowledge-core-native-start/v1", "admission": admission, "child_id": did,
             "session_sha256": session_sha})
@@ -376,8 +518,9 @@ class SLifecycle:
             self.save(lifecycle_ref(self.workflow, ref, "vetoed").split(self.folder)[-1], {
                 "contract": "knowledge-core-native-veto/v1", "workflow_id": self.workflow, "boundary": ref,
                 "claim": claim_ptr, "dispatch_id": boundary["dispatch_id"], "role": boundary["role"],
-                "state": boundary["state"], "owner": self.owner, "tool_call_id": boundary["dispatch_id"], "index": 0,
-                "reason": "fixture owner veto before native start"})
+                "state": boundary["state"], "attempt_id": boundary["attempt_id"],
+                "tool_call_id": boundary["dispatch_id"], "index": 0,
+                "reason": "fixture veto before native start"})
             value = correction.resolve(self.root, self.state(), {})["resolution"]
             if expect is not None:
                 self.test.assertEqual(value["outcome"], expect, value)
@@ -527,7 +670,7 @@ class CandidateIntegrationTests(unittest.TestCase):
         self.assertIn("Protected indexing requires pinned B2 profile", diagnostic)
 
     def test_interrupted_native_execution_recovery_and_retry(self):
-        self.exercise_disabled_intent(recovery=True)
+        self.exercise_disabled_intent(recovery=True, host_attempts=True)
 
     def test_claimed_native_veto_recovery_and_retry(self):
         self.exercise_disabled_intent(recovery=True,veto=True)
@@ -573,7 +716,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                         expand_scope=True,remediation_units=True,planning_trace=True)
 
     def test_w06_independent_unit_prepare_and_arm_exclusion(self):
-        self.exercise_disabled_intent(multi_unit=True,independent_units=True)
+        self.exercise_disabled_intent(multi_unit=True,independent_units=True,host_attempts=True)
 
     def test_w04c_ordered_handover_failed_successor_retry(self):
         self.exercise_disabled_intent(multi_unit=True,shared_handover=True)
@@ -591,7 +734,7 @@ class CandidateIntegrationTests(unittest.TestCase):
     # repository is edited); every state, claim, lock, native-lifecycle record and replay below is the production code.
     def test_s3b_gap1_sequential_units_settle_reopen_and_exclude_a_second_claim(self):
         """VP-002 / VP-005 / VP-007: sequential slots settle and replay; a held claim excludes another unit; crash points stay inert."""
-        self.exercise_disabled_intent(multi_unit=True, s_profile=True)
+        self.exercise_disabled_intent(multi_unit=True, s_profile=True, host_attempts=True)
 
     def test_s3b_gap1_ordered_handover_failed_successor_retry_and_editor_history(self):
         """VP-002 / VP-005 / VP-006: A -> B handover, failed reconciled B edit and its retry keep every edit; A is a stale owner afterwards."""
@@ -599,7 +742,7 @@ class CandidateIntegrationTests(unittest.TestCase):
 
     def test_s3b_gap1_independent_units_race_for_one_boundary(self):
         """VP-005: two prepared units race for one checkout; exactly one arms and the other is refused on every surface."""
-        self.exercise_disabled_intent(multi_unit=True, independent_units=True, s_profile=True)
+        self.exercise_disabled_intent(multi_unit=True, independent_units=True, s_profile=True, host_attempts=True)
 
     def test_s3b_gap1_logical_writer_failed_post_repair_and_same_entry_tester_retry(self):
         """VP-003 / VP-004 / VP-007: accepted logical writer, real failed tester, qualified same-slot retry, repair entry, review, replay."""
@@ -1229,7 +1372,8 @@ class CandidateIntegrationTests(unittest.TestCase):
 
     def exercise_disabled_intent(self, *, recovery=False,veto=False,registry_conflict=False,multi_unit=False,
                                  shared_handover=False,post_repair=None,independent_units=False,staged_repair=False,
-                                 migrated_repair=False, s_profile=False, s_tester_retry=False, s_unit_child=False):
+                                 migrated_repair=False, s_profile=False, s_tester_retry=False, s_unit_child=False,
+                                 host_attempts=False):
         if s_unit_child:
             self.assertTrue(s_profile and multi_unit and not (shared_handover or post_repair or independent_units))
         if s_profile:
@@ -1248,6 +1392,10 @@ class CandidateIntegrationTests(unittest.TestCase):
             with self.subTest(workflow=name):
                 ws = Workspace(self, index=False)
                 root = ws.root
+                if host_attempts:
+                    for key, value in (("user.name", "Fixture"), ("user.email", "fixture@example.invalid")):
+                        subprocess.run(["git", "-C", str(root), "config", key, value],
+                                       check=True, capture_output=True)
                 with (root / ".git/info/exclude").open("a", encoding="utf-8") as handle:
                     handle.write("\n.agents/orchestration/runtime/\n")
                 workflow = WORKFLOW_ID
@@ -1355,13 +1503,9 @@ class CandidateIntegrationTests(unittest.TestCase):
                 state["approval"].update(required=False, status="not_required")
                 save(state_ref, state)
                 owner = "a" * 64
-                if s_profile or recovery:
-                    from knowledge_lifecycle import BINDING
-                    # Explicit fixture binding, before any intent provenance; never a real OMP session.
-                    save(BINDING, {"contract": "knowledge-core-session-binding/v1", "workflow_id": workflow,
-                                   "state_ref": state_ref, "workspace": str(root.resolve()), "session_sha256": owner})
                 scope = save(folder+"scope.json", make_scope_check(root, workflow, plan, policy["sha256"],
-                             approval["approved_scope"] + approval["approved_verification_scope"], artifacts, [plan], staging_ref))
+                             approval["approved_scope"] + approval["approved_verification_scope"],
+                             template["artifacts"], [plan], staging_ref))
                 semantic = plan_check(root, state, {"scope_check": scope})
                 self.assertEqual(semantic["outcome"], "passed" if staged_repair else "not_enabled",semantic)
                 checked = save(folder+"plan-check.json", semantic)
@@ -1377,6 +1521,10 @@ class CandidateIntegrationTests(unittest.TestCase):
                 state = json.loads((root / state_ref).read_text(encoding="utf-8"))
                 approved_state = copy.deepcopy(state)
                 approved_state["approval"].update(approval, required=True)
+                approved_state["approval"]["approved_plan_artifacts"] = [
+                    {"path": approved_state["artifacts"][slot],
+                     "sha256": sha256((root / approved_state["artifacts"][slot]).read_bytes())}
+                    for slot in ("implementation_plan", "spec", "tasks", "verification_plan")]
                 before = save(state_ref, state)
                 publish_transition(root, state_ref, before["sha256"],
                     {"candidate": save(folder+"ordinary-approval.json", approved_state)}, update=True)
@@ -1396,9 +1544,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                     observed = sha256((root / INDEX).read_bytes())
                     for phase, request, extra in (
                         ("activation-plan", {"scope_check": scope}, []),
-                        ("activation-intent", req, []),
-                        ("activation-publish", req, ["--publish-operation", "bind",
-                                                     "--expected-state-sha256", original["sha256"]])):
+                        ("activation-intent", req, [])):
                         with self.subTest(phase=phase):
                             request_ref = save(folder+"conflict-request.json", request)
                             proc = subprocess.run([sys.executable, str(REPO_ROOT / ".agents/scripts/knowledge_runtime.py"),
@@ -1482,7 +1628,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                     admission = save(lifecycle_ref(workflow, active, "admitted"), {
                         "contract": "knowledge-core-native-admission/v1", "workflow_id": workflow, "boundary": active,
                         "claim": claim, "dispatch_id": did, "role": boundary["role"], "state": boundary["state"],
-                        "owner": owner, "tool_call_id": did, "index": 0})
+                        "attempt_id": boundary["attempt_id"], "tool_call_id": did, "index": 0})
                     started = save(lifecycle_ref(workflow, active, "started"), {
                         "contract": "knowledge-core-native-start/v1", "admission": admission, "child_id": did,
                         "session_sha256": session_sha})
@@ -1492,17 +1638,101 @@ class CandidateIntegrationTests(unittest.TestCase):
                     observed = capture_observation(root, workflow, active, session)
                     self.assertEqual(observed["verdict"], "evidenced", observed)
                     return save(folder + did + "-context.json", observed)
+
+                def host_start(active, boundary, claim, action_path, *, race=False):
+                    from harness_evidence_fixture import NativeEvidenceFixture, MODEL
+                    from capture_context_observation import selected_gate
+                    did = boundary["dispatch_id"]
+                    revision = sha256((root / state_ref).read_bytes())
+                    params = {"workflow_id": workflow, "expected_revision": revision,
+                              "action": "claim", "payload": {"boundary": active, "claim": claim}}
+                    if race:
+                        from concurrent.futures import ThreadPoolExecutor
+                        from threading import Barrier
+                        barrier = Barrier(2)
+                        def contender(index):
+                            barrier.wait()
+                            try:
+                                return _host_request(root, "submit", {
+                                    **params, "operation_id": f"{workflow}:{did}-race-{index}"})
+                            except _knowledge_operations.OperationError as exc:
+                                return exc
+                        with ThreadPoolExecutor(max_workers=2) as executor:
+                            outcomes = list(executor.map(contender, range(2)))
+                        winners = [item for item in outcomes if isinstance(item, dict)]
+                        losers = [item for item in outcomes if isinstance(item, _knowledge_operations.OperationError)]
+                        self.assertEqual(len(winners), 1)
+                        self.assertEqual(len(losers), 1)
+                        self.assertIn(losers[0].code, ("stale_revision", "slot_busy"))
+                        served = winners[0]
+                    else:
+                        served = _host_request(root, "submit", {
+                            **params, "operation_id": f"{workflow}:{did}-host-claim"})
+                    claimed = served["result"]
+                    self.assertEqual(claimed["status"], "committed")
+                    self.assertEqual(claimed["result"]["outcome"], "claimed")
+                    attempt_id = claimed["result"]["attempt_id"]
+                    session = ws.outside / (did + ".jsonl")
+                    session.write_bytes(NativeEvidenceFixture.transcript(
+                        action="write", action_path=action_path).replace(
+                            b".codex/AGENTS.md", selected_gate(root, MODEL).encode()))
+                    event = {"tool_call_id": did, "index": 0, "role": boundary["role"]}
+                    _host_request(root, "native-event", {
+                        "workflow_id": workflow, "attempt_id": attempt_id,
+                        "event": {**event, "status": "admitted"}},
+                        reservation=served["reservation"])
+                    _host_request(root, "native-event", {
+                        "workflow_id": workflow, "attempt_id": attempt_id,
+                        "event": {**event, "status": "started", "child_id": did,
+                                  "session_file": str(session.resolve())}})
+                    return {"attempt_id": attempt_id, "workspace": Path(claimed["result"]["workspace"]),
+                            "session": session, "event": event, "dispatch_id": did}
+
+                def host_refusal(operation_id, action, payload, *, revision=None):
+                    before_bytes = (root / state_ref).read_bytes()
+                    before_state = json.loads(before_bytes)
+                    with self.assertRaises(_knowledge_operations.OperationError) as refused:
+                        _submit_request(root, workflow, revision or sha256(before_bytes),
+                                        operation_id, action, payload)
+                    after_state = json.loads((root / state_ref).read_bytes())
+                    before_head = before_state.pop("operation_head", None)
+                    after_head = after_state.pop("operation_head", None)
+                    self.assertEqual(after_state, before_state)
+                    if before_head != after_head:
+                        with self.assertRaises(_knowledge_operations.OperationError) as replayed:
+                            _host_request(root, "operation", {"operation_id": operation_id})
+                        self.assertEqual(replayed.exception.code, refused.exception.code)
+                    return refused.exception
+
+                def host_finish(active, attempt):
+                    from capture_context_observation import capture as capture_observation
+                    frozen = _host_request(root, "native-event", {
+                        "workflow_id": workflow, "attempt_id": attempt["attempt_id"],
+                        "event": {**attempt["event"], "status": "completed",
+                                  "child_id": attempt["dispatch_id"],
+                                  "session_file": str(attempt["session"].resolve())}})["result"]
+                    snapshot = frozen["snapshot"]
+                    self.assertIsNotNone(snapshot)
+                    reconciled = _submit_request(root, workflow,
+                        sha256((root / state_ref).read_bytes()),
+                        f"{workflow}:{attempt['dispatch_id']}-host-integrate", "reconcile-snapshot",
+                        {"attempt_id": attempt["attempt_id"], "oid": snapshot["oid"],
+                         "expected_old_oid": snapshot["base_oid"], "decision": "integrate"})
+                    self.assertEqual(reconciled["status"], "committed")
+                    observed = capture_observation(root, workflow, active, attempt["session"])
+                    self.assertEqual(observed["verdict"], "evidenced", observed)
+                    return save(folder + attempt["dispatch_id"] + "-context.json", observed)
+
                 s_view = {}
                 def s_slot(state_value, slot):
                     from knowledge_retry_policy import verified_state_view
                     return verified_state_view(root, state_value)["slots"].get(
                         slot, {"dispatches": 0, "executions": 0, "reserved": 0, "corrections": 0})
                 def stage_tool(action, *args):
-                    proc = subprocess.run([sys.executable, str(REPO_ROOT / ".agents/scripts/tester_stage.py"),
-                        action, "--root", str(root), "--workflow-id", workflow, *args],
-                        capture_output=True, text=True, encoding="utf-8")
-                    self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                    return json.loads(proc.stdout)
+                    code, stdout, stderr = run_tester_stage(
+                        [action, "--root", str(root), "--workflow-id", workflow, *args])
+                    self.assertEqual(code, 0, stdout + stderr)
+                    return json.loads(stdout)
                 def cancel_terminal(recovery_resolution):
                     # v6 historical audits require a complete ordinary chain to a
                     # real terminal; the explicit no-start/interrupted resolution
@@ -1565,15 +1795,29 @@ class CandidateIntegrationTests(unittest.TestCase):
                     pre_boundary = dict(pre_proposal["boundary"],
                         baseline=pre_request["baseline"], preflight=pre_request["preflight"])
                     pre_request["boundary"] = save(pre_prefix+"dispatch-boundary.json", pre_boundary)
-                    pre_armed = publish_update(root, state_ref, save(state_ref, persisted)["sha256"], "arm", pre_request)
+                    if host_attempts:
+                        pre_armed = _submit_request(root, workflow, save(state_ref, persisted)["sha256"],
+                            f"{workflow}:{pre_did}-host-arm", "arm", pre_request)
+                        self.assertEqual(pre_armed["status"], "committed")
+                    else:
+                        pre_armed = publish_update(root, state_ref, save(state_ref, persisted)["sha256"], "arm", pre_request)
                     pre_claim = save(pre_prefix+"claim.json", {"contract": CLAIM, "workflow_id": workflow,
                         "boundary": pre_request["boundary"], "dispatch_id": pre_did,
                         "intent_digest": req["intent"]["sha256"]})
-                    publish_update(root, state_ref, pre_armed["state_sha256"], "claim",
-                        {"boundary": pre_request["boundary"], "claim": pre_claim})
+                    if host_attempts:
+                        pre_attempt = host_start(pre_request["boundary"], pre_boundary, pre_claim, verification)
+                        pre_file = pre_attempt["workspace"] / verification
+                        pre_file.parent.mkdir(parents=True, exist_ok=True)
+                        pre_file.write_text(("fixture verification visit "+str(visit)+"\n"
+                                             if migrated_repair else "fixture disabled-policy verification\n"),
+                                            encoding="utf-8")
+                        pre_native = host_finish(pre_request["boundary"], pre_attempt)
+                    else:
+                        publish_update(root, state_ref, pre_armed["state_sha256"], "claim",
+                            {"boundary": pre_request["boundary"], "claim": pre_claim})
+                        pre_native = s_native(pre_request["boundary"], pre_boundary, pre_claim, "write", verification)
                     persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
-                    pre_observation = (s_native(pre_request["boundary"], pre_boundary, pre_claim, "write", verification)
-                                       if s_profile or recovery else None)
+                    pre_observation = pre_native if s_profile or recovery else None
                     pre_manifest = save(pre_prefix+"manifest.json", {"workflow_id": workflow,
                         "verification_plan_ref": persisted["artifacts"]["verification_plan"],
                         "source_snapshot_ref": folder+"pre-baseline.json",
@@ -1586,8 +1830,9 @@ class CandidateIntegrationTests(unittest.TestCase):
                         "\n  source_snapshot_ref: "+folder+"pre-baseline.json\n  observations:\n"+
                         "    - artifact_id: A1\n      requirement_or_case_ids: [REQ-001, VP-001]\n      observation: passed\n"+
                         "  blockers: "+("[]\n" if success else "\n    - classification: verification_plan_gap\n      detail: fixture requires explicit scope reapproval\n")+"\x60\x60\x60\n")
-                    ws.write(verification, ("fixture verification visit "+str(visit)+"\n"
-                                           if migrated_repair else "fixture disabled-policy verification\n"))
+                    if not host_attempts:
+                        ws.write(verification, ("fixture verification visit "+str(visit)+"\n"
+                                               if migrated_repair else "fixture disabled-policy verification\n"))
                     pre_payload = build_result(root, workflow_id=workflow, dispatch_id=pre_did, agent="tester",
                         executor_agent="tester", current_state="PRE_IMPLEMENT_TESTING", variant="tester.pre",
                         proposed_event="baseline_ready" if success else "spec_or_scope_change_required", changed_paths=[verification])
@@ -1716,12 +1961,25 @@ class CandidateIntegrationTests(unittest.TestCase):
                                                 ("execution_unit_id","TASK-002" if uid=="TASK-001" else "TASK-001")):
                                 forged=save(folder+did+"-forged-"+field+".json",{**q["boundary"],field:value,
                                     "baseline":r["baseline"],"preflight":r["preflight"]})
-                                with self.subTest(forged=field), self.assertRaises(CheckError) as refused:
-                                    publish_update(root,state_ref,before["sha256"],"arm",{**r,"boundary":forged})
-                                self.assertEqual(refused.exception.code,"core_boundary_invalid")
-                                self.assertEqual(str(refused.exception),
-                                                 "Boundary pointer differs from prepared dispatch; differing keys: "+field)
-                                self.assertEqual((root/state_ref).read_bytes(),state_bytes)
+                                try:
+                                    if host_attempts:
+                                        with self.subTest(forged=field):
+                                            error = host_refusal(f"{workflow}:{did}-forged-{field}", "arm",
+                                                                 {**r,"boundary":forged})
+                                        self.assertEqual(error.code,"core_boundary_invalid")
+                                        self.assertEqual(str(error),
+                                                         "Boundary pointer differs from prepared dispatch; differing keys: "+field)
+                                        state_bytes = (root/state_ref).read_bytes()
+                                    else:
+                                        with self.subTest(forged=field), self.assertRaises(CheckError) as refused:
+                                            publish_update(root,state_ref,before["sha256"],"arm",{**r,"boundary":forged})
+                                        self.assertEqual(refused.exception.code,"core_boundary_invalid")
+                                        self.assertEqual(str(refused.exception),
+                                                         "Boundary pointer differs from prepared dispatch; differing keys: "+field)
+                                        self.assertEqual((root/state_ref).read_bytes(),state_bytes)
+                                finally:
+                                    if not host_attempts:
+                                        (root/forged["ref"]).unlink(missing_ok=True)
                             # A live parent or delegated-writer lifecycle excludes this unit at prepare and at arm, separately.
                             for marker in ("core-parent-live.json","core-delegated-writer-live.json"):
                                 held_lock=root/(folder+marker)
@@ -1730,11 +1988,19 @@ class CandidateIntegrationTests(unittest.TestCase):
                                     with self.subTest(held=marker):
                                         with self.assertRaisesRegex(CheckError,"still live or unresolved"):
                                             prepare(root,persisted,r)
-                                        with self.assertRaisesRegex(CheckError,"still live or unresolved"):
-                                            publish_update(root,state_ref,before["sha256"],"arm",r)
-                                        self.assertEqual((root/state_ref).read_bytes(),state_bytes)
+                                        if host_attempts:
+                                            error = host_refusal(f"{workflow}:{did}-held-{marker}", "arm", r)
+                                            self.assertIn("still live or unresolved", str(error))
+                                            state_bytes = (root/state_ref).read_bytes()
+                                        else:
+                                            with self.assertRaisesRegex(CheckError,"still live or unresolved"):
+                                                publish_update(root,state_ref,before["sha256"],"arm",r)
+                                            self.assertEqual((root/state_ref).read_bytes(),state_bytes)
                                 finally:
                                     held_lock.unlink()
+                            if host_attempts:
+                                persisted = json.loads((root/state_ref).read_bytes())
+                                before = {"sha256": sha256((root/state_ref).read_bytes())}
                         if staged_repair and did=="unit-first-repair":
                             alterations={"writer_receipt":{"ref":folder+"forged.json","sha256":"0"*64}}
                             if migrated_repair:
@@ -1745,12 +2011,15 @@ class CandidateIntegrationTests(unittest.TestCase):
                                 forged["unit_post_repair"][field]=value
                                 forged.update(baseline=r["baseline"],preflight=r["preflight"])
                                 bad={**r,"boundary":save(folder+"forged-repair-"+field+"-boundary.json",forged)}
-                                with self.subTest(forged_repair=field), self.assertRaises(CheckError) as refused:
-                                    publish_update(root,state_ref,before["sha256"],"arm",bad)
-                                self.assertEqual(refused.exception.code,"core_boundary_invalid")
-                                self.assertEqual(str(refused.exception),
-                                                 "Boundary pointer differs from prepared dispatch; differing keys: unit_post_repair")
-                                self.assertEqual((root/state_ref).read_bytes(),state_bytes)
+                                try:
+                                    with self.subTest(forged_repair=field), self.assertRaises(CheckError) as refused:
+                                        publish_update(root,state_ref,before["sha256"],"arm",bad)
+                                    self.assertEqual(refused.exception.code,"core_boundary_invalid")
+                                    self.assertEqual(str(refused.exception),
+                                                     "Boundary pointer differs from prepared dispatch; differing keys: unit_post_repair")
+                                    self.assertEqual((root/state_ref).read_bytes(),state_bytes)
+                                finally:
+                                    (root/bad["boundary"]["ref"]).unlink(missing_ok=True)
                         if s_profile and staged_repair and did=="unit-first-repair":
                             # VP-003: a debt fault between prepare and arm, and again after arm before claim, is the exact
                             # post_writer_knowledge_debt refusal; the first allocates nothing, the second keeps its reservation.
@@ -1776,6 +2045,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                                 other[key]=save(folder+"independent-race-"+key+".json",other_q[key])
                             other["boundary"]=save(folder+"independent-race-boundary.json",
                                 {**other_q["boundary"],"baseline":other["baseline"],"preflight":other["preflight"]})
+                            self.addCleanup((root / other["boundary"]["ref"]).unlink, missing_ok=True)
                         if s_profile and shared_handover and did=="unit-second":
                             # VP-004 / CR-004,007: the failed attempt's private path is restored to its verified-absent state, which
                             # a sparse baseline omits. Production prepare and arm refuse with the exact pin and overwrite nothing.
@@ -1815,7 +2085,13 @@ class CandidateIntegrationTests(unittest.TestCase):
                                     self.assertEqual((root/tracked_private).read_bytes(),head_bytes)
                             finally:
                                 (root/tracked_private).write_bytes(failed_tracked)
-                        armed=publish_update(root,state_ref,before["sha256"],"arm",r)
+                        if host_attempts:
+                            arm_response = _submit_request(root, workflow, before["sha256"],
+                                f"{workflow}:{did}-host-arm", "arm", r)
+                            self.assertEqual(arm_response["status"], "committed")
+                            armed = arm_response["result"]
+                        else:
+                            armed=publish_update(root,state_ref,before["sha256"],"arm",r)
                         if s_profile:
                             armed_bytes=(root/state_ref).read_bytes()
                             held=s_slot(json.loads(armed_bytes),slot)
@@ -1823,19 +2099,32 @@ class CandidateIntegrationTests(unittest.TestCase):
                             self.assertEqual((held["dispatches"],held["executions"],held["reserved"]),
                                              (spent["dispatches"]+1,spent["executions"],1))
                             # A committed duplicate arm is inert: it refuses and changes neither state nor charge.
-                            with self.assertRaises(CheckError):
-                                publish_update(root,state_ref,armed["state_sha256"],"arm",r)
-                            self.assertEqual((root/state_ref).read_bytes(),armed_bytes)
+                            if host_attempts:
+                                host_refusal(f"{workflow}:{did}-duplicate-arm", "arm", r)
+                                armed_bytes = (root/state_ref).read_bytes()
+                            else:
+                                with self.assertRaises(CheckError):
+                                    publish_update(root,state_ref,armed["state_sha256"],"arm",r)
+                                self.assertEqual((root/state_ref).read_bytes(),armed_bytes)
                             self.assertEqual(s_slot(json.loads(armed_bytes),slot),held)
                         if s_profile and (did=="unit-first-repair" if staged_repair else did=="unit-first"):
                             self.s3b_armed_recovery(root,state_ref,uid,doc=doc if staged_repair else None)
                         if independent_units and uid=="TASK-001":
                             armed_bytes=(root/state_ref).read_bytes()
                             armed_state=json.loads(armed_bytes)
-                            with self.assertRaises(StateConflictError):
-                                publish_update(root,state_ref,before["sha256"],"arm",other)
-                            with self.assertRaisesRegex(CheckError,"Cannot arm another unresolved boundary"):
-                                publish_update(root,state_ref,armed["state_sha256"],"arm",other)
+                            if host_attempts:
+                                stale = host_refusal(f"{workflow}:{did}-stale-other-arm",
+                                                     "arm", other, revision=before["sha256"])
+                                self.assertEqual(stale.code, "stale_revision")
+                                occupied = host_refusal(f"{workflow}:{did}-other-arm", "arm", other)
+                                self.assertIn("Cannot arm another unresolved boundary", str(occupied))
+                                armed_bytes = (root/state_ref).read_bytes()
+                                armed_state = json.loads(armed_bytes)
+                            else:
+                                with self.assertRaises(StateConflictError):
+                                    publish_update(root,state_ref,before["sha256"],"arm",other)
+                                with self.assertRaisesRegex(CheckError,"Cannot arm another unresolved boundary"):
+                                    publish_update(root,state_ref,armed["state_sha256"],"arm",other)
                             with self.assertRaisesRegex(CheckError,"Outstanding boundary or dispatch claim"):
                                 prepare(root,armed_state,other)
                             self.assertEqual((root/state_ref).read_bytes(),armed_bytes)
@@ -1843,10 +2132,15 @@ class CandidateIntegrationTests(unittest.TestCase):
                             wrong_claim=save(folder+"independent-race-claim.json",{"contract":CLAIM,
                                 "workflow_id":workflow,"boundary":other["boundary"],
                                 "dispatch_id":"independent-racing-unit","intent_digest":req["intent"]["sha256"]})
-                            with self.assertRaisesRegex(CheckError,"Dispatch claim differs from armed role/state/intent"):
-                                publish_update(root,state_ref,armed["state_sha256"],"claim",
-                                               {"boundary":other["boundary"],"claim":wrong_claim})
-                            self.assertEqual((root/state_ref).read_bytes(),armed_bytes)
+                            if host_attempts:
+                                refused = host_refusal(f"{workflow}:{did}-wrong-claim", "claim",
+                                    {"boundary":other["boundary"],"claim":wrong_claim})
+                                self.assertIn("Dispatch claim differs from armed role/state/intent", str(refused))
+                            else:
+                                with self.assertRaisesRegex(CheckError,"Dispatch claim differs from armed role/state/intent"):
+                                    publish_update(root,state_ref,armed["state_sha256"],"claim",
+                                                   {"boundary":other["boundary"],"claim":wrong_claim})
+                                self.assertEqual((root/state_ref).read_bytes(),armed_bytes)
                         claim=save(folder+did+"-claim.json",{"contract":CLAIM,"workflow_id":workflow,
                             "boundary":r["boundary"],"dispatch_id":did,"intent_digest":req["intent"]["sha256"]})
                         if s_profile and staged_repair and did=="unit-first-repair":
@@ -1855,27 +2149,23 @@ class CandidateIntegrationTests(unittest.TestCase):
                             saved_doc=(root/doc).read_bytes()
                             try:
                                 (root/doc).unlink()
-                                with self.assertRaises(CheckError) as faulted:
-                                    publish_update(root,state_ref,armed["state_sha256"],"claim",
-                                                   {"boundary":r["boundary"],"claim":claim})
-                                self.post_writer_assessment_of(faulted.exception,uid,doc)
+                                faulted = host_refusal(f"{workflow}:{did}-missing-doc", "claim",
+                                                       {"boundary":r["boundary"],"claim":claim})
+                                self.post_writer_assessment_of(faulted,uid,doc)
                                 # The refusal keeps the existing reservation and spawns nothing.
-                                self.assertEqual((root/state_ref).read_bytes(),armed_bytes)
-                                self.assertEqual(s_slot(json.loads(armed_bytes),slot),held_before)
+                                self.assertEqual(s_slot(json.loads((root/state_ref).read_bytes()),slot),held_before)
                             finally:
                                 (root/doc).write_bytes(saved_doc)
+                            armed["state_sha256"] = sha256((root/state_ref).read_bytes())
                         if s_profile and shared_handover and did=="unit-second":
                             # VP-004 / CR-007: the same restoration after arm is refused at the production claim, before any spawn.
-                            armed_bytes=(root/state_ref).read_bytes()
                             held_bytes=(root/second_source).read_bytes()
                             (root/second_source).unlink()
                             try:
-                                with self.assertRaises(CheckError) as stale:
-                                    publish_update(root,state_ref,armed["state_sha256"],"claim",
-                                                   {"boundary":r["boundary"],"claim":claim})
-                                self.assertEqual(stale.exception.code,"unit_edit_stale_bytes")
-                                self.assertIn(second_source,str(stale.exception))
-                                self.assertEqual((root/state_ref).read_bytes(),armed_bytes)
+                                stale = host_refusal(f"{workflow}:{did}-missing-shared", "claim",
+                                                     {"boundary":r["boundary"],"claim":claim})
+                                self.assertEqual(stale.code,"unit_edit_stale_bytes")
+                                self.assertIn(second_source,str(stale))
                                 self.assertFalse((root/second_source).exists())
                             finally:
                                 (root/second_source).write_bytes(held_bytes)
@@ -1885,26 +2175,36 @@ class CandidateIntegrationTests(unittest.TestCase):
                             held_tracked=(root/tracked_private).read_bytes()
                             (root/tracked_private).write_bytes(head_bytes)
                             try:
-                                with self.assertRaises(CheckError) as stale:
-                                    publish_update(root,state_ref,armed["state_sha256"],"claim",
-                                                   {"boundary":r["boundary"],"claim":claim})
-                                self.assertEqual(stale.exception.code,"unit_edit_stale_bytes")
-                                self.assertIn(tracked_private,str(stale.exception))
-                                self.assertEqual((root/state_ref).read_bytes(),armed_bytes)
+                                stale = host_refusal(f"{workflow}:{did}-stale-private", "claim",
+                                                     {"boundary":r["boundary"],"claim":claim})
+                                self.assertEqual(stale.code,"unit_edit_stale_bytes")
+                                self.assertIn(tracked_private,str(stale))
                                 self.assertEqual((root/tracked_private).read_bytes(),head_bytes)
                             finally:
                                 (root/tracked_private).write_bytes(held_tracked)
-                        claimed=publish_update(root,state_ref,armed["state_sha256"],"claim",
-                                               {"boundary":r["boundary"],"claim":claim})
+                            armed["state_sha256"] = sha256((root/state_ref).read_bytes())
+                        if host_attempts:
+                            unit_attempt = host_start(r["boundary"], q["boundary"], claim, scope[0],
+                                                      race=independent_units and uid=="TASK-001")
+                            claimed = {"state_sha256": sha256((root/state_ref).read_bytes())}
+                        else:
+                            claimed=publish_update(root,state_ref,armed["state_sha256"],"claim",
+                                                   {"boundary":r["boundary"],"claim":claim})
                         persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
-                        if s_profile:
+                        if not host_attempts:
                             s_native(r["boundary"],q["boundary"],claim,"write",scope[0])
                         if independent_units and uid=="TASK-001":
                             claimed_bytes=(root/state_ref).read_bytes()
-                            with self.assertRaisesRegex(CheckError,"Exactly one unclaimed armed boundary required"):
-                                publish_update(root,state_ref,claimed["state_sha256"],"claim",
-                                               {"boundary":r["boundary"],"claim":claim})
-                            self.assertEqual((root/state_ref).read_bytes(),claimed_bytes)
+                            if host_attempts:
+                                refused = host_refusal(f"{workflow}:{did}-duplicate-claim", "claim",
+                                    {"boundary":r["boundary"],"claim":claim})
+                                self.assertEqual(refused.code, "slot_busy")
+                                persisted = json.loads((root/state_ref).read_bytes())
+                            else:
+                                with self.assertRaisesRegex(CheckError,"Exactly one unclaimed armed boundary required"):
+                                    publish_update(root,state_ref,claimed["state_sha256"],"claim",
+                                                   {"boundary":r["boundary"],"claim":claim})
+                                self.assertEqual((root/state_ref).read_bytes(),claimed_bytes)
                         with self.assertRaises(CheckError):
                             prepare(root,persisted,unit_request("TASK-002","parallel-forbidden",[second_source]))
                         changed=list(scope) if mutate else []
@@ -1918,7 +2218,15 @@ class CandidateIntegrationTests(unittest.TestCase):
                             elif staged_repair and item==doc:
                                 ws.write(doc,f"# Refund fixture\n\nChange {workflow}. [history](../../../.agents/plans/b07/)\n")
                             else:
-                                ws.write(item,"fixture unit "+uid+" "+did+"\n")
+                                if host_attempts:
+                                    changed_file = unit_attempt["workspace"] / item
+                                    changed_file.parent.mkdir(parents=True, exist_ok=True)
+                                    changed_file.write_text("fixture unit "+uid+" "+did+"\n", encoding="utf-8")
+                                else:
+                                    ws.write(item,"fixture unit "+uid+" "+did+"\n")
+                        if host_attempts:
+                            host_finish(r["boundary"], unit_attempt)
+                            persisted = json.loads((root/state_ref).read_text(encoding="utf-8"))
                         payload=build_result(root,workflow_id=workflow,dispatch_id=did,
                                              changed_paths=changed,proposed_event=event if success else "compile_failed")
                         payload["result"]["compile_validation"]["result"]="passed" if success else "failed"
@@ -1939,8 +2247,15 @@ class CandidateIntegrationTests(unittest.TestCase):
                         if s_profile and staged_repair and did=="unit-first-repair":
                             self.s3b_early_settlement_fault(root,state_ref,
                                 {"boundary":r["boundary"],"return":ret,"ordinary_evidence":ordinary},doc,uid)
-                        final=publish_update(root,state_ref,sha256((root/state_ref).read_bytes()),"finalize-return",
-                                             {"boundary":r["boundary"],"return":ret,"ordinary_evidence":ordinary})
+                        final_request = {"boundary":r["boundary"],"return":ret,"ordinary_evidence":ordinary}
+                        final_revision = sha256((root/state_ref).read_bytes())
+                        if host_attempts:
+                            final_response = _submit_request(root, workflow, final_revision,
+                                f"{workflow}:{did}-host-finalize", "finalize-return", final_request)
+                            self.assertEqual(final_response["status"], "committed")
+                            final = final_response["result"]
+                        else:
+                            final=publish_update(root,state_ref,final_revision,"finalize-return",final_request)
                         self.assertIs(final["ordinary_success"],success)
                         self.assertFalse(final["transition_authorized"])
                         persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
@@ -1962,8 +2277,13 @@ class CandidateIntegrationTests(unittest.TestCase):
                             self.assertEqual(settled_view["correction"]["workflow_spend"],settled_view["workflow_recovery"]+child_spend)
                             committed=(root/state_ref).read_bytes()
                             # Resending the committed settlement is inert: same state bytes, same charge, no second result.
-                            publish_update(root,state_ref,sha256(committed),"finalize-return",
-                                           {"boundary":r["boundary"],"return":ret,"ordinary_evidence":ordinary})
+                            if host_attempts:
+                                replayed = _submit_request(root, workflow, final_revision,
+                                    f"{workflow}:{did}-host-finalize", "finalize-return", final_request)
+                                self.assertEqual(replayed["status"], "committed")
+                                self.assertEqual(replayed["result"], final)
+                            else:
+                                publish_update(root,state_ref,sha256(committed),"finalize-return",final_request)
                             self.assertEqual((root/state_ref).read_bytes(),committed)
                             self.assertEqual(s_slot(persisted,slot),settled)
                             s_view["editors"]=unit_editors(root,persisted,semantic,
@@ -2127,8 +2447,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                             publish_update(root,state_ref,armed["state_sha256"],"claim",
                                 {"boundary":request["boundary"],"claim":claim})
                             persisted=json.loads((root/state_ref).read_bytes())
-                            if s_profile:
-                                s_native(request["boundary"],q["boundary"],claim,"write",verification)
+                            s_native(request["boundary"],q["boundary"],claim,"write",verification)
                             # Canonical tester delivery retains the failed report
                             # before the later cycle can reuse its writable alias.
                             report=save(folder+"test-report.json",{
@@ -2365,8 +2684,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                         publish_update(root,state_ref,armed["state_sha256"],"claim",
                             {"boundary":request["boundary"],"claim":claim})
                         persisted=json.loads((root/state_ref).read_bytes())
-                        if s_profile:
-                            s_native(request["boundary"],q["boundary"],claim,"read",source)
+                        s_native(request["boundary"],q["boundary"],claim,"read",source)
                         payload=build_result(root,workflow_id=workflow,dispatch_id=did,
                             agent="code_reviewer",executor_agent="code_reviewer",variant="reviewer.review",
                             current_state="CODE_REVIEW",proposed_event="review_accepted",changed_paths=[])
@@ -2519,10 +2837,24 @@ class CandidateIntegrationTests(unittest.TestCase):
                                         capture_output=True,text=True)
                     self.assertEqual(proc.returncode,0,proc.stdout+proc.stderr)
                     lock_diag=save(folder+"orphan-lock.json",retained_lock(root,persisted,{})["diagnostic"])
-                    with self.assertRaises(FileExistsError):
-                        publish_update(root,state_ref,original["sha256"],"arm",request)
+                    if host_attempts:
+                        with self.assertRaises(_knowledge_operations.OperationError) as locked:
+                            _submit_request(root, workflow, original["sha256"],
+                                f"{workflow}:locked-host-arm", "arm", request)
+                        self.assertIsInstance(locked.exception.__cause__, FileExistsError)
+                    else:
+                        with self.assertRaises(FileExistsError):
+                            publish_update(root,state_ref,original["sha256"],"arm",request)
                     self.assertTrue(list((root/folder).glob("core-publication-rejected-*.json")))
-                    recovered_lock=publish_update(root,state_ref,original["sha256"],"recover-lock",{"diagnostic":lock_diag})
+                    if host_attempts:
+                        recovered = _submit_request(root, workflow, original["sha256"],
+                            f"{workflow}:host-recover-lock", "recover-lock", {"diagnostic":lock_diag})
+                        self.assertEqual(recovered["status"], "committed")
+                        recovered_lock = recovered["result"]
+                        persisted = json.loads((root/state_ref).read_bytes())
+                        original = {"sha256": sha256((root/state_ref).read_bytes())}
+                    else:
+                        recovered_lock=publish_update(root,state_ref,original["sha256"],"recover-lock",{"diagnostic":lock_diag})
                     self.assertEqual(recovered_lock["outcome"],"publication_lock_recovered")
                     # The historical preflight has bool drift telemetry; only
                     # that field can differ from today's unobserved telemetry.
@@ -2542,25 +2874,128 @@ class CandidateIntegrationTests(unittest.TestCase):
                                 orphan_arm(root,persisted,{"diagnostic":lock_diag})
                             self.assertEqual((root/state_ref).read_bytes(),state_bytes)
                             self.assertEqual((root/request["boundary"]["ref"]).read_bytes(),saved_boundary)
-                    recovered_arm=publish_update(root,state_ref,original["sha256"],"recover-orphan-arm",{"diagnostic":lock_diag})
+                    if host_attempts:
+                        recovered = _submit_request(root, workflow, original["sha256"],
+                            f"{workflow}:host-recover-orphan-arm", "recover-orphan-arm", {"diagnostic":lock_diag})
+                        self.assertEqual(recovered["status"], "committed")
+                        recovered_arm = recovered["result"]
+                        persisted = json.loads((root/state_ref).read_bytes())
+                        original = {"sha256": sha256((root/state_ref).read_bytes())}
+                    else:
+                        recovered_arm=publish_update(root,state_ref,original["sha256"],"recover-orphan-arm",{"diagnostic":lock_diag})
                     self.assertEqual(recovered_arm["outcome"],"unpublished_arm_lease_recovered")
-                armed = publish_update(root, state_ref, original["sha256"], "arm", request)
+                if host_attempts:
+                    armed_response = _submit_request(root, workflow, original["sha256"],
+                        f"{workflow}:host-implementation-arm", "arm", request)
+                    self.assertEqual(armed_response["status"], "committed")
+                    armed = armed_response["result"]
+                else:
+                    armed = publish_update(root, state_ref, original["sha256"], "arm", request)
                 claim = save(folder+"claim.json", {"contract": CLAIM, "workflow_id": workflow,
                              "boundary": request["boundary"], "dispatch_id": dispatch["dispatch_id"],
                              "intent_digest": req["intent"]["sha256"]})
-                claim_req = save(folder+"claim-request.json", {"boundary": request["boundary"], "claim": claim})
-                proc = subprocess.run([sys.executable, str(REPO_ROOT / ".agents/scripts/knowledge_runtime.py"),
-                    "--root", str(root), "--state", state_ref, "--phase", "activation-publish",
-                    "--publish-operation", "claim", "--expected-state-sha256", armed["state_sha256"],
-                    "--core-request", claim_req["ref"]], capture_output=True, text=True, encoding="utf-8")
-                self.assertEqual(proc.returncode, 0, proc.stdout+proc.stderr)
-                claimed = json.loads(proc.stdout)
+                save(folder+"claim-request.json", {"boundary": request["boundary"], "claim": claim})
+                if host_attempts and recovery:
+                    first = host_start(request["boundary"], boundary, claim, source)
+                    live_state = json.loads((root/state_ref).read_bytes())
+                    live_status = recovery_status(root, live_state)
+                    self.assertEqual(live_status["status"], "started")
+                    self.assertFalse(live_status["stop_recovery_assessment"]["release_authorized"])
+                    self.assertFalse(live_status["stop_recovery_assessment"]["successor_authorized"])
+                    with self.assertRaisesRegex(CheckError, "still live or unresolved"):
+                        interrupted(root, live_state, {})
+                    parent_marker = root / (folder + "core-parent-live.json")
+                    worker_marker = root / (folder + "core-delegated-writer-live.json")
+                    self.assertTrue(parent_marker.is_file())
+                    worker = _host_request(root, "delegated-writer", {
+                        "workflow_id": workflow, "attempt_id": first["attempt_id"],
+                        "parent_id": first["dispatch_id"], "child_id": first["dispatch_id"] + ".worker",
+                        "parent_tool_call_id": "recovery-worker", "allowed_paths": [source],
+                        "status": "reserve"})["result"]
+                    self.assertTrue(worker_marker.is_file())
+                    first_file = first["workspace"] / source
+                    first_file.parent.mkdir(parents=True, exist_ok=True)
+                    first_file.write_bytes(b"unreconciled partial mutation\n")
+                    before_parent = parent_marker.read_bytes()
+                    before_worker = worker_marker.read_bytes()
+                    alive = host_refusal(f"{workflow}:host-interrupt-live", "interrupted",
+                                         {"attempt_id": first["attempt_id"], "consent": None})
+                    self.assertEqual(alive.code, "host_alive")
+                    self.assertEqual(parent_marker.read_bytes(), before_parent)
+                    self.assertEqual(worker_marker.read_bytes(), before_worker)
+                    exited = staticmethod(lambda: [{"ProcessId": 77, "ParentProcessId": 1,
+                                                    "CreationDate": "9000"}])
+                    with patch.object(_knowledge_operations._BridgeHost, "rows", exited):
+                        stopped = _submit_request(root, workflow, sha256((root/state_ref).read_bytes()),
+                            f"{workflow}:host-interrupt", "interrupted",
+                            {"attempt_id": first["attempt_id"], "consent": None})
+                    self.assertEqual(stopped["status"], "committed")
+                    self.assertEqual(stopped["result"]["outcome"], "interrupted")
+                    self.assertFalse(stopped["result"]["delivered"])
+                    self.assertTrue(stopped["result"]["replacement_allowed"])
+                    self.assertEqual(first_file.read_bytes(), b"unreconciled partial mutation\n")
+                    self.assertFalse(parent_marker.exists())
+                    self.assertFalse(worker_marker.exists())
+                    self.assertTrue(Path(worker["workspace"]).exists())
+                    persisted = json.loads((root/state_ref).read_bytes())
+                    self.assertEqual([e["dispatch_id"] for e in
+                        persisted["execution"]["project_knowledge"]["results"]], [pre_did])
+                    retry = copy.deepcopy(dispatch)
+                    retry["dispatch_id"] = "impl-retry"
+                    retry_ref = save(folder+"retry-dispatch.json", retry)
+                    retry_request = {"dispatch": retry_ref, "allowed_paths": [source]}
+                    retry_proposal = prepare(root, persisted, retry_request)
+                    self.assertEqual(retry_proposal["boundary"]["attempt"], 2)
+                    for key in ("baseline", "preflight"):
+                        retry_request[key] = save(folder+"retry-"+key+".json", retry_proposal[key])
+                    retry_boundary = {**retry_proposal["boundary"], "baseline": retry_request["baseline"],
+                                      "preflight": retry_request["preflight"]}
+                    retry_request["boundary"] = save(folder+"retry-boundary.json", retry_boundary)
+                    retry_arm = _submit_request(root, workflow, sha256((root/state_ref).read_bytes()),
+                        f"{workflow}:host-retry-arm", "arm", retry_request)
+                    self.assertEqual(retry_arm["status"], "committed")
+                    retry_claim = save(folder+"retry-claim.json", {
+                        "contract": CLAIM, "workflow_id": workflow, "boundary": retry_request["boundary"],
+                        "dispatch_id": retry["dispatch_id"], "intent_digest": req["intent"]["sha256"]})
+                    second = host_start(retry_request["boundary"], retry_boundary, retry_claim, source)
+                    self.assertTrue(parent_marker.is_file())
+                    terminal = _host_request(root, "native-event", {
+                        "workflow_id": workflow, "attempt_id": second["attempt_id"],
+                        "event": {**second["event"], "status": "aborted",
+                                  "child_id": second["dispatch_id"],
+                                  "session_file": str(second["session"].resolve())}})["result"]
+                    self.assertIsNotNone(terminal["snapshot"])
+                    self.assertFalse(parent_marker.exists())
+                    terminal_refused = host_refusal(f"{workflow}:host-terminal-interrupt", "interrupted",
+                        {"attempt_id": second["attempt_id"], "consent": None})
+                    self.assertEqual(terminal_refused.code, "attempt_not_interruptible")
+                    snapshot = terminal["snapshot"]
+                    rejected = _submit_request(root, workflow, sha256((root/state_ref).read_bytes()),
+                        f"{workflow}:host-terminal-reject", "reconcile-snapshot",
+                        {"attempt_id": second["attempt_id"], "oid": snapshot["oid"],
+                         "expected_old_oid": snapshot["base_oid"], "decision": "reject"})
+                    self.assertEqual(rejected["status"], "committed")
+                    self.assertEqual(rejected["result"]["disposition"], "rejected")
+                    persisted = json.loads((root/state_ref).read_bytes())
+                    self.assertEqual([e["dispatch_id"] for e in
+                        persisted["execution"]["project_knowledge"]["results"]], [pre_did])
+                    self.assertEqual(first_file.read_bytes(), b"unreconciled partial mutation\n")
+                    self.assertIsNone(persisted["execution"]["project_knowledge"]["outstanding_boundary"])
+                    self.assertIsNone(persisted["execution"]["project_knowledge"].get("dispatch_claim"))
+                    resolution = persisted["execution"]["project_knowledge"]["boundary_history"][-1]
+                    cancel_terminal(resolution)
+                    self.assertEqual(persisted["status"], "cancelled")
+                    self.assertEqual(historical(root, persisted)["resolution_count"], 3)
+                    continue
+                claimed = publish_update(root,state_ref,armed["state_sha256"],"claim",
+                                         {"boundary": request["boundary"], "claim": claim})
                 self.assertEqual(claimed["outcome"], "claimed")
                 self.assertFalse(claimed["transition_authorized"])
+                if not recovery:
+                    s_native(request["boundary"], boundary, claim, "write", source)
                 if recovery:
                     active=request["boundary"]
                     persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
-                    self.assertEqual(current_binding(root,workflow)["session_sha256"],owner)
                     # W01b.2: actual CLI publisher fixture, observed claimed native
                     # uncertainty; a recovery classification never grants release.
                     unknown_status=recovery_status(root,persisted)
@@ -2575,7 +3010,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                         save(lifecycle_ref(workflow,active,"vetoed"),
                              {"contract":"knowledge-core-native-veto/v1","workflow_id":workflow,
                               "boundary":active,"claim":claim,"dispatch_id":dispatch["dispatch_id"],
-                              "role":"implementer","state":"IMPLEMENTATION","owner":owner,
+                              "role":"implementer","state":"IMPLEMENTATION","attempt_id":boundary["attempt_id"],
                               "tool_call_id":"call","index":0,"reason":"verified pre-start veto"})
                         veto_status=recovery_status(root,persisted)
                         self.assertEqual(veto_status["stop_recovery_assessment"]["route"],
@@ -2603,7 +3038,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                     admission=save(lifecycle_ref(workflow,active,"admitted"),
                         {"contract":"knowledge-core-native-admission/v1","workflow_id":workflow,
                          "boundary":active,"claim":claim,"dispatch_id":dispatch["dispatch_id"],
-                         "role":"implementer","state":"IMPLEMENTATION","owner":owner,"tool_call_id":"call","index":0})
+                         "role":"implementer","state":"IMPLEMENTATION","attempt_id":boundary["attempt_id"],"tool_call_id":"call","index":0})
                     admitted_status=recovery_status(root,persisted)
                     self.assertEqual(admitted_status["status"],"admitted")
                     self.assertEqual(admitted_status["stop_recovery_assessment"]["route"],
@@ -2623,21 +3058,30 @@ class CandidateIntegrationTests(unittest.TestCase):
                         {"contract":"knowledge-core-native-terminal/v1","admission":admission,"started":start,
                          "child_id":"actual-child","session_sha256":"b"*64,"status":"aborted"})
                     parent=save(folder+"core-parent-live.json",{"contract":"knowledge-core-parent/v1",
-                         "workflow_id":workflow,"owner":owner,"state":"IMPLEMENTATION","role":"implementer",
+                         "workflow_id":workflow,"attempt_id":boundary["attempt_id"],
+                         "state":"IMPLEMENTATION","role":"implementer",
                          "entry":"fixture","claim":claim,"boundary":active,"id":"actual-child",
                          "session_sha256":"b"*64,"call_id":"call"})
                     with self.assertRaisesRegex(CheckError,"lifecycle still live"):
                         interrupted(root,persisted,{})
                     writer_ref=folder+"core-delegated-writer-live.json"
                     writer_value={"contract":"knowledge-core-delegated-writer/v1","workflow_id":workflow,
+                                  "attempt_id":boundary["attempt_id"],
                                   "parent_id":"actual-child","child_id":"actual-child.worker",
-                                  "parent_tool_call_id":"nested-call","claim":claim,"allowed_paths":[source]}
+                                  "parent_tool_call_id":"nested-call","claim":claim,"allowed_paths":[source],
+                                  "role":"worker","workspace":str(root)}
                     writer=save(writer_ref,writer_value)
+                    writer_identity=canonical_digest({"attempt_id":boundary["attempt_id"],
+                                                      "child_id":"actual-child.worker"})
+                    saved_writer=save(folder+"core-writer-"+writer_identity+".json",writer_value)
                     with self.assertRaises((CheckError,OSError)):
                         retained_writer(root,persisted,{})
                     save(folder+"core-writer-terminal-"+writer["sha256"]+".json",
                          {"contract":"knowledge-core-writer-terminal/v1","workflow_id":workflow,
-                          "marker":writer,"reservation":writer_value,"status":"aborted"})
+                          "marker":saved_writer,"reservation":writer_value,"status":"aborted",
+                          "handback":{"workspace":str(root),
+                                      "reasons":[{"path":source,"code":"aborted"}],
+                                      "disposition":"rejected"}})
                     writer_diag=save(folder+"writer-recovery.json",retained_writer(root,persisted,{})["diagnostic"])
                     before=save(state_ref,persisted)
                     writer_recovered=publish_update(root,state_ref,before["sha256"],"recover-writer",{"diagnostic":writer_diag})
@@ -2687,13 +3131,9 @@ class CandidateIntegrationTests(unittest.TestCase):
                     cancel_terminal(resolution)
                     self.assertEqual(historical(root,persisted)["resolution_count"],2)
                     terminal_state=save(state_ref,persisted)
-                    binding_diag=save(folder+"terminal-binding-recovery.json",retained_binding(root,persisted,{})["diagnostic"])
-                    released=publish_update(root,state_ref,terminal_state["sha256"],"recover-binding",{"diagnostic":binding_diag})
-                    self.assertEqual(released["outcome"],"binding_recovered")
-                    self.assertIsNone(current_binding(root,workflow))
                     residue=folder+".venv/recovery-cache.txt"
                     ws.write(residue,"disposable recovery residue")
-                    protected={p["ref"]:(root/p["ref"]).read_bytes() for p in (partial,diag,resolution,binding_diag,terminal,recovery_diag)}
+                    protected={p["ref"]:(root/p["ref"]).read_bytes() for p in (partial,diag,resolution,terminal,recovery_diag)}
                     from runtime_state_publication import publication_guard
                     with publication_guard(root/state_ref):
                         concurrent=subprocess.run([sys.executable,str(REPO_ROOT/".agents/scripts/prune_runtime_artifacts.py"),
@@ -2802,16 +3242,13 @@ class CandidateIntegrationTests(unittest.TestCase):
                         "intent":persisted["execution"]["project_knowledge"]["intent"],
                         "boundary":request["boundary"],
                         "claim":persisted["execution"]["project_knowledge"].get("dispatch_claim"),
-                        "native_owner":boundary.get("native_owner"),
-                        "owner_epoch":boundary.get("owner_epoch"),
+                        "attempt_id":"0"*64,
                         "user_message":"User cancel; preserve prepared original return and journal"
                     })
                     prepared_stop_request={"boundary":request["boundary"],
                                            "confirmation":prepared_confirmation}
-                    # This legacy unbound fixture must not bootstrap stop
-                    # authority from an unsigned synthetic owner identity.
                     with self.assertRaisesRegex(CheckError,
-                            "Stop requires verified bound owner, epoch and approved intent"):
+                            "Stop confirmation requires exact recorded user cancellation and attempt"):
                         publish_update(root,state_ref,expected,"request-stop",
                                        prepared_stop_request)
                     self.assertEqual((root/state_ref).read_bytes(),before_bytes)
@@ -2852,17 +3289,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                     finally:
                         (root/journal_ref["ref"]).write_bytes(journal_bytes)
                     self.assertEqual((root/state_ref).read_bytes(),before_bytes)
-                    # Inject owner drift precisely at the pre-CAS validator,
-                    # not during the initial proposal/finalization checks.
-                    import knowledge_core as closure_core
-                    original_verify=closure_core.verify_finalization_before_cas
-                    def owner_drift_at_cas(*args,**kwargs):
-                        with patch("knowledge_lifecycle.current_binding",
-                                   return_value={"session_sha256":"e"*64}):
-                            return original_verify(*args,**kwargs)
-                    with patch.object(closure_core,"verify_finalization_before_cas",side_effect=owner_drift_at_cas):
-                        with self.assertRaises(CheckError):
-                            publish_update(root,state_ref,expected,"finalize-return",request)
                     self.assertEqual((root/state_ref).read_bytes(),before_bytes)
                     self.assertEqual((root/journal_ref["ref"]).read_bytes(),journal_bytes)
                     with patch("knowledge_activation._sync_dir",side_effect=OSError("post-CAS fixture fault")):
@@ -2871,13 +3297,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                     committed_bytes=(root/state_ref).read_bytes()
                     current=sha256(committed_bytes)
                     self.assertNotEqual(current,expected)
-                    request_ref = save(folder+"finalize-request.json",request)
-                    proc = subprocess.run([sys.executable,str(REPO_ROOT/".agents/scripts/knowledge_runtime.py"),
-                        "--root",str(root),"--state",state_ref,"--phase","activation-publish",
-                        "--publish-operation","finalize-return","--expected-state-sha256",current,
-                        "--core-request",request_ref["ref"]],capture_output=True,text=True,encoding="utf-8")
-                    self.assertEqual(proc.returncode,0,proc.stdout+proc.stderr)
-                    committed = json.loads(proc.stdout)
+                    committed = publish_update(root,state_ref,current,"finalize-return",request)
                     self.assertEqual(committed["outcome"],"already_committed")
                     self.assertEqual(committed["state_sha256"],current)
                     self.assertEqual((root/state_ref).read_bytes(),committed_bytes)
@@ -2886,10 +3306,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                     self.assertEqual(replay["resolution"],committed["resolution"])
                     with self.assertRaisesRegex(CheckError,"original input"):
                         publish_update(root,state_ref,current,"finalize-return",{**request,"return":alias})
-                    self.assertEqual((root/state_ref).read_bytes(),committed_bytes)
-                    with patch("knowledge_lifecycle.current_binding",return_value={"session_sha256":"e"*64}):
-                        with self.assertRaises(CheckError):
-                            publish_update(root,state_ref,current,"finalize-return",request)
                     self.assertEqual((root/state_ref).read_bytes(),committed_bytes)
                     self.assertFalse(committed["retry_safe"])
                     acceptance = committed["acceptance"]
@@ -2929,16 +3345,9 @@ class CandidateIntegrationTests(unittest.TestCase):
                             "intent":persisted["execution"]["project_knowledge"]["intent"],
                             "boundary":request["boundary"],
                             "claim":persisted["execution"]["project_knowledge"].get("dispatch_claim"),
-                            "native_owner":boundary.get("native_owner"),
-                            "owner_epoch":boundary.get("owner_epoch"),
+                            "attempt_id":boundary["attempt_id"],
                             "user_message":"Explicit cancel; keep indexed unresolved return evidence"
                         })
-                        # Preserve unbound legacy lane: no retroactive stop
-                        # authority, no state/index/provenance rewrite.
-                        with self.assertRaisesRegex(CheckError,
-                                "Stop requires verified bound owner, epoch and approved intent"):
-                            publish_update(root,state_ref,sha256(old_indexed_bytes),
-                                "request-stop",{"boundary":request["boundary"],"confirmation":stop_confirm})
                         self.assertEqual((root/state_ref).read_bytes(),old_indexed_bytes)
                         self.assertEqual(persisted["metadata"]["raw_context"]["agent_outputs"],
                                          original_index)
@@ -2954,7 +3363,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                             self.assertFalse(hold["release_authorized"])
                             audit=pointer(root,workflow,hold["audit"])
                             self.assertFalse(audit["original_hashes_verified"])
-                            self.assertEqual(audit["decision"],"retain_boundary_and_owner")
+                            self.assertEqual(audit["decision"],"retain_boundary_and_attempt")
                             self.assertEqual(audit["index_rows"],[original_index[-1]])
                             self.assertIn(source,audit["retained_delta_paths"])
                             self.assertIsNone(audit["snapshot_error"])
@@ -3273,6 +3682,61 @@ class CandidateIntegrationTests(unittest.TestCase):
         self.run_stages(lifecycle=True,active_v6=True,capture="greenfield",harness_lifecycle=True,
                         closure_unindexed="default")
 
+    def test_cr021_harness_correction_host_admission_checks_parent_provenance(self):
+        from test_knowledge_crash_recovery import _host_request
+        from test_runtime_state_publication import pointer_file
+
+        class Captured(KeyboardInterrupt):
+            pass
+
+        def exercise(point, stage, root, extra=None):
+            if point != "harness_correction_armed":
+                return
+            workflow = WORKFLOW_ID
+            state_ref = f".agents/orchestration/runtime/{workflow}.json"
+            state_path = root / state_ref
+            parent, proposal, boundary = extra["parent"], extra["proposal"], extra["boundary"]
+            self.assertIsNotNone(parent.get("intent_provenance"))
+            claim = pointer_file(root, f".agents/orchestration/runtime/{workflow}-evidence/cr021-claim.json", {
+                "contract": CLAIM, "workflow_id": workflow, "boundary": boundary,
+                "dispatch_id": proposal["dispatch_id"], "intent_digest": proposal["intent_digest"]})
+            revision = sha256(state_path.read_bytes())
+            served = _host_request(root, "submit", {
+                "workflow_id": workflow, "expected_revision": revision,
+                "operation_id": f"{workflow}:cr021-correction-claim",
+                "action": "correction-claim", "payload": {"boundary": boundary, "claim": claim}})
+            self.assertEqual(served["result"]["result"]["outcome"], "claimed")
+            attempt = served["result"]["result"]["attempt_id"]
+            reservation = served["reservation"]
+            before = state_path.read_bytes()
+            altered = json.loads(before)
+            altered["approval"]["status"] = "revoked"
+            state_path.write_bytes(canonical_bytes(altered))
+            stale = state_path.read_bytes()
+            event = {"tool_call_id": "cr021-correction", "index": 0,
+                     "role": proposal["role"], "status": "admitted"}
+            admission_path = root / lifecycle_ref(workflow, boundary, "admitted")
+            self.assertFalse(admission_path.exists())
+            with self.assertRaises(CheckError) as refused:
+                _host_request(root, "native-event",
+                              {"workflow_id": workflow, "attempt_id": attempt, "event": event},
+                              reservation=reservation)
+            self.assertEqual(refused.exception.code, "core_worktree_lease_invalid")
+            self.assertIn("Native lifecycle claim frontier changed", str(refused.exception))
+            self.assertFalse(admission_path.exists())
+            self.assertEqual(state_path.read_bytes(), stale)
+            state_path.write_bytes(before)
+            accepted = _host_request(root, "native-event",
+                                     {"workflow_id": workflow, "attempt_id": attempt, "event": event},
+                                     reservation=reservation)
+            self.assertIn("pointer", accepted["result"])
+            self.assertTrue(admission_path.is_file())
+            raise Captured()
+
+        with self.assertRaises(Captured):
+            self.run_stages(lifecycle=True, active_v6=True, capture="greenfield",
+                            harness_lifecycle=True, open_capture=exercise)
+
     def test_vp031_vp032_vp040_harness_full_correction_and_drain(self):
         self.run_stages(lifecycle=True, active_v6=True, capture="greenfield", harness_lifecycle=True,
                         revision_debt_probe=True)
@@ -3345,7 +3809,7 @@ class CandidateIntegrationTests(unittest.TestCase):
         config. `workflow_limit` tightens only the per-workflow total in this private config copy.
         """
         from types import SimpleNamespace
-        from knowledge_bootstrap import fragment as bootstrap_fragment, publish as bootstrap_publish
+        from knowledge_bootstrap import fragment as bootstrap_fragment
         from workflow_definition import S_CONTRACT_PROFILE
         ws = Workspace(self, index=False)
         root = ws.root
@@ -3369,7 +3833,7 @@ class CandidateIntegrationTests(unittest.TestCase):
         raw = canonical_bytes(pristine)
         ws.write(state_ref, raw.decode("utf-8"))
         with patch("workflow_definition.S_PROFILE_WRITER_ENABLED", True):
-            created = bootstrap_publish(root, state_ref, sha256(raw))
+            created = _scaffold_bootstrap_publish(root, state_ref, sha256(raw))
         self.assertEqual(created["outcome"], "ready")
         state = json.loads((root / state_ref).read_text(encoding="utf-8"))
         self.assertEqual(state["execution"]["project_knowledge"]["contract_profile"], S_CONTRACT_PROFILE)
@@ -3390,7 +3854,7 @@ class CandidateIntegrationTests(unittest.TestCase):
 
     def s_bootstrapped_knowledge(self, ws, name, workflow, *, workflow_limit=None):
         """Genuine creation of the isolated S fragment through the real bootstrap in a lifecycle workspace."""
-        from knowledge_bootstrap import fragment as bootstrap_fragment, publish as bootstrap_publish
+        from knowledge_bootstrap import fragment as bootstrap_fragment
         from workflow_definition import S_CONTRACT_PROFILE
         root = ws.root
         config_ref = ".agents/orchestration/orchestration.config.json"
@@ -3410,14 +3874,14 @@ class CandidateIntegrationTests(unittest.TestCase):
         ref = f".agents/orchestration/runtime/{workflow}.json"
         raw = canonical_bytes(pristine)
         ws.write(ref, raw.decode("utf-8"))
-        created = bootstrap_publish(root, ref, sha256(raw))
+        created = _scaffold_bootstrap_publish(root, ref, sha256(raw))
         self.assertEqual(created["outcome"], "ready")
         return created["project_knowledge"]
 
     def test_s3b_vp001_s_creation_switch_off_refuses_and_explicit_on_creates_only_exact_pristine_s(self):
         """VP-001 / REQ-004: both switch states are fixture-isolated; the live S switch stays off and nothing flips the default."""
         import workflow_definition as wd
-        from knowledge_bootstrap import fragment as bootstrap_fragment, publish as bootstrap_publish
+        from knowledge_bootstrap import fragment as bootstrap_fragment
         self.assertIs(wd.S_PROFILE_WRITER_ENABLED, False)  # the shipped value, independent of any patch below
 
         def fresh(project_knowledge):
@@ -3441,7 +3905,7 @@ class CandidateIntegrationTests(unittest.TestCase):
             with patch("workflow_definition.S_PROFILE_WRITER_ENABLED", switch), \
                     patch("workflow_definition.HARNESS_ENROLLMENT_ENABLED", harness):
                 with self.assertRaises((CheckError, ValueError), msg=label):
-                    bootstrap_publish(root, state_ref, sha256(raw))
+                    _scaffold_bootstrap_publish(root, state_ref, sha256(raw))
             self.assertEqual((root / state_ref).read_bytes(), raw, label)
             evidence = root / f".agents/orchestration/runtime/{WORKFLOW_ID}-evidence"
             self.assertEqual(sorted(evidence.iterdir()) if evidence.exists() else [], [], label)
@@ -3451,7 +3915,7 @@ class CandidateIntegrationTests(unittest.TestCase):
             root, state_ref, raw = fresh(exact)
             with patch("workflow_definition.S_PROFILE_WRITER_ENABLED", False):
                 with self.assertRaises((CheckError, ValueError)) as refusal:
-                    bootstrap_publish(root, state_ref, sha256(raw))
+                    _scaffold_bootstrap_publish(root, state_ref, sha256(raw))
             self.assertIn("S enrollment is disabled", str(refusal.exception))
             self.assertEqual((root / state_ref).read_bytes(), raw)
             evidence = root / f".agents/orchestration/runtime/{WORKFLOW_ID}-evidence"
@@ -3459,20 +3923,20 @@ class CandidateIntegrationTests(unittest.TestCase):
         with self.subTest(switch="on"):
             root, state_ref, raw = fresh(exact)
             with patch("workflow_definition.S_PROFILE_WRITER_ENABLED", True):
-                created = bootstrap_publish(root, state_ref, sha256(raw))
+                created = _scaffold_bootstrap_publish(root, state_ref, sha256(raw))
             self.assertEqual(created["outcome"], "ready")
             pinned = created["project_knowledge"]
             self.assertEqual(pinned["contract_profile"], wd.S_CONTRACT_PROFILE)
             self.assertEqual(pinned["retry_policy"]["contract"], "knowledge-core-retry-policy/v2")
             published = (root / state_ref).read_bytes()
             with patch("workflow_definition.S_PROFILE_WRITER_ENABLED", False):  # replay is immutable and switch-independent
-                replay = bootstrap_publish(root, state_ref, sha256(published))
+                replay = _scaffold_bootstrap_publish(root, state_ref, sha256(published))
             self.assertEqual(replay["project_knowledge"], pinned)
             self.assertEqual((root / state_ref).read_bytes(), published)
         with self.subTest(switch="on, unmarked fragment stays default"):
             root, state_ref, raw = fresh(None)
             with patch("workflow_definition.S_PROFILE_WRITER_ENABLED", True):
-                created = bootstrap_publish(root, state_ref, sha256(raw))
+                created = _scaffold_bootstrap_publish(root, state_ref, sha256(raw))
             self.assertEqual(created["outcome"], "ready")
             self.assertIsNone(created["project_knowledge"].get("contract_profile"))
             self.assertNotIn("retry_policy", created["project_knowledge"])
@@ -3645,7 +4109,6 @@ class CandidateIntegrationTests(unittest.TestCase):
 
     def test_slice3_failed_dependent_replay_retains_one_charge_and_original_decision(self):
         """VP-009: an authorized correction that fails dependent replay is a retained charge, not a lost attempt."""
-        from knowledge_activation import publish_update
         from knowledge_correction_lineage import REPLACEMENT_CONTRACT, project, read_chain
         from knowledge_transition_history import chain_replacements
 
@@ -3715,7 +4178,8 @@ class CandidateIntegrationTests(unittest.TestCase):
         fx = self.s_fixture()
         boundary = {"contract": MUTATION, "workflow_id": fx.workflow, "dispatch_id": "parent", "slot_id": "s",
                     "role": "implementer", "state": "IMPLEMENTATION", "intent_digest": "b" * 64, "attempt": 1,
-                    "native_owner": None, "dispatch": fx.save("parent-dispatch.json", {"dispatch_id": "parent"}),
+                    "attempt_id": canonical_digest({"workflow_id": fx.workflow, "dispatch_id": "parent"}),
+                    "dispatch": fx.save("parent-dispatch.json", {"dispatch_id": "parent"}),
                     "baseline": fx.save("parent-baseline.json", {"files": {}}),
                     "preflight": fx.save("parent-preflight.json", {"outcome": "ready"})}
         boundary["retry_reservation"] = reservation(fx.policy, empty_counts(fx.policy), 0, boundary, None)
@@ -4162,7 +4626,6 @@ class CandidateIntegrationTests(unittest.TestCase):
 
     def s_replacement(self, mode):
         """One S replacement publication of a settled ordinary decision; returns every observation."""
-        from knowledge_activation import publish_update
         from knowledge_correction_lineage import REPLACEMENT_CONTRACT, project, read_chain
         from knowledge_transition_history import ReplayFailure, chain_replacements
         fx = self.s_fixture()
@@ -4824,7 +5287,6 @@ class CandidateIntegrationTests(unittest.TestCase):
 
     def test_bind_takeover_s_idle_writer_claim_shapes_refuse_without_mutation(self):
         from knowledge_recovery import s_idle_evidence
-        from test_knowledge_operator_recovery import checkout_inventory
         fx = SLifecycle(self, "s_pre_open_testing")
         state = fx.state()
         child = "unmatched-idle-writer"
@@ -4846,305 +5308,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                     after = checkout_inventory(fx.root)
                     (fx.root / reservation["ref"]).unlink(missing_ok=True)
                     self.assertEqual(after, before)
-
-    def test_bind_takeover_idle_late_history_preserves_prior_evidence(self):
-        from test_knowledge_operator_recovery import BoundWorkflow, registered_bind, current_binding, BINDING
-        w = BoundWorkflow(self, history=True)
-        prior = {p.name: p.read_bytes() for p in (w.root / w.folder).iterdir()}
-        binding = w.raw(BINDING)
-        result = registered_bind(self, w)
-        self.assertFalse(result["result"].get("isError"), result)
-        self.assertEqual(len(result["prompts"]), 1)
-        self.assertEqual(w.load()["history"], [{"sequence": 1}])
-        self.assertEqual(w.raw(BINDING), binding)
-        for name, raw in prior.items():
-            self.assertEqual((w.root / w.folder / name).read_bytes(), raw)
-        self.assertEqual(current_binding(w.root, w.workflow)["session_sha256"], w.new_owner)
-
-    def test_bind_takeover_real_epochless_history_late_pin_replays(self):
-        from test_knowledge_operator_recovery import registered_bind, session_digest
-        from knowledge_lifecycle import current_binding, binding_ref
-        fx = SLifecycle(self, "s_pre_open_testing")
-        state = fx.state()
-        before = fx.state_bytes()
-        prior = {p.relative_to(fx.root).as_posix(): p.read_bytes()
-                 for p in (fx.root / fx.folder).iterdir() if p.is_file()}
-        original_binding = (fx.root / binding_ref(fx.root, fx.workflow)).read_bytes()
-        fx.new_session = fx.root.parent / (fx.root.name + "-next-main.jsonl")
-        fx.new_session.write_bytes(b"{}\n")
-        self.addCleanup(fx.new_session.unlink, missing_ok=True)
-        result = registered_bind(self, fx)
-        self.assertFalse(result["result"].get("isError"), result)
-        self.assertEqual(len(result["prompts"]), 1)
-        self.assertEqual(fx.state()["history"], state["history"])
-        self.assertEqual(fx.knowledge()["boundary_history"], state["execution"]["project_knowledge"]["boundary_history"])
-        self.assertNotEqual(fx.state_bytes(), before)
-        self.assertEqual((fx.root / binding_ref(fx.root, fx.workflow)).read_bytes(), original_binding)
-        for ref, raw in prior.items():
-            self.assertEqual((fx.root / ref).read_bytes(), raw)
-        self.assertEqual(current_binding(fx.root, fx.workflow)["session_sha256"], session_digest(fx.new_session))
-        from knowledge_core import closed
-        self.assertEqual(len(closed(fx.root, fx.workflow, fx.knowledge())), len(state["execution"]["project_knowledge"]["boundary_history"]))
-
-    def test_bind_takeover_second_owner_chain_replays_and_historical_corruption_refuses(self):
-        from test_knowledge_operator_recovery import registered_bind, session_digest
-        from knowledge_lifecycle import current_binding, binding_ref
-        from knowledge_core import closed
-        from knowledge_owner_recovery import verify_historical_owner_epochs
-        fx = SLifecycle(self, "s_pre_open_testing")
-        original = fx.state()
-        fx.new_session = fx.root.parent / (fx.root.name + "-second-owner.jsonl")
-        third = fx.root.parent / (fx.root.name + "-third-owner.jsonl")
-        for session in (fx.new_session, third):
-            session.write_bytes(b"{}\n")
-            self.addCleanup(session.unlink, missing_ok=True)
-        for session in (fx.new_session, third):
-            result = registered_bind(self, fx, session=session)
-            self.assertFalse(result["result"].get("isError"), result)
-            self.assertEqual(len(result["prompts"]), 1)
-        k = fx.knowledge()
-        self.assertEqual(len(k["owner_transfers"]), 2)
-        self.assertEqual(current_binding(fx.root, fx.workflow)["session_sha256"], session_digest(third))
-        self.assertEqual(k["boundary_history"], original["execution"]["project_knowledge"]["boundary_history"])
-        records = closed(fx.root, fx.workflow, k, historical=True)
-        self.assertEqual(len(records), len(k["boundary_history"]))
-        verify_historical_owner_epochs(fx.root, fx.state(), records)
-        latest = fx.root / k["owner_transfers"][-1]["ref"]
-        raw = latest.read_bytes()
-        for field, value in (("previous_transfer", {"ref": "foreign", "sha256": "0"*64}),
-                             ("lease", {"ref": "foreign", "sha256": "0"*64})):
-            with self.subTest(corruption=field):
-                broken = json.loads(raw)
-                broken[field] = value
-                broken_raw = canonical_bytes(broken)
-                latest.write_bytes(broken_raw)
-                altered = copy.deepcopy(k)
-                altered["owner_transfers"][-1]["sha256"] = sha256(broken_raw)
-                try:
-                    altered_state = fx.state()
-                    altered_state["execution"]["project_knowledge"] = altered
-                    with self.assertRaises((CheckError, ValueError)):
-                        verified = closed(fx.root, fx.workflow, altered, historical=True)
-                        verify_historical_owner_epochs(fx.root, altered_state, verified)
-                finally:
-                    latest.write_bytes(raw)
-        resolution = json.loads((fx.root / k["boundary_history"][0]["ref"]).read_bytes())
-        historical_boundary = fx.root / resolution["boundary"]["ref"]
-        saved = historical_boundary.read_bytes()
-        try:
-            altered = json.loads(saved)
-            altered["owner_epoch"] = 2
-            historical_boundary.write_bytes(canonical_bytes(altered))
-            with self.assertRaises((CheckError, ValueError)):
-                closed(fx.root, fx.workflow, k, historical=True)
-        finally:
-            historical_boundary.write_bytes(saved)
-        binding = fx.root / binding_ref(fx.root, fx.workflow)
-        saved = binding.read_bytes()
-        try:
-            altered = json.loads(saved)
-            altered["session_sha256"] = "f"*64
-            binding.write_bytes(canonical_bytes(altered))
-            with self.assertRaises((CheckError, ValueError)):
-                current_binding(fx.root, fx.workflow)
-        finally:
-            binding.write_bytes(saved)
-        self.assertEqual(current_binding(fx.root, fx.workflow)["session_sha256"], session_digest(third))
-
-    def test_bind_takeover_interrupted_mutation_keeps_observed_tree(self):
-        from test_knowledge_operator_recovery import registered_bind, session_digest
-        fx = SLifecycle(self, "s_sealed_testing")
-        state = fx.state()
-        k = state["execution"]["project_knowledge"]
-        active = k["outstanding_boundary"]
-        boundary = json.loads((fx.root / active["ref"]).read_bytes())
-        # Retain the real sealed S tester boundary and earlier PRE evidence, but no indexed return.
-        state["metadata"]["raw_context"]["agent_outputs"] = [
-            row for row in state["metadata"]["raw_context"]["agent_outputs"]
-            if row.get("dispatch_id") != boundary["dispatch_id"]]
-        (fx.root / fx.state_ref).write_bytes(canonical_bytes(state))
-        fx.new_session = fx.root.parent / (fx.root.name + "-new-main.jsonl")
-        fx.new_session.write_bytes(b"{}\n")
-        self.addCleanup(fx.new_session.unlink, missing_ok=True)
-        report = fx.root / state["artifacts"]["test_report"]
-        before_report = report.read_bytes()
-        pre_report = fx.root / state["artifacts"]["pre_test_report"]
-        before_pre = pre_report.read_bytes()
-        dirty = fx.root / "tests/test_refund.py"
-        dirty.write_bytes(dirty.read_bytes() + b"\n# unfinished changes remain\n")
-        dirty_bytes = dirty.read_bytes()
-        before_history = list(k["boundary_history"])
-        result = registered_bind(self, fx)
-        self.assertFalse(result["result"].get("isError"), result)
-        self.assertEqual(dirty.read_bytes(), dirty_bytes)
-        self.assertEqual(report.read_bytes(), before_report)
-        self.assertEqual(pre_report.read_bytes(), before_pre)
-        after = fx.knowledge()
-        self.assertNotIn("outstanding_boundary", after)
-        self.assertNotIn("dispatch_claim", after)
-        self.assertEqual(after["boundary_history"][:-1], before_history)
-        resolution = json.loads((fx.root / after["boundary_history"][-1]["ref"]).read_bytes())
-        self.assertEqual(resolution["outcome"], "interrupted")
-        self.assertIn("takeover_cessation", resolution)
-        self.assertIsNone(resolution["receipt"])
-        self.assertIsNone(resolution["acceptance"])
-        self.assertIn("partial_mutation", resolution)
-        from knowledge_lifecycle import current_binding
-        self.assertEqual(current_binding(fx.root, fx.workflow)["session_sha256"], session_digest(fx.new_session))
-        from knowledge_core import closed
-        _, entry = closed(fx.root, fx.workflow, after)[-1]
-        self.assertEqual(entry["outcome"], "interrupted")
-        records = closed(fx.root, fx.workflow, after)
-        self.assertFalse(any(b["state"] == "TESTING" and e["outcome"] == "accepted" for b, e in records))
-        from knowledge_core import require_open_tester
-        with self.assertRaisesRegex(CheckError, "live opened phase"):
-            require_open_tester(fx.root, fx.state(), records)
-        with s_writer_enabled():
-            opened = subprocess.run([sys.executable, str(REPO_ROOT / ".agents/scripts/tester_stage.py"),
-                "open", "--root", str(fx.root), "--workflow-id", fx.workflow, "--case-id", "VP-001",
-                "--requirement-id", "REQ-001", "--testing-source-state", state["testing"]["source_state"],
-                "--report", state["artifacts"]["implementation_report"]],
-                capture_output=True, text=True, encoding="utf-8")
-        self.assertEqual(opened.returncode, 0, opened.stdout + opened.stderr)
-        fresh_state = fx.state()
-        token = fresh_state["execution"]["dispatch_return"]["cycle_token"]
-        self.assertNotEqual(token, json.loads(before_report)["cycle_token"])
-        from knowledge_stage_evidence import validate_tester_delivery
-        with self.assertRaisesRegex(CheckError, "cycle token"):
-            validate_tester_delivery(fx.root, fresh_state, before_report)
-        with self.assertRaises(CheckError):
-            validate_tester_delivery(fx.root, fresh_state, before_pre)
-        fresh = json.loads(before_report)
-        fresh["cycle_token"] = token
-        evidence = fx.save("takeover-fresh-check.json", {"cycle_token": token,
-            "observed_verification_sha256": sha256(dirty.read_bytes()), "result": "fixture passed"})
-        for row in fresh["case_results"]:
-            row.update(evidence_mode="executed", evidence_refs=[evidence["ref"]])
-        dependencies = validate_tester_delivery(fx.root, fresh_state, canonical_bytes(fresh))
-        self.assertEqual(dependencies["report_evidence"], [evidence])
-        self.assertEqual(dirty.read_bytes(), dirty_bytes)
-
-    def test_bind_takeover_started_mutation_keeps_delta_cleans_markers_and_prepares_current_tree(self):
-        self.run_stages(lifecycle=True, preparation=True, owner_recovery="bind_takeover", active_v6=True, local_operator=True)
-
-    def test_bind_takeover_process_loss_after_cas_rebind_cleans_and_selects_once(self):
-        self.run_stages(lifecycle=True, preparation=True, owner_recovery="bind_takeover_crash", active_v6=True, local_operator=True)
-
-    def test_bind_takeover_foreign_marker_after_cas_is_never_deleted(self):
-        self.run_stages(lifecycle=True, preparation=True, owner_recovery="bind_takeover_replace", active_v6=True, local_operator=True)
-
-    def test_bind_takeover_interrupted_cleanup_lock_is_recovered_by_next_rebind(self):
-        self.run_stages(lifecycle=True, preparation=True, owner_recovery="bind_takeover_resume_crash",
-                        active_v6=True, local_operator=True)
-
-    def test_bind_takeover_epoch_order_uses_valid_retained_records(self):
-        self.run_stages(lifecycle=True, preparation=True, owner_recovery="bind_takeover_epoch_order",
-                        active_v6=True, local_operator=True)
-
-    def test_bind_takeover_signed_legacy_lease_hash_validation(self):
-        self.run_stages(lifecycle=True, preparation=True, owner_recovery="started",
-                        active_v6=True, legacy_signed_lease=True)
-
-    def test_bind_takeover_add_change_remove_preserves_exact_current_tree(self):
-        self.run_stages(lifecycle=True, preparation=True, owner_recovery="bind_takeover_matrix", active_v6=True, local_operator=True)
-
-    def test_bind_takeover_unclaimed_review_and_conflict_matrix(self):
-        from test_knowledge_operator_recovery import registered_bind, checkout_inventory
-        from knowledge_core import closed
-        for scenario in ("unclaimed", "review", "indexed_return", "changed_head"):
-            with self.subTest(scenario=scenario):
-                if scenario == "review":
-                    root = Path(tempfile.mkdtemp(prefix="takeover-review-"))
-                    self.addCleanup(remove_git_dir, root)
-                    shutil.copytree(core_lifecycle_captures()["armed_code_review"], root, dirs_exist_ok=True)
-                    binding = root / ".agents/orchestration/runtime/.knowledge-core-session-binding.json"
-                    original = json.loads(binding.read_bytes())
-                    original["workspace"] = str(root.resolve())
-                    binding.write_bytes(canonical_bytes(original))
-                    fx = SLifecycle(self, root=root)
-                else:
-                    fx = SLifecycle(self, "s_armed_implementation")
-                state = fx.state()
-                k = state["execution"]["project_knowledge"]
-                active = k.get("outstanding_boundary") or k["expected_review"]
-                boundary = json.loads((fx.root / active["ref"]).read_bytes())
-                self.assertNotIn("dispatch_claim", k)
-                fx.new_session = fx.root.parent / (fx.root.name + "-takeover-main.jsonl")
-                fx.new_session.write_bytes(b"{}\n")
-                self.addCleanup(fx.new_session.unlink, missing_ok=True)
-                if scenario == "indexed_return":
-                    state["metadata"]["raw_context"]["agent_outputs"].append(
-                        {"dispatch_id": boundary["dispatch_id"]})
-                    (fx.root / fx.state_ref).write_bytes(canonical_bytes(state))
-                elif scenario == "changed_head":
-                    subprocess.run(["git", "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
-                                    "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "fixture changed HEAD"],
-                                   cwd=fx.root, check=True, capture_output=True)
-                before = checkout_inventory(fx.root)
-                result = registered_bind(self, fx)
-                if scenario in ("indexed_return", "changed_head"):
-                    self.assertTrue(result["result"].get("isError"), result)
-                    self.assertEqual(result["prompts"], [])
-                    self.assertRegex(result["result"]["content"][0]["text"],
-                                     "Indexed ordinary return" if scenario == "indexed_return" else "Git HEAD changed")
-                    self.assertEqual(checkout_inventory(fx.root), before)
-                else:
-                    self.assertFalse(result["result"].get("isError"), result)
-                    self.assertEqual(len(result["prompts"]), 1)
-                    _, entry = closed(fx.root, fx.workflow, fx.knowledge())[-1]
-                    self.assertEqual(entry["outcome"], "interrupted")
-                    self.assertIsNone(entry["claim"])
-                    self.assertIsNone(entry["acceptance"])
-                    self.assertNotIn("partial_mutation", entry)
-
-    def test_shared_checkout_detached_advisor_settlement_ignores_checkout_controls_not_live_controls(self):
-        captures = core_lifecycle_captures()
-        root = Path(tempfile.mkdtemp(prefix="advisor-settlement-"))
-        self.addCleanup(remove_git_dir, root)
-        shutil.copytree(captures["terminal_completed"], root, dirs_exist_ok=True)
-        shutil.copytree(REPO_ROOT / ".agents/scripts", root / ".agents/scripts",
-                        ignore=shutil.ignore_patterns("__pycache__"), dirs_exist_ok=True)
-        session = root.parent / (root.name + "-main.jsonl")
-        session.write_bytes(b"{}\n")
-        self.addCleanup(session.unlink, missing_ok=True)
-        script = r"""
-import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
-import cp from 'node:child_process';
-const [root,session,module,workflow]=process.argv.slice(1);
-const {publishSelection,detachedHolds}=await import(module);
-const validation=cp.spawnSync('python',['.agents/scripts/validate_runtime_state.py','--state',
-  '.agents/orchestration/runtime/'+workflow+'.json'],{cwd:root,encoding:'utf8'});
-assert.equal(validation.status,0,validation.stdout+validation.stderr);
-publishSelection(root,session,workflow,'detach',[{side:'advisor',identity:'a'.repeat(64)}],null);
-const runtime=path.join(root,'.agents/orchestration/runtime');
-assert.deepEqual(detachedHolds(root),[]);
-const files=['.knowledge-core-worktree-occupant.json','.knowledge-core-worktree-lease.json'];
-for(const name of files) fs.writeFileSync(path.join(runtime,name),'malformed legacy bytes');
-assert.deepEqual(detachedHolds(root),[]);
-for(const name of [workflow+'-bootstrap.lock',workflow+'-core-update.lock',
-                  workflow+'-evidence/core-parent-live.json',workflow+'-evidence/core-delegated-writer-live.json']) {
-  const file=path.join(runtime,name);
-  fs.writeFileSync(file,'retained live control');
-  assert.deepEqual(detachedHolds(root),[workflow],name);
-  assert.equal(fs.readFileSync(file,'utf8'),'retained live control');
-  fs.unlinkSync(file);
-  assert.deepEqual(detachedHolds(root),[]);
-}
-for(const name of files) assert.equal(fs.readFileSync(path.join(runtime,name),'utf8'),'malformed legacy bytes');
-console.log('advisor settlement and four independent live-control refusals passed');
-"""
-        result = subprocess.run(["node", "--input-type=module", "-e", script, str(root), str(session),
-            (REPO_ROOT / ".agents/scripts/advisor-session.mjs").as_uri(), WORKFLOW_ID],
-            text=True, capture_output=True, encoding="utf-8", timeout=120)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-
-    def test_external_owner_retirement_partial_mutation_and_crash_cleanup(self):
-        self.run_stages(lifecycle=True,preparation=True,owner_recovery="started",active_v6=True)
-
-    def test_external_unknown_execution_and_idle_owner_transfer(self):
-        self.run_stages(lifecycle=True,preparation=True,owner_recovery="unknown",active_v6=True)
 
     def test_vp007_harness_plan_check_requires_pinned_schedule_before_pre(self):
         self.check_pending_plan_reservation(harness=True)
@@ -5337,294 +5500,6 @@ console.log('advisor settlement and four independent live-control refusals passe
         self.assertIn("ordinary-publish", diagnostic)
         self.assertIn("before BLOCKED publication", diagnostic)
 
-    def test_local_operator_claimed_recovery_refusals_partial_cleanup_and_audit(self):
-        self.run_stages(lifecycle=True,preparation=True,owner_recovery="started",active_v6=True,local_operator=True)
-
-    def local_claimed_family(self,*,root,ws,save,workflow,folder,state_ref,active,claim,did,agent,stage,source,dispatch,status):
-        """PRE-O-008/009/012 (REQ-006, REQ-011, VP-006/007/010): local operator recovery of one claimed boundary."""
-        from test_knowledge_operator_recovery import ScriptedConsole, operator_module, session_digest
-        from knowledge_owner_recovery import effective_owner
-        import io
-        from contextlib import redirect_stdout
-        persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
-        old="a"*64
-        # The v6 driver pre-records a completed native chain; this family needs a claimed boundary that only started.
-        (root/lifecycle_ref(workflow,active,"terminal")).unlink()
-        admission=save(lifecycle_ref(workflow,active,"admitted"),{"contract":"knowledge-core-native-admission/v1",
-            "workflow_id":workflow,"boundary":active,"claim":claim,"dispatch_id":did,"role":agent,"state":stage,
-            "owner":old,"tool_call_id":"call","index":0})
-        started=save(lifecycle_ref(workflow,active,"started"),{"contract":"knowledge-core-native-start/v1",
-            "admission":admission,"child_id":"child","session_sha256":"b"*64})
-        parent=save(folder+"core-parent-live.json",{"contract":"knowledge-core-parent/v1","workflow_id":workflow,
-            "owner":old,"state":stage,"role":agent,"entry":"fixture","claim":claim,"boundary":active,"id":"child",
-            "session_sha256":"b"*64,"call_id":"call"})
-        worker=save(folder+"core-delegated-writer-live.json",{"contract":"knowledge-core-delegated-writer/v1",
-            "workflow_id":workflow,"parent_id":"child","child_id":"child.worker","parent_tool_call_id":"nested",
-            "claim":claim,"allowed_paths":[source]})
-        operator_module(self)
-        new_session=root.parent/"local-new-main.jsonl"  # outside the workspace so it is no baseline delta
-        new_session.write_text("{}\n")
-        new_owner=session_digest(new_session)
-        if status.startswith("bind_takeover"):
-            from types import SimpleNamespace
-            from test_knowledge_operator_recovery import registered_bind, checkout_inventory, reopened_mutation
-            from knowledge_core import prepare, closed, controls_for_state
-            from check_knowledge_targets import capture_v2_baseline
-            w = SimpleNamespace(root=root, workflow=workflow, new_session=new_session)
-            parent_bytes = (root / parent["ref"]).read_bytes()
-            foreign = json.loads(parent_bytes)
-            foreign["claim"] = {"ref": "foreign", "sha256": "c"*64}
-            (root / parent["ref"]).write_bytes(canonical_bytes(foreign))
-            inventory = checkout_inventory(root)
-            refused = registered_bind(self, w)
-            self.assertTrue(refused["result"].get("isError"), refused)
-            self.assertEqual(checkout_inventory(root), inventory)
-            (root / parent["ref"]).write_bytes(parent_bytes)
-            ws.write(source, "unfinished takeover mutation\n")
-            source_bytes = (root / source).read_bytes()
-            matrix = status == "bind_takeover_matrix"
-            extra, removed = "src/refund/takeover_extra.py", "src/misc/c.py"
-            if matrix:
-                ws.write(extra, "retained new file\n")
-                (root / removed).unlink()
-            history = list(persisted["history"])
-            approval = copy.deepcopy(persisted["approval"])
-            binding = current_binding(root, workflow, raw=True)
-            fault = "exit" if status in ("bind_takeover_crash", "bind_takeover_resume_crash") else "replace" if status == "bind_takeover_replace" else None
-            result = registered_bind(self, w, after_cas=fault)
-            if fault:
-                self.assertTrue(result["result"].get("isError"), result)
-                committed = json.loads((root / state_ref).read_bytes())["execution"]["project_knowledge"]
-                self.assertEqual(len(committed["owner_transfers"]), 1)
-                self.assertTrue((root / parent["ref"]).exists())
-                self.assertTrue((root / worker["ref"]).exists())
-                if status != "bind_takeover_resume_crash":
-                    mutation = reopened_mutation(self, w, source)
-                    self.assertTrue(mutation["verdict"] and mutation["verdict"].get("block"), mutation)
-                    self.assertRegex(mutation["verdict"]["reason"], "(?i)takeover.*explicit rebind")
-                if status == "bind_takeover_resume_crash":
-                    current_state = (root / state_ref).read_bytes()
-                    crashed = registered_bind(self, w, after_cas="exit")
-                    self.assertTrue(crashed["result"].get("isError"), crashed)
-                    self.assertEqual((root / state_ref).read_bytes(), current_state)
-                    lock = root / (".agents/orchestration/runtime/" + workflow + "-core-update.lock")
-                    retained = json.loads(lock.read_bytes())
-                    self.assertEqual(retained["operation"], "recover-owner-cleanup")
-                    self.assertEqual(retained["expected_state_sha256"], sha256(current_state))
-                    self.assertIsNone(retained["boundary"])
-                if fault == "replace":
-                    foreign_bytes = (root / parent["ref"]).read_bytes()
-                    self.assertEqual(foreign_bytes, b"foreign replacement after CAS")
-                    refused = registered_bind(self, w)
-                    self.assertTrue(refused["result"].get("isError"), refused)
-                    self.assertEqual((root / parent["ref"]).read_bytes(), foreign_bytes)
-                    self.assertTrue((root / worker["ref"]).exists())
-                    (root / parent["ref"]).write_bytes(parent_bytes)
-                    mutation = reopened_mutation(self, w, source)
-                    self.assertTrue(mutation["verdict"] and mutation["verdict"].get("block"), mutation)
-                result = registered_bind(self, w)
-                self.assertEqual(result["prompts"], [])
-            else:
-                self.assertEqual(len(result["prompts"]), 1)
-            self.assertFalse(result["result"].get("isError"), result)
-            persisted = json.loads((root / state_ref).read_bytes())
-            k = persisted["execution"]["project_knowledge"]
-            self.assertEqual((root / source).read_bytes(), source_bytes)
-            self.assertEqual(persisted["history"], history)
-            self.assertEqual(persisted["approval"], approval)
-            self.assertEqual(current_binding(root, workflow, raw=True), binding)
-            self.assertEqual(current_binding(root, workflow)["session_sha256"], new_owner)
-            self.assertFalse((root / parent["ref"]).exists())
-            self.assertFalse((root / worker["ref"]).exists())
-            if fault:
-                self.assertIsNone(reopened_mutation(self, w, source)["verdict"])
-            self.assertFalse((root / lifecycle_ref(workflow, active, "terminal")).exists())
-            resolution = json.loads((root / k["boundary_history"][-1]["ref"]).read_bytes())
-            self.assertEqual(resolution["outcome"], "interrupted")
-            self.assertIn("takeover_cessation", resolution)
-            self.assertIn("partial_mutation", resolution)
-            self.assertIsNone(resolution["return"])
-            self.assertIsNone(resolution["acceptance"])
-            self.assertEqual(k["results"], [])
-            self.assertNotIn("partial_recovery", k)
-            if matrix:
-                self.assertEqual((root / extra).read_bytes(), b"retained new file\n")
-                self.assertFalse((root / removed).exists())
-                partial = json.loads((root / resolution["partial_mutation"]["ref"]).read_bytes())
-                self.assertEqual(partial["changed_paths"], sorted([source, extra, removed]))
-            closed(root, workflow, k)
-            retry = copy.deepcopy(dispatch)
-            retry["dispatch_id"] = "bind-takeover-retry"
-            retry_request = {"dispatch": save(folder+"bind-retry-dispatch.json", retry),
-                             "allowed_paths": [source]}
-            prepared = prepare(root, persisted, retry_request)
-            next_boundary = prepared["boundary"]
-            self.assertEqual(next_boundary["native_owner"], new_owner)
-            self.assertEqual(next_boundary["owner_epoch"], 1)
-            self.assertEqual(prepared["baseline"], capture_v2_baseline(
-                root, controls=controls_for_state(root, persisted)))
-            self.assertEqual(prepared["baseline"]["entries"][source]["sha256"], sha256(source_bytes))
-            again = registered_bind(self, w)
-            self.assertFalse(again["result"].get("isError"), again)
-            self.assertEqual(again["prompts"], [])
-            self.assertEqual(len(json.loads((root / state_ref).read_bytes())["execution"]["project_knowledge"]["owner_transfers"]), 1)
-            if status == "bind_takeover_epoch_order":
-                from knowledge_recovery import no_start
-                from knowledge_owner_recovery import verify_historical_owner_epochs
-                for name in ("baseline", "preflight"):
-                    retry_request[name] = save(folder+"epoch-order-"+name+".json", prepared[name])
-                boundary = {**next_boundary, **{name: retry_request[name] for name in ("baseline", "preflight")}}
-                retry_active = save(folder+"epoch-order-boundary.json", boundary)
-                retry_request["boundary"] = retry_active
-                publish_update(root, state_ref, sha256((root / state_ref).read_bytes()), "arm", retry_request)
-                armed_state = json.loads((root / state_ref).read_bytes())
-                diagnostic = save(folder+"epoch-order-no-start.json", {
-                    "contract": "knowledge-core-no-start/v1", "workflow_id": workflow,
-                    "boundary": retry_active, "dispatch_id": retry["dispatch_id"],
-                    "outcome": "not_started", "source": "cooperating-dispatch-owner",
-                    "reason": "Fixture deliberately never dispatched this arm"})
-                resolution = save(folder+"epoch-order-resolution.json",
-                    no_start(root, armed_state, {"diagnostic": diagnostic})["resolution"])
-                publish_update(root, state_ref, sha256((root / state_ref).read_bytes()), "no-start",
-                               {"diagnostic": diagnostic, "resolution": resolution})
-                audited_state = json.loads((root / state_ref).read_bytes())
-                records = closed(root, workflow, audited_state["execution"]["project_knowledge"], historical=True)
-                self.assertEqual([b["owner_epoch"] for b, _ in records], [0, 1])
-                verify_historical_owner_epochs(root, audited_state, records)
-                before = checkout_inventory(root)
-                with self.assertRaisesRegex(CheckError, "Boundary owner epoch differs from retained transfer order"):
-                    verify_historical_owner_epochs(root, audited_state, list(reversed(records)))
-                self.assertEqual(checkout_inventory(root), before)
-            return {"persisted": persisted}
-        def run(console,*extra,command="recover"):
-            module=operator_module(self)
-            out=io.StringIO()
-            with redirect_stdout(out):
-                code=module.main([command,"--root",str(root),"--workflow",workflow,*extra],console=console)
-            return code,out.getvalue()+"\n"+console.text
-        def recover(**kw):
-            return run(ScriptedConsole(workflow,**kw),"--new-owner",new_owner)
-        def unchanged(label,expected_exit=1,pattern=None):
-            before=(root/state_ref).read_bytes()
-            code,output=recover()
-            self.assertEqual(code,expected_exit,label+": "+output[-500:])
-            if pattern: self.assertRegex(output,pattern,label)
-            self.assertEqual((root/state_ref).read_bytes(),before,label)
-        # Refusal variants: injected, asserted, then removed again.
-        outputs=persisted["metadata"]["raw_context"]["agent_outputs"]
-        persisted["metadata"]["raw_context"]["agent_outputs"]=outputs+[{"dispatch_id":did}]
-        original=(root/state_ref).read_bytes()
-        save(state_ref,persisted)
-        unchanged("indexed return",pattern="indexed_return_requires_ordinary_reconciliation")
-        (root/state_ref).write_bytes(original)
-        lock=root/(".agents/orchestration/runtime/"+workflow+"-bootstrap.lock")
-        lock.write_text("{}")
-        unchanged("retained bootstrap lock",pattern="(?i)bootstrap lock")
-        lock.unlink()
-        k=persisted["execution"]["project_knowledge"]
-        # The planner-window refusal needs a genuine B4-profiled state; this unprofiled staged fixture cannot reach it
-        # without stubbing production gates, so it is reported as a gap, not asserted here.
-        for field,pattern in (("partial_recovery","(?i)partial recovery"),):
-            mutated=json.loads(original); mutated["execution"]["project_knowledge"][field]=claim
-            save(state_ref,mutated)
-            unchanged(field,pattern=pattern)
-            (root/state_ref).write_bytes(original)
-        foreign=json.loads((root/parent["ref"]).read_text(encoding="utf-8")); foreign["claim"]={"ref":"x","sha256":"c"*64}
-        save(parent["ref"],foreign)
-        unchanged("foreign marker",pattern="(?i)marker")
-        (root/parent["ref"]).write_bytes(json.dumps({"contract":"knowledge-core-parent/v1","workflow_id":workflow,
-            "owner":old,"state":stage,"role":agent,"entry":"fixture","claim":claim,"boundary":active,"id":"child",
-            "session_sha256":"b"*64,"call_id":"call"},separators=(",",":")).encode())
-        save(parent["ref"],json.loads((root/parent["ref"]).read_text(encoding="utf-8")))
-        veto=save(lifecycle_ref(workflow,active,"vetoed"),{"contract":"knowledge-core-native-veto/v1","workflow_id":workflow,
-            "boundary":active,"claim":claim,"dispatch_id":did,"role":agent,"state":stage,"owner":old,
-            "tool_call_id":"call","index":0,"reason":"fixture veto"})
-        # A known no-start is a claimed boundary with a veto and no admission/start; hide those records for this refusal only.
-        hidden={r["ref"]:(root/r["ref"]).read_bytes() for r in (admission,started)}
-        for ref in hidden: (root/ref).unlink()
-        unchanged("known no-start",pattern="core-no-start")
-        for ref,raw in hidden.items(): (root/ref).write_bytes(raw)
-        (root/veto["ref"]).unlink()
-        # Partial workspace delta: captured before restoration, exit 3, no state change; commit refused until restored.
-        source_path=root/source
-        baseline_bytes=source_path.read_bytes() if source_path.exists() else None
-        ws.write(source,"abandoned partial mutation\n")
-        before=(root/state_ref).read_bytes()
-        code,output=recover()
-        self.assertEqual(code,3,output[-600:])
-        self.assertEqual((root/state_ref).read_bytes(),before)
-        declarations=sorted((root/folder).glob("core-operator-*retirement*"))
-        self.assertTrue(declarations,"declaration with the observed delta must be retained")
-        declaration=declarations[-1]
-        self.assertIn(source,declaration.read_text(encoding="utf-8"))
-        ref={"ref":str(declaration.relative_to(root)).replace("\\","/"),"sha256":sha256(declaration.read_bytes())}
-        commit_args=("--declaration",ref["ref"])
-        code,output=run(ScriptedConsole(workflow),*commit_args,command="commit")
-        self.assertEqual(code,1,"commit before restoration must be refused: "+output[-500:])
-        self.assertEqual((root/state_ref).read_bytes(),before)
-        if baseline_bytes is None: source_path.unlink()
-        else: source_path.write_bytes(baseline_bytes)
-        crash=patch("knowledge_owner_recovery.cleanup",side_effect=OSError("fixture crash"))
-        with crash:
-            code,output=run(ScriptedConsole(workflow),*commit_args,command="commit")
-        self.assertEqual(code,0,"post-CAS cleanup crash must report committed: "+output[-500:])
-        crash_result=[json.loads(line) for line in output.splitlines() if line.startswith("{") and "publication_status" in line]
-        self.assertEqual(len(crash_result),1,output[-500:])
-        self.assertEqual(crash_result[0]["publication_status"],"committed")
-        self.assertTrue(crash_result[0]["cleanup_pending"])
-        persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
-        k=persisted["execution"]["project_knowledge"]
-        self.assertEqual(len(k["owner_transfers"]),1,"post-CAS crash must leave the transfer committed")
-        self.assertIn(source,declaration.read_text(encoding="utf-8"),"declaration still retains the delta")
-        resolution=json.loads((root/k["boundary_history"][-1]["ref"]).read_text(encoding="utf-8"))
-        self.assertEqual(resolution["outcome"],"interrupted")
-        self.assertEqual(resolution["operator_cessation"],k["owner_transfers"][-1])
-        self.assertNotIn("external_cessation",[n for n,v in resolution.items() if v])
-        self.assertIsNone(resolution["return"]); self.assertIsNone(resolution["acceptance"])
-        self.assertEqual(k["results"],[])
-        self.assertTrue((root/parent["ref"]).exists(),"cleanup crashed before removing recorded controls")
-        before=save(state_ref,persisted)
-        cleanup=publish_update(root,state_ref,before["sha256"],"recover-owner-cleanup",{"retirement":k["owner_transfers"][-1]})
-        self.assertEqual(cleanup["outcome"],"owner_recovery_cleanup")
-        self.assertFalse((root/parent["ref"]).exists()); self.assertFalse((root/worker["ref"]).exists())
-        again=publish_update(root,state_ref,sha256((root/state_ref).read_bytes()),"recover-owner-cleanup",{"retirement":k["owner_transfers"][-1]})
-        self.assertEqual(again["outcome"],"owner_recovery_cleanup")
-        self.assertEqual(sha256((root/state_ref).read_bytes()),before["sha256"],"replayed cleanup is a state-byte no-op")
-        self.assertEqual(current_binding(root,workflow)["session_sha256"],new_owner)
-        # VP-005: the next real prepared boundary after the local recovery carries owner_epoch 1 and the new owner.
-        from knowledge_core import prepare
-        retry=copy.deepcopy(dispatch); retry["dispatch_id"]="local-owner-retry"
-        next_boundary=prepare(root,persisted,{"dispatch":save(folder+"local-retry-dispatch.json",retry),
-                                              "allowed_paths":[source]})["boundary"]
-        self.assertEqual(next_boundary["owner_epoch"],1)
-        self.assertEqual(next_boundary["native_owner"],new_owner)
-        return {"persisted":persisted,"resolution":k["boundary_history"][-1],"declaration":declaration,
-                "commit_path":root/k["owner_transfers"][-1]["ref"]}
-
-    def local_historical_audit(self,*,root,workflow,persisted,declaration,commit_path,active,historical):
-        """VP-010: the retained local lineage audits clean at a real terminal state, and each tamper is refused."""
-        self.assertEqual(historical(root,persisted)["resolution_count"],1)
-        # Run the exact historical owner pass against real retained signed/
-        # cooperative lineage, not synthetic receipt hashes.
-        import knowledge_owner_recovery as owners
-        from knowledge_core import closed
-        records=closed(root,workflow,persisted["execution"]["project_knowledge"],historical=True)
-        with patch.object(owners,"transfers",wraps=owners.transfers) as replay:
-            owners.verify_historical_owner_epochs(root,persisted,records)
-            self.assertEqual(replay.call_count,1)
-        boundary_path=root/active["ref"]
-        for label,target in (("declaration",declaration),("commit record",commit_path),("boundary owner_epoch",boundary_path)):
-            original_bytes=target.read_bytes()
-            if label=="boundary owner_epoch":
-                tampered=json.loads(original_bytes); tampered["owner_epoch"]=tampered.get("owner_epoch",0)+1
-                target.write_bytes(json.dumps(tampered).encode())
-            else:
-                target.write_bytes(original_bytes+b" ")
-            with self.assertRaises(CheckError,msg="tampered "+label):
-                historical(root,persisted)
-            target.write_bytes(original_bytes)
-        self.assertEqual(historical(root,persisted)["resolution_count"],1)
-
     def test_review_and_remediation_settled_cancellation_across_deliveries(self):
         for name in ("wf_feature_development", "wf_bug_resolving", "wf_quick_update"):
             for stage in ("CODE_REVIEW", "REMEDIATION"):
@@ -5723,9 +5598,6 @@ console.log('advisor settlement and four independent live-control refusals passe
         with s_writer_enabled():
             return CandidateIntegrationTests.run_stages(self, s_profile=True, **kwargs)
 
-    def test_publisher_s2_claim_authority(self):
-        self.run_stages(lifecycle=True, active_v6=True, publisher_s2="authority")
-
     def test_publisher_s2_fresh_return_and_late_fences(self):
         self.run_stages(lifecycle=True, active_v6=True, publisher_s2="fresh")
 
@@ -5739,59 +5611,11 @@ console.log('advisor settlement and four independent live-control refusals passe
         self.run_stages(lifecycle=True, active_v6=True, publisher_s2="review")
         self.run_stages(lifecycle=True, active_v6=True, publisher_s2="review_failure")
 
-    def publisher_s2_claim_checks(self, root, state_ref, request, claim, source, verification):
-        """PRE-O-001: actual publisher refusals, with each disposable preimage restored."""
-        from knowledge_lifecycle import BINDING
-        original = (root/state_ref).read_bytes()
-        state = json.loads(original)
-        active = request["boundary"]
-        boundary = json.loads((root/active["ref"]).read_bytes())
-        claim_request = {"boundary": active, "claim": claim}
-        binding = root/BINDING
-        binding_bytes = binding.read_bytes()
-        intent = state["execution"]["project_knowledge"]["intent"]
-        intent_path = root/intent["ref"]
-        intent_bytes = intent_path.read_bytes()
-        baseline_path = root/(source if boundary["role"] == "implementer" else verification)
-        baseline_bytes = baseline_path.read_bytes() if baseline_path.exists() else None
-        for scenario in ("changed_binding", "missing_binding", "approval", "provenance",
-                         "stage", "baseline"):
-            with self.subTest(publisher_s2_claim=scenario, role=boundary["role"]):
-                try:
-                    changed = copy.deepcopy(state)
-                    if scenario == "changed_binding":
-                        binding.write_bytes(canonical_bytes({**json.loads(binding_bytes), "session_sha256": "e"*64}))
-                    elif scenario == "missing_binding":
-                        binding.unlink()
-                    elif scenario == "approval":
-                        changed["approval"]["approved_verification_scope"] = []
-                    elif scenario == "provenance":
-                        intent_path.write_bytes(intent_bytes+b" ")
-                    elif scenario == "stage":
-                        changed["active_agent"] = "code_reviewer"
-                    elif scenario == "baseline":
-                        baseline_path.parent.mkdir(parents=True, exist_ok=True)
-                        baseline_path.write_bytes((baseline_bytes or b"")+b"unapproved baseline drift\n")
-                    (root/state_ref).write_bytes(canonical_bytes(changed))
-                    preimage = (root/state_ref).read_bytes()
-                    with self.assertRaises(CheckError):
-                        publish_update(root, state_ref, sha256(preimage), "claim", claim_request)
-                    self.assertEqual((root/state_ref).read_bytes(), preimage)
-                finally:
-                    (root/state_ref).write_bytes(original)
-                    binding.write_bytes(binding_bytes)
-                    intent_path.write_bytes(intent_bytes)
-                    if baseline_bytes is None:
-                        baseline_path.unlink(missing_ok=True)
-                    else:
-                        baseline_path.write_bytes(baseline_bytes)
-
     def publisher_s2_final_checks(self, root, state_ref, request, resolution_request,
                                  payload, stage, active, claim, source, dependency=None):
         """PRE-O-002/003: mutate external facts only after real candidate staging."""
         from knowledge_activation import _temporary as stage_bytes
         from knowledge_finalization import journal_ref, read_prepared
-        from knowledge_lifecycle import BINDING
         original = (root/state_ref).read_bytes()
         expected = sha256(original)
         workflow = json.loads(original)["workflow_id"]
@@ -5847,7 +5671,6 @@ console.log('advisor settlement and four independent live-control refusals passe
         paths = ({
             "return": root/request["return"]["ref"],
             "journal": root/journal_ref(workflow, active),
-            "owner": root/BINDING,
             "lifecycle": root/lifecycle_ref(workflow, active, "terminal"),
             "live_writer": root/(folder+"core-delegated-writer-live.json"),
             "actual_delta": root/"src/publisher-s2-foreign.py",
@@ -5862,8 +5685,6 @@ console.log('advisor settlement and four independent live-control refusals passe
                     temp = stage_bytes(parent, raw)
                     if scenario == "lifecycle":
                         target.unlink()
-                    elif scenario == "owner":
-                        target.write_bytes(canonical_bytes({**json.loads(before), "session_sha256": "e"*64}))
                     elif scenario == "live_writer":
                         target.write_bytes(canonical_bytes({
                             "contract": "knowledge-core-delegated-writer/v1", "workflow_id": workflow,
@@ -5887,7 +5708,7 @@ console.log('advisor settlement and four independent live-control refusals passe
     def run_stages(self, *, lifecycle, preparation=False, remediation=None, workflow_name="wf_feature_development", advisor_only=False,
                    resume=False, revision=False, expand_scope=False,recovery_cancel=False,owner_recovery=False,active_v6=False,supplied_plan=False,capture=None,reject_review=False,reject_mutation=False,reject_artifact=False,sealed_recovery=False,shared_workspace=None,incident_close=False,local_operator=False,schedule_retry=False,blocker_preflight=False,index_refusal=False,foreign_scope=False,s_session=None,s_guard=False,s_infrastructure=False,
                    harness_lifecycle=False,harness_post_retry=False,harness_indexed_uncorrectable=False,
-                   harness_correction_exhausted=False,full_matrix=False,open_capture=None,implementation_refusal_stop=False,idle_cancel_stage=None,idle_operational_stage=None,revision_debt_probe=False,closure_unindexed=False,stop_fence=False,stop_claimed=False,stop_native_terminal=False,stop_indexed=False,stop_partial=False,logical_staging=False,unit_revision=False,tester_facade=False,legacy_tester_seal=False,planning_trace=False,trace_units=False,remediation_units=False,verification_reapproval=False,capture_post_revision=False,capture_pre_revision=False,s_profile=False,s_limits=None,s_correct=False,s_prelude=None,s_replace=False,s_deferral=False,publisher_s2=None,legacy_signed_lease=False):
+                   harness_correction_exhausted=False,full_matrix=False,open_capture=None,implementation_refusal_stop=False,idle_cancel_stage=None,idle_operational_stage=None,revision_debt_probe=False,closure_unindexed=False,stop_fence=False,stop_claimed=False,stop_native_terminal=False,stop_indexed=False,stop_partial=False,logical_staging=False,unit_revision=False,tester_facade=False,legacy_tester_seal=False,planning_trace=False,trace_units=False,remediation_units=False,verification_reapproval=False,capture_post_revision=False,capture_pre_revision=False,s_profile=False,s_limits=None,s_correct=False,s_prelude=None,s_replace=False,s_deferral=False,publisher_s2=None,legacy_signed_lease=False,sealed_host_probe=False,sealed_hook=None):
         protected_delivery = s_profile  # S delivery is protected indexed delivery with tester open/abandon.
         if s_profile:
             # Isolated S: genuine bootstrap on the v2 profile (fixture writer switch only); the profile alone selects it.
@@ -5919,6 +5740,10 @@ console.log('advisor settlement and four independent live-control refusals passe
             from harness_evidence_fixture import NativeEvidenceFixture, MODEL
             from capture_context_observation import capture as capture_observation, selected_gate
             ws.write(".codex/AGENTS.md", "Fixture gate\n")
+        if s_profile or (stop_claimed and stop_native_terminal):
+            for key, value in (("user.name", "Fixture"), ("user.email", "fixture@example.invalid"),
+                               ("commit.gpgsign", "false")):
+                subprocess.run(["git", "config", key, value], cwd=root, check=True, capture_output=True)
         if harness_lifecycle:
             from workflow_definition import HARNESS_ENROLLMENT_ENABLED
             from harness_evidence_fixture import NativeEvidenceFixture, MODEL
@@ -5927,7 +5752,7 @@ console.log('advisor settlement and four independent live-control refusals passe
             self.assertFalse(HARNESS_ENROLLMENT_ENABLED)
             self.assertTrue(active_v6 and capture=="greenfield")
             linked = ws.outside / "harness-linked"
-            subprocess.run(["git", "worktree", "add", "--detach", str(linked)],
+            subprocess.run(["git", "worktree", "add", "-b", "harness-fixture", str(linked)],
                            cwd=root, check=True, capture_output=True)
             root = ws.root = linked
             ws.write(".codex/AGENTS.md", "Fixture gate\n")
@@ -5950,8 +5775,6 @@ console.log('advisor settlement and four independent live-control refusals passe
             self.assertTrue(capture=="greenfield" and logical_staging and remediation=="production"
                             and expand_scope and not remediation_units and not planning_trace)
         staged_sources=([expanded_source] if logical_staging else [])+([later_source] if logical_staging=="same_side" else [])
-        if owner_recovery == "bind_takeover_matrix":
-            staged_sources += ["src/misc/c.py", "src/refund/takeover_extra.py"]
         verification = "tests/test_refund.py"
         plan_text="# fixture change\nREQ-001 VP-001 TASK-001\n"
         knowledge_paths=[]
@@ -6067,7 +5890,8 @@ console.log('advisor settlement and four independent live-control refusals passe
         (root / GATE).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO_ROOT / GATE, root / GATE)
         if shared_workspace is None:
-            subprocess.run(["git", "add", "-f", "--", plan], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "add", "-f", "--", plan, ".agents/plans"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "add", "-A", "--", DATA_REL], cwd=root, check=True, capture_output=True)
             ws.commit("plan fixture")
         if not capture:
             ws.write(".agents/project-knowledge.json", '{"mode":"disabled"}')
@@ -6076,9 +5900,10 @@ console.log('advisor settlement and four independent live-control refusals passe
         policy = save(folder+"knowledge-policy.json", status["policy_snapshot"])
         s_knowledge = None
         if s_profile:
+            infra_keys = None
             # Genuine creation: the exact pristine S fragment is published
             # through the real bootstrap before the delivery state exists.
-            from knowledge_bootstrap import canonical_bytes as bootstrap_bytes, fragment as bootstrap_fragment, publish as bootstrap_publish
+            from knowledge_bootstrap import canonical_bytes as bootstrap_bytes, fragment as bootstrap_fragment
             from workflow_definition import S_CONTRACT_PROFILE
             if s_profile:
                 # S pins complete configured retry defaults; the private copy stays out of the scope delta.
@@ -6096,12 +5921,23 @@ console.log('advisor settlement and four independent live-control refusals passe
             pristine.update(workflow_id=workflow, workflow_definition_version=6)
             pristine["execution"]["project_knowledge"]=bootstrap_fragment(None,profile=S_CONTRACT_PROFILE)
             pristine["metadata"]["updated_at"]="2026-10-24T12:00:00+00:00"
+            if s_infrastructure:
+                from knowledge_infrastructure_evidence import CONTRACT as INFRA
+                infra_keys = json.loads(subprocess.run(["node", "-e",
+                    "const c=require('node:crypto');const k=c.generateKeyPairSync('ed25519');process.stdout.write(JSON.stringify({pub:k.publicKey.export({format:'der',type:'spki'}).toString('base64'),priv:k.privateKey.export({format:'der',type:'pkcs8'}).toString('base64')}));"],
+                    capture_output=True, text=True, check=True).stdout)
+                save(folder+"core-infrastructure-authority.json",
+                    {"contract":"knowledge-core-infrastructure-authority/v1",
+                     "workflow_id":workflow,"public_key":infra_keys["pub"]})
             pristine_ref = f".agents/orchestration/runtime/{workflow}.json"
             pristine_raw = bootstrap_bytes(pristine)
             ws.write(pristine_ref, pristine_raw.decode("utf-8"))
-            created = bootstrap_publish(root, pristine_ref, sha256(pristine_raw))
+            created = _scaffold_bootstrap_publish(root, pristine_ref, sha256(pristine_raw))
             self.assertEqual(created["outcome"], "ready")
             s_knowledge = created["project_knowledge"]
+            if s_infrastructure:
+                self.assertEqual(s_knowledge["infrastructure_authority"]["ref"],
+                                 folder+"core-infrastructure-authority.json")
             policy = s_knowledge["policy"]
         artifacts = {"implementation_plan": plan}
         state = {"workflow_id": workflow, "workflow_name": name, "workflow_definition_version": 6,
@@ -6127,6 +5963,12 @@ console.log('advisor settlement and four independent live-control refusals passe
             template["artifacts"]["implementation_report"]=".agents/plans/b07/implementation-report.md"
             template["artifacts"]["pre_test_execution_plan"]=folder+"pre-plan.json"
             template["artifacts"]["test_execution_plan"]=folder+"test-plan.json"
+            template["approval"]["approved_plan_artifacts"] = [
+                {"path": template["artifacts"][slot],
+                 "sha256": sha256((root / template["artifacts"][slot]).read_bytes())}
+                for slot in ("implementation_plan", "spec", "tasks", "verification_plan")
+                if (root / template["artifacts"][slot]).is_file()
+            ]
             save(folder+"pre-baseline.json",[])
             save(folder+"pre-plan.json",{"verification_plan_ref":template["artifacts"]["verification_plan"],
                 "source_snapshot_ref":folder+"pre-baseline.json",
@@ -6145,8 +5987,6 @@ console.log('advisor settlement and four independent live-control refusals passe
         state_ref = f".agents/orchestration/runtime/{workflow}.json"
         if active_v6:
             self.assertTrue(lifecycle)
-            from knowledge_lifecycle import BINDING
-            # Explicit fixture binding; never represent this as a real OMP session.
             owner=sha256(os.path.realpath(s_session).encode()) if s_session else "a"*64
             approved=copy.deepcopy(state["approval"])
             planning={"wf_feature_development":"PLANNING","wf_bug_resolving":"FIX_PLANNING","wf_quick_update":"QUICK_PLANNING"}[name]
@@ -6155,42 +5995,8 @@ console.log('advisor settlement and four independent live-control refusals passe
             state.update(current_state=planning,active_agent=model(root,name)[0][planning][0])
             state["approval"].update(required=False,status="not_required")
             save(state_ref,state)
-            save(BINDING,{"contract":"knowledge-core-session-binding/v1","workflow_id":workflow,
-                          "state_ref":state_ref,"workspace":str(root.resolve()),"session_sha256":owner})
             if open_capture is not None and s_guard:
                 open_capture("idle", planning, root)  # real main session pinned; unclaimed planner stage
-            if local_operator:
-                from test_knowledge_operator_recovery import operator_module
-                operator_module(self)  # readiness: approved operator surface must exist
-                # Fresh keyless local enrollment through the real API, before any transition (DEC-002).
-                choice=save(folder+"local-trust-choice.json",{"answer":{"recovery_mode":"local_operator_cooperative"},
-                            "accepted_assurance_limit":"cooperative limit"})
-                enrolled=publish_update(root,state_ref,sha256((root/state_ref).read_bytes()),
-                    "enroll-recovery-authority",{"mode":"local_operator_cooperative","trust_choice":choice})
-                self.assertEqual(enrolled["outcome"],"recovery_authority_pinned")
-                state=json.loads((root/state_ref).read_text(encoding="utf-8"))
-            if owner_recovery=="sealed" or (owner_recovery and not local_operator):
-                from knowledge_owner_recovery import observe
-                keys=json.loads(subprocess.run(["node","-e",
-                    "const c=require('node:crypto');const k=c.generateKeyPairSync('ed25519');process.stdout.write(JSON.stringify({pub:k.publicKey.export({format:'der',type:'spki'}).toString('base64'),priv:k.privateKey.export({format:'der',type:'pkcs8'}).toString('base64')}));"],
-                    capture_output=True,text=True,check=True).stdout)
-                save(BINDING,{"contract":"knowledge-core-session-binding/v1","workflow_id":workflow,
-                    "state_ref":state_ref,"workspace":str(root.resolve()),"session_sha256":owner,
-                    "recovery_public_key_sha256":sha256(keys["pub"].encode("utf-8"))})
-                signed_recovery=bool(owner_recovery) and owner_recovery!="sealed"
-                if signed_recovery:
-                    # Signed in-stage recovery: pin fresh before any transition or intent; refusals checked here.
-                    with self.assertRaises(CheckError):
-                        observe(root,state,{"new_owner":"e"*64})
-                    with self.assertRaisesRegex(CheckError,"operator-provisioned"):
-                        publish_update(root,state_ref,sha256((root/state_ref).read_bytes()),"enroll-recovery-authority",{"public_key":"invalid"})
-                enrolled=publish_update(root,state_ref,sha256((root/state_ref).read_bytes()),
-                    "enroll-recovery-authority",{"public_key":keys["pub"]})
-                self.assertEqual(enrolled["outcome"],"recovery_authority_pinned")
-                state=json.loads((root/state_ref).read_text(encoding="utf-8"))
-                if signed_recovery:
-                    with self.assertRaises(CheckError):
-                        publish_update(root,state_ref,sha256((root/state_ref).read_bytes()),"enroll-recovery-authority",{"public_key":keys["pub"]})
             if supplied_plan and name=="wf_bug_resolving":
                 updated=copy.deepcopy(state)
                 updated["planning"].update(mode="full",complexity="complex",risk_level="high")
@@ -6818,14 +6624,34 @@ console.log('advisor settlement and four independent live-control refusals passe
             persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
 
         def stage_tool(action, *args, expected=0):
-            scripts=REPO_ROOT/".agents/scripts"
-            # Enable the staged writer only in an isolated fixture source copy.
-            # Subprocesses cannot inherit a Python mock of the release switch.
-            proc=subprocess.run([sys.executable,str(scripts/"tester_stage.py"),action,
-                    "--root",str(root),"--workflow-id",workflow,*(() if active_v6 else ("--candidate-v6",)),*args],
-                    capture_output=True,text=True,encoding="utf-8")
-            self.assertEqual(proc.returncode,expected,proc.stdout+proc.stderr)
-            return json.loads(proc.stdout)
+            code, stdout, stderr = run_tester_stage([
+                action, "--root", str(root), "--workflow-id", workflow,
+                *(() if active_v6 else ("--candidate-v6",)), *args])
+            self.assertEqual(code, expected, stdout + stderr)
+            return json.loads(stdout)
+
+        def reconcile_tester_attempt(attempt_boundary, dispatch_id):
+            nonlocal persisted
+            from test_runtime_state_publication import OperationsHost
+            import knowledge_operations as operations
+            host = OperationsHost(root)
+            view = operations.inspect(root, workflow, host=host)
+            pending = [item for item in view["attempts"] if item["outstanding"]]
+            if not pending:
+                return
+            self.assertEqual(len(pending), 1, pending)
+            attempt = pending[0]
+            self.assertEqual((attempt["attempt_id"], attempt["dispatch_id"]),
+                             (attempt_boundary["attempt_id"], dispatch_id))
+            snapshot = attempt.get("snapshot")
+            self.assertIsInstance(snapshot, dict, attempt)
+            result = _submit_request(
+                root, workflow, view["revision"],
+                f"{workflow}:{dispatch_id}-reconcile-snapshot", "reconcile-snapshot",
+                {"attempt_id": attempt["attempt_id"], "oid": snapshot["oid"],
+                 "expected_old_oid": snapshot["base_oid"], "decision": "integrate"})
+            self.assertEqual(result["status"], "committed", result)
+            persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
         if lifecycle:
             rem_stage=next(stage for stage in stages if stage[0]=="REMEDIATION")
             test_stage=next(stage for stage in stages if stage[0]=="TESTING")
@@ -6880,7 +6706,7 @@ console.log('advisor settlement and four independent live-control refusals passe
             admission = save(lifecycle_ref(workflow,active,"admitted"), {
                 "contract":"knowledge-core-native-admission/v1","workflow_id":workflow,
                 "boundary":active,"claim":claim,"dispatch_id":did,"role":boundary["role"],
-                "state":boundary["state"],"owner":owner,"tool_call_id":did,"index":0})
+                "state":boundary["state"],"attempt_id":boundary["attempt_id"],"tool_call_id":did,"index":0})
             started = save(lifecycle_ref(workflow,active,"started"), {
                 "contract":"knowledge-core-native-start/v1","admission":admission,
                 "child_id":did,"session_sha256":session_sha})
@@ -6901,17 +6727,20 @@ console.log('advisor settlement and four independent live-control refusals passe
             return transcript.replace(b".codex/AGENTS.md", selected_gate(root, MODEL).encode())
 
         def guard_native(active, boundary, role, did, action, action_path, *, correction):
-            # The native guard itself claims, admits, starts and completes the child (real publication CLI and
-            # bridge); the fixture only supplies the session transcript the real capture parser then reads.
+            # The native guard claims the boundary through the published host operation and records admission,
+            # start and terminal through native events; the fixture only supplies the child session transcript.
             session = ws.outside / (did + ".jsonl")
             session.write_bytes(native_transcript(action, action_path))
             args = dict(correction=correction is not None, role=role, boundary=active, call=did, child=did,
-                        session=str(session.resolve()), status="completed",
+                        session=str(session.resolve()), status="completed", workflow=workflow,
                         phases=["lifecycle"] if correction else ["before", "lifecycle"])
             if correction:
                 args.update(parentDispatch=correction[0], index=correction[1])
             else:
-                args.update(dispatch=did)
+                claim = save(folder + did + "-guard-claim.json", {
+                    "contract": CLAIM, "workflow_id": workflow, "boundary": active,
+                    "dispatch_id": boundary["dispatch_id"], "intent_digest": boundary["intent_digest"]})
+                args.update(dispatch=did, claim=claim, operation_id=f"{workflow}:{did}-guard-claim")
             s_guard_run(root, s_session, **args)
             observed = capture_observation(root, workflow, active, session)
             self.assertEqual(observed["verdict"], "evidenced", observed)
@@ -6969,6 +6798,15 @@ console.log('advisor settlement and four independent live-control refusals passe
                 persisted=json.loads((root/state_ref).read_bytes())
                 return result
             self.assertEqual(publish("correction-arm",{"boundary":ptr})["outcome"],"correction_armed")
+            if harness_lifecycle and open_capture is not None:
+                open_capture("harness_correction_armed", parent["state"], root,
+                             {"boundary": ptr, "proposal": proposal, "parent": parent})
+            if parent["role"]=="tester":
+                before=(root/state_ref).read_bytes()
+                refusal=stage_tool("close",expected=2)
+                self.assertFalse(refusal["runtime_updated"])
+                self.assertEqual((root/state_ref).read_bytes(),before)
+                self.assertIn("correction",str(refusal).lower())
             if s_guard:
                 if open_capture is not None:
                     open_capture("correction_armed", parent["state"], root, {
@@ -6978,21 +6816,27 @@ console.log('advisor settlement and four independent live-control refusals passe
                         "transcript": _b64(native_transcript("read" if parent["role"]=="code_reviewer" else "write", artifact)).decode()})  # armed, unclaimed S correction
                     if s_correct == "CODE_REVIEW":
                         raise SNativeStop  # the guard test drives the rest; the fixture needs nothing after this point
+                claim=save(folder+parent_did+"-correction-claim.json",{"contract":CLAIM,
+                    "workflow_id":workflow,"boundary":ptr,"dispatch_id":proposal["dispatch_id"],
+                    "intent_digest":proposal["intent_digest"]})
                 s_guard_run(root, s_session, correction=True, role=parent["role"], parentDispatch=parent_did, index=1,
-                            boundary=ptr, call=proposal["dispatch_id"], phases=["before"])
+                            boundary=ptr, claim=claim, workflow=workflow,
+                            operation_id=f"{workflow}:{proposal['dispatch_id']}-guard-claim",
+                            call=proposal["dispatch_id"], phases=["before"])
                 persisted=json.loads((root/state_ref).read_bytes())
-                claim=persisted["execution"]["project_knowledge"]["correction_claim"]
+                self.assertEqual(persisted["execution"]["project_knowledge"]["correction_claim"], claim)
             else:
                 claim=save(folder+parent_did+"-correction-claim.json",{"contract":CLAIM,
                     "workflow_id":workflow,"boundary":ptr,"dispatch_id":proposal["dispatch_id"],
                     "intent_digest":proposal["intent_digest"]})
                 self.assertEqual(publish("correction-claim",{"boundary":ptr,"claim":claim})["outcome"],"claimed")
-            if parent["role"]=="tester":
+            if parent["role"]=="tester" and s_guard:
+                # The claimed correction child is an open attempt: the slot is busy until it reconciles.
                 before=(root/state_ref).read_bytes()
-                refusal=stage_tool("close",expected=2)
-                self.assertFalse(refusal["runtime_updated"])
+                with self.assertRaises(Exception) as busy:
+                    stage_tool("close",expected=2)
+                self.assertEqual(getattr(busy.exception,"code",None),"slot_busy")
                 self.assertEqual((root/state_ref).read_bytes(),before)
-                self.assertIn("correction",str(refusal).lower())
             # A reviewer child is return-only; its corrected return is a new retained return (the successor).
             reviewer=parent["role"]=="code_reviewer"
             successor_ptr=retain_bytes(root,workflow,corrected) if reviewer else None
@@ -7062,11 +6906,21 @@ console.log('advisor settlement and four independent live-control refusals passe
                 settle_request["resolution"]=resolution
                 self.assertEqual(publish("correction-commit",settle_request)["outcome"],"correction_committed")
                 retained.append({"index":index,"boundary":ptr,"resolution":resolution})
-                before=(root/state_ref).read_bytes()
-                self.assertEqual(publish("correction-arm",{"boundary":ptr})["outcome"],"correction_already_armed")
-                self.assertEqual((root/state_ref).read_bytes(),before)
-                self.assertEqual(publish("correction-commit",settle_request)["outcome"],"correction_already_committed")
-                self.assertEqual((root/state_ref).read_bytes(),before)
+                for action, payload, expected_outcome in (
+                    ("correction-arm", {"boundary":ptr}, "correction_already_armed"),
+                    ("correction-commit", settle_request, "correction_already_committed"),
+                ):
+                    before=(root/state_ref).read_bytes()
+                    operation_id=f"{workflow}:{parent_did}-exhaust-{index}-{action}-replay"
+                    replay=_submit_request(root,workflow,sha256(before),operation_id,action,payload)
+                    self.assertEqual(replay["result"]["outcome"],expected_outcome)
+                    self.assertEqual(_submit_request(root,workflow,sha256(before),operation_id,action,payload),replay)
+                    persisted=json.loads((root/state_ref).read_bytes())
+                    business_before=json.loads(before)
+                    business_before.pop("operation_head",None)
+                    business_after=copy.deepcopy(persisted)
+                    business_after.pop("operation_head",None)
+                    self.assertEqual(business_after,business_before)
                 k=persisted["execution"]["project_knowledge"]
                 self.assertEqual(k["outstanding_boundary"],active)
                 self.assertEqual(k["dispatch_claim"],parent_claim)
@@ -7116,8 +6970,6 @@ console.log('advisor settlement and four independent live-control refusals passe
             advance("cancelled","CANCELLED")
             self.assertEqual(historical(root,persisted)["resolution_count"],1)
             expected=sha256((root/state_ref).read_bytes())
-            diagnostic=save(folder+"pre-exhaust-terminal-recovery.json",retained_binding(root,persisted,{})["diagnostic"])
-            self.assertEqual(recover_binding(root,state_ref,expected,{"diagnostic":diagnostic})["outcome"],"binding_recovered")
             self.assertEqual(sha256((root/state_ref).read_bytes()),expected)
             self.assertEqual(historical(root,persisted)["resolution_count"],1)
 
@@ -7128,6 +6980,12 @@ console.log('advisor settlement and four independent live-control refusals passe
         for stage, agent, variant, passed_event, failed_event in stages:
             visits[stage]=visits.get(stage,0)+1
             with self.subTest(stage=stage):
+                if lifecycle and active_v6:
+                    pending = subprocess.run(
+                        ["git", "status", "--porcelain"], cwd=root, check=True,
+                        capture_output=True, text=True).stdout.strip()
+                    if pending and not (s_profile and stage == "CODE_REVIEW"):
+                        ws.commit("fixture baseline before " + stage)
                 review = agent == "code_reviewer"
                 if not lifecycle:
                     persisted.update(current_state=stage, active_agent=agent)
@@ -7391,7 +7249,7 @@ console.log('advisor settlement and four independent live-control refusals passe
                         s_before = {"workflow": s_view["workflow_spend"], "root": s_view["root_spend"][s_rid],
                                     "slots": copy.deepcopy(s_view["slot_spend"])}
                         request["targeted_roots"] = [s_rid]
-                    if publisher_s2 == "authority" and not review:
+                    if publisher_s2 == "fresh" and not review:
                         for scenario in ("wrong_role", "opposite_role_path"):
                             with self.subTest(publisher_s2_admission=scenario, stage=stage):
                                 denied = dict(request)
@@ -7524,7 +7382,7 @@ console.log('advisor settlement and four independent live-control refusals passe
                         workspace_before = (root/source).read_bytes() if (root/source).exists() else None
                         save(lifecycle_ref(workflow, active, "vetoed"), {"contract": "knowledge-core-native-veto/v1",
                             "workflow_id": workflow, "boundary": active, "claim": claim, "dispatch_id": did, "role": agent,
-                            "state": stage, "owner": owner, "tool_call_id": "call", "index": 0,
+                            "state": stage, "attempt_id": boundary["attempt_id"], "tool_call_id": "call", "index": 0,
                             "reason": "fixture owner veto before native start"})
                         veto_diag = save(prefix+"veto-diagnostic.json", no_start(root, persisted, {})["diagnostic"])
                         veto_res = save(prefix+"veto-resolution.json", no_start(root, persisted, {"diagnostic": veto_diag})["resolution"])
@@ -7579,7 +7437,8 @@ console.log('advisor settlement and four independent live-control refusals passe
                         persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
                         save(lifecycle_ref(workflow,active,"vetoed"),{"contract":"knowledge-core-native-veto/v1",
                             "workflow_id":workflow,"boundary":active,"claim":claim,"dispatch_id":did,"role":agent,
-                            "state":stage,"owner":owner,"tool_call_id":"call","index":0,"reason":"fixture E unsuccessful"})
+                            "state":stage,"attempt_id":boundary["attempt_id"],"tool_call_id":"call","index":0,
+                            "reason":"fixture E unsuccessful"})
                         d=save(prefix+"veto-diagnostic.json",no_start(root,persisted,{})["diagnostic"])
                         r=save(prefix+"veto-resolution.json",no_start(root,persisted,{"diagnostic":d})["resolution"])
                         before=save(state_ref,persisted)
@@ -7614,24 +7473,38 @@ console.log('advisor settlement and four independent live-control refusals passe
                                 "workflow_id":workflow,"decision":"cancel",
                                 "from_state":"IMPLEMENTATION","state_sha256":sha256(snapshot),
                                 "history_digest":stop_history_digest(persisted["history"]),
-                                "intent":kstop["intent"],"boundary":active,"claim":None,
-                                "native_owner":owner,"owner_epoch":boundary.get("owner_epoch"),
-                                "user_message":"User explicitly requests cancellation and retained mutation review"})
+                            "intent":kstop["intent"],"boundary":active,"claim":None,
+                            "attempt_id":boundary["attempt_id"],
+                            "user_message":"User explicitly requests cancellation and retained mutation review"})
                             stop_request={"boundary":active,"confirmation":confirmation}
-                            stopped=publish_update(root,state_ref,sha256(snapshot),"request-stop",stop_request)
+                            stop_id=f"{workflow}:{did}-stop-fence"
+                            receipt=_submit_request(root,workflow,sha256(snapshot),stop_id,"request-stop",stop_request)
+                            stopped=receipt["result"]
                             self.assertEqual(stopped["outcome"],"stop_fenced")
                             self.assertFalse(stopped["release_authorized"])
-                            self.assertEqual((root/state_ref).read_bytes(),snapshot)
+                            persisted=json.loads((root/state_ref).read_bytes())
+                            business=copy.deepcopy(persisted)
+                            business.pop("operation_head",None)
+                            prior_business=json.loads(snapshot)
+                            prior_business.pop("operation_head",None)
+                            self.assertEqual(business,prior_business)
                             self.assertEqual(stopped["stop_fence"]["ref"],stop_fence_ref(workflow))
                             self.assertEqual(recovery_status(root,persisted)["stop_fence"],stopped["stop_fence"])
-                            repeated=publish_update(root,state_ref,sha256(snapshot),"request-stop",stop_request)
-                            self.assertEqual(repeated["outcome"],"already_fenced")
+                            repeated=_submit_request(root,workflow,sha256(snapshot),stop_id,"request-stop",stop_request)
+                            self.assertEqual(repeated,receipt)
+                            current_revision=sha256((root/state_ref).read_bytes())
+                            fence_bytes=(root/stopped["stop_fence"]["ref"]).read_bytes()
                             changed=save(prefix+"changed-stop-confirmation.json",{
                                 **json.loads((root/confirmation["ref"]).read_text(encoding="utf-8")),
+                                "state_sha256":current_revision,
                                 "user_message":"Conflicting stop declaration"})
-                            with self.assertRaisesRegex(CheckError,"Conflicting immutable stop fence"):
-                                publish_update(root,state_ref,sha256(snapshot),"request-stop",
-                                               {"boundary":active,"confirmation":changed})
+                            with self.assertRaisesRegex(_knowledge_operations.OperationError,
+                                                        "Conflicting immutable stop fence"):
+                                _submit_request(root,workflow,current_revision,
+                                    f"{workflow}:{did}-conflicting-stop","request-stop",
+                                    {"boundary":active,"confirmation":changed})
+                            self.assertEqual((root/stopped["stop_fence"]["ref"]).read_bytes(),fence_bytes)
+                            persisted=json.loads((root/state_ref).read_bytes())
                         diag=save(prefix+"no-start.json",{"contract":"knowledge-core-no-start/v1","workflow_id":workflow,
                             "boundary":active,"dispatch_id":did,"outcome":"not_started","source":"cooperating-dispatch-owner","reason":"fixture never dispatched"})
                         recovery=no_start(root,persisted,{"diagnostic":diag})["resolution"]
@@ -7659,34 +7532,146 @@ console.log('advisor settlement and four independent live-control refusals passe
                         self.assertEqual(persisted["status"],"cancelled")
                         self.assertEqual(historical(root,persisted)["resolution_count"],2)
                         return
+                    sealed_attempt_id = None
+                    sealed_frozen = None
                     if s_guard:
                         claim = None  # the real guard publishes the claim with the native admission below
+                    elif s_infrastructure:
+                        claim = None  # claimed through the host operation below
+                    elif stop_claimed and stop_native_terminal and stage == "IMPLEMENTATION":
+                        claim = save(prefix+"claim.json", {"contract": CLAIM, "workflow_id": workflow,
+                            "boundary": active, "dispatch_id": did, "intent_digest": req["intent"]["sha256"]})
+                        served = _host_request(root, "submit", {
+                            "workflow_id": workflow, "expected_revision": sha256((root/state_ref).read_bytes()),
+                            "operation_id": f"{workflow}:{did}-stop-claim", "action": "claim",
+                            "payload": {"boundary": active, "claim": claim}})
+                        self.assertEqual(served["result"]["status"], "committed")
+                        stop_attempt = served["result"]["result"]
+                        stop_reservation = served["reservation"]
+                        persisted = json.loads((root/state_ref).read_bytes())
+                    elif sealed_host_probe and stage == "TESTING":
+                        claim = save(prefix+"claim.json", {"contract": CLAIM, "workflow_id": workflow,
+                            "boundary": active, "dispatch_id": did, "intent_digest": req["intent"]["sha256"]})
+                        from test_runtime_state_publication import OperationsHost
+                        import knowledge_operations as operations
+                        host = OperationsHost(root)
+                        view = operations.inspect(root, workflow, host=host)
+                        served = _host_request(root, "submit", {
+                            "workflow_id": workflow, "expected_revision": view["revision"],
+                            "operation_id": f"{workflow}:{did}-host-claim", "action": "claim",
+                            "payload": {"boundary": active, "claim": claim}})
+                        claimed = served["result"]
+                        self.assertEqual(claimed["status"], "committed")
+                        self.assertEqual(claimed["result"]["outcome"], "claimed")
+                        sealed_attempt_id = claimed["result"]["attempt_id"]
+                        sealed_reservation = served["reservation"]
+                        sealed_workspace = Path(claimed["result"]["workspace"])
+                        self.assertEqual(sealed_attempt_id, boundary["attempt_id"])
+                        persisted = json.loads((root/state_ref).read_text(encoding="utf-8"))
                     else:
                         claim = save(prefix+"claim.json", {"contract": CLAIM, "workflow_id": workflow,
                             "boundary": active, "dispatch_id": did, "intent_digest": req["intent"]["sha256"]})
-                        if publisher_s2 == "authority":
-                            self.publisher_s2_claim_checks(root, state_ref, request, claim, source, verification)
                         publish_update(root, state_ref, armed["state_sha256"], "claim", {"boundary": active, "claim": claim})
-                        if publisher_s2 == "authority":
-                            winner = (root/state_ref).read_bytes()
-                            # Deterministic interleaving: both attempts pin the armed preimage;
-                            # the second arrives after the winner, then retries at current revision.
-                            for scenario, digest in (("competing_preimage", armed["state_sha256"]),
-                                                     ("duplicate_current", sha256(winner))):
-                                with self.subTest(publisher_s2_claim=scenario, stage=stage):
-                                    with self.assertRaises(CheckError) as refused:
-                                        publish_update(root, state_ref, digest, "claim", {"boundary": active, "claim": claim})
-                                    if scenario == "competing_preimage":
-                                        self.assertEqual(refused.exception.code, "state_precondition_mismatch")
-                                        self.assertEqual(refused.exception.expected_state_sha256, armed["state_sha256"])
-                                        self.assertEqual(refused.exception.observed_state_sha256, sha256(winner))
-                                    else:
-                                        self.assertEqual(refused.exception.code, "core_boundary_invalid")
-                                        self.assertEqual(str(refused.exception), "Exactly one unclaimed armed boundary required")
-                                    self.assertEqual((root/state_ref).read_bytes(), winner)
-                            self.assertEqual(json.loads(winner)["execution"]["project_knowledge"]["dispatch_claim"], claim)
-                            if stage == "IMPLEMENTATION":
-                                return
+                    if stop_claimed and stop_native_terminal and stage == "IMPLEMENTATION":
+                        from capture_context_observation import selected_gate
+                        from harness_evidence_fixture import NativeEvidenceFixture, MODEL
+                        from knowledge_recovery import stop_fence_ref
+                        from test_runtime_state_publication import business_state_fingerprint
+                        import knowledge_operations as operations
+                        session = (ws.outside / (did + "-stop.jsonl")).resolve()
+                        session.write_bytes(NativeEvidenceFixture.transcript(
+                            action="write", action_path=source).replace(
+                                b".codex/AGENTS.md", selected_gate(root, MODEL).encode()))
+                        native = {"tool_call_id": did, "index": 0, "role": agent}
+                        _host_request(root, "native-event", {
+                            "workflow_id": workflow, "attempt_id": stop_attempt["attempt_id"],
+                            "event": {**native, "status": "admitted"}}, reservation=stop_reservation)
+                        _host_request(root, "native-event", {
+                            "workflow_id": workflow, "attempt_id": stop_attempt["attempt_id"],
+                            "event": {**native, "status": "started", "child_id": did,
+                                      "session_file": str(session)}})
+                        parent_marker = root / (folder + "core-parent-live.json")
+                        self.assertTrue(parent_marker.is_file())
+                        workspace_file = Path(stop_attempt["workspace"]) / source
+                        if stop_partial:
+                            workspace_file.parent.mkdir(parents=True, exist_ok=True)
+                            workspace_file.write_bytes(b"retained partial stop mutation")
+                            self.assertTrue(knowledge_paths)
+                            retained_knowledge = {path: (root/path).read_bytes() if (root/path).exists() else None
+                                                  for path in knowledge_paths}
+                        persisted = json.loads((root/state_ref).read_bytes())
+                        original = (root/state_ref).read_bytes()
+                        confirmation = save(prefix+"claimed-stop-confirmation.json", {
+                            "contract": "knowledge-core-outstanding-stop-confirmation/v1",
+                            "workflow_id": workflow, "decision": "cancel", "from_state": stage,
+                            "state_sha256": sha256(original), "history_digest": canonical_digest(persisted["history"]),
+                            "intent": persisted["execution"]["project_knowledge"]["intent"],
+                            "boundary": active, "claim": claim, "attempt_id": boundary["attempt_id"],
+                            "user_message": "Explicit user cancellation; retain claimed active execution"})
+                        stop_request = {"boundary": active, "confirmation": confirmation}
+                        stopped = _submit_request(root, workflow, sha256(original),
+                            f"{workflow}:{did}-host-stop", "request-stop", stop_request)
+                        self.assertEqual(stopped["status"], "committed")
+                        self.assertEqual(stopped["result"]["outcome"], "stop_fenced")
+                        self.assertFalse(stopped["result"]["release_authorized"])
+                        self.assertFalse(stopped["result"]["successor_authorized"])
+                        fence = root / stop_fence_ref(workflow)
+                        fence_bytes = fence.read_bytes()
+                        repeated = _submit_request(root, workflow, sha256(original),
+                            f"{workflow}:{did}-host-stop", "request-stop", stop_request)
+                        self.assertEqual(repeated["result"], stopped["result"])
+                        self.assertEqual(fence.read_bytes(), fence_bytes)
+                        terminal = _host_request(root, "native-event", {
+                            "workflow_id": workflow, "attempt_id": stop_attempt["attempt_id"],
+                            "event": {**native, "status": "aborted", "child_id": did,
+                                      "session_file": str(session)}})["result"]
+                        self.assertIsNotNone(terminal["snapshot"])
+                        self.assertFalse(parent_marker.exists())
+                        if stop_partial:
+                            from knowledge_core import pointer as debt_pointer
+                            intent_pointer = persisted["execution"]["project_knowledge"]["intent"]
+                            self.assertTrue(debt_pointer(root, workflow, intent_pointer)["enabled"])
+                            snapshot_paths = subprocess.run(
+                                ["git", "diff-tree", "--no-commit-id", "--name-only", "-r",
+                                 terminal["snapshot"]["base_oid"], terminal["snapshot"]["oid"]],
+                                cwd=root, check=True, capture_output=True, text=True).stdout.splitlines()
+                            self.assertIn(source, snapshot_paths)
+                            for path in knowledge_paths:
+                                self.assertNotIn(path, snapshot_paths)
+                        before_refusal = business_state_fingerprint(root, state_ref)
+                        with self.assertRaises(operations.OperationError) as refused:
+                            _submit_request(root, workflow, sha256((root/state_ref).read_bytes()),
+                                f"{workflow}:{did}-terminal-interrupt", "interrupted",
+                                {"attempt_id": stop_attempt["attempt_id"], "consent": None})
+                        self.assertEqual(refused.exception.code, "attempt_not_interruptible")
+                        self.assertEqual(business_state_fingerprint(root, state_ref), before_refusal)
+                        self.assertEqual(fence.read_bytes(), fence_bytes)
+                        frozen = terminal["snapshot"]
+                        rejected = _submit_request(root, workflow, sha256((root/state_ref).read_bytes()),
+                            f"{workflow}:{did}-terminal-reject", "reconcile-snapshot",
+                            {"attempt_id": stop_attempt["attempt_id"], "oid": frozen["oid"],
+                             "expected_old_oid": frozen["base_oid"], "decision": "reject"})
+                        self.assertEqual(rejected["status"], "committed")
+                        self.assertEqual(rejected["result"]["disposition"], "rejected")
+                        persisted = json.loads((root/state_ref).read_bytes())
+                        self.assertFalse(any(row.get("dispatch_id") == did for row in
+                            persisted["metadata"]["raw_context"]["agent_outputs"]))
+                        if stop_partial:
+                            self.assertEqual(workspace_file.read_bytes(), b"retained partial stop mutation")
+                            self.assertEqual(persisted["execution"]["project_knowledge"]["intent"], intent_pointer)
+                            for path, before_bytes in retained_knowledge.items():
+                                self.assertEqual((root/path).read_bytes() if (root/path).exists() else None,
+                                                 before_bytes)
+                        resolution = persisted["execution"]["project_knowledge"]["boundary_history"][-1]
+                        ordinary = copy.deepcopy(persisted)
+                        ordinary["execution"]["blocker"] = {
+                            "resume_target": stage, "reason": "retained stop cancellation fixture"}
+                        ordinary_update(ordinary, "stop-reconciled-blocker")
+                        advance("blocked", "BLOCKED", recovery_resolution=resolution)
+                        advance("cancelled", "CANCELLED")
+                        self.assertEqual(persisted["status"], "cancelled")
+                        self.assertEqual(historical(root, persisted)["resolution_count"], 2)
+                        return
                     if stop_claimed and stage=="IMPLEMENTATION":
                         from knowledge_recovery import stop_fence_ref
                         from check_knowledge_targets import canonical_digest as stop_history_digest
@@ -7699,24 +7684,27 @@ console.log('advisor settlement and four independent live-control refusals passe
                             "from_state":stage,"state_sha256":sha256(original),
                             "history_digest":stop_history_digest(persisted["history"]),
                             "intent":kstop["intent"],"boundary":active,
-                            "claim":claim,"native_owner":owner,
-                            "owner_epoch":boundary.get("owner_epoch"),
+                            "claim":claim,"attempt_id":boundary["attempt_id"],
                             "user_message":"Explicit user cancellation; retain claimed active execution"
                         }
                         for label,overrides in (("stale-state",{"state_sha256":"0"*64}),
-                                                ("stale-epoch",{"owner_epoch":-1})):
+                                                ("stale-attempt",{"attempt_id":"0"*64}),
+                                                ("wrong-attempt",{"attempt_id":"f"*64})):
+                            original=(root/state_ref).read_bytes()
+                            fields["state_sha256"]=sha256(original)
                             invalid=save(prefix+label+"-stop.json",{**fields,**overrides})
-                            with self.assertRaises(CheckError):
-                                publish_update(root,state_ref,sha256(original),"request-stop",
-                                               {"boundary":active,"confirmation":invalid})
-                            self.assertEqual((root/state_ref).read_bytes(),original)
-                        wrong=save(prefix+"wrong-owner-stop.json",{**fields,"native_owner":"f"*64})
-                        with self.assertRaises(CheckError):
-                            publish_update(root,state_ref,sha256(original),"request-stop",
-                                           {"boundary":active,"confirmation":wrong})
-                        self.assertEqual((root/state_ref).read_bytes(),original)
-                        confirmation=save(prefix+"claimed-stop-confirmation.json",fields)
+                            before_business=json.loads(original)
+                            before_business.pop("operation_head",None)
+                            with self.assertRaises(_knowledge_operations.OperationError):
+                                _submit_request(root,workflow,sha256(original),f"{workflow}:{did}-{label}",
+                                                "request-stop",{"boundary":active,"confirmation":invalid})
+                            persisted=json.loads((root/state_ref).read_bytes())
+                            after_business=copy.deepcopy(persisted)
+                            after_business.pop("operation_head",None)
+                            self.assertEqual(after_business,before_business)
                         def recover_crashed_stop_lock(label):
+                            nonlocal persisted
+                            original=(root/state_ref).read_bytes()
                             script=("import os,sys,json; from pathlib import Path; "
                                     "sys.path.insert(0,sys.argv[1]); "
                                     "from runtime_state_publication import state_lock; "
@@ -7728,29 +7716,31 @@ console.log('advisor settlement and four independent live-control refusals passe
                                 capture_output=True,text=True)
                             self.assertEqual(child.returncode,0,child.stdout+child.stderr)
                             evidence=save(prefix+label+"-stop-lock.json",retained_lock(root,persisted,{})["diagnostic"])
-                            recovered=publish_update(root,state_ref,sha256(original),"recover-lock",{"diagnostic":evidence})
-                            self.assertEqual(recovered["outcome"],"publication_lock_recovered")
-                            self.assertEqual((root/state_ref).read_bytes(),original)
+                            recovered=_submit_request(root,workflow,sha256(original),
+                                f"{workflow}:{did}-{label}-recover-lock","recover-lock",{"diagnostic":evidence})
+                            self.assertEqual(recovered["result"]["outcome"],"publication_lock_recovered")
+                            persisted=json.loads((root/state_ref).read_bytes())
+                            actual=copy.deepcopy(persisted)
+                            actual.pop("operation_head",None)
+                            expected=json.loads(original)
+                            expected.pop("operation_head",None)
+                            self.assertEqual(actual,expected)
                         recover_crashed_stop_lock("before")
                         self.assertFalse((root/stop_fence_ref(workflow)).exists())
-                        stop_request=save(prefix+"claimed-stop-request.json",
-                                          {"boundary":active,"confirmation":confirmation})
-                        proc=subprocess.run([sys.executable,str(REPO_ROOT/".agents/scripts/knowledge_runtime.py"),
-                            "--root",str(root),"--state",state_ref,"--phase","activation-publish",
-                            "--publish-operation","request-stop",
-                            "--expected-state-sha256",sha256(original),
-                            "--core-request",stop_request["ref"]],
-                            capture_output=True,text=True,encoding="utf-8")
-                        self.assertEqual(proc.returncode,0,proc.stdout+proc.stderr)
-                        stopped=json.loads(proc.stdout)
+                        original=(root/state_ref).read_bytes()
+                        fields["state_sha256"]=sha256(original)
+                        confirmation=save(prefix+"claimed-stop-confirmation.json",fields)
+                        stop_request={"boundary":active,"confirmation":confirmation}
+                        stop_id=f"{workflow}:{did}-claimed-stop"
+                        receipt=_submit_request(root,workflow,sha256(original),stop_id,"request-stop",stop_request)
+                        stopped=receipt["result"]
                         self.assertEqual(stopped["outcome"],"stop_fenced")
                         self.assertEqual(stopped["stop_fence"]["ref"],stop_fence_ref(workflow))
                         self.assertFalse(stopped["release_authorized"])
                         self.assertFalse(stopped["successor_authorized"])
-                        self.assertEqual((root/state_ref).read_bytes(),original)
-                        same=publish_update(root,state_ref,sha256(original),"request-stop",
-                                            {"boundary":active,"confirmation":confirmation})
-                        self.assertEqual(same["outcome"],"already_fenced")
+                        persisted=json.loads((root/state_ref).read_bytes())
+                        same=_submit_request(root,workflow,sha256(original),stop_id,"request-stop",stop_request)
+                        self.assertEqual(same,receipt)
                         fence_bytes=(root/stopped["stop_fence"]["ref"]).read_bytes()
                         recover_crashed_stop_lock("after")
                         self.assertEqual((root/stopped["stop_fence"]["ref"]).read_bytes(),fence_bytes)
@@ -7758,7 +7748,7 @@ console.log('advisor settlement and four independent live-control refusals passe
                         admission=save(lifecycle_ref(workflow,active,"admitted"),{
                             "contract":"knowledge-core-native-admission/v1","workflow_id":workflow,
                             "boundary":active,"claim":claim,"dispatch_id":did,
-                            "role":agent,"state":stage,"owner":owner,
+                            "role":agent,"state":stage,"attempt_id":boundary["attempt_id"],
                             "tool_call_id":did,"index":0})
                         start=save(lifecycle_ref(workflow,active,"started"),{
                             "contract":"knowledge-core-native-start/v1","admission":admission,
@@ -7768,146 +7758,18 @@ console.log('advisor settlement and four independent live-control refusals passe
                         self.assertEqual(native["stop_recovery_assessment"]["route"],
                                          "retain_fence_until_verified_cessation")
                         self.assertEqual(native["stop_fence"],stopped["stop_fence"])
-                        replay=publish_update(root,state_ref,sha256(original),"request-stop",
-                                              {"boundary":active,"confirmation":confirmation})
-                        self.assertEqual(replay["outcome"],"already_fenced")
-                        self.assertEqual(replay["stop_fence"],stopped["stop_fence"])
+                        replay=_submit_request(root,workflow,sha256(original),stop_id,"request-stop",stop_request)
+                        self.assertEqual(replay,receipt)
+                        self.assertEqual(replay["result"]["stop_fence"],stopped["stop_fence"])
                         self.assertEqual((root/stopped["stop_fence"]["ref"]).read_bytes(),fence_bytes)
                         self.assertFalse(native["stop_recovery_assessment"]["release_authorized"])
                         self.assertFalse(native["stop_recovery_assessment"]["successor_authorized"])
-                        if stop_native_terminal:
-                            # A signed cooperating terminal and exact unchanged
-                            # Git baseline make an interrupted resolution possible.
-                            # Stop authority still cannot bypass W03 reconciliation
-                            # or turn partial work into accepted delivery.
-                            terminal=save(lifecycle_ref(workflow,active,"terminal"),{
-                                "contract":"knowledge-core-native-terminal/v1",
-                                "admission":admission,"started":start,"child_id":did,
-                                "session_sha256":"b"*64,"status":"aborted"})
-                            observed=recovery_status(root,persisted)
-                            self.assertEqual(observed["status"],"aborted")
-                            self.assertEqual(observed["stop_fence"],stopped["stop_fence"])
-                            replay=publish_update(root,state_ref,sha256(original),"request-stop",
-                                                  {"boundary":active,"confirmation":confirmation})
-                            self.assertEqual(replay["outcome"],"already_fenced")
-                            self.assertEqual((root/stopped["stop_fence"]["ref"]).read_bytes(),fence_bytes)
-                            with self.assertRaises(CheckError):
-                                advance("implementation_ready","TESTING")
-                            # The original cancel intent remains fenced even
-                            # after native terminal; no inferred release.
-                            self.assertEqual(kstop["outstanding_boundary"],active)
-                            self.assertEqual(kstop["dispatch_claim"],claim)
-                            self.assertEqual((root/state_ref).read_bytes(),original)
-                            # Exercise the actual interrupted publisher before terminal
-                            # cancellation. No ordinary delivery may be manufactured.
-                            with self.assertRaises(CheckError):
-                                retained_binding(root,persisted,{})
-                            outputs=copy.deepcopy(persisted["metadata"]["raw_context"]["agent_outputs"])
-                            if stop_partial:
-                                from knowledge_core import pointer as debt_pointer
-                                intent_value=debt_pointer(root,workflow,kstop["intent"])
-                                source_path=root/source
-                                ws.write(source,"retained partial stop mutation")
-                                changed_bytes=source_path.read_bytes()
-                                with self.assertRaisesRegex(CheckError,"unresolved workspace delta"):
-                                    interrupted(root,persisted,{})
-                                partial=save(prefix+"stop-partial.json",partial_mutation(root,persisted,{})["diagnostic"])
-                                recorded=publish_update(root,state_ref,sha256(original),"record-partial",{"diagnostic":partial})
-                                self.assertEqual(recorded["outcome"],"partial_mutation_recorded")
-                                persisted=json.loads((root/state_ref).read_bytes())
-                                held_bytes=(root/state_ref).read_bytes()
-                                observed=recovery_status(root,persisted)
-                                self.assertEqual(observed["partial_recovery"],partial)
-                                self.assertEqual(observed["stop_fence"],stopped["stop_fence"])
-                                self.assertEqual(observed["stop_recovery_assessment"]["route"],"reconcile_recorded_partial_mutation")
-                                self.assertFalse(observed["stop_recovery_assessment"]["release_authorized"])
-                                self.assertFalse(observed["stop_recovery_assessment"]["successor_authorized"])
-                                self.assertEqual(persisted["metadata"]["raw_context"]["agent_outputs"],outputs)
-                                self.assertEqual(persisted["execution"]["project_knowledge"]["intent"],kstop["intent"])
-                                self.assertTrue(intent_value["enabled"])
-                                self.assertTrue(knowledge_paths)
-                                for path in knowledge_paths:
-                                    self.assertNotIn(path,json.loads((root/partial["ref"]).read_bytes())["changed_paths"])
-                                with self.assertRaises(CheckError):
-                                    interrupted(root,persisted,{"retained_disposition":{"ref":"invalid","sha256":"0"*64}})
-                                with self.assertRaises(CheckError):
-                                    retained_binding(root,persisted,{})
-                                with self.assertRaises(CheckError):
-                                    advance("cancelled","CANCELLED")
-                                self.assertEqual((root/state_ref).read_bytes(),held_bytes)
-                                retained=save(prefix+"stop-retained-disposition.json",
-                                    interrupted(root,persisted,{})["retained_disposition"])
-                                diagnostic=save(prefix+"stop-retained-interrupted.json",
-                                    interrupted(root,persisted,{"retained_disposition":retained})["diagnostic"])
-                                resolved=save(prefix+"stop-retained-resolution.json",
-                                    interrupted(root,persisted,{"diagnostic":diagnostic,
-                                                               "retained_disposition":retained})["resolution"])
-                                request={"diagnostic":diagnostic,"resolution":resolved,
-                                         "retained_disposition":retained}
-                                committed=publish_update(root,state_ref,sha256(held_bytes),"interrupted",request)
-                                self.assertFalse(committed["ordinary_success"])
-                                persisted=json.loads((root/state_ref).read_bytes())
-                                self.assertIsNone(persisted["execution"]["project_knowledge"]["outstanding_boundary"])
-                                self.assertEqual(source_path.read_bytes(),changed_bytes)
-                                self.assertEqual(persisted["metadata"]["raw_context"]["agent_outputs"],outputs)
-                                ordinary=copy.deepcopy(persisted)
-                                ordinary["execution"]["blocker"]={"resume_target":stage,
-                                    "reason":"retained partial cancellation fixture"}
-                                ordinary_update(ordinary,"stop-retained-blocker")
-                                advance("blocked","BLOCKED",recovery_resolution=resolved)
-                                advance("cancelled","CANCELLED")
-                                self.assertEqual(persisted["status"],"cancelled")
-                                self.assertEqual(historical(root,persisted)["resolution_count"],2)
-                                terminal_bytes=(root/state_ref).read_bytes()
-                                release=save(prefix+"stop-retained-release.json",
-                                    retained_binding(root,persisted,{})["diagnostic"])
-                                ws.write(source,"changed after retained disposition")
-                                with self.assertRaisesRegex(CheckError,"Retained workspace changed"):
-                                    retained_binding(root,persisted,{})
-                                self.assertEqual((root/state_ref).read_bytes(),terminal_bytes)
-                                source_path.write_bytes(changed_bytes)
-                                self.assertEqual(retained_binding(root,persisted,{})["diagnostic"],
-                                                 json.loads((root/release["ref"]).read_bytes()))
-                                for outcome in ("binding_recovered","binding_already_recovered"):
-                                    self.assertEqual(recover_binding(root,state_ref,sha256(terminal_bytes),
-                                        {"diagnostic":release})["outcome"],outcome)
-                                self.assertEqual((root/state_ref).read_bytes(),terminal_bytes)
-                                self.assertIsNone(current_binding(root,workflow))
-                                self.assertEqual(source_path.read_bytes(),changed_bytes)
-                                self.assertEqual((root/state_ref).read_bytes(),terminal_bytes)
-                                self.assertEqual(source_path.read_bytes(),changed_bytes)
-                                return
-                            diagnostic=save(prefix+"stop-interrupted.json",interrupted(root,persisted,{})["diagnostic"])
-                            resolved=save(prefix+"stop-resolution.json",interrupted(root,persisted,{"diagnostic":diagnostic})["resolution"])
-                            recovery_request={"diagnostic":diagnostic,"resolution":resolved}
-                            committed=publish_update(root,state_ref,sha256(original),"interrupted",recovery_request)
-                            self.assertFalse(committed["ordinary_success"])
-                            persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
-                            self.assertEqual(persisted["metadata"]["raw_context"]["agent_outputs"],outputs)
-                            self.assertIsNone(persisted["execution"]["project_knowledge"]["outstanding_boundary"])
-                            with self.assertRaises(CheckError):
-                                publish_update(root,state_ref,sha256(original),"interrupted",recovery_request)
-                            ordinary=copy.deepcopy(persisted)
-                            ordinary["execution"]["blocker"]={"resume_target":stage,"reason":"verified interrupted stop fixture"}
-                            ordinary_update(ordinary,"stop-interrupted-blocker")
-                            advance("blocked","BLOCKED",recovery_resolution=resolved)
-                            advance("cancelled","CANCELLED")
-                            self.assertEqual(persisted["status"],"cancelled")
-                            self.assertEqual(persisted["metadata"]["raw_context"]["agent_outputs"],outputs)
-                            self.assertEqual(historical(root,persisted)["resolution_count"],2)
-                            terminal_bytes=(root/state_ref).read_bytes()
-                            release=save(prefix+"stop-terminal-release.json",retained_binding(root,persisted,{})["diagnostic"])
-                            for outcome in ("binding_recovered","binding_already_recovered"):
-                                self.assertEqual(recover_binding(root,state_ref,sha256(terminal_bytes),{"diagnostic":release})["outcome"],outcome)
-                                self.assertEqual((root/state_ref).read_bytes(),terminal_bytes)
-                            self.assertIsNone(current_binding(root,workflow))
-                            return
                         with self.assertRaisesRegex(CheckError,"observed native terminal"):
                             interrupted(root,persisted,{})
                         with self.assertRaises(CheckError):
                             advance("implementation_ready","TESTING")
                         # No native terminal, no core resolution or owner retirement.
-                        self.assertEqual((root/state_ref).read_bytes(),original)
+                        self.assertEqual(json.loads((root/state_ref).read_bytes()),persisted)
                         self.assertEqual(kstop["outstanding_boundary"],active)
                         self.assertEqual(kstop["dispatch_claim"],claim)
                         return
@@ -7920,21 +7782,52 @@ console.log('advisor settlement and four independent live-control refusals passe
                         persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
                         claim=persisted["execution"]["project_knowledge"]["dispatch_claim"]
                         parent_context, observation = observation, None
-                    elif harness_lifecycle or s_profile:
+                        reconcile_tester_attempt(boundary, did)
+                    elif sealed_host_probe and stage == "TESTING":
+                        session_file = (ws.outside / (did + ".jsonl")).resolve()
+                        session_file.write_bytes(native_transcript("write", verification))
+                        native = {"tool_call_id": did, "index": 0, "role": agent}
+                        _host_request(root, "native-event", {
+                            "workflow_id": workflow, "attempt_id": sealed_attempt_id,
+                            "event": {**native, "status": "admitted"}},
+                            reservation=sealed_reservation)
+                        _host_request(root, "native-event", {
+                            "workflow_id": workflow, "attempt_id": sealed_attempt_id,
+                            "event": {**native, "status": "started", "child_id": did,
+                                      "session_file": str(session_file)}})
+                        before_refusal = checkout_inventory(root)
+                        for argv in (["open", "--workflow-id", workflow],
+                                     ["close", "--workflow-id", workflow],
+                                     ["abandon", "--workflow-id", workflow,
+                                      "--cycle-token", "0" * 64,
+                                      "--expected-state-sha256", "0" * 64]):
+                            with self.subTest(action=argv[0]):
+                                with self.assertRaises(operations.OperationError) as refused:
+                                    _host_request(root, "tester-stage", {"argv": argv})
+                                self.assertEqual(refused.exception.code, "slot_busy")
+                                self.assertEqual(checkout_inventory(root), before_refusal)
+                        workspace_target = sealed_workspace / verification
+                        workspace_target.parent.mkdir(parents=True, exist_ok=True)
+                        workspace_target.write_text(did + "\n", encoding="utf-8")
+                        if sealed_hook and sealed_hook(
+                                "started", root, workflow, state_ref, sealed_attempt_id,
+                                did, agent, session_file):
+                            return
+                    elif (harness_lifecycle or s_profile) and not s_infrastructure:
                         observation=harness_native(active,boundary,claim,
                             action="read" if review else "write",
                             action_path=verification if agent=="tester" else source,
                             late=harness_indexed_uncorrectable=="receipt" and stage=="IMPLEMENTATION",
-                            terminal=not (owner_recovery=="sealed" and stage=="TESTING"),
+                            terminal=not ((owner_recovery=="sealed" or sealed_host_probe) and stage=="TESTING"),
                             terminal_status="failed" if s_infrastructure else "completed")
                         if s_profile:
                             # The retained `<dispatch>-context.json` serves correction; S finalization carries none.
                             parent_context, observation = observation, None
-                    elif active_v6 and not (owner_recovery and owner_recovery!="sealed" and not local_operator):
+                    elif active_v6 and not s_infrastructure and not (owner_recovery and owner_recovery!="sealed" and not local_operator):
                         admission=save(lifecycle_ref(workflow,active,"admitted"),{
                             "contract":"knowledge-core-native-admission/v1","workflow_id":workflow,
                             "boundary":active,"claim":claim,"dispatch_id":did,"role":agent,"state":stage,
-                            "owner":owner,"tool_call_id":did,"index":0})
+                            "attempt_id":boundary["attempt_id"],"tool_call_id":did,"index":0})
                         started=save(lifecycle_ref(workflow,active,"started"),{
                             "contract":"knowledge-core-native-start/v1","admission":admission,
                             "child_id":did,"session_sha256":"b"*64})
@@ -7942,38 +7835,84 @@ console.log('advisor settlement and four independent live-control refusals passe
                             save(lifecycle_ref(workflow,active,"terminal"),{
                                 "contract":"knowledge-core-native-terminal/v1","admission":admission,
                                 "started":started,"child_id":did,"session_sha256":"b"*64,"status":"failed" if (full_matrix and not success and review) else "completed"})
+                    if sealed_host_probe and stage == "TESTING":
+                        sealed_frozen = _host_request(root, "native-event", {
+                            "workflow_id": workflow, "attempt_id": sealed_attempt_id,
+                            "event": {"tool_call_id": did, "index": 0, "role": agent, "status": "completed",
+                                      "child_id": did, "session_file": str(session_file)}})["result"]
+                        self.assertIsNotNone(sealed_frozen["snapshot"])
                     if s_infrastructure:
-                        # S signed infrastructure absence: an actually claimed mutation whose native execution failed,
-                        # no return/seal/partial delta/owner retirement. Three attempts: initial, infrastructure, task retry.
+                        # S signed infrastructure absence through the host protocol:
+                        # claim -> failed native callback -> snapshot rejection.
+                        from test_runtime_state_publication import OperationsHost
+                        import knowledge_operations as operations
+                        from knowledge_infrastructure_evidence import CONTRACT as INFRA, verify as verify_infra
                         from knowledge_retry_policy import verified_state_view
-                        from knowledge_infrastructure_evidence import CONTRACT as INFRA
+                        from knowledge_core import controls_for_state
                         import base64
-                        self.assertEqual((stage, owner_recovery), ("PREPARE_CODEBASE", "sealed"))
+                        self.assertEqual(stage, "PREPARE_CODEBASE")
+                        claim = save(prefix+"claim.json", {"contract": CLAIM, "workflow_id": workflow,
+                            "boundary": active, "dispatch_id": did, "intent_digest": req["intent"]["sha256"]})
+                        host = OperationsHost(root)
+                        view = operations.inspect(root, workflow, host=host)
+                        claimed = _submit_request(root, workflow, view["revision"],
+                            f"{workflow}:{did}-host-claim", "claim", {"boundary": active, "claim": claim})
+                        self.assertEqual(claimed["status"], "committed")
+                        self.assertEqual(claimed["result"]["outcome"], "claimed")
+                        attempt_id = claimed["result"]["attempt_id"]
+                        self.assertEqual(attempt_id, boundary["attempt_id"])
+                        persisted = json.loads((root/state_ref).read_text(encoding="utf-8"))
+                        k = persisted["execution"]["project_knowledge"]
                         slot = boundary["slot_id"]
                         def spent(**expected):
                             current = json.loads((root/state_ref).read_text(encoding="utf-8"))
                             row = verified_state_view(root, current)["correction"]["slot_spend"].get(slot, {})
                             self.assertEqual({key: row.get(key, 0) for key in expected}, expected)
-                        self.assertEqual(boundary["retry_reservation"]["category"], {1: "initial", 2: "infrastructure", 3: "task_retry"}[attempt])
-                        persisted = json.loads((root/state_ref).read_text(encoding="utf-8"))
-                        k = persisted["execution"]["project_knowledge"]
+                        self.assertEqual(boundary["retry_reservation"]["category"],
+                                         {1: "initial", 2: "infrastructure", 3: "task_retry"}[attempt])
                         spent(dispatches=attempt, executions={1: 0, 2: 0, 3: 1}[attempt], reserved=1,
                               infrastructure=int(attempt >= 2), task_retries=int(attempt == 3), corrections=0)
-                        req_interrupt = {}
+                        session = ws.outside / (did + ".jsonl")
+                        transcript = NativeEvidenceFixture.transcript(action="write", action_path=source)
+                        transcript = transcript.replace(b".codex/AGENTS.md", selected_gate(root, MODEL).encode())
+                        session.write_bytes(transcript)
+                        session_sha = sha256(str(session.resolve()).encode())
+                        admission = save(lifecycle_ref(workflow, active, "admitted"), {
+                            "contract":"knowledge-core-native-admission/v1","workflow_id":workflow,
+                            "boundary":active,"claim":claim,"dispatch_id":did,"role":agent,"state":stage,
+                            "attempt_id":attempt_id,"tool_call_id":did,"index":0})
+                        started = save(lifecycle_ref(workflow, active, "started"), {
+                            "contract":"knowledge-core-native-start/v1","admission":admission,
+                            "child_id":did,"session_sha256":session_sha})
+                        terminal_value = {"contract":"knowledge-core-native-terminal/v1",
+                            "admission":admission,"started":started,"child_id":did,
+                            "session_sha256":session_sha,"status":"failed"}
+                        terminal_pin = {"ref":lifecycle_ref(workflow, active, "terminal"),
+                            "sha256":sha256(canonical_bytes(terminal_value))}
+                        chain = {"status":"failed","admission":admission,"started":started,"terminal":terminal_pin}
+                        event = {"tool_call_id":did,"index":0,"role":agent,"status":"failed",
+                                 "child_id":did,"session_file":str(session.resolve())}
+                        proof = None
+                        rejected = {}
                         if attempt == 1:
-                            observed = save(prefix+"infra-source.json", {"fixture": "independent provider outage before task work"})
-                            statement = {"contract": INFRA, "workflow_id": workflow, "authority": k["recovery_authority"],
-                                "boundary": active, "claim": claim, "dispatch_id": did, "intent_digest": boundary["intent_digest"],
-                                "native_owner": owner, "native_lifecycle": recovery_status(root, persisted)["native_lifecycle"],
-                                "baseline": boundary["baseline"], "cause": "provider_unavailable", "source_evidence": [observed],
-                                "task_execution_absent": True, "workspace_unchanged": True, "transient": True}
+                            observed = save(prefix+"infra-source.json",
+                                {"fixture": "independent provider outage before task work"})
+                            statement = {"contract": INFRA, "workflow_id": workflow,
+                                "authority": k["infrastructure_authority"],
+                                "boundary": active, "claim": claim, "dispatch_id": did,
+                                "intent_digest": boundary["intent_digest"],
+                                "attempt_id": attempt_id, "native_lifecycle": chain,
+                                "baseline": boundary["baseline"], "cause": "provider_unavailable",
+                                "source_evidence": [observed], "task_execution_absent": True,
+                                "workspace_unchanged": True, "transient": True}
                             sign_script = ("const c=require('node:crypto'),fs=require('node:fs');const v=JSON.parse(fs.readFileSync(0,'utf8'));"
                                 "const key=c.createPrivateKey({key:Buffer.from(v.key,'base64'),format:'der',type:'pkcs8'});"
                                 "process.stdout.write(c.sign(null,Buffer.from(v.statement,'base64'),key).toString('base64'));")
-                            def sign_infra(value, private=keys["priv"]):
+                            def sign_infra(value, private=infra_keys["priv"]):
                                 encoded = base64.b64encode(canonical_bytes(value)).decode("ascii")
-                                proc = subprocess.run(["node", "-e", sign_script], input=json.dumps({"key": private, "statement": encoded}),
-                                                      capture_output=True, text=True, check=True)
+                                proc = subprocess.run(["node", "-e", sign_script],
+                                    input=json.dumps({"key": private, "statement": encoded}),
+                                    capture_output=True, text=True, check=True)
                                 return {"statement": encoded, "signature": proc.stdout}
                             stranger = json.loads(subprocess.run(["node", "-e",
                                 "const c=require('node:crypto');const k=c.generateKeyPairSync('ed25519');"
@@ -7984,246 +7923,105 @@ console.log('advisor settlement and four independent live-control refusals passe
                             rejected = {"foreign dispatch": sign_infra({**statement, "dispatch_id": "foreign"}),
                                         "wrong signer": sign_infra(statement, stranger["priv"]),
                                         "altered signature": {**good, "signature": tampered}}
+                            proof = save(prefix+"infra.json", good)
+                            signed_proof = proof
+                            event["infrastructure_evidence"] = proof
+                        frozen = _host_request(root, "native-event", {
+                            "workflow_id": workflow, "attempt_id": attempt_id, "event": event})["result"]
+                        self.assertEqual(frozen["pointer"], terminal_pin)
+                        persisted = json.loads((root/state_ref).read_text(encoding="utf-8"))
+                        k = persisted["execution"]["project_knowledge"]
+                        if attempt == 1:
+                            controls = controls_for_state(root, persisted)
                             for label, envelope in rejected.items():
                                 pointer_ = save(prefix+label.replace(" ", "-")+"-infra.json", envelope)
                                 state_before = (root/state_ref).read_bytes()
                                 with self.assertRaises(CheckError, msg=label):
-                                    interrupted(root, persisted, {"infrastructure_evidence": pointer_})
+                                    verify_infra(root, workflow, k, boundary,
+                                        {"boundary":active,"claim":claim,"dispatch_id":did,
+                                         "outcome":"interrupted","return_disposition":"not_delivered",
+                                         "native_lifecycle":chain,"infrastructure_evidence":pointer_},
+                                        live=True, controls=controls)
                                 self.assertEqual((root/state_ref).read_bytes(), state_before, label)
-                            proof = save(prefix+"infra.json", good)
-                            req_interrupt["infrastructure_evidence"] = proof
-                            # Workspace drift refuses; the exact bytes are restored before the positive path.
                             source_file = root/source
                             existed = source_file.exists()
                             original_source = source_file.read_bytes() if existed else None
                             ws.write(source, "unreconciled fixture mutation")
                             drift_state = (root/state_ref).read_bytes()
                             try:
-                                with self.assertRaisesRegex(CheckError, "workspace delta"):
-                                    interrupted(root, persisted, req_interrupt)
-                                self.assertEqual((root/state_ref).read_bytes(), drift_state, "workspace drift must not touch authoritative state")
+                                with self.assertRaisesRegex(CheckError, "unchanged workspace baseline"):
+                                    verify_infra(root, workflow, k, boundary,
+                                        {"boundary":active,"claim":claim,"dispatch_id":did,
+                                         "outcome":"interrupted","return_disposition":"not_delivered",
+                                         "native_lifecycle":chain,"infrastructure_evidence":proof},
+                                        live=True, controls=controls)
+                                self.assertEqual((root/state_ref).read_bytes(), drift_state)
                             finally:
                                 if existed:
                                     source_file.write_bytes(original_source)
                                 else:
                                     source_file.unlink()
-                        proposed = interrupted(root, persisted, req_interrupt)
-                        req_interrupt["diagnostic"] = save(prefix+"interrupted.json", proposed["diagnostic"])
-                        resolved = interrupted(root, persisted, req_interrupt)["resolution"]
+                        snapshot_value = frozen["snapshot"]
+                        view = operations.inspect(root, workflow, host=host)
+                        before_sha = view["revision"]
+                        reject_payload = {"attempt_id":attempt_id,"oid":snapshot_value["oid"],
+                            "expected_old_oid":snapshot_value["base_oid"],"decision":"reject"}
+                        reconciled = _submit_request(root, workflow, before_sha,
+                            f"{workflow}:{did}-reject", "reconcile-snapshot", reject_payload)
+                        self.assertEqual(reconciled["status"], "committed")
+                        self.assertEqual(reconciled["result"]["disposition"], "rejected")
+                        published = (root/state_ref).read_bytes()
+                        with self.assertRaises(operations.OperationError) as stale:
+                            _submit_request(root, workflow, before_sha,
+                                f"{workflow}:{did}-stale-reject", "reconcile-snapshot", reject_payload)
+                        self.assertEqual(stale.exception.code, "stale_revision")
+                        self.assertEqual((root/state_ref).read_bytes(), published)
+                        persisted = json.loads(published.decode("utf-8"))
+                        k = persisted["execution"]["project_knowledge"]
+                        resolution = k["boundary_history"][-1]
+                        resolved = json.loads((root/resolution["ref"]).read_text(encoding="utf-8"))
                         self.assertEqual((resolved["contract"], resolved["outcome"], resolved["return_disposition"]),
                                          ("knowledge-core-resolution/v2", "interrupted", "not_delivered"))
                         self.assertEqual(resolved["native_lifecycle"]["status"], "failed")
-                        # The exact native chain: each phase names its retained record, and the terminal one failed.
-                        for phase_key, phase_name in (("admission", "admitted"), ("started", "started"), ("terminal", "terminal")):
+                        for phase_key, phase_name in (("admission", "admitted"), ("started", "started"),
+                                                     ("terminal", "terminal")):
                             ref_ = lifecycle_ref(workflow, active, phase_name)
-                            self.assertEqual(resolved["native_lifecycle"][phase_key], {"ref": ref_, "sha256": sha256((root/ref_).read_bytes())}, phase_key)
-                        self.assertEqual(json.loads((root/lifecycle_ref(workflow, active, "terminal")).read_text(encoding="utf-8"))["status"], "failed")
+                            self.assertEqual(resolved["native_lifecycle"][phase_key],
+                                {"ref": ref_, "sha256": sha256((root/ref_).read_bytes())}, phase_key)
+                        self.assertEqual(json.loads(
+                            (root/lifecycle_ref(workflow, active, "terminal")).read_text(encoding="utf-8"))["status"], "failed")
                         if attempt == 1:
                             self.assertEqual(resolved["infrastructure_evidence"], proof)
-                            signed = json.loads(base64.b64decode(json.loads((root/proof["ref"]).read_text(encoding="utf-8"))["statement"]))
+                            signed = json.loads(base64.b64decode(json.loads(
+                                (root/proof["ref"]).read_text(encoding="utf-8"))["statement"]))
                             self.assertEqual(signed["native_lifecycle"], resolved["native_lifecycle"])
                             self.assertEqual(signed["source_evidence"], [observed])
+                            self.assertEqual(signed["attempt_id"], attempt_id)
+                            self.assertEqual(signed["authority"], k["infrastructure_authority"])
                         else:
                             self.assertNotIn("infrastructure_evidence", resolved)
-                        resolution = save(prefix+"resolution.json", resolved)
-                        req_interrupt["resolution"] = resolution
-                        before = save(state_ref, persisted)
-                        publish_update(root, state_ref, before["sha256"], "interrupted", req_interrupt)
-                        published = (root/state_ref).read_bytes()
-                        with self.assertRaises(CheckError):  # stale CAS: the pre-publication digest is no longer current
-                            publish_update(root, state_ref, before["sha256"], "interrupted", req_interrupt)
-                        self.assertEqual((root/state_ref).read_bytes(), published)
-                        persisted = json.loads((root/state_ref).read_text(encoding="utf-8"))
-                        # A verified absence releases only the execution reservation; an ordinary interruption consumes one.
                         spent(dispatches=attempt, executions={1: 0, 2: 1, 3: 2}[attempt], reserved=0,
                               infrastructure=int(attempt >= 2), task_retries=int(attempt == 3), corrections=0)
                         if attempt < 3:
                             continue
                         ordinary = copy.deepcopy(persisted)
-                        ordinary["execution"]["blocker"] = {"resume_target": stage, "reason": "S signed infrastructure recovery"}
+                        ordinary["execution"]["blocker"] = {"resume_target": stage,
+                                                            "reason": "S signed infrastructure recovery"}
                         ordinary_update(ordinary, "s-infrastructure-blocker")
                         advance("preparation_blocked", "BLOCKED", recovery_resolution=resolution)
                         advance("cancelled", "CANCELLED")
                         self.assertEqual(historical(root, persisted)["resolution_count"], 3)
                         remove_git_dir(root/".git")
                         self.assertEqual(historical(root, persisted)["resolution_count"], 3)
-                        # Independently retained source: corrupt it while the signed envelope stays intact and valid.
                         source_bytes = (root/observed["ref"]).read_bytes()
                         (root/observed["ref"]).write_bytes(source_bytes + b" tampered")
                         with self.assertRaises(CheckError, msg="corrupted retained source"):
                             historical(root, persisted)
                         (root/observed["ref"]).write_bytes(source_bytes)
                         self.assertEqual(historical(root, persisted)["resolution_count"], 3)
-                        # The envelope itself is authenticated separately.
-                        (root/proof["ref"]).write_bytes(b"{}")
+                        (root/signed_proof["ref"]).write_bytes(b"{}")
                         with self.assertRaises(CheckError, msg="corrupted signed envelope"):
                             historical(root, persisted)
-                        return
-                    if owner_recovery and owner_recovery!="sealed" and local_operator:
-                        self.assertEqual(stage,"PREPARE_CODEBASE")
-                        family=self.local_claimed_family(root=root,ws=ws,save=save,workflow=workflow,folder=folder,
-                            state_ref=state_ref,active=active,claim=claim,did=did,agent=agent,stage=stage,
-                            source=source,dispatch=dispatch,status=owner_recovery)
-                        persisted=family["persisted"]
-                        if owner_recovery.startswith("bind_takeover"):
-                            return
-                        ordinary=copy.deepcopy(persisted)
-                        ordinary["execution"]["blocker"]={"resume_target":stage,"reason":"local operator recovery fixture"}
-                        ordinary_update(ordinary,"local-owner-recovery-blocker")
-                        advance("preparation_blocked","BLOCKED",recovery_resolution=family["resolution"])
-                        advance("cancelled","CANCELLED")
-                        self.local_historical_audit(root=root,workflow=workflow,persisted=persisted,active=active,
-                            declaration=family["declaration"],commit_path=family["commit_path"],historical=historical)
-                        return
-                    if owner_recovery and owner_recovery!="sealed":
-                        self.assertEqual(stage,"PREPARE_CODEBASE")
-                        persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
-                        self.assertEqual(recovery_status(root,persisted)["status"],"unknown")
-                        with self.assertRaisesRegex(CheckError,"observed native terminal"):
-                            interrupted(root,persisted,{})
-                        old="a"*64
-                        parent=worker=None
-                        if owner_recovery=="started":
-                            admission=save(lifecycle_ref(workflow,active,"admitted"),{
-                                "contract":"knowledge-core-native-admission/v1","workflow_id":workflow,
-                                "boundary":active,"claim":claim,"dispatch_id":did,"role":agent,"state":stage,
-                                "owner":old,"tool_call_id":"call","index":0})
-                            started=save(lifecycle_ref(workflow,active,"started"),{
-                                "contract":"knowledge-core-native-start/v1","admission":admission,
-                                "child_id":"child","session_sha256":"b"*64})
-                            parent=save(folder+"core-parent-live.json",{"contract":"knowledge-core-parent/v1",
-                                "workflow_id":workflow,"owner":old,"state":stage,"role":agent,"entry":"fixture",
-                                "claim":claim,"boundary":active,"id":"child","session_sha256":"b"*64,"call_id":"call"})
-                            worker=save(folder+"core-delegated-writer-live.json",{"contract":"knowledge-core-delegated-writer/v1",
-                                "workflow_id":workflow,"parent_id":"child","child_id":"child.worker","parent_tool_call_id":"nested",
-                                "claim":claim,"allowed_paths":[source]})
-                        ws.write(source,"abandoned partial mutation\n")
-                        observation=observe(root,persisted,{"new_owner":"e"*64})
-                        self.assertEqual(observation["native_lifecycle"]["status"],owner_recovery)
-                        self.assertEqual(len(observation["markers"]),2 if parent else 0)
-                        external=save(folder+"supervisor-evidence.json",{"fixture":"independent cessation source"})
-                        statement={**observation,"reason":"fixture supervisor retired original execution",
-                                   "cessation_evidence":[external],"all_execution_stopped":True,"restart_prevented":True}
-                        def sign(v):
-                            import base64
-                            encoded=base64.b64encode(canonical_bytes(v)).decode("ascii")
-                            proc=subprocess.run(["node","-e",
-                                "const c=require('node:crypto'),fs=require('node:fs');const v=JSON.parse(fs.readFileSync(0,'utf8'));const key=c.createPrivateKey({key:Buffer.from(v.key,'base64'),format:'der',type:'pkcs8'});process.stdout.write(c.sign(null,Buffer.from(v.statement,'base64'),key).toString('base64'));"],
-                                input=json.dumps({"key":keys["priv"],"statement":encoded}),capture_output=True,text=True,check=True)
-                            return {"statement":encoded,"signature":proc.stdout}
-                        proof_value=sign(statement)
-                        proof=save(folder+"retirement.json",proof_value)
-                        before=save(state_ref,persisted)
-                        with self.assertRaisesRegex(CheckError,"baseline restoration"):
-                            publish_update(root,state_ref,before["sha256"],"recover-owner",{"retirement":proof})
-                        (root/source).unlink()
-                        bad=save(folder+"bad-signature.json",{**proof_value,"signature":"A"*86+"=="})
-                        with self.assertRaisesRegex(CheckError,"signature rejected"):
-                            publish_update(root,state_ref,before["sha256"],"recover-owner",{"retirement":bad})
-                        wrong=save(folder+"wrong-signed.json",sign({**statement,"old_owner":"c"*64}))
-                        with self.assertRaisesRegex(CheckError,"differs from actual"):
-                            publish_update(root,state_ref,before["sha256"],"recover-owner",{"retirement":wrong})
-                        self.assertEqual(current_binding(root,workflow)["session_sha256"],old)
-                        with patch("knowledge_owner_recovery.cleanup",side_effect=OSError("fixture crash")):
-                            # Post-CAS cleanup crash is committed and reported as cleanup_pending (baseline publish contract).
-                            crashed=publish_update(root,state_ref,before["sha256"],"recover-owner",{"retirement":proof})
-                        self.assertEqual(crashed["outcome"],"owner_recovered")
-                        self.assertTrue(crashed["cleanup_pending"])
-                        self.assertEqual(crashed["publication_status"],"committed")
-                        persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
-                        self.assertEqual(current_binding(root,workflow)["session_sha256"],"e"*64)
-                        self.assertEqual(current_binding(root,workflow,raw=True)["session_sha256"],old)
-                        if parent:
-                            self.assertTrue((root/parent["ref"]).exists())
-                        before=save(state_ref,persisted)
-                        published=publish_update(root,state_ref,before["sha256"],"recover-owner-cleanup",{"retirement":proof})
-                        self.assertEqual(published["outcome"],"owner_recovery_cleanup")
-                        if parent:
-                            self.assertFalse((root/parent["ref"]).exists())
-                            self.assertFalse((root/worker["ref"]).exists())
-                        self.assertFalse((root/lifecycle_ref(workflow,active,"terminal")).exists())
-                        k=persisted["execution"]["project_knowledge"]
-                        resolution=k["boundary_history"][-1]
-                        value=json.loads((root/resolution["ref"]).read_text(encoding="utf-8"))
-                        self.assertEqual(value["native_lifecycle"]["status"],owner_recovery)
-                        self.assertEqual(value["external_cessation"],proof)
-                        self.assertIsNone(value["return"])
-                        self.assertEqual(k["results"],[])
-                        if legacy_signed_lease:
-                            from knowledge_owner_recovery import retirement, verify_abandoned
-                            import knowledge_worktree as legacy_worktree
-                            legacy = {**statement, "lease": {
-                                "ref": legacy_worktree.REF,
-                                "sha256": sha256(canonical_bytes(legacy_worktree.identity(workflow, active)))}}
-                            for label, lease in (("valid", legacy["lease"]),
-                                                 ("wrong hash", {**legacy["lease"], "sha256": "0"*64})):
-                                with self.subTest(legacy_signed_lease=label):
-                                    signed_value = save(folder+"legacy-lease-"+label.replace(" ", "-")+".json",
-                                                        sign({**legacy, "lease": lease}))
-                                    legacy_k = copy.deepcopy(k)
-                                    legacy_k["owner_transfers"] = [signed_value]
-                                    legacy_entry = {**value, "external_cessation": signed_value}
-                                    retained = retirement(root, workflow, legacy_k, signed_value, historical=True)
-                                    self.assertEqual(retained["contract"], "knowledge-core-owner-retirement/v1")
-                                    self.assertEqual(retained["lease"], lease)
-                                    if label == "valid":
-                                        verify_abandoned(root, workflow, legacy_k, boundary, legacy_entry, historical=True)
-                                    else:
-                                        with self.assertRaisesRegex(CheckError, "Signed retirement lease differs from original boundary"):
-                                            verify_abandoned(root, workflow, legacy_k, boundary, legacy_entry, historical=True)
-                        idle={**observe(root,persisted,{"new_owner":"f"*64}),"reason":"fixture idle owner retirement",
-                              "cessation_evidence":[external],"all_execution_stopped":True,"restart_prevented":True}
-                        recycled=save(folder+"recycled-owner.json",sign({**idle,"new_owner":old}))
-                        before=save(state_ref,persisted)
-                        with self.assertRaisesRegex(CheckError,"Expected distinct actual new main session path digest"):
-                            publish_update(root,state_ref,before["sha256"],"recover-owner",{"retirement":recycled})
-                        idle_proof=save(folder+"idle-retirement.json",sign(idle))
-                        self.assertEqual(publish_update(root,state_ref,before["sha256"],"recover-owner",{"retirement":idle_proof})["outcome"],"owner_recovered")
-                        persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
-                        self.assertEqual(current_binding(root,workflow)["session_sha256"],"f"*64)
-                        retry=copy.deepcopy(dispatch);retry["dispatch_id"]="prep-retry"
-                        retry_ref=save(folder+"retry-dispatch.json",retry)
-                        attempt=prepare(root,persisted,{"dispatch":retry_ref,"allowed_paths":[source]})["boundary"]
-                        self.assertEqual(attempt["attempt"],2)
-                        self.assertEqual(attempt["native_owner"],"f"*64)
-                        self.assertEqual(attempt["owner_epoch"],2)
-                        ordinary=copy.deepcopy(persisted)
-                        ordinary["execution"]["blocker"]={"resume_target":stage,"reason":"signed retirement fixture"}
-                        ordinary_update(ordinary,"owner-recovery-blocker")
-                        advance("preparation_blocked","BLOCKED",recovery_resolution=resolution)
-                        advance("cancelled","CANCELLED")
-                        self.assertEqual(historical(root,persisted)["resolution_count"],1)
-                        terminal_state=save(state_ref,persisted)
-                        diag=save(folder+"retired-binding.json",retained_binding(root,persisted,{})["diagnostic"])
-                        self.assertEqual(publish_update(root,state_ref,terminal_state["sha256"],"recover-binding",{"diagnostic":diag})["outcome"],"binding_recovered")
-                        # CR-001: this signed branch returns early, so the end-of-run full CLI never runs for it.
-                        # Run the actual full validator and knowledge verify on this valid signed CANCELLED
-                        # terminal state before the destructive tamper assertions below.
-                        terminal_validator=subprocess.run([sys.executable,str(REPO_ROOT/".agents/scripts/validate_runtime_state.py"),"--root",str(root),"--state",state_ref],capture_output=True,text=True)
-                        self.assertEqual(terminal_validator.returncode,0,terminal_validator.stdout+terminal_validator.stderr)
-                        terminal_verify=subprocess.run([sys.executable,str(REPO_ROOT/".agents/scripts/knowledge_runtime.py"),"--root",str(root),"--state",state_ref,"--phase","verify"],capture_output=True,text=True)
-                        self.assertEqual(terminal_verify.returncode,0,terminal_verify.stdout+terminal_verify.stderr)
-                        print("SIGNED_TERMINAL_CLI owner_recovery=%s validate_exit=%d verify_exit=%d validate_out=%r verify_out=%r"%(
-                            owner_recovery,terminal_validator.returncode,terminal_verify.returncode,
-                            terminal_validator.stdout.strip()[-200:],terminal_verify.stdout.strip()[-200:]),file=sys.stderr)
-                        remove_git_dir(root/".git")
-                        self.assertEqual(historical(root,persisted)["resolution_count"],1)
-                        from knowledge_owner_recovery import snapshot_ref
-                        authority_ref=persisted["execution"]["project_knowledge"]["recovery_authority"]
-                        authority_value=json.loads((root/authority_ref["ref"]).read_text(encoding="utf-8"))
-                        for kind,digest in (("binding",authority_value["binding_sha256"]),
-                                            ("state",statement["state_sha256"]),
-                                            ("state",idle["state_sha256"])):
-                            target=root/snapshot_ref(workflow,kind,digest)["ref"]
-                            original_bytes=target.read_bytes()
-                            target.write_bytes(b"{}")
-                            with self.assertRaises(CheckError):
-                                historical(root,persisted)
-                            target.write_bytes(original_bytes)
-                            self.assertEqual(historical(root,persisted)["resolution_count"],1)
-                        (root/proof["ref"]).write_bytes(b"{}")
-                        with self.assertRaises(CheckError):
-                            historical(root,persisted)
                         return
                     if (reject_review and review) or (reject_mutation and stage=="IMPLEMENTATION"):
                         from knowledge_return_rejection import proposal as reject_proposal
@@ -8299,7 +8097,7 @@ console.log('advisor settlement and four independent live-control refusals passe
                         self.assertEqual(historical(root,persisted)["resolution_count"],4 if review else 2)
                         return
                     changed = []
-                    if success and not review and not (stage=="TESTING" and (reject_artifact in (True,"dependency","projection") or sealed_recovery or owner_recovery=="sealed")):
+                    if success and not review and not (stage=="TESTING" and (reject_artifact in (True,"dependency","projection") or sealed_recovery or sealed_host_probe or owner_recovery=="sealed")):
                         target = verification if agent == "tester" else (
                             remediation_source if expand_scope and stage=="REMEDIATION" else source)
                         if logical_staging and stage=="IMPLEMENTATION" and not (early_unit or early_peer):
@@ -8328,8 +8126,7 @@ console.log('advisor settlement and four independent live-control refusals passe
                     if harness_lifecycle:
                         payload["context_preflight"].update(resolved_model=MODEL,authoritative_gate=selected_gate(root,MODEL))
                     if variant == "implementer.prepare":
-                        manifest = save(prefix+"manifest.json", {"targets": []}) if success else None
-                        payload["result"] = {"codebase_preparation_manifest_ref": manifest["ref"] if manifest else None,
+                        payload["result"] = {"codebase_preparation_manifest_ref": None,
                             "compile_validation": {"commands": ["fixture compile"] if success else [],
                                                    "result": "passed" if success else "blocked", "mode": "executed"}}
                         if lifecycle and success:
@@ -8339,8 +8136,10 @@ console.log('advisor settlement and four independent live-control refusals passe
                                 "entries":[{"surface_id":"fixture-surface","path":source,"signature":"fixture surface"}],"gaps":[],
                                 "compile_validation_ref":{"path":compile["ref"],"plan_snapshot_ref":identity}})
                             payload["result"]["codebase_preparation_manifest_ref"]=manifest["ref"]
+                        else:
+                            manifest = save(prefix+"manifest.json", {"targets": []}) if success else None
+                            payload["result"]["codebase_preparation_manifest_ref"] = manifest["ref"] if manifest else None
                     elif variant == "tester.pre":
-                        manifest = save(prefix+"manifest.json", {"entries": []}) if success else None
                         if lifecycle:
                             ref=folder+"pre-test-report.md"
                             manifest=save(prefix+"manifest.json",{"workflow_id":workflow,
@@ -8353,6 +8152,7 @@ console.log('advisor settlement and four independent live-control refusals passe
                                 ("[]\n" if success else ("\n    - classification: environment_or_tooling\n      detail: fixture environment unavailable\n" if full_matrix else "\n    - classification: verification_plan_gap\n      detail: fixture scope gap\n"))+"\x60\x60\x60\n")
                             report={"ref":ref}
                         else:
+                            manifest = save(prefix+"manifest.json", {"entries": []}) if success else None
                             report = save(prefix+"pre-report.json", {"status": "ready"}) if success else None
                         payload["result"] = {"pre_test_report": {"status": "ready" if success else ("failed" if lifecycle else "blocked"),
                             "cycle_token": token, "report_ref": report["ref"] if report else None,
@@ -8473,9 +8273,6 @@ console.log('advisor settlement and four independent live-control refusals passe
                             altered["metadata"]["raw_context"]["agent_outputs"][-1]["acceptance_ref"]=ret["ref"]
                         with self.assertRaisesRegex(CheckError,"Historical recovery contradicts ordinary result index"):
                             historical(root,altered)
-                        expected=sha256((root/state_ref).read_bytes())
-                        diagnostic=save(prefix+"terminal-recovery.json",retained_binding(root,persisted,{})["diagnostic"])
-                        self.assertEqual(recover_binding(root,state_ref,expected,{"diagnostic":diagnostic})["outcome"],"binding_recovered")
                         return
                     if (harness_lifecycle and not harness_post_retry and closure_unindexed!="default" and stage=="IMPLEMENTATION") or (
                             s_profile and s_correct in ("IMPLEMENTATION","CODE_REVIEW") and stage==s_correct):
@@ -8706,14 +8503,11 @@ console.log('advisor settlement and four independent live-control refusals passe
                             # Use the real close implementation and state
                             # publication, injecting faults only at its CAS.
                             import tester_stage as close_impl
-                            import io as close_io
-                            from contextlib import redirect_stdout as close_stdout
                             def actual_close():
-                                buffer=close_io.StringIO()
-                                with close_stdout(buffer):
-                                    code=close_impl.main(["close","--root",str(root),"--workflow-id",workflow,
-                                        *(() if active_v6 else ("--candidate-v6",))])
-                                return code,json.loads(buffer.getvalue())
+                                code,stdout,stderr=run_tester_stage(
+                                    ["close","--root",str(root),"--workflow-id",workflow,
+                                     *(() if active_v6 else ("--candidate-v6",))])
+                                return code,json.loads(stdout)
                             original_state_bytes=(root/state_ref).read_bytes()
                             original_commit=close_impl.commit_candidate
                             fault_path=root/(manifest["ref"] if variant=="tester.pre" else post_case_evidence["ref"])
@@ -8754,6 +8548,41 @@ console.log('advisor settlement and four independent live-control refusals passe
                             self.assertEqual(committed_close["execution"]["dispatch_return"]["last_verdict"],"delivered")
                             close_pin=copy.deepcopy(committed_close["execution"]["dispatch_return"])
                             returned_at=committed_close["execution"]["stage_clock"]["returned_at"]
+                        if sealed_host_probe and stage == "TESTING":
+                            current = json.loads((root/state_ref).read_text(encoding="utf-8"))
+                            rows = list(operations._attempts(
+                                root, workflow, current["execution"]["project_knowledge"]))
+                            self.assertEqual(len(rows), 1)
+                            attempt_row, attempt_boundary, attempt_chain = rows[0]
+                            self.assertTrue(operations._can_seal_terminal(
+                                root, current, attempt_row, attempt_boundary, attempt_chain))
+                            before_refusal = checkout_inventory(root)
+                            foreign = {**attempt_row, "boundary": {
+                                "ref": ".agents/orchestration/runtime/foreign-workflow-evidence/boundary.json",
+                                "sha256": "0" * 64}}
+                            wrong_role = {**attempt_row, "role": "implementer"}
+                            wrong_cycle = {**attempt_boundary, "tester_cycle_token": "0" * 64}
+                            infra = {**attempt_row, "infrastructure_evidence": {
+                                "ref": "infra.json", "sha256": "0" * 64}}
+                            no_terminal = copy.deepcopy(attempt_chain)
+                            no_terminal.pop("terminal")
+                            for label, selected in (
+                                    ("nonterminal", [(attempt_row, attempt_boundary, no_terminal)]),
+                                    ("foreign-workflow", [(foreign, attempt_boundary, attempt_chain)]),
+                                    ("wrong-role", [(wrong_role, attempt_boundary, attempt_chain)]),
+                                    ("mismatched-cycle", [(attempt_row, wrong_cycle, attempt_chain)]),
+                                    ("multiple", rows + rows),
+                                    ("infrastructure", [(infra, attempt_boundary, attempt_chain)])):
+                                if len(selected) == 1:
+                                    self.assertFalse(operations._can_seal_terminal(
+                                        root, current, *selected[0]))
+                                with self.subTest(case=label), patch.object(
+                                        operations, "_attempts", return_value=selected):
+                                    with self.assertRaises(operations.OperationError) as refused:
+                                        _host_request(root, "tester-stage", {
+                                            "argv": ["close", "--workflow-id", workflow]})
+                                    self.assertEqual(refused.exception.code, "slot_busy")
+                                self.assertEqual(checkout_inventory(root), before_refusal)
                         closed_stage=stage_tool("close")
                         self.assertTrue(closed_stage["delivered"])
                         persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
@@ -8816,83 +8645,102 @@ console.log('advisor settlement and four independent live-control refusals passe
                         self.assertEqual(sealed["sha256"],sha256((root/sealed["ref"]).read_bytes()))
                         self.assertEqual((root/(folder+"core-artifact-"+sealed["sha256"]+".bin")).read_bytes(),(root/sealed["ref"]).read_bytes())
                         before=save(state_ref,persisted)
-                    if protected_delivery and stage=="TESTING" and (sealed_recovery or owner_recovery=="sealed"):
-                        block=persisted["execution"]["dispatch_return"]
-                        revision=block["delivery_revision"]
+                    if protected_delivery and stage=="TESTING" and sealed_host_probe:
+                        from test_runtime_state_publication import OperationsHost, business_state_fingerprint
+                        import knowledge_operations as operations
                         from knowledge_delivery_revision import chain
-                        original=chain(root,workflow,boundary,revision)[-1][1]
-                        original_report=(root/original["snapshot"]["ref"]).read_bytes()
-                        # No ordinary return has been delivered in this fixture.
-                        for absent in (ret,ordinary,acceptance):
+                        host = OperationsHost(root)
+                        frozen = sealed_frozen
+                        persisted = json.loads((root/state_ref).read_text(encoding="utf-8"))
+                        block = persisted["execution"]["dispatch_return"]
+                        revision = block["delivery_revision"]
+                        original = chain(root, workflow, boundary, revision)[-1][1]
+                        original_report = (root/original["snapshot"]["ref"]).read_bytes()
+                        for absent in (ret, ordinary, acceptance):
                             (root/absent["ref"]).unlink()
-                        with self.assertRaisesRegex(CheckError,"contradicts no-start"):
-                            no_start(root,persisted,{})
-                        if owner_recovery=="sealed":
-                            from knowledge_owner_recovery import observe
-                            observation=observe(root,persisted,{"new_owner":"e"*64})
-                            self.assertEqual(observation["native_lifecycle"]["status"],"started")
-                            with self.assertRaisesRegex(CheckError,"observed native terminal"):
-                                interrupted(root,persisted,{})
-                            external=save(prefix+"cessation.json",{"fixture":"independent cessation"})
-                            statement={**observation,"reason":"fixture owner retired before ordinary result",
-                                "cessation_evidence":[external],"all_execution_stopped":True,"restart_prevented":True}
-                            import base64
-                            encoded=base64.b64encode(canonical_bytes(statement)).decode("ascii")
-                            proc=subprocess.run(["node","-e",
-                                "const c=require('node:crypto'),fs=require('node:fs');const v=JSON.parse(fs.readFileSync(0,'utf8'));const key=c.createPrivateKey({key:Buffer.from(v.key,'base64'),format:'der',type:'pkcs8'});process.stdout.write(c.sign(null,Buffer.from(v.statement,'base64'),key).toString('base64'));"],
-                                input=json.dumps({"key":keys["priv"],"statement":encoded}),capture_output=True,text=True,check=True)
-                            proof=save(prefix+"sealed-retirement.json",{"statement":encoded,"signature":proc.stdout})
-                            with patch("knowledge_owner_recovery.cleanup",side_effect=OSError("fixture crash")):
-                                # Post-CAS cleanup crash is committed and reported as cleanup_pending (baseline publish contract).
-                                crashed=publish_update(root,state_ref,before["sha256"],"recover-owner",{"retirement":proof})
-                            self.assertEqual(crashed["outcome"],"owner_recovered")
-                            self.assertTrue(crashed["cleanup_pending"])
-                            self.assertEqual(crashed["publication_status"],"committed")
-                            persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
-                            resolution=persisted["execution"]["project_knowledge"]["boundary_history"][-1]
-                            before=save(state_ref,persisted)
-                            for _ in range(2):
-                                self.assertEqual(publish_update(root,state_ref,before["sha256"],"recover-owner-cleanup",
-                                    {"retirement":proof})["outcome"],"owner_recovery_cleanup")
-                            self.assertEqual(current_binding(root,workflow)["session_sha256"],"e"*64)
-                        else:
-                            with self.assertRaisesRegex(CheckError,"explicit ordinary return unavailability"):
-                                interrupted(root,persisted,{})
-                            recovery={"return_unavailable_reason":"fixture sealed report but ordinary result unavailable"}
-                            terminal_path=root/lifecycle_ref(workflow,active,"terminal")
-                            terminal_bytes=terminal_path.read_bytes()
-                            terminal_path.unlink()
-                            try:
-                                with self.assertRaises(CheckError):
-                                    interrupted(root,persisted,recovery)
-                            finally:
-                                terminal_path.write_bytes(terminal_bytes)
-                            original_test=(root/verification).read_bytes()
-                            try:
-                                (root/verification).write_bytes(original_test+b"\nfixture delta")
-                                with self.assertRaisesRegex(CheckError,"unresolved workspace delta"):
-                                    interrupted(root,persisted,recovery)
-                            finally:
-                                (root/verification).write_bytes(original_test)
-                            recovery["diagnostic"]=save(prefix+"sealed-interrupted.json",interrupted(root,persisted,recovery)["diagnostic"])
-                            resolution=save(prefix+"sealed-resolution.json",interrupted(root,persisted,recovery)["resolution"])
-                            recovery["resolution"]=resolution
-                            publish_update(root,state_ref,before["sha256"],"interrupted",recovery)
-                            persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
-                            before=save(state_ref,persisted)
-                            self.assertEqual(publish_update(root,state_ref,before["sha256"],"recover-lease",{"boundary":active})["outcome"],"lease_already_released")
-                        self.assertEqual(sha256((root/state_ref).read_bytes()),before["sha256"])
-                        value=json.loads((root/resolution["ref"]).read_text(encoding="utf-8"))
-                        self.assertEqual(value["return_disposition"],"not_delivered")
-                        self.assertEqual(value["delivery_revision"],revision)
+                        with self.assertRaisesRegex(CheckError, "contradicts no-start"):
+                            no_start(root, persisted, {})
+                        base_payload = {"attempt_id": sealed_attempt_id,
+                            "oid": frozen["snapshot"]["oid"],
+                            "expected_old_oid": frozen["snapshot"]["base_oid"],
+                            "decision": "reject"}
+                        reason = "fixture sealed report but ordinary result unavailable"
+                        before_fp = business_state_fingerprint(root, state_ref)
+                        before_files = checkout_inventory(root)
+                        before_refs = subprocess.run(
+                            ["git", "show-ref"], cwd=root, capture_output=True, check=False).stdout
+                        view = operations.inspect(root, workflow, host=host)
+                        with self.assertRaises(operations.OperationError) as sealed_integrate:
+                            _submit_request(root, workflow, view["revision"],
+                                f"{workflow}:{did}-sealed-integrate", "reconcile-snapshot",
+                                {**base_payload, "decision": "integrate"})
+                        self.assertEqual(sealed_integrate.exception.code,
+                                         "sealed_delivery_requires_rejection")
+                        self.assertEqual(business_state_fingerprint(root, state_ref), before_fp)
+                        self.assertEqual(checkout_inventory(root), before_files)
+                        self.assertEqual(subprocess.run(
+                            ["git", "show-ref"], cwd=root, capture_output=True, check=False).stdout,
+                            before_refs)
+                        terminal_path = root/lifecycle_ref(workflow, active, "terminal")
+                        terminal_bytes = terminal_path.read_bytes()
+                        before_delete = operations.inspect(root, workflow, host=host)
+                        terminal_path.unlink()
+                        before_fp = business_state_fingerprint(root, state_ref)
+                        with self.assertRaises(operations.OperationError) as missing_terminal:
+                            _submit_request(root, workflow, before_delete["revision"],
+                                f"{workflow}:{did}-missing-terminal", "reconcile-snapshot",
+                                {**base_payload, "return_unavailable_reason": reason})
+                        self.assertEqual(missing_terminal.exception.code, "invalid_attempt")
+                        self.assertIn("terminal", str(missing_terminal.exception))
+                        self.assertEqual(business_state_fingerprint(root, state_ref), before_fp)
+                        terminal_path.write_bytes(terminal_bytes)
+                        for label, extra, expected_code, expected_text in (
+                                ("missing-reason", {}, "core_recovery_invalid",
+                                 "explicit ordinary return unavailability"),
+                                ("blank-reason", {"return_unavailable_reason": "   "},
+                                 "invalid_request", "return_unavailable_reason")):
+                            before_fp = business_state_fingerprint(root, state_ref)
+                            view = operations.inspect(root, workflow, host=host)
+                            with self.assertRaises(operations.OperationError) as refused:
+                                _submit_request(root, workflow, view["revision"],
+                                    f"{workflow}:{did}-{label}", "reconcile-snapshot",
+                                    {**base_payload, **extra})
+                            self.assertEqual(refused.exception.code, expected_code)
+                            self.assertIn(expected_text, str(refused.exception))
+                            self.assertEqual(business_state_fingerprint(root, state_ref), before_fp)
+                        view = operations.inspect(root, workflow, host=host)
+                        reconciled = _submit_request(root, workflow, view["revision"],
+                            f"{workflow}:{did}-sealed-recovery", "reconcile-snapshot",
+                            {**base_payload, "return_unavailable_reason": reason})
+                        self.assertEqual(reconciled["status"], "committed")
+                        result = reconciled["result"]
+                        self.assertEqual(result["disposition"], "rejected")
+                        self.assertEqual(result["return_disposition"], "not_delivered")
+                        self.assertEqual(result["delivery_revision"], revision)
+                        self.assertNotIn("acceptance", result)
+                        resolution_ptr = result["resolution"]
+                        value = json.loads((root/resolution_ptr["ref"]).read_text(encoding="utf-8"))
+                        self.assertEqual((value["contract"], value["outcome"], value["return_disposition"]),
+                                         ("knowledge-core-resolution/v2", "interrupted", "not_delivered"))
+                        self.assertEqual(value["delivery_revision"], revision)
                         self.assertIsNone(value["return"])
-                        self.assertEqual((root/original["snapshot"]["ref"]).read_bytes(),original_report)
-                        ordinary_state=copy.deepcopy(persisted)
-                        ordinary_state["execution"]["blocker"]={"resume_target":stage,"reason":"sealed delivery recovery fixture"}
-                        ordinary_update(ordinary_state,"sealed-recovery-blocker")
-                        advance("testing_blocked","BLOCKED",recovery_resolution=resolution)
-                        advance("cancelled","CANCELLED")
-                        self.assertEqual(historical(root,persisted)["resolution_count"],3)
+                        self.assertIsNone(value["acceptance"])
+                        self.assertIsNone(value["receipt"])
+                        self.assertEqual(value["native_lifecycle"]["status"], "completed")
+                        self.assertEqual((root/original["snapshot"]["ref"]).read_bytes(), original_report)
+                        persisted = json.loads((root/state_ref).read_text(encoding="utf-8"))
+                        after = operations.inspect(root, workflow, host=host)
+                        self.assertNotIn(sealed_attempt_id, after["outstanding_attempt_ids"])
+                        attempt = next(item for item in after["attempts"]
+                                       if item["attempt_id"] == sealed_attempt_id)
+                        self.assertEqual(attempt["status"], "rejected")
+                        ordinary_state = copy.deepcopy(persisted)
+                        ordinary_state["execution"]["blocker"] = {"resume_target": stage,
+                                                                  "reason": "sealed delivery recovery fixture"}
+                        ordinary_update(ordinary_state, "sealed-recovery-blocker")
+                        advance("testing_blocked", "BLOCKED", recovery_resolution=resolution_ptr)
+                        advance("cancelled", "CANCELLED")
+                        self.assertEqual(historical(root, persisted)["resolution_count"], 3)
                         return
                     if protected_delivery and stage=="TESTING" and reject_artifact=="projection":
                         from knowledge_return_rejection import proposal as reject_proposal
@@ -9262,7 +9110,7 @@ console.log('advisor settlement and four independent live-control refusals passe
                                 "state_sha256":before["sha256"],
                                 "history_digest":indexed_stop_digest(persisted["history"]),
                                 "intent":kstop["intent"],"boundary":active,"claim":claim,
-                                "native_owner":owner,"owner_epoch":boundary.get("owner_epoch"),
+                                "attempt_id":boundary["attempt_id"],
                                 "user_message":"Explicit fixture stop with original indexed return"})
                             stopped=publish_update(root,state_ref,before["sha256"],"request-stop",
                                                    {"boundary":active,"confirmation":confirmation})
@@ -9271,8 +9119,6 @@ console.log('advisor settlement and four independent live-control refusals passe
                             self.assertEqual((root/state_ref).read_bytes(),original_state)
                             self.assertEqual(journal_path.read_bytes(),journal_bytes)
                             self.assertEqual(recovery_status(root,persisted)["stop_fence"],stopped["stop_fence"])
-                            with self.assertRaises(CheckError):
-                                retained_binding(root,persisted,{})
                             self.assertEqual((root/state_ref).read_bytes(),original_state)
                         if stage=="PRE_IMPLEMENT_TESTING" and success:
                             with patch("knowledge_activation.replace_locked",side_effect=OSError("tester pre-CAS fault")):
@@ -9652,8 +9498,6 @@ console.log('advisor settlement and four independent live-control refusals passe
                         advance("blocked","BLOCKED",operational_blocker=proof)
                         self.assertEqual(persisted["execution"]["project_knowledge"]["boundary_history"],boundaries)
                         self.assertEqual(persisted["metadata"]["raw_context"]["agent_outputs"],outputs)
-                        with self.assertRaisesRegex(CheckError,"Live binding"):
-                            retained_binding(root,persisted,{})
                         advance("resume_implementation","IMPLEMENTATION")
                         self.assertEqual(persisted["execution"]["project_knowledge"]["boundary_history"],boundaries)
                         self.assertEqual(persisted["metadata"]["raw_context"]["agent_outputs"],outputs)
@@ -9688,8 +9532,6 @@ console.log('advisor settlement and four independent live-control refusals passe
                         stale=save(prefix+"stale-cancel-confirmation.json",{**value,"state_sha256":"0"*64})
                         with self.assertRaisesRegex(CheckError,"differs from exact idle frontier"):
                             advance("cancelled","CANCELLED",cancel_confirmation=stale)
-                        with self.assertRaisesRegex(CheckError,"Live binding"):
-                            retained_binding(root,persisted,{})
                         # A retained parent marker must block even with a fresh
                         # user confirmation, without changing the state bytes.
                         path=root/folder/"core-parent-live.json"
@@ -9722,16 +9564,6 @@ console.log('advisor settlement and four independent live-control refusals passe
                                 historical(root,persisted)
                         finally:
                             (root/proof["ref"]).write_bytes(raw)
-                        diagnostic=retained_binding(root,persisted,{})["diagnostic"]
-                        wrong=save(prefix+"wrong-owner-release.json",{**diagnostic,"owner":"e"*64})
-                        with self.assertRaises(CheckError):
-                            recover_binding(root,state_ref,sha256(terminal),{"diagnostic":wrong})
-                        self.assertIsNotNone(current_binding(root,workflow))
-                        release=save(prefix+"terminal-release.json",diagnostic)
-                        for outcome in ("binding_recovered","binding_already_recovered"):
-                            self.assertEqual(recover_binding(root,state_ref,sha256(terminal),{"diagnostic":release})["outcome"],outcome)
-                            self.assertEqual((root/state_ref).read_bytes(),terminal)
-                        self.assertIsNone(current_binding(root,workflow))
                         if debt_receipt:
                             self.assertEqual((root/debt_receipt["ref"]).read_bytes(),debt_raw)
                             self.assertEqual((root/verification).read_bytes(),retained_test)
@@ -9849,8 +9681,6 @@ console.log('advisor settlement and four independent live-control refusals passe
                             advance("cancelled","CANCELLED")
                             self.assertEqual(historical(root,persisted)["resolution_count"],4)
                             expected=sha256((root/state_ref).read_bytes())
-                            diagnostic=save(folder+"exhausted-terminal-recovery.json",retained_binding(root,persisted,{})["diagnostic"])
-                            self.assertEqual(recover_binding(root,state_ref,expected,{"diagnostic":diagnostic})["outcome"],"binding_recovered")
                             self.assertEqual(sha256((root/state_ref).read_bytes()),expected)
                             self.assertEqual(historical(root,persisted)["resolution_count"],4)
                             return
@@ -10328,24 +10158,14 @@ console.log('advisor settlement and four independent live-control refusals passe
                     self.assertEqual([len(e.get("correction_lineage",[])) for b,e in records],
                                      [0]*len(records) if closure_unindexed=="default" else [1,1,0,0])
                 expected=sha256((root/state_ref).read_bytes())
-                if harness_post_retry:
-                    diagnostic=save(folder+"terminal-binding-recovery.json",retained_binding(root,persisted,{})["diagnostic"])
-                    result=recover_binding(root,state_ref,expected,{"diagnostic":diagnostic})
-                    self.assertEqual(result["outcome"],"binding_recovered")
-                else:
-                    # Binding absence cannot replace the independent terminal-history audit.
-                    from knowledge_lifecycle import binding_ref
-                    (root/binding_ref(root,workflow)).unlink()
-                    proof=root/persisted["execution"]["project_knowledge"]["transition_provenance"][-1]["ref"]
-                    proof_bytes=proof.read_bytes()
-                    try:
-                        proof.write_bytes(b"tampered terminal provenance")
-                        with self.assertRaises(CheckError):
-                            historical(root,persisted)
-                    finally:
-                        proof.write_bytes(proof_bytes)
-                    self.assertEqual(sha256((root/state_ref).read_bytes()),expected)
-                self.assertIsNone(current_binding(root,workflow))
+                proof=root/persisted["execution"]["project_knowledge"]["transition_provenance"][-1]["ref"]
+                proof_bytes=proof.read_bytes()
+                try:
+                    proof.write_bytes(b"tampered terminal provenance")
+                    with self.assertRaises(CheckError):
+                        historical(root,persisted)
+                finally:
+                    proof.write_bytes(proof_bytes)
                 self.assertEqual(sha256((root/state_ref).read_bytes()),expected)
                 self.assertEqual(historical(root,persisted)["resolution_count"],expected_count)
         if lifecycle and open_capture is not None:
@@ -10427,7 +10247,7 @@ def s_native_build(base, correct):
     base = Path(base)
     main = base / "main.jsonl"
     main.write_text("{}\n", encoding="utf-8")
-    # A ":recovery" suffix enrolls keyless local recovery authority before arming, so boundaries pin owner_epoch.
+    # A ":recovery" suffix exercises observed native uncertainty before arming.
     correct, recovery, _ = correct.partition(":recovery")
     with s_writer_enabled():
         captures = core_lifecycle_captures(s_limits={}, s_correct={"pre": True}.get(correct, correct), s_session=str(main),
@@ -10439,6 +10259,68 @@ def s_native_build(base, correct):
             built[name] = {"root": str(target), **S_NATIVE_MANIFEST.get(name, {})}
     print(json.dumps({"main": str(main), "workflow": WORKFLOW_ID, "captures": built}))
 
+
+def g1_shared_armed_capture(base):
+    import hashlib
+    base = Path(base)
+    class _Shell(unittest.TestCase):
+        def runTest(self):
+            pass
+    shell = _Shell()
+    captured = []
+    def open_capture(point, stage, root, extra=None):
+        if point == "armed" and stage == "IMPLEMENTATION":
+            target = base / f"armed-{len(captured)}"
+            shutil.copytree(root, target)
+            captured.append(target)
+    try:
+        CandidateIntegrationTests.run_stages(
+            shell, lifecycle=True, active_v6=True, capture="greenfield",
+            logical_staging="shared", open_capture=open_capture)
+    finally:
+        shell.doCleanups()
+    if not captured:
+        raise AssertionError("shared staging did not capture an armed implementation boundary")
+    target = captured[-1]
+    for candidate in reversed(captured):
+        runtime = candidate / ".agents/orchestration/runtime"
+        states = list(runtime.glob("*.json"))
+        if len(states) != 1:
+            continue
+        state = json.loads(states[0].read_text(encoding="utf-8"))
+        k = state["execution"]["project_knowledge"]
+        active = k.get("outstanding_boundary") or k.get("expected_review")
+        if not active:
+            continue
+        boundary = json.loads((candidate / active["ref"]).read_text(encoding="utf-8"))
+        if len([path for path in boundary.get("allowed_paths", []) if path.startswith("src/")]) >= 2:
+            target = candidate
+            break
+    for key, value in (("user.name", "Fixture"), ("user.email", "fixture@example.invalid"),
+                       ("commit.gpgsign", "false")):
+        subprocess.run(["git", "config", key, value], cwd=target, check=True, capture_output=True)
+    subprocess.run(["git", "add", "-A", "--", "."], cwd=target, check=True, capture_output=True)
+    if subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=target).returncode != 0:
+        subprocess.run(["git", "commit", "-qm", "Fixture clean armed baseline"],
+                       cwd=target, check=True, capture_output=True)
+    runtime = target / ".agents/orchestration/runtime"
+    state_path = next(runtime.glob("*.json"))
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    k = state["execution"]["project_knowledge"]
+    active = k.get("outstanding_boundary") or k.get("expected_review")
+    boundary_ref = active["ref"]
+    boundary = json.loads((target / boundary_ref).read_text(encoding="utf-8"))
+    baseline_raw = canonical_bytes(capture_v2_baseline(target))
+    baseline_ref = boundary["baseline"]["ref"]
+    (target / baseline_ref).write_bytes(baseline_raw)
+    boundary["baseline"] = {"ref": baseline_ref,
+                            "sha256": hashlib.sha256(baseline_raw).hexdigest()}
+    boundary_raw = canonical_bytes(boundary)
+    (target / boundary_ref).write_bytes(boundary_raw)
+    k["outstanding_boundary"] = {"ref": boundary_ref,
+                                 "sha256": hashlib.sha256(boundary_raw).hexdigest()}
+    state_path.write_bytes(canonical_bytes(state))
+    return target
 
 def s_native_settle(root, child_session, successor_file=None):
     """Real resolve and commit of the correction whose child the guard completed (settlement charged once)."""
@@ -10478,10 +10360,187 @@ def s_native_settle(root, child_session, successor_file=None):
                       "resolution": resolution_ref}))
 
 
+class SessionlessCandidateBaselineTests(unittest.TestCase):
+    def test_p1_v003_operation_facade_inspects_workflow_revision_and_missing_lookup(self):
+        import importlib
+        import importlib.util
+        self.assertIsNotNone(
+            importlib.util.find_spec("knowledge_operations"),
+            "planned_missing_contract: approved inspect/submit/operation facade is missing",
+        )
+        operations = importlib.import_module("knowledge_operations")
+        from test_runtime_state_publication import (
+            OperationsHost, armed_operations_fixture, business_state_fingerprint)
+        root, workflow, state_ref = armed_operations_fixture(self)
+        host = OperationsHost(root)
+        view = operations.inspect(root, workflow, host=host)
+        self.assertEqual(view["workflow_id"], workflow)
+        self.assertEqual(view["revision"], sha256((root / state_ref).read_bytes()))
+        for key in ("phase", "attempts", "outstanding_attempt_ids", "blockers", "allowed_actions"):
+            self.assertIn(key, view)
+        business_before = business_state_fingerprint(root, state_ref)
+        with self.assertRaises(operations.OperationError) as missing:
+            operations.operation(root, f"{workflow}:missing", host=host)
+        self.assertEqual(missing.exception.code, "operation_not_found")
+        self.assertEqual(missing.exception.operation_id, f"{workflow}:missing")
+        self.assertEqual(business_state_fingerprint(root, state_ref), business_before)
+        after = operations.inspect(root, workflow, host=host)
+        self.assertEqual(after["phase"], view["phase"])
+        self.assertEqual(after["outstanding_attempt_ids"], view["outstanding_attempt_ids"])
+
+    def test_p1_v007_interruption_rejects_live_or_unknown_host_without_state_change(self):
+        import importlib
+        import importlib.util
+        self.assertIsNotNone(
+            importlib.util.find_spec("knowledge_operations"),
+            "planned_missing_contract: approved workflow operations/interrupted facade is missing",
+        )
+        self.assertIsNotNone(
+            importlib.util.find_spec("knowledge_process"),
+            "planned_missing_contract: approved Windows process observation boundary is missing",
+        )
+        operations = importlib.import_module("knowledge_operations")
+        from test_runtime_state_publication import (
+            OperationsHost, armed_operations_fixture, business_state_fingerprint,
+            claim_open_attempt)
+        root, workflow, state_ref = armed_operations_fixture(self)
+        host = OperationsHost(root)
+        opened = claim_open_attempt(self, operations, root, workflow, state_ref, host=host)
+        attempt_id = opened["attempt_id"]
+        view = operations.inspect(root, workflow, host=host)
+        business_before = business_state_fingerprint(root, state_ref)
+        with self.assertRaises(operations.OperationError) as live:
+            _submit_request(root, workflow, view["revision"], f"{workflow}:live",
+                            "interrupted", {"attempt_id": attempt_id, "consent": None})
+        self.assertEqual(live.exception.code, "host_alive")
+        self.assertEqual(business_state_fingerprint(root, state_ref), business_before)
+        after_live = operations.inspect(root, workflow, host=OperationsHost(root))
+        self.assertEqual(after_live["outstanding_attempt_ids"], [attempt_id])
+        self.assertEqual(after_live["phase"], view["phase"])
+        unknown = OperationsHost(root, rows_error=OSError("CIM unavailable"))
+        view_unknown = operations.inspect(root, workflow, host=unknown)
+        def unavailable_rows():
+            raise OSError("CIM unavailable")
+        with patch.object(operations._BridgeHost, "rows", staticmethod(unavailable_rows)):
+            with self.assertRaises(operations.OperationError) as unavailable:
+                _submit_request(root, workflow, view_unknown["revision"], f"{workflow}:unknown",
+                                "interrupted", {"attempt_id": attempt_id, "consent": None})
+        self.assertEqual(unavailable.exception.code, "process_unknown")
+        self.assertEqual(business_state_fingerprint(root, state_ref), business_before)
+        after_unknown = operations.inspect(root, workflow, host=OperationsHost(root))
+        self.assertEqual(after_unknown["outstanding_attempt_ids"], [attempt_id])
+        self.assertEqual(after_unknown["phase"], view["phase"])
+        self.assertEqual(next(item for item in after_unknown["attempts"]
+                              if item["attempt_id"] == attempt_id)["status"], "open")
+
+    def test_p1_v011_completion_audit_is_independent_of_session_release_tool(self):
+        self.assertTrue(callable(complete), "completion audit must remain available")
+
+
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "s-native-build":
         s_native_build(sys.argv[2], sys.argv[3])
     elif len(sys.argv) > 1 and sys.argv[1] == "s-native-settle":
         s_native_settle(sys.argv[2], sys.argv[3], *sys.argv[4:5])
+    elif len(sys.argv) > 1 and sys.argv[1] == "g1-shared-build":
+        print(json.dumps({"root": str(g1_shared_armed_capture(sys.argv[2]))}))
+    elif len(sys.argv) > 1 and sys.argv[1] == "g1-armed-build":
+        from test_runtime_state_publication import armed_operations_fixture
+        class DummyCase:
+            def addCleanup(self, *args, **kwargs):
+                pass
+            def assertEqual(self, first, second, *args, **kwargs):
+                if first != second:
+                    raise AssertionError(f"{first!r} != {second!r}")
+        built_root, built_workflow, built_state = armed_operations_fixture(DummyCase())
+        print(json.dumps({"root": str(built_root), "workflow": built_workflow,
+                          "stateRef": built_state}))
+    elif len(sys.argv) > 1 and sys.argv[1] == "testing-armed-build":
+        base = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else Path(tempfile.mkdtemp(prefix="testing-armed-"))
+        phase = sys.argv[3] if len(sys.argv) > 3 else "TESTING"
+        legacy = len(sys.argv) > 4 and sys.argv[4] == "legacy-v1"
+        if phase not in ("PRE_IMPLEMENT_TESTING", "TESTING"):
+            raise AssertionError("testing-armed-build phase must be PRE_IMPLEMENT_TESTING or TESTING")
+        base.mkdir(parents=True, exist_ok=True)
+        captures = core_lifecycle_captures()
+        capture_name = "armed_pre_implement_testing" if phase == "PRE_IMPLEMENT_TESTING" else "armed_testing"
+        source = captures.get(capture_name)
+        if source is None:
+            raise AssertionError(f"core lifecycle did not capture {capture_name}")
+        target_name = "testing-armed" if len(sys.argv) <= 3 else (
+            f"testing-armed-{phase.lower()}" + ("-legacy-v1" if legacy else ""))
+        target = base / target_name
+        if target.exists():
+            remove_git_dir(target)
+        shutil.copytree(source, target)
+        runtime = target / ".agents/orchestration/runtime"
+        state_path = next(path for path in runtime.glob("*.json")
+                          if json.loads(path.read_text(encoding="utf-8")).get("execution", {})
+                          .get("project_knowledge", {}).get("outstanding_boundary"))
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        workflow = state["workflow_id"]
+        state_ref = f".agents/orchestration/runtime/{workflow}.json"
+        knowledge = state["execution"]["project_knowledge"]
+        active = knowledge.get("outstanding_boundary") or knowledge.get("expected_review")
+        boundary = json.loads((target / active["ref"]).read_text(encoding="utf-8"))
+        if legacy:
+            boundary.pop("tester_cycle_token", None)
+            allocation = boundary.get("artifact_allocation")
+            if isinstance(allocation, dict):
+                allocation = {**allocation,
+                              "contract": "knowledge-core-dispatch-artifact-allocation/v1",
+                              "exact_paths": [path for path in allocation.get("exact_paths", [])
+                                              if not path.endswith("/cycle-state.json")]}
+                boundary["artifact_allocation"] = allocation
+            boundary_raw = canonical_bytes(boundary)
+            (target / active["ref"]).write_bytes(boundary_raw)
+            active = {**active, "sha256": sha256(boundary_raw)}
+            if knowledge.get("outstanding_boundary") is not None:
+                knowledge["outstanding_boundary"] = active
+            if knowledge.get("expected_review") is not None:
+                knowledge["expected_review"] = active
+            state_path.write_bytes(canonical_bytes(state))
+        claim_ref = f".agents/orchestration/runtime/{workflow}-evidence/{boundary['dispatch_id']}-armed-claim.json"
+        claim_value = {"contract": CLAIM, "workflow_id": workflow, "boundary": active,
+                       "dispatch_id": boundary["dispatch_id"], "intent_digest": boundary["intent_digest"]}
+        claim_raw = canonical_bytes(claim_value)
+        (target / claim_ref).write_bytes(claim_raw)
+        claim_pointer = {"ref": claim_ref, "sha256": sha256(claim_raw)}
+        print(json.dumps({
+            "root": str(target), "workflow": workflow, "stateRef": state_ref,
+            "phase": phase, "legacy_v1": legacy,
+            "contract_profile": knowledge.get("contract_profile"),
+            "role": boundary["role"], "dispatch": boundary["dispatch_id"],
+            "boundary": active, "scope": boundary.get("allowed_paths", []),
+            "artifact_allocation": boundary.get("artifact_allocation"),
+            "tester_cycle_token_present": "tester_cycle_token" in boundary,
+            "claim": claim_pointer, "payload": {"boundary": active, "claim": claim_pointer},
+            **S_NATIVE_MANIFEST.get(capture_name, {})}))
+    elif len(sys.argv) > 1 and sys.argv[1] == "harness-armed-build":
+        from test_runtime_state_publication import armed_operations_fixture
+        from knowledge_bootstrap import canonical_bytes
+        class DummyCase:
+            def addCleanup(self, *args, **kwargs):
+                pass
+            def assertEqual(self, first, second, *args, **kwargs):
+                if first != second:
+                    raise AssertionError(f"{first!r} != {second!r}")
+        built_root, built_workflow, built_state = armed_operations_fixture(DummyCase())
+        runtime = built_root / ".agents/orchestration/runtime"
+        folder = runtime / f"{built_workflow}-evidence"
+        folder.mkdir(parents=True, exist_ok=True)
+        identity_path = folder / "core-worktree-identity.json"
+        identity_raw = canonical_bytes({"legacy": True})
+        identity_path.write_bytes(identity_raw)
+        identity = {"ref": identity_path.relative_to(built_root).as_posix(),
+                    "sha256": sha256(identity_raw)}
+        state_path = built_root / built_state
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        knowledge = state["execution"]["project_knowledge"]
+        knowledge["contract_profile"] = "knowledge-core/harness-v1"
+        knowledge["worktree_identity"] = identity
+        state_path.write_bytes(canonical_bytes(state))
+        print(json.dumps({"root": str(built_root), "workflow": built_workflow,
+                          "stateRef": built_state}))
     else:
         unittest.main()

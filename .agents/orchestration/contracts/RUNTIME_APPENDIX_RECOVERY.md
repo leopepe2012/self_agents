@@ -1,158 +1,130 @@
 # Runtime — Advanced recovery
 
-**Loading condition:** Before optional enrollment (even before bind), status/history investigation, interruption, no-start, partial work, unresolved claim, ambiguous publication, parent/lock repair, transfer, abnormal hold, quarantine or exceptional release.
+**Loading condition:** Before status/history investigation, interruption, no-start, partial work, unresolved claim, ambiguous publication, marker/lock repair, abnormal hold or quarantine.
 
-Orchestrator only. Apply with [RUNTIME](./RUNTIME_CONTRACT.md). No automatic retry, release or transfer.
-Never infer cessation.
+Orchestrator only. Apply with [RUNTIME](./RUNTIME_CONTRACT.md). Never infer cessation or retry automatically.
 
 ## Interrupted work and retained evidence
 
-`--phase core-recovery-status` classifies an outstanding claim as unclaimed, unknown, admitted, started or
-terminal; missing events never imply no-start. `--phase core-interrupted` proposes a diagnostic (empty request
-object), then a resolution when supplied its exact immutable diagnostic pointer. `--phase activation-publish --publish-operation interrupted`
-accepts the exact diagnostic and resolution pointers under shared CAS, only for observed started/failed-or-aborted
-child with no indexed result, no live delegation, unchanged workspace or review readiness, and no independently
-enrolled unresolved reviewer checkpoint.
+From any actual main, `inspect(workflow_id)` and look up the original `operation(operation_id)`.
+Use read-only `knowledge_runtime.py --phase core-recovery-status` with the canonical state, or
+`python .agents/scripts/knowledge_operator_recovery.py --root . --workflow-id <id>` for diagnostics.
+Compare boundary, claim, attempt, host, lifecycle, original result index, snapshot and blockers. Inspection,
+planning and read-only reconciliation remain possible while conflicting writes are fenced. A missing reply,
+missing event or restarted UI says nothing about whether a launch ran.
 
-A crash after native terminal publication but before deleting the matching parent marker can be recovered
-with `core-recover-parent` (empty request proposes diagnostic), then `activation-publish --publish-operation recover-parent`
-with the exact persisted diagnostic pointer. The operation checks the active claim and the marker
-against the immutable native admission/start/terminal chain, refuses a retained delegated writer, and removes
-only the matching parent marker under the state lock. It does not consume the claim.
-Observed lifecycle rejection diagnostics remain unlinked retained evidence, never authority. Other retained-marker/lock
-recovery still requires explicit evidence and review.
+- **Terminal recorded:** follow [snapshot reconciliation](./RUNTIME_CONTRACT.md#attempts-and-writer-routing)
+  even if the host is alive. An open terminal writer cannot be interrupted. A rejected snapshot is not a
+  delivered result. Missing ordinary return, existing index or prepared journal requires original evidence
+  and [finalization checks](./RUNTIME_CONTRACT.md#finalization-and-indexed-holds), not another launch.
+- **Positive pre-start veto:** only the exact durable synchronous veto from the cooperating guard proves
+  a claimed invocation did not start. Use `core-no-start` to propose the diagnostic and then resolution;
+  retain both and submit `no-start` where eligible. Neither external denial nor silence qualifies.
+- **Open, no terminal or veto:** only the explicit `interrupted` CAS below can retire uncertain execution.
+  Do not fabricate a diagnostic, result, acceptance, veto or terminal. An unclaimed arm is not an attempt.
 
-Historical F03 validation compares immutable dispatch role/ownership and approved scope, ordinary return
-identity, verified acceptance event, unique persisted result index, preflight/result/readiness identities
-and predecessor digest, actual mutation scope, pending deadline and current completion snapshot/report
-lineage. Reject semantic inconsistency even with matching hashes. Do not replay Git, current sources or
-today's schema registry. This neither authenticates user approval nor creates an ordinary decision.
+### Host liveness and one-way descendant scan
 
-`core-no-start` accepts a claimed boundary only when the cooperating main task guard
-itself recorded a durable exact synchronous pre-start veto before returning a blocked admission (no admission/start/terminal
-receipt); absence or a later external veto is not evidence. Use empty request to propose the native diagnostic,
-persist it, propose resolution, then CAS publish `no-start`. `core-recover-writer` proposes exact recovery
-diagnostic only when the parent is terminal and an independent matching writer-terminal receipt supersedes
-the retained reservation; publish `recover-writer` under the state lock with the persisted diagnostic. This
-clears only the reservation, never the claim. Recovery status includes unreconciled paths for mutation
-boundaries. Publication rejection diagnostics are observations only. Unknown execution, partial mutations,
-orphan locks and foreign live sessions remain fail-closed; no force release or automated rollback.
+At claim, `attempt.host` records `{pid,start_utc_ticks,domain}` for the process hosting the agents,
+not the Python server or a separate agent PID. Compare starts only within the original process table.
+The domain contains `provider`, `boot_id` and `pid_namespace`:
 
-For ordinary interruption, `core-record-partial` proposes an immutable terminal mutation capture;
-`activation-publish record-partial` pins it to the exact claim. Preserve content separately and restore
-the original baseline before `core-interrupted`. This restoration rule does not apply to confirmed takeover.
-`core-recover-lock` and `activation-publish recover-lock` require an acquirable OS guard and exact structured
-state/lock diagnostic. Orphan-arm reconciliation requires an unchanged pre-CAS state, unclaimed boundary,
-no native or indexed execution and recomputed baseline/readiness. `core-recover-binding` / `recover-binding`
-verify terminal history, idle markers, publication controls and exact binding/owner/state digest under guard.
-Only that binding is removed. Never prune persistent guards or consult legacy checkout files.
+| Platform | Process rows and start value | Observation domain | Descendant scan |
+|---|---|---|---|
+| Windows | CIM `Win32_Process`: `ProcessId`, `ParentProcessId`, `CreationDate` as UTC .NET ticks | Boot GUID and SHA-256 of the canonical `MachineGuid` | Visible chronological ancestry |
+| Linux | `/proc/<pid>/stat`: PID, parent PID and boot-relative start ticks. Despite its name `start_utc_ticks` is **not UTC** here. | Kernel `boot_id` and PID namespace inode (`/proc/self/ns/pid`) | Visible chronological ancestry. Skip only vanished rows (`ENOENT`/`ESRCH`); malformed, truncated or otherwise unreadable rows make the scan `unknown`. |
+| macOS (`darwin`) | `/bin/ps` with UTC `lstart`, one-second resolution | `kern.boottime` and hostname | Always `unknown`; interruption is unavailable even after observed exit. Not verified natively. |
 
-### Confirmed main session takeover
+Different or unverifiable domains (for example WSL and Windows sharing a checkout) make liveness and
+descendant observation `unknown`, never evidence of exit. The timestamped probe reports `scan: null`
+when liveness is not `exited`; interruption is refused. Inspect from the original observation domain.
 
-Call `knowledge_core_bind` with only `workflow_id` from the replacement interactive main. Fresh and
-same-owner binds do not prompt. For an eligible foreign live v6 owner, confirm once that the old session
-and **all its children have stopped**. Partial edits will be kept. Decline, dismissal, cancellation,
-missing UI, subagents and checkpoint/enforce refuse without takeover writes. The advisor ledger has no
-corresponding transfer. Neither exec approval nor a model-supplied flag is confirmation. This is local
-testimony, not independent attestation, process termination, restart prevention or a sandbox.
+1. The same PID and creation time means **alive**. Wait for native settlement or have the user stop the
+   original host. A missing PID in a complete snapshot or a later start at that PID means **exited**;
+   PID reuse alone is not clearance. Unavailable or contradictory observation is **unknown**. Neither
+   `host_alive` nor `process_unknown` can be overridden by consent.
+2. Only after exit, follow chronologically attributable parent links, respecting PID reuse. Show every
+   match. A failed scan blocks. A successful empty result means **not detected**, never proven stopped.
+   A vanished shell can break the chain to a still-running grandchild; detached services and scheduled
+   jobs can escape the scan. A native terminal also does not prove all shell jobs stopped. The host never
+   kills processes. On Windows and Linux liveness and ancestry use the same enumeration for each probe.
+   On Linux, host exit normally reparents even direct children. A surviving writer can disappear from
+   the host's ancestry before the scan and trigger no consent prompt. Check for surviving jobs
+   independently before interruption, even when the scan reports `not_detected`.
+3. Submit `interrupted` with the inspected revision, a fresh workflow-qualified operation ID and only
+   `{attempt_id}`. If descendants match, stop them manually and inspect again, or explicitly accept the
+   risk for that list. The OMP adapter checks for a previous operation first, inspects the attempt and
+   displays workflow, attempt and matches in `ctx.ui.confirm`. Only an affirmative interactive answer
+   permits private `record-decision` and submission with the returned consent pointer. No headless,
+   dismissed, model-supplied or generic approval substitutes. The server checks the current list when
+   recording and probes again under publication exclusion. On `descendants_detected` inspect changed
+   matches and obtain a new decision with a fresh revision and ID. Consent is not cessation evidence.
+4. Verify the committed outcome, not merely a prompt or proposal. The host retains probe, decision if
+   needed, original evidence and marker identities. It retires only this attempt and claim as non-delivery,
+   preserving the worktree and delta for inspection. No integration, ordinary success, no-start, refund,
+   stage transition or automatic retry. No stage, scope or retry permission is implied.
+   Late callbacks remain evidence on that original attempt. If a
+   terminal won the race, reconcile normally. If cleanup was interrupted, inspect `interruption_cleanup_pending`;
+   exact replay or replacement admission can finish matching retirement. Changed markers stay held.
+5. Check `replacement_allowed`, ordinary approval, schedule, stops and remaining slot capacity. Where
+   eligible, explicitly arm and claim one replacement for the same work with a new dispatch, attempt and
+   workspace. Never reuse a reservation. After valid replacement delivery, the retired attempt is not
+   outstanding; all independent transition and review gates still apply.
 
-Recheck actual session-file realpath digest, selection, policy, original binding, state, effective owner,
-epoch and observed evidence after the prompt. Stop fences, correction or planner work, indexed returns,
-prepared finalization, changed HEAD, changed review readiness and contradictory provenance still block.
-The same yes may recover only this workflow's exact `-core-update.lock` and `-bootstrap.lock` under its
-existing OS publication guard. Validate both before removal: ignored regular untracked paths, structured
-operation, state name and digest, guard token and unchanged bytes. The bootstrap name requires
-`bootstrap-publish`. Retain diagnostics. Never infer safety from age/PID or force held, foreign, malformed
-or replaced controls. Reacquire the normal state lock; removal alone does not change ownership.
+### Sealed S delivery recovery
 
-Keep original binding bytes, including any key pin. If no authority exists, pin the original binding and
-owner as `knowledge-core-recovery-authority/bind-v1` in the same CAS. Preserve enrolled authority and
-verify each signed, console or `knowledge-core-bind-takeover/v1` record by its own contract. Only the
-original owner's exact pre-pin prefix can omit epoch zero. Append one transfer; never reuse a retired
-identity. Idle transfer adds no boundary history. Close an ordinary arm as `interrupted` with matching
-`takeover_cessation`, actual claim (null only for proven unclaimed work), lifecycle and sealed tester
-revision if present. S records `not_delivered`. Do not fabricate a terminal, result, acceptance or refund.
+If a sealed writer's ordinary return is unavailable, verify the native terminal, current claim and
+sealed report, and restore the exact original baseline. An indexed return requires ordinary
+reconciliation. Without a terminal, snapshot rejection is refused; a seal is not terminal evidence.
 
-Retain the observed baseline-relative additions, changes and removals as `partial_mutation` on diagnostic
-and resolution when nonempty. Earlier matching partial evidence survives in the pre-CAS snapshot. No
-restore hold or rollback. The orchestrator reconciles drift and chooses the next authorized action.
-`core-prepare` snapshots current bytes, not a replacement aggregate intent baseline. Include retained edits
-in impact and compile freshness, not the next child's authored delta. PRE stays spec-first; verify the
-post-takeover tree in final TESTING. No stage, scope or retry permission is implied.
+Submit host `reconcile-snapshot` with `attempt_id`, `decision:"reject"`, the exact frozen `oid`,
+`expected_old_oid` equal to the frozen `base_oid`, and a nonblank `return_unavailable_reason`.
+Supply the reason only for a sealed rejection. The resolution records `return_disposition:"not_delivered"`
+and retains `delivery_revision` and the report. It neither integrates the snapshot nor accepts a return.
+Do not substitute this rejection for pending integration or use host-exit `interrupted` for a terminal.
 
-Before CAS the old owner remains authoritative. After CAS only the new owner can proceed. Remove exact
-observed singular writer then parent markers; keep immutable child receipts. On lost acknowledgment or
-pending cleanup re-read the committed lineage and repeat bind as the new owner at the unchanged frontier.
-Never transfer or charge again. Replaced controls block attachment. Quiesce older sessions and reload
-matching Python and JS readers together; retain compatible readers and all evidence on rollback.
+### Publication and marker repair
 
-### F03 signed and local cooperative owner recovery
+For an open attempt with a retained terminal, inspect `settlement` before acting. `snapshot_retained`
+means use the displayed immutable snapshot and original base, even if the writer now differs.
+`snapshot_unavailable` means submit the displayed `recovery` payload to `reconcile-snapshot` for
+explicit rejection only. The `terminal:<sha256>` selector identifies evidence, not a commit. Never
+capture the directory again. `no_delta` recovery projects the retained read-only terminal only.
 
-Keyless startup is the supported default, requiring no provisioning or enrollment. Signed recovery is optional:
-before original bind, the operator may supply `KNOWLEDGE_CORE_RECOVERY_PUBLIC_KEY` (base64 Ed25519 DER SPKI);
-the binding pins its SHA-256. Before any transition, intent, boundary history or output, publish `enroll-recovery-authority`
-with `{"public_key":"<same public key>"}`. No private key or signing service belongs in the workspace. A
-key pin excludes console enrollment; interactive cessation does not use the key or count as a signature.
+For pending `plan-publication`, check the original operation's `plan_publication` receipt. After lock
+repair submit the same action and payload with a fresh ID and current revision. Only the recorded
+proposal, original target baseline, approved manifest, marker, OID and matching index can settle it.
+An intervening edit or ref mismatch stays pending; do not prepare a replacement approval.
 
-Fresh keyless bindings can instead explicitly enroll with `{"mode":"local_operator_cooperative","trust_choice":<immutable evidence pointer>}`
-under normal CAS with the parent idle and original binding present. The per-workflow recorded
-choice must have `answer.recovery_mode: local_operator_cooperative` and nonblank `accepted_assurance_limit`;
-its pointer is audit provenance, not authentication. No mixed, repeated, late or retroactive enrollment.
-Confirmed bind is a separate route, not retroactive signed or console enrollment.
+Check `operation` before acting after acknowledgment loss. Pending Git integration can outlive lock
+repair. Inspect the exact target ref, index, files, frozen OID and original request. Reconcile only the
+same `reconcile-snapshot` payload with a fresh operation ID and current revision; replay of the original
+ID reports its recorded outcome. Never substitute rejection, re-stage the live directory, repeat an
+unverified effect or overwrite intervening edits. A moved ref or ambiguous checkout requires investigation.
 
-For signed mode, independently stop and prevent restart of the original main, children and detached writers
-and retain independent source evidence. Compute the new actual main identity as SHA-256 of its session-file
-UTF-8 realpath. `core-observe-owner-recovery` with `{"new_owner":"<sha256>"}` returns the exact state/owner/claim/lease/native/marker/history/workspace
-observation. Preserve partial mutation before restoring the exact baseline. The independent authority appends
-`reason`, nonempty immutable `cessation_evidence`, `all_execution_stopped: true`, `restart_prevented: true`
-and signs the exact JSON bytes outside the harness with Ed25519. Persist `{"statement":"<base64 bytes>","signature":"<base64 signature>"}`;
-publish `recover-owner` with its `retirement` pointer. Never ask an agent to sign or invent cessation evidence.
-Signature verification authenticates that declaration, not the process tree or user identity.
+Historical replay checks retained host operation and reservation evidence by digest, not Git membership.
+Missing or changed evidence still fails verification. Live validation is unchanged.
 
-For console mode, compute the replacement main session digest as above.
-In the operator's own terminal run `python .agents/scripts/knowledge_operator_recovery.py status --root . --workflow <id> [--new-owner <digest>]`,
-then `recover --root . --workflow <id> --new-owner <digest> [--evidence <path> ...]`. Console input comes
-only from `/dev/tty` or Windows `CONIN$`/`CONOUT$`, never stdin, argv, environment, JSON or tool grants.
-Type `<workflow> <observation-sha-prefix-12>`, `STOPPED`, `NO-RESTART`, a nonblank reason and `declared_by`;
-commit confirmation is `<workflow> <declaration-sha-prefix-12>`. The audit retains OS user, host, PID, UTC
-times and transcript. A delta captures the declaration and exits 3 without changing state: preserve content,
-restore the exact baseline, then `commit --root . --workflow <id> --declaration <ref>`. Wrong confirmations/refusals
-before writes leave no records; no console exits 2, other refusals 1, committed recovery 0. An agent-facing
-API, `confirm`/`approval` fields or exec approval never commits a local transfer; cooperating executor guards
-refuse recover/commit invocations, not reads or compilation.
+Use read-only `core-recover-parent` with an empty request to propose the exact diagnostic after a terminal
+left its parent marker. Submit `recover-parent` with the retained diagnostic only for the matching native
+chain and no live delegation. `core-recover-writer` needs a terminal parent and exact writer-terminal
+receipt superseding the reservation; submit `recover-writer` with that diagnostic. Neither cleanup consumes
+the claim. Never remove a writer marker merely because its parent disappeared.
 
-Local records use `assurance: local_operator_cooperative` and `independently_attested: false`. It does not
-protect against a same-OS agent or process that deliberately forges declarations, drives the console, or
-bypasses guards. The user accepted this limit. It is not external attestation, host fencing or native proof
-of cessation. [S infrastructure evidence](./RUNTIME_APPENDIX_S.md#capacity-and-corrections) stays signed-only via `authority()`
-and signature verification; local authority and `operator_cessation` are ineligible.
+`core-recover-lock` and `recover-lock` require the exact structured state/lock diagnostic and acquirable
+OS guard. This includes `delegated-writer` locks. After a terminal CAS, run `core-recover-lock`
+without `--core-request`, then use `put_evidence` with the exact current diagnostic as JSON.
+The host rederives it under exclusion and accepts no other evidence.
+Orphan-arm repair requires an unchanged pre-publication state, no claim, native execution or
+indexed result, and recomputed baseline/readiness. Never force-unlink a control by age or PID. Preserve
+partial bytes and current baseline evidence separately; a partial record is not rollback authority.
+[S infrastructure exemptions](./RUNTIME_APPENDIX_S.md#capacity-and-corrections) still require verified
+signed evidence for the original attempt and unchanged baseline; process scans and UI choices do not qualify.
 
-Both modes verify the original binding, exact observation, absence of indexed ordinary return and restored
-baseline. One state CAS appends `owner_transfers`; claimed work records only `interrupted`, consuming one
-slot attempt (S `not_delivered`), never success/no-start/native terminal or transition authority. Idle transfer
-changes no workflow history. Signed lineage uses the signed envelope and `external_cessation`; local lineage
-uses `knowledge-core-operator-commit/v1` pinning `knowledge-core-operator-retirement/v1` and `operator_cessation`.
-Local authority has distinct contract `knowledge-core-recovery-authority/local-operator-v1`; signed and
-console proofs are not interchangeable. Retired owners and children lose their former authority.
-New boundaries carry `owner_epoch = len(owner_transfers)`.
+### Historical disposition
 
-Records are no-clobber and precede CAS; only the state-published pointer grants authority. A pre-CAS refusal/conflict
-leaves unreferenced orphans, unchanged effective owner and surviving-process output listing orphan paths.
-Never automatically remove orphans. After CAS the transfer is committed, never reported unchanged or rolled
-back. Cleanup removes only exact retained markers; re-read state and replay `recover-owner-cleanup`
-with the latest committed pointer and current SHA after a crash or cleanup failure. Ambiguous publication
-is reported unknown: reconcile durable `owner_transfers` and state SHA before retry or cleanup. No cross-file
-atomicity is promised. Retain original `core-owner-binding-<sha>.bin`, `core-owner-state-<sha>.bin` and operator
-records as immutable evidence; historical validation checks exact authority, observation, history and boundary
-prefixes without rewriting bytes.
-
-#### Legacy and historical disposition
-
-Classify read-only using `core-recovery-status`, `core-history` and operator `status`. Use `core-no-start`
-for a known veto and ordinary reconciliation for indexed returns. A retained planner window has no recovery
-operation. Never bypass foreign markers, unverifiable locks or the independent advisor protocol.
-For unrecoverable indexed-return deadlocks (archive A) and invalid immutable historical decisions (archive
-B), use **quarantine-and-successor**: preserve binding, state, evidence and workspace bytes; separately
-approve a successor, isolating it when necessary, and record a `legacy-disposition` note. Never
-rehash history, synthesize a transition or label the original repaired/completed. Archive A's moved-aside
-binding was a historical non-canonical operator action, not a supported recovery.
+Use `core-history` to verify retained workflow, role, phase, scope, attempt, child, ordinary result,
+acceptance, predecessor and completion evidence. Reject semantic inconsistency even with matching hashes.
+Do not reconstruct old facts from current Git, aliases or a new schema. Preserve uncertain or unrecoverable
+state, evidence and workspaces under quarantine; isolate any separately approved successor. Never relabel
+the original as repaired, cancelled or complete. No legacy runtime migration is part of this cutover.

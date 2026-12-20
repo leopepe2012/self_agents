@@ -16,6 +16,12 @@ from knowledge_bootstrap import canonical_bytes
 from knowledge_retry_policy import reservation, replay, empty_counts
 
 
+def publish_update(root, state_ref, expected, operation, request):
+    from knowledge_operations import _scaffold_authority
+    with _scaffold_authority(Path(root).resolve()):
+        return activation.publish_update(root, state_ref, expected, operation, request)
+
+
 class SRetryEligibilityTests(unittest.TestCase):
     def boundary(self, records, did, *, slot="s", role="tester", revisions=None):
         view = replay(self.policy, records, revision_count=revisions)
@@ -512,53 +518,57 @@ preparation_targets:
             with self.assertRaisesRegex(CheckError, "Plan check requires"):
                 activation.plan_check(Path("."), {"current_state": "IMPLEMENTATION"}, request)
 
+    def bind_fixture(self):
+        from check_knowledge_targets import capture_v2_baseline
+        from test_runtime_state_publication import pointer_file
+        from test_knowledge_round2 import _plan_workspace, _move_to_plan_review, _approve_plan
+
+        fx = _approve_plan(self, _move_to_plan_review(self, _plan_workspace(self)))
+        root, ref, folder = fx["root"], fx["state_ref"], fx["folder"]
+        state = json.loads((root / ref).read_bytes())
+        baseline = pointer_file(root, folder + "activation-test-baseline.json",
+                                capture_v2_baseline(root))
+        request = {"plan_check": fx["checked"], "baseline": baseline}
+        intent = activation.bind_checked(root, state, request)
+        self.assertEqual(intent["findings"], [])
+        request["intent"] = pointer_file(root, folder + "activation-test-intent.json",
+                                         intent["knowledge_intent"])
+        return root, ref, request
+
     def test_publish_cas_and_no_transition(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            ref = ".agents/orchestration/runtime/w.json"
-            target = root / ref
-            target.parent.mkdir(parents=True)
-            state = {"workflow_id":"w","execution": {"project_knowledge": {}}, "current_state": "PLANNING"}
-            raw = canonical_bytes(state)
-            target.write_bytes(raw)
-            with patch.object(activation, "candidate", return_value=({}, "w")), \
-                    patch.object(activation, "ignored_runtime_ref"), \
-                    patch.object(activation, "bind_fragment", return_value={"outcome": "bound", "project_knowledge": {"intent": "fixture"}}):
-                out = activation.publish_update(root, ref, digest_bytes(raw), "bind", {})
-                self.assertFalse(out["transition_authorized"])
-                self.assertIn(b'"current_state":"PLANNING"', target.read_bytes())
-                self.assertIn(b'"intent":"fixture"', target.read_bytes())
-                self.assertEqual(out["publication_status"],"committed")
-                self.assertEqual(out["state_sha256"],digest_bytes(target.read_bytes()))
-                from runtime_state_publication import StateConflictError
-                before=target.read_bytes()
-                with self.assertRaises(StateConflictError):
-                    activation.publish_update(root, ref, digest_bytes(raw), "bind", {})
-                self.assertEqual(target.read_bytes(),before)
+        root, ref, request = self.bind_fixture()
+        target = root / ref
+        raw = target.read_bytes()
+        out = publish_update(root, ref, digest_bytes(raw), "bind", request)
+        self.assertFalse(out["transition_authorized"])
+        state = json.loads(target.read_bytes())
+        self.assertEqual(state["current_state"], "PLAN_REVIEW")
+        self.assertEqual(state["execution"]["project_knowledge"]["intent"], request["intent"])
+        self.assertEqual(out["publication_status"], "committed")
+        self.assertEqual(out["state_sha256"], digest_bytes(target.read_bytes()))
+        from runtime_state_publication import StateConflictError
+        before = target.read_bytes()
+        with self.assertRaises(StateConflictError):
+            publish_update(root, ref, digest_bytes(raw), "bind", request)
+        self.assertEqual(target.read_bytes(), before)
 
     def test_committed_activation_cleanup_failure_is_not_replayable(self):
         from runtime_state_publication import lock_path
-        with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp)
-            ref=".agents/orchestration/runtime/w.json"
-            target=root/ref
-            target.parent.mkdir(parents=True)
-            raw=canonical_bytes({"workflow_id":"w","execution":{"project_knowledge":{}},"current_state":"PLANNING"})
-            target.write_bytes(raw)
-            actual=activation.replace_locked
-            def commit_then_fail_cleanup(staged,target,expected):
-                actual(staged,target,expected)
-                lock_path(target).write_bytes(b"foreign")
-            with patch.object(activation,"candidate",return_value=({},"w")), \
-                    patch.object(activation,"ignored_runtime_ref"), \
-                    patch.object(activation,"bind_fragment",return_value={"outcome":"bound","project_knowledge":{"intent":"fixture"}}), \
-                    patch.object(activation,"replace_locked",side_effect=commit_then_fail_cleanup):
-                with self.assertRaises(OSError) as caught:
-                    activation.publish_update(root,ref,digest_bytes(raw),"bind",{})
-            self.assertEqual(caught.exception.committed_state_sha256,digest_bytes(target.read_bytes()))
-            self.assertTrue(caught.exception.publication_cleanup_failed)
-            self.assertIn(b'"intent":"fixture"',target.read_bytes())
-            self.assertEqual(lock_path(target).read_bytes(),b"foreign")
+        root, ref, request = self.bind_fixture()
+        target = root / ref
+        raw = target.read_bytes()
+        actual = activation.replace_locked
+        def commit_then_fail_cleanup(staged, target, expected):
+            actual(staged, target, expected)
+            lock_path(target).write_bytes(b"foreign")
+        with patch.object(activation, "replace_locked", side_effect=commit_then_fail_cleanup):
+            with self.assertRaises(OSError) as caught:
+                publish_update(root, ref, digest_bytes(raw), "bind", request)
+        self.assertEqual(caught.exception.committed_state_sha256, digest_bytes(target.read_bytes()))
+        self.assertTrue(caught.exception.publication_cleanup_failed)
+        state = json.loads(target.read_bytes())
+        self.assertEqual(state["execution"]["project_knowledge"]["intent"], request["intent"])
+        self.assertEqual(lock_path(target).read_bytes(), b"foreign")
 
     def test_existing_lock_not_removed(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -573,7 +583,7 @@ preparation_targets:
             with patch.object(activation, "candidate", return_value=({}, "w")), \
                     patch.object(activation, "ignored_runtime_ref"):
                 with self.assertRaises(FileExistsError):
-                    activation.publish_update(root, ref, digest_bytes(raw), "bind", {})
+                    publish_update(root, ref, digest_bytes(raw), "bind", {})
             self.assertEqual(lock.read_bytes(), b"owner")
             self.assertEqual(target.read_bytes(), raw)
 
@@ -589,7 +599,6 @@ class KgfAmendmentAndRevisionTests(unittest.TestCase):
         with (self.root / ".git/info/exclude").open("a", encoding="utf-8") as handle:
             handle.write("\n.agents/orchestration/runtime/\n")
         self.folder = f".agents/orchestration/runtime/{self.workflow}-evidence/"
-        self.owner = "a" * 64
         self.sequence = 0
 
     def evidence(self, name, value):
@@ -603,9 +612,9 @@ class KgfAmendmentAndRevisionTests(unittest.TestCase):
         target.write_bytes(raw)
         return {"ref": ref, "sha256": digest_bytes(raw)}
 
-    def amendment(self, intent, prior, new, *, approval="exact", entry_sequence=0,
-                  after_boundary_count=0, boundary_prefix=None, history_prefix=None,
-                  previous_amendment=None, owner=None, reason="fixture amendment"):
+    def amendment(self, intent, prior, new, *, provenance, revision, approval="exact",
+                  entry_sequence=0, after_boundary_count=0, boundary_prefix=None,
+                  history_prefix=None, previous_amendment=None, reason="fixture amendment"):
         from knowledge_staging_schedule import APPROVAL, CONTRACT
         from check_knowledge_targets import canonical_digest
         body = {"contract": CONTRACT, "workflow_id": self.workflow, "intent": intent,
@@ -615,7 +624,12 @@ class KgfAmendmentAndRevisionTests(unittest.TestCase):
                 "boundary_prefix_digest": canonical_digest(boundary_prefix or []),
                 "entry_sequence": entry_sequence,
                 "history_digest": canonical_digest(history_prefix or []),
-                "owner": {"native_owner": owner or self.owner}, "reason": reason}
+                "intent_provenance": provenance,
+                "authorization": {
+                    "operation_id": f"{self.workflow}:scaffold-{'1' * 32}",
+                    "revision": revision,
+                },
+                "reason": reason}
         if approval == "exact":
             approval_value = {"contract": APPROVAL, "confirmed": True,
                               "approval_ref": "user-approval:amendment-1", "amendment": body}
@@ -630,12 +644,13 @@ class KgfAmendmentAndRevisionTests(unittest.TestCase):
 
     def publish_amendment(self, state_ref, k, intent_value, expected, amendment):
         from knowledge_activation import _publish_update
-        with patch("knowledge_core.context", return_value=(k, intent_value, self.workflow)), \
-                patch("knowledge_lifecycle.current_binding",
-                      return_value={"session_sha256": self.owner}), \
+        from knowledge_operations import _scaffold_authority
+        with patch("knowledge_operations.secrets.token_hex", return_value="1" * 32), \
+                patch("knowledge_core.context", return_value=(k, intent_value, self.workflow)), \
                 patch("knowledge_worktree.require_parent_idle"), \
                 patch("knowledge_activation.candidate", return_value=(k, self.workflow)), \
-                patch("knowledge_activation.worktree"):
+                patch("knowledge_activation.worktree"), \
+                _scaffold_authority(Path(self.root).resolve()):
             return _publish_update(self.root, state_ref, expected, "amend-staging-schedule",
                                    {"amendment": amendment})
 
@@ -680,25 +695,55 @@ class KgfAmendmentAndRevisionTests(unittest.TestCase):
         from runtime_state_publication import StateConflictError
         prior = {"writer_dispatch_id": "W", "before_writer_dispatch_ids": ["A", "B"]}
         new = {"writer_dispatch_id": "W", "before_writer_dispatch_ids": ["A", "B", "C"]}
-        intent = self.evidence("intent.json", {"contract": "knowledge-intent/v2",
-                                               "workflow_id": self.workflow,
-                                               "staging_schedule": prior})
-        provenance = self.evidence("provenance.json", {"intent": intent,
-                                                       "native_owner": self.owner})
-        amendment = self.amendment(intent, prior, new)
-        k = {"intent": intent, "boundary_history": [], "intent_provenance": [provenance],
-             "staging_amendments": []}
+        approval_ref = "user-approval:kgf-intent-1"
+        intent_value = {"contract": "knowledge-intent/v2", "workflow_id": self.workflow,
+                        "approval_ref": approval_ref, "staging_schedule": prior}
+        intent = self.evidence("intent.json", intent_value)
+        plan_check = self.evidence("plan-check.json", {"fixture": True})
+        original_revision = "b" * 64
+        approval = {"required": True, "status": "approved",
+                    "knowledge_approval_ref": approval_ref,
+                    "approved_scope": [], "approved_verification_scope": [],
+                    "approved_remediation_scope": [],
+                    "approved_remediation_verification_scope": []}
+        provenance = self.evidence("provenance.json", {
+            "contract": "knowledge-core-intent-provenance/v1",
+            "workflow_id": self.workflow, "intent": intent, "plan_check": plan_check,
+            "approval": approval,
+            "authorization": {
+                "operation_id": f"{self.workflow}:bind-{original_revision}",
+                "revision": original_revision,
+            },
+        })
+        k = {"intent": intent, "plan_check": plan_check, "boundary_history": [],
+             "intent_provenance": [provenance], "staging_amendments": []}
         state = {"workflow_id": self.workflow, "history": [], "current_state": "PLANNING",
-                 "active_agent": "planner", "artifacts": {},
+                 "active_agent": "planner", "artifacts": {}, "approval": approval,
                  "execution": {"project_knowledge": k}}
         state_ref = f".agents/orchestration/runtime/{self.workflow}.json"
         raw = canonical_bytes(state)
         target = self.root / state_ref
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(raw)
+        revision = digest_bytes(raw)
+        for options, diagnostic in (
+            ({"entry_sequence": 1}, "exact frontier"),
+            ({"approval": "wrong"}, "Exact user approval of amendment body required"),
+        ):
+            bad = self.amendment(intent, prior, new, provenance=provenance,
+                                 revision=revision, **options)
+            before = target.read_bytes()
+            with self.assertRaisesRegex(CheckError, diagnostic) as refused:
+                self.publish_amendment(state_ref, k, intent_value,
+                                       digest_bytes(before), bad)
+            self.assertEqual(refused.exception.code, "staging_amendment_invalid")
+            self.assertEqual(target.read_bytes(), before)
+        # Construct and submit success only after each independent negative control.
+        revision = digest_bytes(target.read_bytes())
+        amendment = self.amendment(intent, prior, new, provenance=provenance, revision=revision)
         intent_bytes = (self.root / intent["ref"]).read_bytes()
-        result = self.publish_amendment(state_ref, k, {"staging_schedule": prior},
-                                        digest_bytes(raw), amendment)
+        result = self.publish_amendment(state_ref, k, intent_value,
+                                        digest_bytes(target.read_bytes()), amendment)
         self.assertEqual(result["outcome"], "staging_schedule_amended")
         self.assertEqual(result["publication_status"], "committed")
         self.assertFalse(result["transition_authorized"])
@@ -709,15 +754,8 @@ class KgfAmendmentAndRevisionTests(unittest.TestCase):
                          {key: value for key, value in k.items()
                           if key != "staging_amendments"})
         self.assertEqual((self.root / intent["ref"]).read_bytes(), intent_bytes)
-        for bad in (self.amendment(intent, prior, new, entry_sequence=1),
-                    self.amendment(intent, prior, new, approval="wrong")):
-            before = target.read_bytes()
-            with self.assertRaises(CheckError):
-                self.publish_amendment(state_ref, k, {"staging_schedule": prior},
-                                       digest_bytes(before), bad)
-            self.assertEqual(target.read_bytes(), before)
         with self.assertRaises(StateConflictError):
-            self.publish_amendment(state_ref, k, {"staging_schedule": prior},
+            self.publish_amendment(state_ref, k, intent_value,
                                    digest_bytes(raw), amendment)
 
     def test_w06_versioned_verification_revision_projection_is_authoritative(self):

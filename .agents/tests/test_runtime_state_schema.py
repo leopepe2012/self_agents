@@ -871,10 +871,9 @@ class FullValidatorKnowledgeEvidenceTests(RuntimeSchemaFixtureMixin, unittest.Te
             sys.path.insert(0, scripts)
         from test_check_knowledge_targets import Workspace
         from knowledge_bootstrap import canonical_bytes, fragment
-        from knowledge_lifecycle import BINDING
         import hashlib
 
-        self.canonical_bytes, self.BINDING, self.fragment, self.hashlib = canonical_bytes, BINDING, fragment, hashlib
+        self.canonical_bytes, self.fragment, self.hashlib = canonical_bytes, fragment, hashlib
         self.ws = Workspace(self, index=False)
         self.root = self.ws.root
         with (self.root / ".git/info/exclude").open("a", encoding="utf-8") as handle:
@@ -891,9 +890,6 @@ class FullValidatorKnowledgeEvidenceTests(RuntimeSchemaFixtureMixin, unittest.Te
         self.template["metadata"]["updated_at"] = "2026-09-29T10:00:00+07:00"
         self.policy_value, self.policy = materialize_v6_policy(self.root, self.template)
         self.write_state(self.template)
-        self.save(BINDING, {"contract": "knowledge-core-session-binding/v1", "workflow_id": self.WORKFLOW_ID,
-                            "state_ref": self.state_ref, "workspace": str(self.root.resolve()),
-                            "session_sha256": "a" * 64})
 
     def test_setup_runtime_source_sentinel_is_not_copied(self) -> None:
         source = make_runtime_sentinel_source(self)
@@ -952,13 +948,12 @@ class FullValidatorKnowledgeEvidenceTests(RuntimeSchemaFixtureMixin, unittest.Te
                              + result.stdout + result.stderr)
 
     def test_corrupt_policy_alone_causes_rejection(self) -> None:
-        """Only the policy evidence changes (binding byte-identical); both entries reject with the existing
-        generic diagnostics, and restoring only the policy makes both pass. The diagnostics do not name the path."""
+        """Only the policy evidence changes; both entries reject with the existing generic diagnostics, and
+        restoring only the policy makes both pass. The diagnostics do not name the removed binding path."""
         path = self.root / self.policy["ref"]
-        good, binding = path.read_bytes(), (self.root / self.BINDING).read_bytes()
+        good = path.read_bytes()
         path.write_bytes(good + b" ")
         self.assert_rejected("Missing evidence or SHA-256 mismatch", forbidden="binding")
-        self.assertEqual((self.root / self.BINDING).read_bytes(), binding)
         path.write_bytes(good)
         self.assert_passes_again()
         garbage = b"{not json"
@@ -967,19 +962,13 @@ class FullValidatorKnowledgeEvidenceTests(RuntimeSchemaFixtureMixin, unittest.Te
         state["execution"]["project_knowledge"]["policy"]["sha256"] = self.hashlib.sha256(garbage).hexdigest()
         self.write_state(state)
         self.assert_rejected("Invalid JSON", forbidden="binding")
-        self.assertEqual((self.root / self.BINDING).read_bytes(), binding)
         path.write_bytes(good)
         self.write_state(self.template)
         self.assert_passes_again()
 
     def test_absent_legacy_session_binding_is_not_a_validation_precondition(self) -> None:
-        """Session binding is provenance only: its absence no longer rejects persisted state, and the pinned
-        policy evidence stays validated (see test_corrupt_policy_alone_causes_rejection)."""
-        binding = self.root / self.BINDING
-        raw = binding.read_bytes()
-        binding.unlink()
+        """No legacy session binding exists; the pinned policy evidence remains validated."""
         self.assert_passes_again()
-        binding.write_bytes(raw)
 
 
 if __name__ == "__main__":

@@ -23,6 +23,14 @@ postflight changes. Every result has `dispatch_authorized: false`. It neither su
 provider delivery, sandbox enforcement, locking, or caller identity. Keep independent provider trace evidence
 when delivery is required. Legacy validation, approvals, transitions, and role/testing contracts remain mandatory.
 
+## OMP planning and coordination
+
+Before planner dispatch, call `authorize_scope` in `planning` mode with the workflow ID, current revision,
+package and exact planner slots. Include `PLAN_SCOPE <id> 0` on its own line in the task. The planner
+grant does not cover main's progress or report writes: obtain a separate `coordination` grant for those
+files. Follow [scoped admission](./RUNTIME_CONTRACT.md#omp-scoped-admission) for confirmation, renewal
+and checkout conflicts. Neither grant replaces approval or a managed writer claim.
+
 ## OMP nested evidence delegation
 
 OMP planner/reviewer-to-explorer and implementer-to-explorer/worker supporting dispatches use [NESTED_DELEGATION_CONTRACT.md](./NESTED_DELEGATION_CONTRACT.md),

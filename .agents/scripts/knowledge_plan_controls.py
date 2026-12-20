@@ -6,6 +6,23 @@ from check_knowledge_targets import (
 )
 
 PROTECTED_ROOTS = frozenset((".git",".github",".omp",".claude",".codex"))
+PLAN_SLOTS = {
+    "implementation_plan": {"implementation-plan.md", "implementation_plan.md", "implementation.md", "plan.md"},
+    "spec": {"spec.md"},
+    "tasks": {"tasks.md"},
+    "verification_plan": {"verification-plan.md", "verification_plan.md", "verification.md"},
+}
+
+
+def publication_slot(path):
+    """A plan control may be broader than an automatically published planning artifact."""
+    validate_path_name(path)
+    parts = path.split("/")
+    if len(parts) == 4 and parts[:2] == [".agents", "plans"]:
+        for slot, names in PLAN_SLOTS.items():
+            if parts[-1] in names:
+                return slot
+    reject("Expected a planning artifact within one .agents/plans package", path)
 
 
 def reject(message, path=None):

@@ -2,7 +2,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { associationSelected, bindingIdentity, digest, physical, sessionIdentity, selectionHead, publishSelection, reserveBinding } from './advisor-session.mjs';
 
 export const CONTRACT = 'advisor-reconciliation/v1';
 const ledgerVersions = new WeakMap(); // optimistic write token, not serialized
@@ -125,7 +124,9 @@ export function registerInventory(ledger, manifest) {
     if (item.kind === 'sub') dispatches.add(item.dispatch_id);
     return { session_id: item.session_id, kind: item.kind, role: String(item.role || item.kind), dispatch_id: item.kind === 'sub' ? item.dispatch_id : null, session_file: item.session_file, advisor_state: item.advisor_state, settlement: 'unknown' };
   });
-  if (sessions.filter(s => s.kind === 'main').length !== 1) throw new Error('exactly one main session required');
+  // A main transcript is optional source provenance, never an authorization record.
+  if (ledger.inventory.expected_dispatch_ids.length || ledger.pending_review || ledger.concerns.length ||
+      Object.keys(ledger.scan.watermarks).length) throw Error('cannot replace retained workflow inventory');
   const expected = manifest.expected_dispatch_ids;
   if (expected.some(id => !safeId(id)) || new Set(expected).size !== expected.length) throw new Error('invalid expected dispatch IDs');
   ledger.inventory = { attestation: 'unverified', sessions_root: root, expected_dispatch_ids: [...expected], sessions };
@@ -264,48 +265,29 @@ export function assess(ledger) {
   if (problems.length) return { status: 'incomplete', problems, outstanding: ledger.concerns.filter(x => ['concern','blocker'].includes(x.severity) && !['resolved','invalid','superseded','deferred'].includes(x.status)).map(x => x.id) };
   return { status: 'needs_resolution', problems: ['batch_a_cannot_certify_pass'], outstanding: ledger.concerns.filter(x => x.status === 'open').map(x => x.id) };
 }
-/** Hook needs an explicit main-session binding, never guesses from timestamps/names. */
-/** Discovery preserves invalid-source diagnostics separately from positive matches.
- * Historical readers opt out of selection filtering; terminal ledgers stay discoverable. */
-export function discoverSessionLedgers(root, sessionFile, { childId = null, active = false } = {}) {
-  const matches = [], diagnostics = [];
-  const runtimeDir = path.join(root, '.agents', 'orchestration', 'runtime');
-  if (!fs.existsSync(runtimeDir)) return { matches, diagnostics };
-  const actual = physical(sessionFile);
-  const session = sessionIdentity(root, sessionFile).session_sha256;
-  for (const name of fs.readdirSync(runtimeDir).sort()) {
-    if (!/^[A-Za-z0-9_-]+-evidence$/.test(name)) continue;
-    const workflowId = name.slice(0, -'-evidence'.length), file = ledgerPath(root, workflowId);
-    if (!fs.existsSync(file)) continue;
-    try {
-      const ledger = loadLedger(root, workflowId);
-      const candidates = ledger.inventory.sessions.filter(s => childId
-        ? s.kind === 'sub' && s.agent_id === childId : s.kind === 'main');
-      const matched = candidates.some(s => {
-        const base = s.source_root || ledger.inventory.sessions_root;
-        if (typeof base !== 'string' || !path.isAbsolute(base)) throw Error('unsafe_session_root');
-        const source = safeFile(fs.realpathSync(base), s.session_file);
-        regular(source, fs.realpathSync(base));
-        return physical(source) === actual;
-      });
-      if (!matched) continue;
-      if (active && !childId && !associationSelected(root, session, workflowId, bindingIdentity('advisor', workflowId, session))) continue;
-      matches.push(ledger);
-    } catch {
-      // Do not disclose parser text or infer ownership from a corrupt source.
-      diagnostics.push({ category: 'D5b', reason: 'ledger_unreadable_or_invalid', evidence: {
-        ref: `.agents/orchestration/runtime/${workflowId}-evidence/advisor-concerns.json`,
-        sha256: (() => { try { return digest(fs.readFileSync(file)); } catch { return 'unavailable'; } })()
-      } });
+/** Only recorded child evidence can attribute a nested task to a workflow. */
+export function findBoundChildLedger(root,childId,childSessionFile) {
+  if(!childId || !childSessionFile) return null;
+  const actual=fs.realpathSync.native(childSessionFile);
+  const dir=path.join(root,'.agents/orchestration/runtime');
+  if(!fs.existsSync(dir)) return null;
+  let match=null;
+  for(const name of fs.readdirSync(dir)) {
+    if(!/^[A-Za-z0-9_-]+-evidence$/.test(name)) continue;
+    const workflow=name.slice(0,-'-evidence'.length);
+    if(!fs.existsSync(ledgerPath(root,workflow))) continue;
+    const ledger=loadLedger(root,workflow);
+    for(const source of ledger.inventory.sessions) {
+      if(source.kind!=='sub' || source.agent_id!==childId) continue;
+      const base=fs.realpathSync(source.source_root??ledger.inventory.sessions_root);
+      const file=safeFile(base,source.session_file);
+      regular(file,base);
+      if(fs.realpathSync.native(file)!==actual) continue;
+      if(match) throw Error('ambiguous_native_child_evidence');
+      match=ledger;
     }
   }
-  return { matches, diagnostics };
-}
-export function findBoundLedger(root, mainSessionFile, { active = false } = {}) {
-  if (!mainSessionFile) return null;
-  const { matches } = discoverSessionLedgers(root, mainSessionFile, { active });
-  if (matches.length > 1) throw Error('ambiguous_main_session_binding');
-  return matches[0] ?? null;
+  return match;
 }
 
 /** Batch B: review-bound, conservative checkpoint support. No attestation or transition permission. */
@@ -358,7 +340,7 @@ function reviewInputs(root, runtime, slot, state, readEvidence = null) {
     source_attestation: 'unverified'
   };
 }
-/** One persisted event per accepted reviewer result. The owner must advance review_cycle
+/** One persisted event per accepted reviewer result. The workflow must advance review_cycle
  * on every separate code_reviewer completion, even if the report bytes are identical. */
 export function reviewEventId(workflowId, bound) {
   if (!safeId(workflowId) || !Number.isSafeInteger(bound.review_cycle) || bound.review_cycle < 0 ||
@@ -580,72 +562,6 @@ export function recordReviewerLifecycle(ledger, reviewState, event, dispatchCycl
   return { status: ledger.pending_review.state, changed: true, invocation_key: invocationKey };
 }
 
-/** V3.1 Stage 3: bind from a successful main-session write of the exact workflow runtime.
- * Never infer the workflow from timestamps, active-state counts, or a task prompt.
- * This binds the main only; child ancestry/advisor settlement remain unverified. */
-export function bindCheckpointMainSession(root, workflowId, mainSessionFile, { automatic = false } = {}) {
-  const runtime = loadWorkflowRuntime(root, workflowId);
-  const config = runtime.execution?.advisor_reconciliation;
-  if (config?.mode !== 'checkpoint') return { status: 'not_checkpoint' };
-  if (runtime.status !== 'running') throw new Error('checkpoint_binding_requires_running_workflow');
-  if (config.ledger_ref !== `.agents/orchestration/runtime/${workflowId}-evidence/advisor-concerns.json`)
-    throw new Error('invalid_checkpoint_ledger_reference');
-  if (typeof mainSessionFile !== 'string' || !path.isAbsolute(mainSessionFile))
-    throw new Error('main_session_file_unavailable');
-  // Check the extension on the physical spelling: a case alias must not defeat it.
-  let sessionFile;
-  try { sessionFile = physical(mainSessionFile); } catch { throw new Error('main_session_file_unavailable'); }
-  if (!sessionFile.endsWith('.jsonl')) throw new Error('main_session_file_unavailable');
-  if (!fs.lstatSync(mainSessionFile).isFile()) throw new Error('unsafe_main_session_file');
-  const identity = sessionIdentity(root, sessionFile);
-  const head = selectionHead(root, identity.session_sha256);
-  if (automatic && head?.value.action === 'detach' && head.value.workflow_id === workflowId)
-    return { status: 'detached', workflow_id: workflowId };
-  const prior = findBoundLedger(root, sessionFile, { active: true });
-  if (prior && prior.workflow_id !== workflowId) throw new Error('session_bound_to_other_workflow');
-  const select = () => {
-    const binding = { side: 'advisor', identity: bindingIdentity('advisor', workflowId, identity.session_sha256),
-      evidence: { ref: config.ledger_ref, sha256: digest(fs.readFileSync(ledgerPath(root, workflowId))) } };
-    const bindings = [...(head?.value.action === 'bind' && head.value.workflow_id === workflowId
-      ? head.value.bindings.filter(b => b.side !== 'advisor') : []), binding];
-    return publishSelection(root, sessionFile, workflowId, 'bind', bindings, head?.sha256 ?? null, { automatic });
-  };
-  if (prior) {
-    if (!head || !head.value.bindings.some(b => b.side === 'advisor')) select();
-    return { status: 'already_bound', workflow_id: workflowId };
-  }
-  const ledger = loadLedger(root, workflowId);
-  const historical = findBoundLedger(root, sessionFile);
-  if (historical?.workflow_id === workflowId) {
-    reserveBinding(root,sessionFile,workflowId,'advisor',head?.sha256??null);
-    select();
-    return { status: 'bound', workflow_id: workflowId };
-  }
-  if (ledger.inventory?.sessions?.length || ledger.pending_review)
-    throw new Error('existing_inventory_requires_explicit_binding_review');
-  reserveBinding(root,sessionFile,workflowId,'advisor',head?.sha256??null);
-  const sessionsRoot = path.dirname(sessionFile);
-  const sessionBase = path.basename(sessionFile);
-  const transcriptDir = sessionFile.slice(0, -'.jsonl'.length);
-  let advisorState = 'unknown';
-  if (fs.existsSync(transcriptDir)) {
-    if (!fs.lstatSync(transcriptDir).isDirectory() ||
-        !within(sessionsRoot, fs.realpathSync(transcriptDir)))
-      throw new Error('unsafe_advisor_directory');
-    if (fs.readdirSync(transcriptDir).some(adviceName)) advisorState = 'enabled';
-  }
-  registerInventory(ledger, {
-    sessions_root: sessionsRoot, expected_dispatch_ids: [],
-    sessions: [{
-      session_id: `main_${hash(sessionFile).slice(0, 16)}`, kind: 'main',
-      role: 'main', session_file: sessionBase, advisor_state: advisorState
-    }]
-  });
-  saveLedger(root, ledger);
-  select();
-  return { status: 'bound', workflow_id: workflowId, advisor_state: advisorState };
-}
-
 /** F2: native task intent is a bounded, non-attested expectation until a matching
  * OMP lifecycle event supplies the actual child identity. Never guess child paths. */
 export function nativeDispatchId(workflowId, parentToolCallId, index, agent) {
@@ -662,9 +578,8 @@ export function recordNativeDispatches(ledger, parentToolCallId, tasks) {
   const ids = tasks.map((item, index) =>
     nativeDispatchId(ledger.workflow_id, parentToolCallId, index, item.agent));
   const expected = ledger.inventory.expected_dispatch_ids;
-  if (!Array.isArray(expected) || !Array.isArray(ledger.inventory.sessions) ||
-      !ledger.inventory.sessions.some(item => item.kind === 'main'))
-    throw new Error('native_main_inventory_unavailable');
+  if (!Array.isArray(expected) || !Array.isArray(ledger.inventory.sessions))
+    throw new Error('native_inventory_unavailable');
   let changed = false;
   for (const id of ids) if (!expected.includes(id)) { expected.push(id); changed = true; }
   return { changed, dispatch_ids: ids };
@@ -726,6 +641,7 @@ export function recordNativeChildLifecycle(ledger, event) {
   const oldGaps = inv.native_gaps.length;
   inv.native_gaps = inv.native_gaps.filter(x => !x.startsWith(gapPrefix));
   if (inv.native_gaps.length !== oldGaps) changed = true;
+  inv.sessions_root ??= source.source_root;
   const sameAgent = inv.sessions.find(x => x.kind === 'sub' && x.agent_id === event.id);
   if (sameAgent && (sameAgent.source_root !== source.source_root ||
       sameAgent.session_file !== source.session_file || sameAgent.role !== event.agent)) {
@@ -769,11 +685,3 @@ export function recordNativeChildLifecycle(ledger, event) {
   return { changed, dispatch_id: dispatchId, status: 'registered' };
 }
 
-/** A child extension can register nested task calls only when its native id and
- * actual session path match a previously observed, persisted parent child. */
-export function findBoundChildLedger(root, childId, childSessionFile) {
-  if (!childId || !childSessionFile) return null;
-  const { matches } = discoverSessionLedgers(root, childSessionFile, { childId });
-  if (matches.length > 1) throw Error('ambiguous_native_child_binding');
-  return matches[0] ?? null;
-}

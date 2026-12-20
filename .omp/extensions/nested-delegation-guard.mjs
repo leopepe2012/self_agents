@@ -9,7 +9,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { coreNestedReason, reserveCoreWriter, releaseCoreWriter, attachedCoreRoot } from "../../.agents/scripts/knowledge-core-task-guard.mjs";
+import { fileURLToPath } from "node:url";
+import { coreNestedReason, supportParent, reserveCoreWriter, releaseCoreWriter, attachedCoreRoot, delegatedWorkspace, mapTargets } from "../../.agents/scripts/knowledge-core-task-guard.mjs";
 import { classifyMcpToolName, isSafeInspectionBash, isAllowedWorkerBash } from "./enforce-agent-boundaries.mjs";
 
 export const NESTED_POLICY = Object.freeze({
@@ -25,7 +26,8 @@ export const ENVELOPE_END = "NESTED_DELEGATION_ENVELOPE_END";
 const ID = /^[A-Za-z0-9_-]{1,80}$/;
 const SUPPORT_ROOT = ".agents/orchestration/runtime/nested-support";
 const READ_TOOLS = new Set(["read", "grep", "glob", "lsp", "web_search", "yield"]);
-const TERMINAL = new Set(["completed", "failed", "aborted"]);
+const TERMINAL = new Set(["completed", "failed", "aborted", "cancelled", "vetoed"]);
+const processScript = fileURLToPath(new URL("../../.agents/scripts/knowledge_process.py", import.meta.url));
 
 /** Native OMP AgentOutputManager prefixes depth-2 ids with parentId + ".". */
 export function nestedChildId(parentId, requestedName) {
@@ -166,7 +168,7 @@ function checkWorkspaceComponents(root, relative, { createDirectories = false, f
       }
       if (stat.isSymbolicLink()) return false;
       if (fileLeaf && isLeaf) {
-        if (!stat.isFile()) return false;
+        if (!stat.isFile() || stat.nlink !== 1) return false;
       } else if (!stat.isDirectory()) return false;
       const real = fs.realpathSync(current);
       if (!real.startsWith(canonicalRoot + path.sep)) return false;
@@ -182,10 +184,75 @@ export function prepareSupportDirectory(root, allowed) {
   return checkWorkspaceComponents(root, allowed, { createDirectories: true });
 }
 
+function startSupport(ctx, slot, childId) {
+  const { delegation_id, source, mutation_boundary } = slot.envelope;
+  const allowed = mutation_boundary.allowed_paths[0];
+  const root = fs.realpathSync(ctx.cwd);
+  const parent = supportParent(root, ctx.agent, ctx.sessionManager?.getSessionFile?.());
+  if (!parent.workflow_id && source.kind === "workflow") throw Error("no authenticated workflow parent");
+  const response = spawnSync("python", ["-B", processScript, "--host-identity", String(process.pid)],
+    { cwd: root, encoding: "utf8", timeout: 10000, killSignal: "SIGKILL", maxBuffer: 1024 * 1024, windowsHide: true });
+  if (response.error || response.status !== 0) throw Error("cannot identify support host");
+  const host = JSON.parse(response.stdout);
+  if (host.pid !== process.pid || !host.start_utc_ticks || !host.domain) throw Error("invalid support host");
+  const record = { delegation_id, ...parent, parent_kind: parent.workflow_id ? "workflow" : source.kind,
+    parent_id: ctx.agent.id, child_id: childId, host, status: "active",
+    started_at: new Date().toISOString(), finished_at: null };
+  if (!checkWorkspaceComponents(root, SUPPORT_ROOT, { createDirectories: true }))
+    throw Error("unsafe support root");
+  const ref = allowed + ".delegation.json";
+  const file = path.join(root, ref);
+  const bytes = JSON.stringify(record) + "\n";
+  // Allocate the host-owned sibling first. A crash must never leave an
+  // unrecorded writable subtree, or adopt an orphan from another dispatch.
+  if (fs.existsSync(path.join(root, allowed))) throw Error("existing support allocation");
+  fs.writeFileSync(file, bytes, { flag: "wx", flush: true });
+  slot.support = { root, allowed, file, ref, bytes, record };
+  fs.mkdirSync(path.join(root, allowed));
+  slot.support.created = true;
+}
+
+function finishSupport(entry) {
+  if (!entry.support) return;
+  const { root, allowed, file, ref, bytes, record, created } = entry.support;
+  if (!checkWorkspaceComponents(root, ref, { fileLeaf: true }) ||
+      fs.readFileSync(file, "utf8") !== bytes) throw Error("nested support record changed");
+  const finished = { ...record, status: "finished", finished_at: new Date().toISOString() };
+  const temp = file + ".tmp";
+  fs.writeFileSync(temp, JSON.stringify(finished) + "\n", { flag: "wx", flush: true });
+  fs.renameSync(temp, file);
+  entry.support = null;
+  if (created && checkWorkspaceComponents(root, allowed, {})) {
+    const dir = path.join(root, allowed);
+    if (!fs.readdirSync(dir).length) fs.rmdirSync(dir);
+  }
+}
+
+// A child has its own extension instance, not its parent's session ledger.
+// Bind it to the original host record and recheck those bytes on every write.
+function supportAllocation(ctx, envelope) {
+  const id = envelope.delegation_id;
+  const allowed = SUPPORT_ROOT + "/" + id;
+  const paths = envelope.mutation_boundary.allowed_paths;
+  if (!ID.test(id) || !Array.isArray(paths) || paths.length !== 1 || paths[0] !== allowed) return;
+  const ref = allowed + ".delegation.json";
+  try {
+    const root = fs.realpathSync(ctx.cwd);
+    if (!checkWorkspaceComponents(root, ref, { fileLeaf: true })) return;
+    const file = path.join(root, ref);
+    const bytes = fs.readFileSync(file, "utf8");
+    const record = JSON.parse(bytes);
+    if (record.status === "active" && record.finished_at === null && record.host?.pid === process.pid &&
+        record.delegation_id === id && record.parent_id === ctx.agent.parentId && record.child_id === ctx.agent.id)
+      return { file, bytes };
+  } catch { return; }
+}
+
 function isOwnedSupportPath(root, allowed, requested) {
   if (!nonempty(requested) || requested.startsWith("xd://") || !safeRelative(allowed)) return false;
   const relative = path.relative(path.resolve(root), path.resolve(root, requested)).split(path.sep).join("/");
   if (!safeRelative(relative) || !relative.startsWith(allowed + "/")) return false;
+  if (!allowed.startsWith(SUPPORT_ROOT + "/") || !ID.test(allowed.slice(SUPPORT_ROOT.length + 1))) return false;
   // Missing intermediate directories are rejected; only the dedicated support
   // directory is prepared, not arbitrary unverified subtrees.
   return checkWorkspaceComponents(root, relative, { fileLeaf: true });
@@ -227,28 +294,32 @@ export function validateWorkerAuthorization(root, envelope) {
     for (const candidate of python) {
       const outcome = spawnSync(candidate[0], [...candidate.slice(1), script, "--root", root,
         "--runtime", path.join(root, stateFile), "--dispatch", path.join(root, dispatchFile)],
-        { cwd: root, encoding: "utf8", timeout: 10000, windowsHide: true });
+        { cwd: root, encoding: "utf8", timeout: 10000, killSignal: "SIGKILL", maxBuffer: 1024 * 1024, windowsHide: true });
       if (outcome.error?.code === "ENOENT") continue;
-      return outcome.status === 0 && JSON.parse(outcome.stdout ?? "{}").valid === true;
+      return !outcome.error && outcome.status === 0 && JSON.parse(outcome.stdout ?? "{}").valid === true;
     }
   } catch { return false; }
   return false;
 }
 
-export function evaluateNestedWorkerTool(toolName, input, boundary, root, evidence) {
+export function evaluateNestedWorkerTool(toolName, input, boundary, root, evidence, workspace) {
   const name = String(toolName ?? "").toLowerCase();
   if (READ_TOOLS.has(name) || readOnlyMcp(name, input)) return null;
   if (name === "bash") {
     if (boundary?.write_intent === "none") return isSafeInspectionBash(input?.command) ? null : "read-only worker bash restricted";
-    return isAllowedWorkerBash(input?.command) ? null : "worker bash must be an approved narrow compile or inspection command";
+    return isAllowedWorkerBash(input?.command,workspace) ? null : "worker bash must be an approved narrow compile or inspection command";
   }
   if (["edit", "write"].includes(name) && boundary?.write_intent === "production") {
     if (!validateWorkerAuthorization(root, evidence)) return "worker approval, runtime state or scope changed";
-    const requested = input?.path;
-    if (!nonempty(requested) || requested.startsWith("xd://")) return "worker write target not a filesystem path";
-    const relative = path.relative(path.resolve(root), path.resolve(root, requested)).split(path.sep).join("/");
-    if (!safeRelative(relative) || !boundary.allowed_paths.includes(relative) ||
-        !checkWorkspaceComponents(root, relative, { fileLeaf: true })) return "worker write outside exact approved paths";
+    if (!workspace) return "worker requires a reserved linked workspace";
+    try {
+      mapTargets(input, requested => {
+        const relative = path.relative(workspace, path.resolve(workspace, requested)).split(path.sep).join("/");
+        if (!safeRelative(relative) || !boundary.allowed_paths.includes(relative) ||
+            !checkWorkspaceComponents(workspace, relative, { fileLeaf: true })) throw Error("worker write outside exact approved paths");
+        return requested;
+      });
+    } catch(error) { return error.message; }
     return null;
   }
   return "worker tool not allowed under nested mutation boundary";
@@ -267,8 +338,13 @@ export function evaluateNestedExplorerTool(toolName, input, boundary, root) {
   if (READ_TOOLS.has(name) || readOnlyMcp(name, input)) return null;
   if (name === "bash") return isSafeInspectionBash(input?.command) ? null : "nested explorer bash limited to safe inspection";
   if (boundary?.write_intent === "support_artifacts" && ["edit", "write"].includes(name)) {
-    if (isOwnedSupportPath(root, boundary.allowed_paths[0], input?.path)) return null;
-    return "write outside assigned support directory";
+    try {
+      mapTargets(input,requested=>{
+        if(!isOwnedSupportPath(root,boundary.allowed_paths[0],requested)) throw Error("write outside assigned support directory");
+        return requested;
+      });
+      return null;
+    } catch(error) { return error.message; }
   }
   return "tool not permitted under nested explorer mutation boundary";
 }
@@ -292,22 +368,22 @@ export function createNestedLedger(max = 2) {
       // An exhausted slot is a rejected dispatch, never a queued capability.
       authorized.delete(key);
       if (slots.size >= max) return false;
-      slots.set(key, { state: "reserved", envelope: envelope.envelope, parentToolCallId: envelope.parentToolCallId });
+      slots.set(key, { ...envelope, state: "reserved" });
       return true;
     },
     lifecycle(evt) {
       const entry = slots.get(evt?.id);
       if (!entry || !nonempty(evt?.parentToolCallId) || evt.parentToolCallId !== entry.parentToolCallId || !["started", ...TERMINAL].includes(evt?.status)) return false;
       if (evt.status === "started") { entry.state = "active"; return true; }
+      finishSupport(entry);
       slots.delete(evt.id);
       return true;
     },
     /**
-     * Release only reserved (never started) slots whose originating task call
-     * has returned definitive failure evidence. Active children remain owned
-     * by lifecycle, never inferred from the parent tool result.
+     * Only support allocations may settle after start on a conclusive
+     * synchronous failure. Other active slots require a lifecycle terminal.
      */
-    reconcileFailedBeforeStart(toolCallId, failedIds = null) {
+    reconcileFailure(toolCallId, failedIds = null, { startOnly = false } = {}) {
       if (!nonempty(toolCallId)) return 0;
       let released = 0;
       // Failed native preflight may exit before before_subagent_spawn. Revoke
@@ -318,8 +394,9 @@ export function createNestedLedger(max = 2) {
         authorized.delete(id);
       }
       for (const [id, entry] of slots) {
-        if (entry.parentToolCallId !== toolCallId || entry.state !== "reserved") continue;
+        if (entry.parentToolCallId !== toolCallId || (entry.state !== "reserved" && (startOnly || !entry.support))) continue;
         if (failedIds !== null && !failedIds.has(id)) continue;
+        finishSupport(entry);
         slots.delete(id);
         released++;
       }
@@ -346,17 +423,19 @@ export function reconcileFailedTaskResult(ledger, event) {
     const failures = new Set(results.filter(r =>
       nonempty(r?.id) && (r?.error || r?.aborted === true || (typeof r?.exitCode === "number" && r.exitCode !== 0))
     ).map(r => r.id));
-    return failures.size ? ledger.reconcileFailedBeforeStart(event.toolCallId, failures) : 0;
+    return failures.size ? ledger.reconcileFailure(event.toolCallId, failures) : 0;
   }
   if (event.isError !== true || !Array.isArray(event.content)) return 0;
   const message = event.content.filter(p => p?.type === "text" && typeof p.text === "string").map(p => p.text).join("\n").trim();
-  if (!/^(?:Task execution failed:|Failed to start background task jobs?:)/.test(message)) return 0;
-  return ledger.reconcileFailedBeforeStart(event.toolCallId);
+  if (/^Failed to start background task jobs?:/.test(message))
+    return ledger.reconcileFailure(event.toolCallId, null, { startOnly: true });
+  return message.startsWith("Task execution failed:") ? ledger.reconcileFailure(event.toolCallId) : 0;
 }
 
 export default function nestedDelegationGuard(pi) {
   const ledger = createNestedLedger();
   let nestedEnvelope = null;
+  let allocation;
   let nestedTurnFinished = false;
   const coreWriterRoots=new Map();
   let attachedRoot=null;
@@ -368,14 +447,22 @@ export default function nestedDelegationGuard(pi) {
   });
   // Event bus is documented as shared; missing or unmatched terminal events
   // intentionally retain reservations (fail closed, never guessed cleanup).
-  pi.events?.on?.("task:subagent:lifecycle", event => {
+  pi.events?.on?.("task:subagent:lifecycle", async event => {
     const root=coreWriterRoots.get(event?.id)||attachedRoot;
-    if(root && ["completed","failed","aborted"].includes(event?.status)) {
+    if(root && event?.agent==="worker") {
       try {
-        if(releaseCoreWriter(root,event)) coreWriterRoots.delete(event.id);
+        if(await releaseCoreWriter(root,event)) coreWriterRoots.delete(event.id);
       } catch(error) { console.warn("core delegated writer retained: "+error.message); }
     }
     ledger.lifecycle(event);
+  });
+
+  pi.on("session_shutdown", () => {
+    for (const [id, slot] of ledger.slots) {
+      if (!slot.support) continue;
+      try { finishSupport(slot); ledger.slots.delete(id); }
+      catch (error) { console.warn("nested support retained: " + error.message); }
+    }
   });
 
   pi.on("tool_result", (event, ctx) => {
@@ -409,6 +496,13 @@ export default function nestedDelegationGuard(pi) {
     const e = parseNestedEnvelope(event?.prompt);
     nestedEnvelope = e && e.child?.role === ctx.agent.name && NESTED_POLICY.roleAllowlist[e.parent?.role]?.includes(e.child.role) && nestedChildId(e.parent?.id, e.delegation_id) === ctx.agent.id &&
       e.parent?.id === ctx.agent.parentId ? e : null;
+    if (nestedEnvelope?.mutation_boundary?.write_intent === "support_artifacts")
+      allocation = supportAllocation(ctx, nestedEnvelope);
+    if(nestedEnvelope?.mutation_boundary?.write_intent==="production") {
+      const workspace=delegatedWorkspace(ctx.cwd,ctx.agent.id);
+      if(workspace) return {message:{customType:"omp-delegated-root",display:false,
+        content:`Delegated writer root: ${workspace}. Use absolute paths there and start shell commands with cd "${workspace}" &&.`}};
+    }
     return undefined;
   });
 
@@ -427,9 +521,14 @@ export default function nestedDelegationGuard(pi) {
       const coreReason=coreNestedReason(ctx.cwd,agent,ctx.sessionManager?.getSessionFile?.(),nestedEnvelope);
       if(coreReason) return deny(coreReason);
       const boundary = nestedEnvelope.mutation_boundary;
+      if (boundary.write_intent === "support_artifacts" && ["write", "edit"].includes(event?.toolName?.toLowerCase())) {
+        const current = supportAllocation(ctx, nestedEnvelope);
+        if (!current || current.file !== allocation?.file || current.bytes !== allocation.bytes)
+          return deny("no matching active nested support allocation");
+      }
       const reason = agent.name === "explorer"
         ? evaluateNestedExplorerTool(event?.toolName, event?.input, boundary, ctx.cwd)
-        : evaluateNestedWorkerTool(event?.toolName, event?.input, boundary, ctx.cwd, nestedEnvelope);
+        : evaluateNestedWorkerTool(event?.toolName, event?.input, boundary, ctx.cwd, nestedEnvelope, delegatedWorkspace(ctx.cwd,agent.id));
       return reason ? deny(reason) : undefined;
     }
     if (agent.depth !== 1 || event?.toolName !== "task") return undefined;
@@ -441,28 +540,33 @@ export default function nestedDelegationGuard(pi) {
     if (!nonempty(event?.toolCallId)) return deny("task tool call identity missing");
     const seen = new Set();
     for (const item of items) {
+      // Reject correction execution before any intent-specific approval work.
+      const envelope=parseNestedEnvelope(item?.task);
+      const coreReason=coreNestedReason(ctx.cwd,agent,ctx.sessionManager?.getSessionFile?.(),envelope);
+      if(coreReason) return deny(coreReason);
       const reason = validateNestedTask(item, agent, ctx.cwd);
       if (reason) return deny(reason);
-      const coreReason=coreNestedReason(ctx.cwd,agent,ctx.sessionManager?.getSessionFile?.(),parseNestedEnvelope(item.task));
-      if(coreReason) return deny(coreReason);
       const id = nestedChildId(agent.id, item.name);
       if (!id || seen.has(id) || ledger.authorized.has(id) || ledger.slots.has(id)) return deny("duplicate nested child id");
       seen.add(id);
     }
-    for (const item of items) ledger.authorize(nestedChildId(agent.id, item.name), { envelope: parseNestedEnvelope(item.task), parentToolCallId: event.toolCallId });
+    for (const [index,item] of items.entries()) ledger.authorize(nestedChildId(agent.id, item.name), {
+      envelope:parseNestedEnvelope(item.task),parentToolCallId:event.toolCallId,index
+    });
     return undefined;
   });
 
-  pi.on("before_subagent_spawn", (event, ctx) => {
+  pi.on("before_subagent_spawn", async (event, ctx) => {
     const agent = ctx?.agent;
     if (agent?.kind !== "sub") return undefined;
     if (!parentCanDelegate(agent)) return deny("nested spawning disabled for this role/depth");
     if (!NESTED_POLICY.roleAllowlist[agent.name].includes(event?.agent) || event.invocationKind !== "task") return deny("nested child role not allowed");
     if (!nonempty(event.spawnKey) || !ledger.authorized.has(event.spawnKey)) return deny("missing validated named task dispatch");
     const authorized = ledger.authorized.get(event.spawnKey)?.envelope;
-    if (authorized?.child?.role !== event.agent) return deny("requested role differs from authorized task");
+    // A validated task is not a durable grant: recheck the actual parent at spawn.
     const coreReason=coreNestedReason(ctx.cwd,agent,ctx.sessionManager?.getSessionFile?.(),authorized);
     if(coreReason) return deny(coreReason);
+    if (authorized?.child?.role !== event.agent) return deny("requested role differs from authorized task");
     if (event.agent === "worker" && authorized?.mutation_boundary?.write_intent === "production" &&
         !validateWorkerAuthorization(ctx.cwd, authorized)) return deny("worker production approval failed revalidation");
     if (!ledger.admit(event.spawnKey)) return deny("parent already has two active/reserved explorers");
@@ -470,8 +574,11 @@ export default function nestedDelegationGuard(pi) {
     const boundary = slot?.envelope?.mutation_boundary;
     if(boundary?.write_intent==="production") {
       try {
-        if(reserveCoreWriter(ctx.cwd,agent,ctx.sessionManager?.getSessionFile?.(),slot.envelope,
-            event.spawnKey,slot.parentToolCallId)) coreWriterRoots.set(event.spawnKey,ctx.cwd);
+        if(event.parentToolCallId!==slot.parentToolCallId || event.itemIndex!==slot.index) throw Error("worker call identity mismatch");
+        const workspace=await reserveCoreWriter(ctx.cwd,agent,ctx.sessionManager?.getSessionFile?.(),slot.envelope,
+            event.spawnKey,slot.parentToolCallId,slot.index);
+        coreWriterRoots.set(event.spawnKey,ctx.cwd);
+        return {note:`Delegated writer root: ${workspace}. Use absolute paths and explicit command cwd there.`};
       } catch(error) {
         ledger.slots.delete(event.spawnKey);
         return deny("core delegated writer: "+error.message);
@@ -479,11 +586,13 @@ export default function nestedDelegationGuard(pi) {
     }
     if (boundary?.write_intent === "support_artifacts") {
       try {
-        if (!prepareSupportDirectory(ctx.cwd, boundary.allowed_paths[0])) throw new Error("unsafe support directory");
-      } catch {
-        // Fail closed: never run a write-enabled child without isolated support scope.
-        ledger.slots.delete(event.spawnKey);
-        return deny("cannot prepare isolated support directory");
+        if (event.parentToolCallId !== slot.parentToolCallId || event.itemIndex !== slot.index)
+          throw Error("support call identity mismatch");
+        startSupport(ctx, slot, event.spawnKey);
+      } catch (error) {
+        try { finishSupport(slot); ledger.slots.delete(event.spawnKey); }
+        catch (cleanup) { console.warn("nested support retained: " + cleanup.message); }
+        return deny("cannot prepare isolated support directory: " + error.message);
       }
     }
     return undefined;

@@ -8,12 +8,18 @@ import cp from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
-import { createCoreTaskGuard, coreNestedReason, reserveCoreWriter, releaseCoreWriter } from '../scripts/knowledge-core-task-guard.mjs';
-import { publishSelection, selectionHead, sessionIdentity } from '../scripts/advisor-session.mjs';
+import { createCoreTaskGuard, coreNestedReason, reserveCoreWriter, releaseCoreWriter, bridgeDenied } from '../scripts/knowledge-core-task-guard.mjs';
+import * as advisorSession from '../scripts/advisor-session.mjs';
+import nestedDelegationGuard, { ENVELOPE_BEGIN, ENVELOPE_END, nestedChildId } from '../../.omp/extensions/nested-delegation-guard.mjs';
+const sessionExport = name => (...args) => {
+  if (typeof advisorSession[name] !== 'function') throw new Error(`${name} unavailable`);
+  return advisorSession[name](...args);
+};
+const publishSelection = sessionExport('publishSelection');
+const selectionHead = sessionExport('selectionHead');
+const sessionIdentity = sessionExport('sessionIdentity');
 
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
-const LEGACY_LEASE = '.agents/orchestration/runtime/.knowledge-core-worktree-lease.json';
-const LEGACY_BINDING = '.agents/orchestration/runtime/.knowledge-core-session-binding.json';
 function gitIgnoreRuntime(f) {
   execFileSync('git',['init','-q'],{cwd:f.root});
   fs.writeFileSync(path.join(f.root,'.git/info/exclude'),'.agents/orchestration/runtime/\n');
@@ -49,54 +55,10 @@ function fixture(t) {
   const sessionFile=path.join(root,'main.jsonl');
   fs.writeFileSync(sessionFile,'{}\n');
   const ctx = { cwd: root, agent: { kind: 'main' }, sessionManager: { getSessionFile: () => sessionFile } };
-  const bindingRef=dir+workflow+'-evidence/core-session-binding.json';
-  const bind=()=>put(bindingRef,{contract:'knowledge-core-session-binding/v1',workflow_id:workflow,
-    state_ref:stateRef,workspace:fs.realpathSync(root),session_sha256:hash(Buffer.from(fs.realpathSync.native(sessionFile)))});
-  bind();
   const event = { toolName: 'task', toolCallId: 'call-1', input: { tasks: [
     { agent: 'implementer', task: 'Assignment\nKNOWLEDGE_CORE_BOUNDARY d1 ' + boundary.sha256 }
   ] } };
-  return { root, state, stateRef, put, ctx, event, boundary, workflow, bindingRef, bind, sessionFile };
-}
-
-function occupiedLinkedFixture(t) {
-  const f = fixture(t);
-  gitIgnoreRuntime(f);
-  fs.writeFileSync(path.join(f.root, 'anchor.txt'), 'fixture\n');
-  execFileSync('git', ['add', 'anchor.txt'], {cwd:f.root});
-  execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
-    'commit', '-qm', 'fixture'], {cwd:f.root});
-  const linked = path.join(f.root, 'linked');
-  execFileSync('git', ['worktree', 'add', '--detach', linked], {cwd:f.root, stdio:'ignore'});
-  const runtime = '.agents/orchestration/runtime';
-  fs.cpSync(path.join(f.root, runtime), path.join(linked, runtime), {recursive:true});
-  const put = (ref, value) => {
-    const target = path.join(linked, ref);
-    fs.mkdirSync(path.dirname(target), {recursive:true});
-    const raw = Buffer.from(JSON.stringify(value));
-    fs.writeFileSync(target, raw);
-    return {ref, sha256:hash(raw)};
-  };
-  const gitDir = fs.realpathSync(execFileSync('git', ['rev-parse', '--absolute-git-dir'], {cwd:linked, encoding:'utf8'}).trim());
-  const commonDir = fs.realpathSync(path.resolve(linked, execFileSync('git', ['rev-parse', '--git-common-dir'], {cwd:linked, encoding:'utf8'}).trim()));
-  const identity = put(runtime+'/'+f.workflow+'-evidence/core-worktree-identity.json', {
-    worktree:fs.realpathSync(linked), git_dir:gitDir, common_dir:commonDir
-  });
-  f.state.execution.project_knowledge.contract_profile = 'knowledge-core/harness-v1';
-  f.state.execution.project_knowledge.worktree_identity = identity;
-  put(f.stateRef, f.state);
-  put(runtime+'/.knowledge-core-worktree-occupant.json', {
-    workflow_id:f.workflow, identity
-  });
-  const ownerSession = path.join(linked, 'main.jsonl');
-  fs.writeFileSync(ownerSession, '{}\n');
-  put(f.bindingRef, {contract:'knowledge-core-session-binding/v1', workflow_id:f.workflow,
-    state_ref:f.stateRef, workspace:fs.realpathSync(linked), session_sha256:hash(Buffer.from(fs.realpathSync.native(ownerSession)))});
-  const foreignSession = path.join(linked, 'foreign.jsonl');
-  fs.writeFileSync(foreignSession, '{}\n');
-  const foreign = {cwd:linked, agent:{kind:'main'}, sessionManager:{getSessionFile:()=>foreignSession}};
-  const owner = {cwd:linked, agent:{kind:'main'}, sessionManager:{getSessionFile:()=>ownerSession}};
-  return {linked, foreign, owner, f, put, identity};
+  return { root, state, stateRef, put, ctx, event, boundary, workflow, sessionFile };
 }
 
 const REPO_ROOT = path.resolve(fileURLToPath(new URL('../../', import.meta.url)));
@@ -107,175 +69,263 @@ const canonicalValue = value => Array.isArray(value)
     : value;
 const canonical = value => Buffer.from(JSON.stringify(canonicalValue(value)) + '\n');
 
-const FIXTURE_SCRIPT = String.raw`
-import argparse, hashlib, io, json, os, re, subprocess, sys, tempfile
-from contextlib import redirect_stdout
-from pathlib import Path
-cfg = json.loads(sys.argv[1])
-REPO = Path(cfg["repo"])
-sys.path.insert(0, str(REPO / ".agents/scripts"))
-sys.path.insert(0, str(REPO / ".agents/tests"))
-from knowledge_bootstrap import canonical_bytes, fragment
-from check_knowledge_targets import status_preview, digest_bytes
-import knowledge_worktree as worktree
-import knowledge_owner_recovery as owner
-from knowledge_lifecycle import current_binding
-LOCAL = "local_operator_cooperative"
-
-def sdig(p):
-    return hashlib.sha256(os.path.realpath(p).encode()).hexdigest()
-
-def write(root, ref, value):
-    raw = canonical_bytes(value)
-    target = root / ref
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(raw)
-    return {"ref": ref, "sha256": digest_bytes(raw)}
-
-def state_of(root, wf):
-    return json.loads((root / (".agents/orchestration/runtime/" + wf + ".json")).read_bytes())
-
-def save_state(root, wf, state):
-    (root / (".agents/orchestration/runtime/" + wf + ".json")).write_bytes(canonical_bytes(state))
-
-def arm(root, wf, native_owner, owner_epoch):
-    state = state_of(root, wf)
-    k = state["execution"]["project_knowledge"]
-    k["intent"] = {"sha256": "a" * 64}
-    value = {"contract": "knowledge-core-boundary/v1", "workflow_id": wf, "dispatch_id": "d1",
-             "role": "req_analyzer", "state": "QUICK_ANALYSIS", "intent_digest": "a" * 64,
-             "native_owner": native_owner, "owner_epoch": owner_epoch,
-             "allowed_paths": ["src/a.py"],
-             "baseline": {"ref": ".agents/orchestration/runtime/" + wf + "-evidence/baseline.json",
-                          "sha256": "b" * 64}}
-    pointer = write(root, ".agents/orchestration/runtime/" + wf + "-evidence/boundary.json", value)
-    k["outstanding_boundary"] = pointer
-    save_state(root, wf, state)
-    return pointer
-
-if cfg["mode"] == "enroll":
-    base = Path(tempfile.mkdtemp(prefix="core-guard-"))
-    main = base / "main"
-    main.mkdir()
-    subprocess.run(["git", "init", "-q", str(main)], check=True)
-    (main / ".gitignore").write_text(".agents/orchestration/runtime/\n", encoding="utf-8")
-    (main / "anchor.txt").write_text("fixture\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(main), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "add", "."], check=True)
-    subprocess.run(["git", "-C", str(main), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "anchor"], check=True)
-    linked = base / "linked"
-    subprocess.run(["git", "-C", str(main), "worktree", "add", "--detach", str(linked)], check=True, capture_output=True)
-    wf = "wf-test"
-    runtime = linked / ".agents/orchestration/runtime"
-    (runtime / (wf + "-evidence")).mkdir(parents=True)
-    (linked / ".agents/project-knowledge.json").write_text('{"mode":"disabled"}', encoding="utf-8")
-    preview = {}
-    status_preview(linked, argparse.Namespace(policy_snapshot=None), preview)
-    policy = write(linked, ".agents/orchestration/runtime/" + wf + "-evidence/knowledge-policy.json", preview["policy_snapshot"])
-    git_dir = Path((linked / ".git").read_text().strip().removeprefix("gitdir: ")).resolve()
-    common_dir = (git_dir / (git_dir / "commondir").read_text().strip()).resolve()
-    identity = write(linked, ".agents/orchestration/runtime/" + wf + "-evidence/core-worktree-identity.json",
-                     {"worktree": str(linked.resolve()), "git_dir": str(git_dir), "common_dir": str(common_dir)})
-    write(linked, ".agents/orchestration/runtime/.knowledge-core-worktree-occupant.json",
-          {"workflow_id": wf, "identity": identity})
-    initial_session = linked / "initial.jsonl"
-    next_session = linked / "next.jsonl"
-    for session in (initial_session, next_session):
-        session.write_text("{}\n", encoding="utf-8")
-    write(linked, ".agents/orchestration/runtime/" + wf + "-evidence/core-session-binding.json",
-          {"contract": "knowledge-core-session-binding/v1", "workflow_id": wf,
-           "state_ref": ".agents/orchestration/runtime/" + wf + ".json",
-           "workspace": str(linked.resolve()), "session_sha256": sdig(initial_session)})
-    state = {"workflow_id": wf, "workflow_name": "wf_quick_update", "workflow_definition_version": 6,
-             "current_state": "QUICK_ANALYSIS", "active_agent": "req_analyzer", "status": "running",
-             "history": [], "metadata": {"raw_context": {"agent_outputs": []}},
-             "execution": {"project_knowledge": fragment(policy, profile="knowledge-core/harness-v1",
-                                                         worktree_identity=identity)}}
-    save_state(linked, wf, state)
-    choice = write(linked, ".agents/orchestration/runtime/" + wf + "-evidence/trust-choice.json",
-                   {"answer": {"recovery_mode": LOCAL}, "accepted_assurance_limit": "fixture limit"})
-    enrolled = owner.enroll(linked, state, {"mode": LOCAL, "trust_choice": choice})
-    state["execution"]["project_knowledge"] = enrolled["project_knowledge"]
-    save_state(linked, wf, state)
-    print(json.dumps({"root": str(linked), "base": str(base), "workflow": wf,
-        "stateRef": ".agents/orchestration/runtime/" + wf + ".json",
-        "initialSession": str(initial_session), "nextSession": str(next_session),
-        "initialOwner": sdig(initial_session), "nextOwner": sdig(next_session)}))
-elif cfg["mode"] == "transfer":
-    root = Path(cfg["root"])
-    wf = cfg["workflow"]
-    new_owner = sdig(cfg["nextSession"])
-    from knowledge_operator_recovery import main as operator_main
-    class Console:
-        def __init__(self):
-            self.lines = []
-            self.tail = ""
-        def _emit(self, text=""):
-            self.tail = str(text)
-            self.lines.append(self.tail)
-        write_line = print = write = writeln = output = _emit
-        def read_line(self, prompt=""):
-            text = str(prompt) + "\n" + self.tail
-            token = re.findall(re.escape(wf) + r" ([0-9a-f]{12})", "\n".join(self.lines + [str(prompt)]))
-            if re.search(re.escape(wf) + r" [0-9a-f]{12}", text):
-                return wf + " " + token[-1]
-            if "NO-RESTART" in text:
-                return "NO-RESTART"
-            if "STOPPED" in text:
-                return "STOPPED"
-            if "reason" in text.lower():
-                return "fixture reason"
-            if "declared_by" in text.lower() or "declared by" in text.lower():
-                return "fixture-operator"
-            return ""
-        input = readline = prompt = read_line
-    console = Console()
-    captured = io.StringIO()
-    with redirect_stdout(captured):
-        rc = operator_main(["recover", "--root", str(root), "--workflow", wf,
-                            "--new-owner", new_owner], console=console)
-    state = state_of(root, wf)
-    k = state["execution"]["project_knowledge"]
-    current = current_binding(root, wf)["session_sha256"]
-    pointer = arm(root, wf, current, len(k.get("owner_transfers", [])))
-    print(json.dumps({"rc": rc, "pointer": pointer, "owner": current,
-                      "transfers": len(k.get("owner_transfers", []))}))
-elif cfg["mode"] == "arm":
-    root = Path(cfg["root"])
-    wf = cfg["workflow"]
-    native_owner = cfg.get("nativeOwner")
-    if native_owner == "current":
-        native_owner = current_binding(root, wf)["session_sha256"]
-    pointer = arm(root, wf, native_owner, cfg["ownerEpoch"])
-    print(json.dumps({"pointer": pointer}))
-`;
-
-function runFixture(mode, config) {
-  const output = execFileSync(process.env.PYTHON || 'python', ['-', JSON.stringify({mode, repo: REPO_ROOT, ...config})],
-    {input: FIXTURE_SCRIPT, encoding: 'utf8', cwd: REPO_ROOT, maxBuffer: 16 * 1024 * 1024});
-  return JSON.parse(output);
+const g1Python = process.env.PYTHON || 'python';
+const g1Driver = path.join(REPO_ROOT, '.agents/tests/test_knowledge_candidate_integration.py');
+const g1Cache = { source: null };
+function removeFixtureRoot(root) {
+  if (!root) return;
+  try {
+    execFileSync(g1Python, ['-B', '-c',
+      'import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); from test_knowledge_candidate_integration import remove_git_dir; remove_git_dir(Path(sys.argv[2]))',
+      path.dirname(g1Driver), root], {encoding: 'utf8', timeout: 120000});
+  } catch {}
 }
-
-function enrolledFixture(t) {
-  const fixture = runFixture('enroll', {});
-  t.after(() => {
-    const base = path.resolve(fixture.base);
-    assert.ok(path.basename(base).startsWith('core-guard-'), 'unexpected fixture base ' + base);
-    fs.rmSync(base, {recursive: true, force: true});
+after(() => { if (g1Cache.source) removeFixtureRoot(g1Cache.source.root); });
+const exitedHostScript = `
+import ctypes, json, os, subprocess, sys
+from ctypes import wintypes
+class FileTime(ctypes.Structure):
+    _fields_ = [('lo', wintypes.DWORD), ('hi', wintypes.DWORD)]
+k = ctypes.WinDLL('kernel32', use_last_error=True)
+k.GetCurrentProcess.restype = wintypes.HANDLE
+k.GetProcessTimes.argtypes = [wintypes.HANDLE, ctypes.POINTER(FileTime), ctypes.POINTER(FileTime),
+                              ctypes.POINTER(FileTime), ctypes.POINTER(FileTime)]
+creation, exit_time, kernel, user = FileTime(), FileTime(), FileTime(), FileTime()
+assert k.GetProcessTimes(k.GetCurrentProcess(), ctypes.byref(creation), ctypes.byref(exit_time),
+                         ctypes.byref(kernel), ctypes.byref(user))
+ticks = (((creation.hi << 32) | creation.lo) + 504911232000000000)
+child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(180)'],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         close_fds=True)
+print(json.dumps({'host': {'pid': os.getpid(), 'start_utc_ticks': str(ticks)},
+                  'child_pid': child.pid}), flush=True)
+`;
+function exitedHostWithChild(t) {
+  const output = execFileSync(g1Python, ['-B', '-c', exitedHostScript],
+    {encoding: 'utf8', timeout: 120000});
+  const spawned = JSON.parse(output.trim());
+  t.after(() => cp.spawnSync('taskkill', ['/PID', String(spawned.child_pid), '/T', '/F'],
+    {stdio: 'ignore'}));
+  return spawned;
+}
+function injectExitedHost(g, attemptId, hostIdentity) {
+  const state = g.read(g.stateRef);
+  const pointer = state.execution.project_knowledge.attempts[attemptId];
+  const attempt = g.read(pointer.ref);
+  const actualDomain = attempt.host?.domain;
+  assert.ok(actualDomain, 'actual claim host identity must carry its observation domain');
+  attempt.host = {...hostIdentity, domain: actualDomain};
+  state.execution.project_knowledge.attempts[attemptId] = g.write(pointer.ref, attempt);
+  g.write(g.stateRef, state);
+}
+const holderScript = `import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from runtime_state_publication import publication_guard
+with publication_guard(Path(sys.argv[2])):
+    print("held", flush=True)
+    sys.stdin.readline()
+`;
+function holdPublication(statePath) {
+  const holder = cp.spawn(g1Python, ['-c', holderScript,
+    path.join(REPO_ROOT, '.agents/scripts'), statePath], {stdio: ['pipe', 'pipe', 'pipe']});
+  let out = '', err = '';
+  holder.stderr.setEncoding('utf8');
+  holder.stderr.on('data', chunk => { err += chunk; });
+  holder.stdout.setEncoding('utf8');
+  const ready = new Promise((resolve, reject) => {
+    holder.stdout.on('data', chunk => {
+      out += chunk;
+      if (out.includes('held')) resolve();
+    });
+    holder.on('error', reject);
+    holder.on('exit', code => reject(new Error('holder exited early ' + code + ' ' + err)));
   });
-  fixture.statePath = path.join(fixture.root, fixture.stateRef);
-  fixture.readState = () => JSON.parse(fs.readFileSync(fixture.statePath, 'utf8'));
-  fixture.writeState = state => fs.writeFileSync(fixture.statePath, canonical(state));
-  fixture.write = (ref, value) => {
+  const release = async () => {
+    const exited = new Promise(resolve => holder.on('exit', resolve));
+    holder.stdin.write('release\n');
+    holder.stdin.end();
+    assert.equal(await exited, 0, err);
+  };
+  return {ready, release, kill: () => holder.kill()};
+}
+function g1ArmedSource() {
+  if (!g1Cache.source) {
+    const output = execFileSync(g1Python, ['-B', g1Driver, 'g1-armed-build', ''],
+      {cwd: path.dirname(g1Driver), encoding: 'utf8', timeout: 900000, maxBuffer: 1 << 29});
+    g1Cache.source = JSON.parse(output.trim().split('\n').at(-1));
+  }
+  return g1Cache.source;
+}
+const testingCache = {base: null, captures: new Map()};
+after(() => { if (testingCache.base) removeFixtureRoot(testingCache.base); });
+function testingArmedSource(t, phase = 'TESTING', legacyV1 = false) {
+  const key = `${phase}:${legacyV1 ? 'v1' : 'v2'}`;
+  if (!testingCache.captures.has(key)) {
+    if (!testingCache.base) testingCache.base = fs.mkdtempSync(path.join(os.tmpdir(), 'testing-armed-'));
+    const args = ['-B', g1Driver, 'testing-armed-build', testingCache.base, phase];
+    if (legacyV1) args.push('legacy-v1');
+    const output = execFileSync(g1Python, args,
+      {cwd: path.dirname(g1Driver), encoding: 'utf8', timeout: 900000, maxBuffer: 1 << 29});
+    const source = JSON.parse(output.trim().split('\n').at(-1));
+    assert.equal(source.phase, phase);
+    assert.equal(Boolean(source.legacy_v1), legacyV1, `${phase} capture legacy flag`);
+    assert.equal(source.contract_profile ?? null, null, `${phase} capture must be unprofiled`);
+    if (legacyV1) {
+      assert.equal(source.artifact_allocation.contract,
+        'knowledge-core-dispatch-artifact-allocation/v1', `${phase} CR-004 must pin legacy v1`);
+      assert.equal(source.artifact_allocation.exact_paths.some(path => path.endsWith('/cycle-state.json')),
+        false, `${phase} legacy v1 allocation must not have a sidecar`);
+      assert.equal(source.tester_cycle_token_present, false,
+        `${phase} CR-004 input must be tokenless`);
+    }
+    testingCache.captures.set(key, {root: source.root, workflow: source.workflow,
+      stateRef: source.stateRef, meta: source});
+  }
+  return testingCache.captures.get(key);
+}
+const sNativeCache = new Map();
+after(() => { for (const item of sNativeCache.values()) removeFixtureRoot(item.base); });
+function sArmedSource(t, kind = 'pre', name = 's_armed_implementation') {
+  if (!sNativeCache.has(kind)) {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 's-native-'));
+    const output = execFileSync(g1Python, ['-B', g1Driver, 's-native-build', base, kind],
+      {cwd: path.dirname(g1Driver), encoding: 'utf8', timeout: 900000, maxBuffer: 1 << 29});
+    sNativeCache.set(kind, {base, built: JSON.parse(output.trim().split('\n').at(-1))});
+  }
+  const {built} = sNativeCache.get(kind);
+  const capture = built.captures[name];
+  assert.ok(capture, `missing S capture ${name}`);
+  return {root: capture.root, workflow: built.workflow,
+    stateRef: `.agents/orchestration/runtime/${built.workflow}.json`};
+}
+function enableSRollout(g) {
+  fs.writeFileSync(path.join(g.root, '.agents/orchestration/runtime/.s-rollout.local'),
+    JSON.stringify({writer_enabled: true, mode: 'default'}) + '\n');
+}
+async function sClaimedGate(t, kind, name) {
+  const g = await g1ArmedGate(t, sArmedSource(t, kind, name));
+  enableSRollout(g);
+  const info = g.claimPayload();
+  const view = await g.inspect();
+  const result = await g.submit('claim', info.payload,
+    `${g.workflow}:claim-${crypto.randomUUID().slice(0, 8)}`, view.revision);
+  assert.notEqual(result.response?.isError, true, JSON.stringify(result.response));
+  assert.equal(result.value.result.outcome, 'claimed');
+  return {...g, info};
+}
+function correctionPayload(g) {
+  const state = g.read(g.stateRef);
+  const active = state.execution.project_knowledge.correction_boundary;
+  assert.ok(active, 'capture must contain a correction boundary');
+  const boundary = g.read(active.ref);
+  const claim = g.write(`.agents/orchestration/runtime/${g.workflow}-evidence/correction-claim-${crypto.randomUUID().slice(0, 8)}.json`, {
+    contract: 'knowledge-core-dispatch-claim/v1', workflow_id: g.workflow,
+    boundary: active, dispatch_id: boundary.dispatch_id, intent_digest: boundary.intent_digest,
+  });
+  return {payload: {boundary: active, claim}, active, boundary};
+}
+async function sCorrectionGate(t, name = 's_correction_armed_pre_implement_testing') {
+  const g = await g1ArmedGate(t, sArmedSource(t, 'pre', name));
+  enableSRollout(g);
+  const info = correctionPayload(g);
+  const view = await g.inspect();
+  const result = await g.submit('correction-claim', info.payload,
+    `${g.workflow}:correction-${crypto.randomUUID().slice(0, 8)}`, view.revision);
+  assert.notEqual(result.response?.isError, true, JSON.stringify(result.response));
+  assert.equal(result.value.result.outcome, 'claimed');
+  return {...g, info};
+}
+function g1ZodStub() {
+  const make = () => {
+    const node = {};
+    for (const name of ['string', 'number', 'boolean', 'array', 'record', 'any', 'unknown',
+      'literal', 'enum', 'nativeEnum', 'bigint', 'date', 'null', 'undefined'])
+      node[name] = () => make();
+    node.object = shape => ({shape, ...make()});
+    node.union = options => ({options, ...make()});
+    node.intersection = options => ({options, ...make()});
+    for (const name of ['regex', 'min', 'max', 'int', 'nonempty', 'optional', 'nullable',
+      'default', 'describe', 'refine', 'transform'])
+      node[name] = () => node;
+    return node;
+  };
+  return make();
+}
+function g1ToolValue(result) {
+  if (result?.details !== undefined) return result.details;
+  const text = result?.content?.find(part => part?.type === 'text')?.text;
+  return text === undefined ? result : JSON.parse(text);
+}
+async function loadG1Gate(root, ctx, t, cleanupRoot) {
+  const {default: gate} = await import('../../.omp/extensions/advisor-reconciliation-gate.mjs');
+  const registered = [], hooks = new Map(), bus = new Map();
+  gate({zod: g1ZodStub(), on: (name, callback) => hooks.set(name, callback),
+    events: {on: (name, callback) => bus.set(name, callback)},
+    registerTool: tool => registered.push(tool)});
+  const tools = new Map(registered.map(tool => [tool.name, tool]));
+  let shutdown = async () => {};
+  let closed = false;
+  await hooks.get('session_start')({}, ctx);
+  shutdown = async () => {
+    if (closed) return;
+    closed = true;
+    await hooks.get('session_shutdown')?.({}, ctx);
+  };
+  if (t) t.after(async () => { try { await shutdown(); } finally { if (cleanupRoot) removeFixtureRoot(root); } });
+  return {root, ctx, hooks, events: bus, tools, shutdown};
+}
+async function g1ArmedGate(t, sourceOverride = null) {
+  const source = sourceOverride ?? g1ArmedSource();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'g1-gate-'));
+  fs.cpSync(source.root, root, {recursive: true});
+  const sessions = fs.mkdtempSync(path.join(os.tmpdir(), 'g1-sessions-'));
+  const sessionFile = path.join(sessions, 'main.jsonl');
+  fs.writeFileSync(sessionFile, '{"type":"session"}\n');
+  const ctx = {cwd: root, agent: {kind: 'main'},
+    sessionManager: {getSessionFile: () => sessionFile}, ui: {notify: () => {}}};
+  const g = await loadG1Gate(root, ctx, t, root);
+  t.after(() => fs.rmSync(sessions, {recursive: true, force: true}));
+  const write = (ref, value) => {
     const raw = canonical(value);
-    const target = path.join(fixture.root, ref);
+    const target = path.join(root, ref);
     fs.mkdirSync(path.dirname(target), {recursive: true});
     fs.writeFileSync(target, raw);
     return {ref, sha256: hash(raw)};
   };
-  fixture.ctx = file => ({cwd: fixture.root, agent: {kind: 'main'}, sessionManager: {getSessionFile: () => file}});
-  fixture.original = fixture.ctx(fixture.initialSession);
-  fixture.next = fixture.ctx(fixture.nextSession);
-  return fixture;
+  const read = ref => JSON.parse(fs.readFileSync(path.join(root, ref), 'utf8'));
+  const inspect = async () => g1ToolValue(await g.tools.get('inspect').execute(
+    'g1-inspect', {workflow_id: source.workflow}, undefined, () => {}, ctx));
+  const submit = async (action, payload, operationId, expectedRevision) => {
+    const view = expectedRevision ? {revision: expectedRevision} : await inspect();
+    const response = await g.tools.get('submit').execute(
+      'g1-submit', {workflow_id: source.workflow, expected_revision: view.revision,
+        operation_id: operationId, action, payload}, undefined, () => {}, ctx);
+    return {response, value: g1ToolValue(response)};
+  };
+  const claimPayload = () => {
+    const state = read(source.stateRef);
+    const k = state.execution.project_knowledge;
+    const active = k.outstanding_boundary ?? k.expected_review;
+    const boundary = read(active.ref);
+    const claim = write(`.agents/orchestration/runtime/${source.workflow}-evidence/g1-claim-${crypto.randomUUID().replaceAll('-', '')}.json`, {
+      contract: 'knowledge-core-dispatch-claim/v1', workflow_id: source.workflow,
+      boundary: active, dispatch_id: boundary.dispatch_id, intent_digest: boundary.intent_digest,
+    });
+    return {payload: {boundary: active, claim}, active, boundary};
+  };
+  return {...g, workflow: source.workflow, stateRef: source.stateRef,
+    sessions, sessionFile, write, read, inspect, submit, claimPayload};
+}
+async function g1ClaimedGate(t, sourceOverride = null) {
+  const g = await g1ArmedGate(t, sourceOverride);
+  const info = g.claimPayload();
+  const view = await g.inspect();
+  const operationId = `${g.workflow}:claim-${crypto.randomUUID().slice(0, 8)}`;
+  const result = await g.submit('claim', info.payload, operationId, view.revision);
+  assert.notEqual(result.response?.isError, true, JSON.stringify(result.response));
+  assert.equal(result.value.result.outcome, 'claimed');
+  return {...g, info, claimResult: result};
 }
 
 function claimRunnerFor(fixture) {
@@ -297,6 +347,115 @@ function markedEvent(fixture, pointer, toolCallId = 'call-1') {
     task: 'Assignment\nKNOWLEDGE_CORE_BOUNDARY ' + boundary.dispatch_id + ' ' + pointer.sha256}]}};
 }
 
+function nestedGuardHarness() {
+  const handlers = new Map(), listeners = new Map();
+  nestedDelegationGuard({ on: (name, fn) => handlers.set(name, fn),
+    events: { on: (name, fn) => listeners.set(name, fn) } });
+  return {
+    toolCall: (event, ctx) => handlers.get('tool_call')(event, ctx),
+    beforeSpawn: (event, ctx) => handlers.get('before_subagent_spawn')(event, ctx),
+    lifecycle: event => listeners.get('task:subagent:lifecycle')?.(event)
+  };
+}
+
+const scopeStateTemplate = (() => {
+  const text = fs.readFileSync(path.join(REPO_ROOT, '.agents/orchestration/wf_quick_update/state-model.md'), 'utf8')
+    .replaceAll('\r\n', '\n');
+  const match = /## Runtime state template[\s\S]*?```json\n([\s\S]*?)\n```/.exec(text);
+  assert.ok(match, 'quick update runtime state template must exist');
+  return JSON.parse(match[1]);
+})();
+
+function scopeRoot(t, { files = {}, adapters = true } = {}) {
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'scope-guard-')));
+  t.after(() => removeFixtureRoot(base));
+  const root = path.join(base, 'repo');
+  const sessions = path.join(base, 'sessions');
+  fs.mkdirSync(root, { recursive: true });
+  fs.mkdirSync(sessions, { recursive: true });
+  const git = args => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  git(['init', '-q']);
+  git(['config', 'user.email', 'scope@example.test']);
+  git(['config', 'user.name', 'scope']);
+  const orchestration = path.join(root, '.agents/orchestration');
+  fs.mkdirSync(orchestration, { recursive: true });
+  fs.copyFileSync(path.join(REPO_ROOT, '.agents/orchestration/runtime-state.common.schema.json'),
+    path.join(orchestration, 'runtime-state.common.schema.json'));
+  fs.cpSync(path.join(REPO_ROOT, '.agents/orchestration/wf_quick_update'),
+    path.join(orchestration, 'wf_quick_update'), { recursive: true });
+  if (adapters) fs.cpSync(path.join(REPO_ROOT, '.omp/agents'), path.join(root, '.omp/agents'), { recursive: true });
+  const write = (ref, content) => {
+    const target = path.join(root, ref);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, content);
+  };
+  for (const [ref, content] of Object.entries(files)) write(ref, content);
+  git(['add', '-A']);
+  git(['-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'fixture']);
+  const session = (name = 'session') => {
+    const file = path.join(sessions, name + '.jsonl');
+    fs.writeFileSync(file, '{"type":"session"}\n');
+    return file;
+  };
+  const main = (overrides = {}) => ({ cwd: root, agent: { kind: 'main' },
+    sessionManager: { getSessionFile: () => session('main') },
+    hasUI: true, ui: { confirm: async () => true }, ...overrides });
+  const guard = (options = {}) => {
+    const g = createCoreTaskGuard({}, options.now ? { now: options.now } : {});
+    g.attach(main(), () => { throw Error('unexpected host channel request'); });
+    t.after(() => g.shutdown());
+    return g;
+  };
+  return { base, root, sessions, git, write, session, main, guard };
+}
+
+function scopeWorkflow(f, { id = 'wf-scope', state = 'IMPLEMENTATION', agent = 'implementer',
+  status = 'running', previous = 'QUICK_PLANNING', approvalRequired = false,
+  approvalStatus = 'not_required', workflow = 'wf_quick_update', artifacts = {} } = {}) {
+  const value = JSON.parse(JSON.stringify(scopeStateTemplate));
+  value.workflow_definition_version = 6;
+  value.workflow_id = id;
+  value.workflow_name = workflow;
+  value.current_state = state;
+  value.previous_state = previous;
+  value.active_agent = agent;
+  value.status = status;
+  value.approval.required = approvalRequired;
+  value.approval.status = approvalStatus;
+  value.metadata.updated_at = '2026-12-20T00:00:00.000Z';
+  Object.assign(value.artifacts, artifacts);
+  const ref = `.agents/orchestration/runtime/${id}.json`;
+  const raw = JSON.stringify(value, null, 2) + '\n';
+  const target = path.join(f.root, ref);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, raw);
+  return { ref, value, revision: crypto.createHash('sha256').update(Buffer.from(raw)).digest('hex') };
+}
+
+function expectScopeBlock(result, pattern, label) {
+  assert.equal(result?.block, true, `${label}: expected block, got ${JSON.stringify(result)}`);
+  if (pattern) assert.match(result.reason, pattern, label);
+  return result;
+}
+
+function scopeChildCtx(f, role, childId, sessionFile, depth = 1) {
+  return { cwd: f.root, agent: { kind: 'sub', depth, name: role, id: childId },
+    sessionManager: { getSessionFile: () => sessionFile } };
+}
+
+function scopeMarkedTasks(roles, id, marker = 'DIRECT_SCOPE') {
+  return roles.map((agent, index) => ({ agent, task: `Assignment\n${marker} ${id} ${index}` }));
+}
+
+async function scopeStart(f, guard, callId, index, role, childId, spawnCtx) {
+  const sessionFile = f.session(childId);
+  const spawn = await guard.spawn({ parentToolCallId: callId, itemIndex: index, agent: role, invocationKind: 'task' }, spawnCtx);
+  assert.equal(spawn, undefined, `spawn ${role} must be admitted: ${JSON.stringify(spawn)}`);
+  const lifecycle = { parentToolCallId: callId, index, status: 'started', agent: role, id: childId, sessionFile };
+  assert.equal(guard.lifecycle(lifecycle), undefined);
+  return { sessionFile, lifecycle, ctx: scopeChildCtx(f, role, childId, sessionFile) };
+}
+
 function countSpawns(run) {
   const original = cp.spawnSync;
   const counts = {git: 0, python: 0};
@@ -314,949 +473,1207 @@ function countSpawns(run) {
   }
 }
 
-test('shared_checkout: unrelated main tasks and writes ignore another workflow checkout files', async t => {
-  const {foreign, owner, linked} = occupiedLinkedFixture(t);
-  const guard = createCoreTaskGuard();
-  for (const ctx of [owner, foreign]) {
-    assert.equal(guard.before({toolName:'task', input:{agent:'thinker', task:'inspect'}}, ctx), undefined);
-  }
-  for (const agent of ['explorer', 'implementer']) {
-    assert.equal(guard.before({toolName:'task', toolCallId:'independent-'+agent,
-      input:{agent, task:'independent work'}}, foreign), undefined);
-  }
-  assert.equal(guard.guardWrite({toolName:'edit', input:{path:path.join(linked, 'src/a.py')}}, foreign), undefined);
-});
-
-test('shared_checkout: read-only bypass leaves corrupt checkout bytes and cannot edit binding authority', t => {
-  const {linked,owner,f,put}=occupiedLinkedFixture(t);
-  const guard=createCoreTaskGuard(()=>assert.fail('must not claim'));
-  guard.bind(f.workflow,owner);
-  const occupant=path.join(linked,'.agents/orchestration/runtime/.knowledge-core-worktree-occupant.json');
-  fs.writeFileSync(occupant,'{');
-  for(const toolName of ['read','grep','glob','find','ls'])
-    assert.equal(guard.guardWrite({toolName,input:{path:'anchor.txt'}},owner),undefined);
-  const thinker={toolName:'task',input:{agent:'thinker',task:'Inspect only'}};
-  assert.equal(guard.guardWrite(thinker,owner),undefined);
-  assert.equal(guard.before(thinker,owner),undefined);
-  assert.equal(guard.guardWrite({toolName:'edit',input:{path:f.bindingRef}},owner).block,true);
-  assert.equal(fs.readFileSync(occupant,'utf8'),'{');
-});
-
-test('VP-035 correction marker, child limits and lifecycle replay retain original claim', t => {
-  const {linked, owner, foreign, f, put}=occupiedLinkedFixture(t);
-  const k=f.state.execution.project_knowledge;
-  const folder='.agents/orchestration/runtime/'+f.workflow+'-evidence/';
-  const parentClaim=put(folder+'parent-claim.json',{contract:'knowledge-core-dispatch-claim/v1',
-    workflow_id:f.workflow,boundary:f.boundary,dispatch_id:'d1',intent_digest:'a'.repeat(64)});
-  k.dispatch_claim=parentClaim;
-  const report=folder+'ordinary-return.md';
-  const boundary=put(folder+'correction-boundary.json',{
-    contract:'knowledge-core-correction-boundary/v1',workflow_id:f.workflow,
-    parent_boundary:f.boundary,parent_claim:parentClaim,parent_dispatch_id:'d1',
-    dispatch_id:'d1-c1',index:1,role:'implementer',state:'IMPLEMENTATION',
-    intent_digest:'a'.repeat(64),allowed_paths:[report],
-    native_owner:hash(Buffer.from(fs.realpathSync.native(owner.sessionManager.getSessionFile())))});
-  k.correction_boundary=boundary;
-  put(f.stateRef,f.state);
-  let claims=0;
-  const guard=createCoreTaskGuard((root,workflow,expected,request,operation)=>{
-    assert.equal(operation,'correction-claim');
-    assert.equal(expected,hash(fs.readFileSync(path.join(root,f.stateRef))));
-    const value=JSON.parse(fs.readFileSync(path.join(root,request.ref),'utf8'));
-    assert.deepEqual(value.boundary,boundary);
-    k.correction_claim=value.claim;
-    put(f.stateRef,f.state);
-    claims++;
-  });
-  guard.bind(f.workflow,owner);
-  const evt={toolName:'task',toolCallId:'correction-call',input:{tasks:[{
-    agent:'implementer',task:'KNOWLEDGE_CORE_CORRECTION d1 1 '+boundary.sha256}]}};
-  assert.equal(guard.before(evt,foreign).block,true);
-  assert.equal(guard.before({...evt,input:{tasks:[{agent:'tester',task:evt.input.tasks[0].task}]}},owner).block,true);
-  assert.equal(guard.before(evt,owner,{commit:false}),undefined);
-  assert.equal(guard.before(evt,owner),undefined);
-  assert.equal(claims,1);
-  assert.equal(guard.before(evt,owner).block,true);
-  const childFile=path.join(linked,'correction-child.jsonl');
-  fs.writeFileSync(childFile,'{}\n');
-  const native={parentToolCallId:evt.toolCallId,index:0,agent:'implementer',id:'correction-child',sessionFile:childFile};
-  guard.lifecycle({...native,status:'started'});
-  const child={cwd:linked,agent:{kind:'sub',id:native.id},sessionManager:{getSessionFile:()=>childFile}};
-  assert.equal(guard.guardWrite({toolName:'read',input:{path:report}},child),undefined);
-  assert.equal(guard.guardWrite({toolName:'write',input:{path:path.join(linked,report)}},child),undefined);
-  for(const toolName of ['bash','edit','task']) {
-    const result=toolName==='task'?guard.before({toolName,input:{agent:'thinker',task:'nested'}},child):
-      guard.guardWrite({toolName,input:{path:path.join(linked,'src/a.py')}},child);
-    assert.equal(result?.block,true,toolName);
-  }
-  guard.lifecycle({...native,id:'foreign-child',status:'completed'});
-  const terminal=path.join(linked,folder+'core-lifecycle-'+boundary.sha256+'-terminal.json');
-  assert.equal(fs.existsSync(terminal),false);
-  guard.lifecycle({...native,status:'completed'});
-  const original=fs.readFileSync(terminal);
-  const dir=path.join(linked,folder);
-  // After settlement the original parent claim remains. A restarted guard
-  // must locate the correction admission by call identity, not parent claim.
-  delete k.correction_boundary;
-  delete k.correction_claim;
-  put(f.stateRef,f.state);
-  const restarted=createCoreTaskGuard();
-  restarted.bind(f.workflow,owner);
-  const before=fs.readdirSync(dir).sort();
-  restarted.lifecycle({...native,status:'started'});
-  restarted.lifecycle({...native,status:'completed'});
-  assert.deepEqual(fs.readdirSync(dir).sort(),before);
-  restarted.lifecycle({...native,id:'foreign-after-restart',status:'completed'});
-  assert.equal(fs.readdirSync(dir).length,before.length+1);
-  assert.deepEqual(fs.readFileSync(terminal),original);
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(linked,f.stateRef))).execution.project_knowledge.dispatch_claim,parentClaim);
-});
-
-test('shared_checkout: terminal release leaves foreign checkout bytes untouched', t => {
-  const {linked,owner,f,put,identity}=occupiedLinkedFixture(t);
-  const occupantRef='.agents/orchestration/runtime/.knowledge-core-worktree-occupant.json';
-  const occupantPath=path.join(linked,occupantRef);
-  const guard=createCoreTaskGuard(()=>assert.fail('must not claim'),()=>assert.fail('must not bootstrap'),
-    null,()=>{},()=>assert.fail('checkout occupant recovery is retired'));
-  guard.bind(f.workflow,owner);
-  f.state.current_state='CANCELLED';f.state.status='cancelled';
-  delete f.state.execution.project_knowledge.outstanding_boundary;
-  put(f.stateRef,f.state);
-  fs.unlinkSync(path.join(linked,f.bindingRef));
-  put(occupantRef,{workflow_id:'foreign',identity});
-  const foreign=fs.readFileSync(occupantPath);
-  let released;
-  assert.doesNotThrow(()=>{released=guard.release(f.workflow,owner);},'foreign checkout bytes cannot veto terminal release');
-  assert.equal(released.status,'released');
-  assert.deepEqual(fs.readFileSync(occupantPath),foreign);
-});
-
-test('shared_checkout: ordinary foreign edit admission preserves source bytes', t => {
-  const {linked, foreign} = occupiedLinkedFixture(t);
-  const source = path.join(linked, 'src/a.py');
-  fs.mkdirSync(path.dirname(source), {recursive:true});
-  fs.writeFileSync(source, 'original\n');
-  const before = fs.readFileSync(source);
-  assert.equal(createCoreTaskGuard().guardWrite({toolName:'edit', input:{path:source}}, foreign), undefined);
-  assert.deepEqual(fs.readFileSync(source), before);
-});
-
-test('core task consumes one claim independent of advisor ledger', t => {
-  const f = fixture(t);
-  execFileSync('git',['init','-q'],{cwd:f.root});
-  fs.writeFileSync(path.join(f.root,'.git/info/exclude'),'.agents/orchestration/runtime/\n');
-  let calls = 0;
-  const guard = createCoreTaskGuard((root, workflow, expected, request) => {
-    calls++;
-    assert.equal(workflow, f.workflow);
-    assert.equal(expected, hash(fs.readFileSync(path.join(root, f.stateRef))));
-    const req = JSON.parse(fs.readFileSync(path.join(root, request.ref), 'utf8'));
-    assert.deepEqual(req.boundary, f.boundary);
-    f.state.execution.project_knowledge.dispatch_claim = req.claim;
-    f.put(f.stateRef, f.state);
-  });
-  guard.bind(f.workflow, f.ctx);
-  assert.equal(guard.before(f.event, f.ctx, {commit:false}), undefined);
-  assert.equal(calls,0);
-  assert.equal(f.state.execution.project_knowledge.dispatch_claim,undefined);
-  assert.equal(guard.before(f.event, f.ctx), undefined);
-  assert.equal(guard.before(f.event, f.ctx).block, true);
-  assert.equal(calls, 1);
-  const prefix='.agents/orchestration/runtime/'+f.workflow+'-evidence/core-lifecycle-'+f.boundary.sha256;
-  const admitted=JSON.parse(fs.readFileSync(path.join(f.root,prefix+'-admitted.json'),'utf8'));
-  assert.equal(admitted.tool_call_id,'call-1');
-  assert.deepEqual(admitted.claim,f.state.execution.project_knowledge.dispatch_claim);
-  const sessionFile=path.join(f.root,'actual-child.jsonl');fs.writeFileSync(sessionFile,'{}\n');
-  const evt={parentToolCallId:'call-1',index:0,agent:'implementer',id:'actual-child',sessionFile};
-  guard.lifecycle({...evt,status:'completed'});
-  assert.equal(fs.existsSync(path.join(f.root,prefix+'-terminal.json')),false);
-  guard.lifecycle({...evt,status:'started'});
-  assert.equal(fs.existsSync(path.join(f.root,prefix+'-started.json')),true);
-  guard.lifecycle({...evt,id:'foreign',status:'completed'});
-  assert.equal(fs.existsSync(path.join(f.root,prefix+'-terminal.json')),false);
-  const restarted=createCoreTaskGuard();
-  restarted.attach(f.ctx);
-  restarted.lifecycle({...evt,status:'aborted'});
-  const terminal=JSON.parse(fs.readFileSync(path.join(f.root,prefix+'-terminal.json'),'utf8'));
-  assert.equal(terminal.status,'aborted');
-  assert.equal(terminal.child_id,'actual-child');
-  assert.equal(guard.guardWrite({toolName:'write',input:{path:prefix+'-terminal.json'}},f.ctx).block,true);
-});
-
-test('VP-022 native lifecycle replay preserves terminal evidence', t => {
-  const f = fixture(t);
-  gitIgnoreRuntime(f);
-  const guard = createCoreTaskGuard((root, workflow, expected, request) => {
-    f.state.execution.project_knowledge.dispatch_claim = JSON.parse(fs.readFileSync(path.join(root, request.ref), 'utf8')).claim;
-    f.put(f.stateRef, f.state);
-  });
-  guard.bind(f.workflow, f.ctx);
-  assert.equal(guard.before(f.event, f.ctx), undefined);
-  const child = path.join(f.root, 'actual-child.jsonl');
-  fs.writeFileSync(child, '{}\n');
-  const evt = {parentToolCallId:'call-1', index:0, agent:'implementer', id:'actual-child', sessionFile:child};
-  guard.lifecycle({...evt, status:'started'});
-  guard.lifecycle({...evt, status:'completed'});
-  const dir = path.join(f.root, '.agents/orchestration/runtime', f.workflow + '-evidence');
-  const terminal = path.join(dir, 'core-lifecycle-' + f.boundary.sha256 + '-terminal.json');
+test('VP-022 native lifecycle replay preserves terminal evidence', async t => {
+  const g = await g1ArmedGate(t);
+  const claimInfo = g.claimPayload();
+  const operationId = `${g.workflow}:vp022-claim`;
+  const originalRevision = (await g.inspect()).revision;
+  const first = await g.submit('claim', claimInfo.payload, operationId, originalRevision);
+  assert.notEqual(first.response?.isError, true, JSON.stringify(first.response));
+  assert.equal(first.value.status, 'committed');
+  assert.equal(first.value.result.outcome, 'claimed');
+  const revision = originalRevision;
+  const boundary = claimInfo.boundary;
+  const role = boundary.role;
+  const taskText = `Assignment\nKNOWLEDGE_CORE_BOUNDARY ${boundary.dispatch_id} ${claimInfo.active.sha256}`;
+  const toolCallId = 'vp022-call';
+  const taskEvent = {toolName: 'task', toolCallId, input: {tasks: [{agent: role, task: taskText}]}};
+  const verdict = await g.hooks.get('tool_call')(taskEvent, g.ctx);
+  assert.equal(verdict?.block, undefined, JSON.stringify(verdict));
+  const spawnVerdict = await g.hooks.get('before_subagent_spawn')({
+    parentToolCallId: toolCallId, itemIndex: 0, agent: role, invocationKind: 'task'
+  }, g.ctx);
+  assert.equal(spawnVerdict, undefined);
+  const childSession = path.join(g.sessions, 'vp022-child.jsonl');
+  fs.writeFileSync(childSession, '{"type":"session"}\n');
+  const childEvent = {parentToolCallId: toolCallId, index: 0, agent: role,
+    id: 'vp022-child', sessionFile: childSession};
+  await g.events.get('task:subagent:lifecycle')({...childEvent, status: 'started'});
+  await g.events.get('task:subagent:lifecycle')({...childEvent, status: 'completed'});
+  const dir = path.join(g.root, '.agents/orchestration/runtime', g.workflow + '-evidence');
+  const terminal = path.join(dir, `core-lifecycle-${claimInfo.active.sha256}-terminal.json`);
+  assert.equal(fs.existsSync(terminal), true);
   const original = fs.readFileSync(terminal);
-  const script = `
-    import fs from 'node:fs';
-    import {createCoreTaskGuard} from ${JSON.stringify(new URL('../scripts/knowledge-core-task-guard.mjs', import.meta.url).href)};
-    const {root, workflow, session, evt, dir, probe} = JSON.parse(process.argv[1]);
-    const ctx = {cwd:root, agent:{kind:'main'}, sessionManager:{getSessionFile:()=>session}};
-    const guard = createCoreTaskGuard();
-    guard.bind(workflow, ctx);
-    if (probe) guard.lifecycle({...evt, id:'foreign-child', status:'completed'});
+  // Restart: close the first host channel and open a fresh registered gate on the same checkout.
+  await g.shutdown();
+  const restarted = await loadG1Gate(g.root, g.ctx, null, null);
+  try {
+    const replayResponse = await restarted.tools.get('submit').execute('vp022-replay', {
+      workflow_id: g.workflow, expected_revision: revision, operation_id: operationId,
+      action: 'claim', payload: claimInfo.payload
+    }, undefined, () => {}, g.ctx);
+    assert.notEqual(replayResponse?.isError, true, JSON.stringify(replayResponse));
+    const replayed = g1ToolValue(replayResponse);
+    assert.equal(replayed.status, 'committed');
+    assert.equal(replayed.result.outcome, 'claimed');
+    const launchAgain = await restarted.hooks.get('tool_call')({
+      ...taskEvent, toolCallId: 'vp022-after-restart'}, g.ctx);
+    assert.equal(launchAgain?.block, true, 'replayed claim must not issue a fresh launch reservation');
     const before = fs.readdirSync(dir).sort();
-    if (probe) guard.lifecycle({...evt, status:'started'});
-    guard.lifecycle({...evt, status:'completed'});
-    process.stdout.write(JSON.stringify({before, after:fs.readdirSync(dir).sort()}));
-  `;
-  const replay = probe => JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script,
-    JSON.stringify({root:f.root, workflow:f.workflow, session:f.sessionFile, evt, dir, probe})],
-    {encoding:'utf8'}));
-  const claimed = replay(true);
-  delete f.state.execution.project_knowledge.dispatch_claim;
-  f.put(f.stateRef, f.state);
-  const cleared = replay(false);
-  assert.equal(claimed.before.filter(name => name.endsWith('-lifecycle-rejected.json')).length, 1,
-    'fresh process must restore the persisted admission before replay');
-  assert.deepEqual(claimed.after, claimed.before, 'exact replay must not add a file');
-  assert.deepEqual(cleared.after, cleared.before, 'terminal replay after claim clearance must not add a file');
-  assert.deepEqual(fs.readFileSync(terminal), original);
-  assert.equal(fs.existsSync(path.join(dir, 'core-parent-live.json')), false);
-});
-
-test('VP-030 conflicting lifecycle events preserve native records', t => {
-  const f = fixture(t);
-  gitIgnoreRuntime(f);
-  const guard = createCoreTaskGuard((root, workflow, expected, request) => {
-    f.state.execution.project_knowledge.dispatch_claim = JSON.parse(fs.readFileSync(path.join(root, request.ref), 'utf8')).claim;
-    f.put(f.stateRef, f.state);
-  });
-  guard.bind(f.workflow, f.ctx);
-  assert.equal(guard.before(f.event, f.ctx), undefined);
-  const child = path.join(f.root, 'actual-child.jsonl');
-  fs.writeFileSync(child, '{}\n');
-  const evt = {parentToolCallId:'call-1', index:0, agent:'implementer', id:'actual-child', sessionFile:child};
-  const dir = path.join(f.root, '.agents/orchestration/runtime', f.workflow + '-evidence');
-  const terminal = path.join(dir, 'core-lifecycle-' + f.boundary.sha256 + '-terminal.json');
-  const rejected = () => fs.readdirSync(dir).filter(name => name.endsWith('-lifecycle-rejected.json'));
-  guard.lifecycle({...evt, status:'completed'});
-  assert.equal(fs.existsSync(terminal), false);
-  assert.equal(rejected().length, 1);
-  guard.lifecycle({...evt, status:'started'});
-  guard.lifecycle({...evt, status:'completed'});
-  const original = fs.readFileSync(terminal);
-  guard.lifecycle({...evt, status:'aborted'});
-  assert.equal(rejected().length, 2);
-  const other = path.join(f.root, 'other-child.jsonl');
-  fs.writeFileSync(other, '{}\n');
-  guard.lifecycle({...evt, id:'foreign-child', status:'started'});
-  guard.lifecycle({...evt, sessionFile:other, status:'started'});
-  assert.equal(rejected().length, 4);
-  assert.deepEqual(fs.readFileSync(terminal), original);
-});
-
-const RETIRED_PROFILES=['knowledge-core/b1-v1','knowledge-core/b2-v1','knowledge-core/b3-v1','knowledge-core/b4-v1','knowledge-core/flex-v1'];
-
-const UNSUPPORTED_PROFILE_REASON='Knowledge core candidate: unsupported explicit core contract profile; compatible reader required';
-
-test('retired_profile: every retired pin is rejected before claim exactly like an unknown identity', t => {
-  let claimCalls=0;
-  const guard=createCoreTaskGuard(()=>{claimCalls++;assert.fail('retired or unknown profile must not claim');});
-  const f=fixture(t);
-  const k=f.state.execution.project_knowledge;
-  // The unknown control runs first; every retired row must match it exactly.
-  const rows=['unknown',...RETIRED_PROFILES].map(profile=>[profile+' bare',{contract_profile:profile}]);
-  rows.push(['b3 retry accounting',{contract_profile:'knowledge-core/b3-v1',retry_policy:{}}]);
-  rows.push(['b4 populated window',{contract_profile:'knowledge-core/b4-v1',retry_policy:{},
-    plan_control_window:{ref:'.agents/orchestration/runtime/'+f.workflow+'-evidence/window.json',sha256:'a'.repeat(64)}}]);
-  rows.push(['flex-v1 open record',{contract_profile:'knowledge-core/flex-v1',
-    tester_open:{ref:'.agents/orchestration/runtime/'+f.workflow+'-evidence/open.json',sha256:'a'.repeat(64)}}]);
-  const saved=JSON.stringify(k);
-  const evidenceDir=path.join(f.root,'.agents/orchestration/runtime',f.workflow+'-evidence');
-  const inventory=()=>fs.readdirSync(evidenceDir).sort();
-  let control;
-  for(const [label,fields] of rows){
-    for(const key of Object.keys(k)) delete k[key];
-    Object.assign(k,JSON.parse(saved),fields);
-    f.put(f.stateRef,f.state);
-    const before=fs.readFileSync(path.join(f.root,f.stateRef));
-    const files=inventory();
-    const verdict=guard.before(f.event,f.ctx,{commit:true});
-    assert.equal(verdict?.block,true,label);
-    assert.equal(verdict.reason,UNSUPPORTED_PROFILE_REASON,label);
-    control??=verdict;
-    assert.deepEqual(verdict,control,label);
-    assert.equal(claimCalls,0,label);
-    const after=fs.readFileSync(path.join(f.root,f.stateRef));
-    assert.deepEqual(after,before,label);
-    const persisted=JSON.parse(after).execution.project_knowledge;
-    assert.equal('dispatch_claim' in persisted,false,label);
-    assert.equal('correction_claim' in persisted,false,label);
-    assert.deepEqual(inventory(),files,label);
-    assert.equal(inventory().some(name=>/claim|request|admission/.test(name)),false,label);
+    await restarted.events.get('task:subagent:lifecycle')({...childEvent, status: 'completed'});
+    assert.deepEqual(fs.readdirSync(dir).sort(), before,
+      'terminal replay after restart must not add lifecycle evidence');
+    assert.deepEqual(fs.readFileSync(terminal), original);
+    assert.equal(fs.existsSync(path.join(dir, 'core-parent-live.json')), false);
+  } finally {
+    await restarted.shutdown();
   }
 });
 
-test('unprofiled lane never admits tester-retirement evidence or retry accounting', t => {
-  const f=fixture(t), guard=createCoreTaskGuard(()=>assert.fail('dry run must not claim'));
-  const k=f.state.execution.project_knowledge;
-  assert.equal(guard.before(f.event,f.ctx,{commit:false}),undefined);
-  for(const [label,fields] of [
-    ['retry accounting',{retry_policy:{}}],
-    ['tester retirement evidence',{tester_open:{}}]]){
-    const saved=JSON.stringify(k);
-    Object.assign(k,fields);
-    f.put(f.stateRef,f.state);
-    assert.equal(guard.before(f.event,f.ctx,{commit:false}).block,true,label);
-    for(const key of Object.keys(k)) delete k[key];
-    Object.assign(k,JSON.parse(saved));
-    f.put(f.stateRef,f.state);
-  }
+test('VP-024 guard admits legacy harness without checkout ownership', async t => {
+  const output = execFileSync(g1Python, ['-B', g1Driver, 'harness-armed-build'],
+    {cwd: path.dirname(g1Driver), encoding: 'utf8', timeout: 900000, maxBuffer: 1 << 29});
+  const source = JSON.parse(output.trim().split('\n').at(-1));
+  t.after(() => removeFixtureRoot(source.root));
+  const g = await g1ArmedGate(t, source);
+  assert.equal(g.read(g.stateRef).execution.project_knowledge.contract_profile,
+    'knowledge-core/harness-v1', 'VP-024 must exercise the Harness profile');
+  const runtime = path.join(g.root, '.agents/orchestration/runtime');
+  assert.equal(fs.existsSync(path.join(runtime, '.knowledge-core-worktree-occupant.json')), false);
+  assert.equal(fs.existsSync(path.join(runtime, '.knowledge-core-session-binding.json')), false);
+  const view = await g.inspect();
+  assert.equal(view.workflow_id, g.workflow);
+  assert.equal(view.phase, 'IMPLEMENTATION');
+  assert.deepEqual(view.outstanding_attempt_ids, []);
+  const ordinary = await g.hooks.get('tool_call')({
+    toolName: 'task', toolCallId: 'vp024-unmarked',
+    input: {tasks: [{agent: 'thinker', task: 'inspect without writer reservation'}]}
+  }, g.ctx);
+  assert.equal(ordinary, undefined);
 });
 
-test('explicit S profile accepted by the native guard only with its typed v2 retry pin and S-only fields', t => {
-  const f=fixture(t), guard=createCoreTaskGuard(()=>assert.fail('dry run must not claim'));
-  const k=f.state.execution.project_knowledge;
-  const dir='.agents/orchestration/runtime/'+f.workflow+'-evidence/';
-  const retry={contract:'knowledge-core-retry-policy/v2',workflow_id:f.workflow,workflow_name:f.state.workflow_name,
-    knowledge_policy:k.policy,profile:'knowledge-core/flex-v2',defaults:{},workflow_overrides:{},role_overrides:{},effective:{}};
-  k.contract_profile='knowledge-core/flex-v2';
-  k.retry_policy=retry;
-  k.retry_policy_ref=f.put(dir+'core-retry-policy.json',retry);
-  f.put(f.stateRef,f.state);
-  assert.equal(guard.before(f.event,f.ctx,{commit:false}),undefined);
-  const blocked=(label,mutate)=>{
-    const saved=JSON.stringify(k);
-    mutate();
-    f.put(f.stateRef,f.state);
-    const verdict=guard.before(f.event,f.ctx,{commit:false});
-    assert.equal(verdict?.block,true,label);
-    for(const key of Object.keys(k)) delete k[key];
-    Object.assign(k,JSON.parse(saved));
-  };
-  // A B-family v1 retry contract cannot stand under the S identity.
-  blocked('v1 contract under S',()=>{k.retry_policy={...retry,contract:'knowledge-core-retry-policy/v1'};});
-  // A pin that differs from the immutable bootstrap snapshot is refused.
-  blocked('pin differs from snapshot',()=>{k.retry_policy={...retry,effective:{max_execution_attempts:99}};});
-  blocked('missing pin',()=>{delete k.retry_policy;});
-  // S cannot carry Harness or native ownership.
-  blocked('worktree identity',()=>{k.worktree_identity={ref:dir+'core-worktree-identity.json',sha256:'a'.repeat(64)};});
-  // The correction head is S-only and must be an evidence pointer.
-  blocked('malformed correction head',()=>{k.correction_head='head';});
-  k.correction_head={ref:dir+'correction-head.json',sha256:'c'.repeat(64)};
-  f.put(f.stateRef,f.state);
-  assert.equal(guard.before(f.event,f.ctx,{commit:false}),undefined);
-  // Retired and unknown identities never accept S-only fields.
-  k.contract_profile='knowledge-core/flex-v1';
-  delete k.retry_policy;delete k.retry_policy_ref;
-  f.put(f.stateRef,f.state);
-  assert.equal(guard.before(f.event,f.ctx,{commit:false}).block,true);
-  k.contract_profile='knowledge-core/flex-v3';
-  f.put(f.stateRef,f.state);
-  assert.equal(guard.before(f.event,f.ctx,{commit:false}).block,true);
+test('W01b durable stop fence refuses task claim and protected direct writes', async t => {
+  const g = await g1ArmedGate(t);
+  const ref = `.agents/orchestration/runtime/${g.workflow}-evidence/core-stop-fence-${hash(Buffer.from(g.workflow))}.json`;
+  g.write(ref, {contract: 'knowledge-core-stop-fence/v1', workflow_id: g.workflow,
+    decision: 'retain_boundary_and_attempt', release_authorized: false,
+    successor_authorized: false, confirmation: {fixture: 'stop'}});
+  const view = await g.inspect();
+  assert.ok(view.blockers.includes('stop_fence'), JSON.stringify(view.blockers));
+  const claim = g.claimPayload();
+  const attempted = await g.submit('claim', claim.payload, `${g.workflow}:w01b-claim`, view.revision);
+  assert.equal(attempted.response?.isError, true, JSON.stringify(attempted.response));
+  const detail = g1ToolValue(attempted.response);
+  assert.match(detail.message ?? JSON.stringify(detail), /stop fence|fenced/i);
+  const task = {toolName: 'task', toolCallId: 'w01b-task',
+    input: {tasks: [{agent: claim.boundary.role,
+      task: `Assignment\nKNOWLEDGE_CORE_BOUNDARY ${claim.boundary.dispatch_id} ${claim.active.sha256}`}]}};
+  const verdict = await g.hooks.get('tool_call')(task, g.ctx);
+  assert.equal(verdict?.block, true);
+  const direct = await g.hooks.get('tool_call')({toolName: 'edit', input: {path: ref}}, g.ctx);
+  assert.equal(direct?.block, true);
+  assert.match(direct.reason, /guard|publication|approved writer|role|stop|fence/i);
 });
 
-test('VP-024 guard admits legacy harness without checkout ownership', t => {
-  const {f,owner,linked}=occupiedLinkedFixture(t);
-  fs.unlinkSync(path.join(linked,'.agents/orchestration/runtime/.knowledge-core-worktree-occupant.json'));
-  fs.unlinkSync(path.join(linked,f.state.execution.project_knowledge.worktree_identity.ref));
-  const guard=createCoreTaskGuard(()=>assert.fail('dry run must not claim'));
-  assert.doesNotThrow(()=>guard.bind(f.workflow,owner),'legacy identity absence cannot veto bind');
-  assert.equal(guard.before(f.event,owner,{commit:false}),undefined);
-});
-
-test('wrong role in TESTING is diagnosed before tester-open precondition', t => {
-  const f=fixture(t);
-  f.state.current_state='TESTING';f.state.active_agent='tester';
-  f.put(f.stateRef,f.state);
-  const guard=createCoreTaskGuard(()=>assert.fail('must not claim'));
-  const verdict=guard.before(f.event,f.ctx);
-  assert.equal(verdict.block,true);
-  assert.match(verdict.reason,/role or state mismatch/);
-});
-
-test('missing marker, wrong role or mixed task fail closed for the bound workflow', t => {
-  const f = fixture(t);
-  const guard = createCoreTaskGuard(() => assert.fail('must not claim'));
-  guard.bind(f.workflow, f.ctx);
-  const attempt = (items, ctx=f.ctx) => guard.before({ ...f.event, input: { tasks: items } }, ctx);
-  const item = f.event.input.tasks[0];
-  assert.equal(attempt([{ ...item, task: 'Assignment' }]).block, true);
-  assert.equal(attempt([{ ...item, agent: 'tester' }]).block, true);
-  assert.equal(attempt([item, item]).block, true);
-});
-
-test('missing arm and marker cannot bypass bound candidate; wrong marker digest is refused', t => {
-  const f = fixture(t);
-  const guard = createCoreTaskGuard(() => assert.fail('must not claim'));
-  guard.bind(f.workflow, f.ctx);
-  const ordinary={...f.event,input:{agent:'implementer',task:'ordinary task'}};
-  assert.equal(guard.before(ordinary,f.ctx).block,true);
-  const wrong={...f.event,input:{tasks:[{agent:'implementer',task:'Assignment\nKNOWLEDGE_CORE_BOUNDARY d1 '+'0'.repeat(64)}]}};
-  assert.equal(guard.before(wrong,f.ctx).block,true);
-  f.state.workflow_definition_version=5;
-  f.put(f.stateRef,f.state);
-  assert.equal(guard.before(f.event,f.ctx).block,true);
-});
-
-test('legacy binding reconstructs selection while an unrelated session remains unselected', t => {
-  const f = fixture(t);
-  f.put(LEGACY_LEASE,{contract:'knowledge-core-worktree-lease/v1',workflow_id:f.workflow,boundary:f.boundary});
-  const other=path.join(f.root,'other.jsonl');
-  fs.writeFileSync(other,'{}\n');
-  const otherCtx={...f.ctx,sessionManager:{getSessionFile:()=>other}};
-  const guard=createCoreTaskGuard(()=>assert.fail('must not claim'));
-  const ordinary={...f.event,input:{agent:'implementer',task:'ordinary task'}};
-  assert.equal(guard.before(ordinary,otherCtx),undefined);
-  assert.equal(guard.before(ordinary,f.ctx)?.block,true);
-  const reopened=createCoreTaskGuard(()=>assert.fail('must not claim'));
-  assert.equal(reopened.before(ordinary,f.ctx)?.block,true);
-  assert.throws(()=>reopened.bind('wf-other',f.ctx),/session_bound_to_other_workflow/);
-  const moduleUrl=new URL('../scripts/knowledge-core-task-guard.mjs',import.meta.url).href;
-  const script=`import {createCoreTaskGuard} from ${JSON.stringify(moduleUrl)};
-    const [root,session]=process.argv.slice(1);
-    const ctx={cwd:root,agent:{kind:'main'},sessionManager:{getSessionFile:()=>session}};
-    const result=createCoreTaskGuard().before({toolName:'task',toolCallId:'restart',
-      input:{agent:'implementer',task:'ordinary'}},ctx);
-    console.log(JSON.stringify({blocked:result?.block===true}));`;
-  const result=execFileSync(process.execPath,['--input-type=module','-e',script,f.root,f.sessionFile],{encoding:'utf8'});
-  assert.equal(JSON.parse(result).blocked,true);
-});
-
-test('shared_checkout: durable detach clears selection without excluding unrelated work or removing binding', t => {
-  const f=fixture(t);
-  const guard=createCoreTaskGuard(()=>assert.fail('must not claim'));
-  const ordinary={...f.event,input:{agent:'implementer',task:'ordinary'}};
-  assert.equal(guard.before(ordinary,f.ctx)?.block,true);
-  const proof=guard.detachProof(f.workflow,f.ctx);
-  const session=sessionIdentity(f.root,f.sessionFile);
-  publishSelection(f.root,f.sessionFile,f.workflow,'detach',[proof],null);
-  assert.equal(selectionHead(f.root,session.session_sha256).value.action,'detach');
-  const reopened=createCoreTaskGuard(()=>assert.fail('must not claim'));
-  assert.equal(reopened.before(ordinary,f.ctx),undefined);
-  assert.equal(reopened.before(f.event,f.ctx)?.block,true);
-  assert.equal(fs.existsSync(path.join(f.root,f.bindingRef)),true);
-});
-
-test('ambiguous legacy bindings refuse selection instead of guessing', t => {
-  const f=fixture(t);
-  const dir='.agents/orchestration/runtime/';
-  const other='wf-other';
-  f.put(dir+other+'.json',{...f.state,workflow_id:other});
-  const binding=JSON.parse(fs.readFileSync(path.join(f.root,f.bindingRef),'utf8'));
-  f.put(dir+other+'-evidence/core-session-binding.json',
-    {...binding,workflow_id:other,state_ref:dir+other+'.json'});
-  const guard=createCoreTaskGuard(()=>assert.fail('must not claim'));
-  assert.throws(()=>guard.bind(f.workflow,f.ctx),/ambiguous legacy core association/);
-});
-
-test('fresh process refuses uncertain binding provenance and ambiguous live terminal matches', t => {
-  const f=fixture(t);
-  const binding=JSON.parse(fs.readFileSync(path.join(f.root,f.bindingRef),'utf8'));
-  const moduleUrl=new URL('../scripts/knowledge-core-task-guard.mjs',import.meta.url).href;
-  const script=`import {createCoreTaskGuard} from ${JSON.stringify(moduleUrl)};
-    const [root,session]=process.argv.slice(1);
-    const ctx={cwd:root,agent:{kind:'main'},sessionManager:{getSessionFile:()=>session}};
-    try { const r=createCoreTaskGuard().before({toolName:'task',toolCallId:'restart',
-      input:{agent:'implementer',task:'ordinary'}},ctx);
-      console.log(JSON.stringify({blocked:r?.block===true,reason:r?.reason??null}));
-    } catch(e) { console.log(JSON.stringify({blocked:true,reason:e.message})); }`;
-  const check=()=>JSON.parse(execFileSync(process.execPath,['--input-type=module','-e',script,f.root,f.sessionFile],{encoding:'utf8'}));
-  const foreign='f'.repeat(64);
-  for(const [name,owner,lineage,blocked] of [
-    ['missing',undefined,{},true],['malformed','bad',{},true],
-    ['own invalid',binding.session_sha256,{},true],
-    ['foreign transfers',foreign,{owner_transfers:[{}]},true],
-    ['foreign recovery',foreign,{recovery_authority:{}},true],
-    ['foreign no lineage',foreign,{},false]
-  ]) {
-    const altered={...binding,contract:'invalid',session_sha256:owner};
-    if(owner===undefined) delete altered.session_sha256;
-    f.put(f.bindingRef,altered);
-    f.put(f.stateRef,{...f.state,execution:{project_knowledge:{...f.state.execution.project_knowledge,...lineage}}});
-    assert.equal(check().blocked,blocked,name);
-  }
-  f.put(f.bindingRef,binding);
-  f.put(f.stateRef,f.state);
-  const other='wf-terminal', dir='.agents/orchestration/runtime/';
-  f.put(dir+other+'.json',{...f.state,workflow_id:other,current_state:'COMPLETED'});
-  f.put(dir+other+'-evidence/core-session-binding.json',{...binding,workflow_id:other,state_ref:dir+other+'.json'});
-  const ambiguous=check();
-  assert.equal(ambiguous.blocked,true);
-  assert.match(ambiguous.reason,/ambiguous/i);
-});
-
-test('invalid unrelated binding cannot reconstruct a selection for this session', t => {
-  const f=fixture(t);
-  const other=path.join(f.root,'other.jsonl');
-  fs.writeFileSync(other,'{}\n');
-  const binding=JSON.parse(fs.readFileSync(path.join(f.root,f.bindingRef),'utf8'));
-  f.put(f.bindingRef,{...binding,session_sha256:hash(Buffer.from(fs.realpathSync(other))),contract:'invalid'});
-  const guard=createCoreTaskGuard(()=>assert.fail('must not claim'));
-  assert.equal(guard.before({...f.event,input:{agent:'implementer',task:'ordinary'}},f.ctx),undefined);
-});
-
-test('shared_checkout: missing binding ignores checkout files but retains terminal history audit', async t => {
-  for (const condition of ['lease','occupant','failed history','verified release']) {
-    await t.test(condition, t => {
-      const f=fixture(t);
-      gitIgnoreRuntime(f);
-      const audit=()=>{if(condition==='failed history') throw Error('invalid history');};
-      const guard=createCoreTaskGuard(()=>assert.fail('must not claim'),undefined,undefined,audit);
-      guard.bind(f.workflow,f.ctx);
-      f.state.current_state='CANCELLED'; f.state.status='cancelled';
-      delete f.state.execution.project_knowledge.outstanding_boundary;
-      f.put(f.stateRef,f.state);
-      fs.unlinkSync(path.join(f.root,f.bindingRef));
-      if(condition==='lease') f.put(LEGACY_LEASE,{workflow_id:f.workflow});
-      if(condition==='occupant') f.put('.agents/orchestration/runtime/.knowledge-core-worktree-occupant.json',{workflow_id:f.workflow});
-      const reopened=createCoreTaskGuard(()=>assert.fail('must not claim'),undefined,undefined,audit);
-      const ordinary={...f.event,input:{agent:'implementer',task:'ordinary'}};
-      const result=reopened.before(ordinary,f.ctx);
-      if(condition==='failed history') assert.equal(result?.block,true);
-      else assert.equal(result,undefined);
-    });
-  }
-});
-
-test('explicit boundary marker resolves only its own workflow despite another non-terminal runtime', t => {
-  const f = fixture(t);
-  execFileSync('git',['init','-q'],{cwd:f.root});
-  fs.writeFileSync(path.join(f.root,'.git/info/exclude'),'.agents/orchestration/runtime/\n');
-  const dir = '.agents/orchestration/runtime/';
-  const other = JSON.parse(JSON.stringify({...f.state, workflow_id:'wf-other'}));
-  const otherBoundary = f.put(dir+'wf-other-evidence/boundary.json', {contract:'knowledge-core-boundary/v1',
-    workflow_id:'wf-other', dispatch_id:'d2', role:'implementer', state:'IMPLEMENTATION',
-    intent_digest:'a'.repeat(64), allowed_paths:['src/b.py'], baseline:{ref:dir+'wf-other-evidence/baseline.json',sha256:'b'.repeat(64)}});
-  other.execution.project_knowledge.outstanding_boundary = otherBoundary;
-  const otherState = f.put(dir+'wf-other.json', other);
-  const claimed=[];
-  const guard = createCoreTaskGuard((root, workflow, expected, request) => {
-    claimed.push(workflow);
-    f.state.execution.project_knowledge.dispatch_claim = JSON.parse(fs.readFileSync(path.join(root, request.ref), 'utf8')).claim;
-    f.put(f.stateRef, f.state);
-  });
-  assert.equal(guard.before(f.event, f.ctx), undefined);
-  assert.deepEqual(claimed, [f.workflow]);
-  assert.equal(hash(fs.readFileSync(path.join(f.root, dir+'wf-other.json'))), otherState.sha256);
-});
-
-test('bare recovery authority without an enrolled lineage fails closed with one exact message', t => {
-  const f = fixture(t);
-  const guard = createCoreTaskGuard(() => assert.fail('must not claim'));
-  guard.bind(f.workflow, f.ctx);
-  f.state.execution.project_knowledge.recovery_authority = f.put('.agents/orchestration/runtime/wf-test-evidence/authority.json', {fixture:true});
-  f.put(f.stateRef, f.state);
-  const verdict = guard.before(f.event, f.ctx);
-  assert.equal(verdict.block, true);
-  assert.equal(verdict.reason, 'Knowledge core candidate: verified owner lineage unavailable');
-  let bound;
-  try { bound = guard.bind(f.workflow, f.ctx); } catch (error) { assert.equal(error.message, 'verified owner lineage unavailable'); }
-  assert.equal(bound, undefined);
-});
-
-test('s_rollout: real rooted bootstrap binds only the configured worktree as S', t => {
-  const candidate = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-  const snapshots = [];
-  for (const enabled of [false, true]) {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 's-rollout-bind-'));
-    t.after(() => fs.rmSync(root, {recursive: true, force: true}));
-    for (const folder of ['scripts', 'orchestration']) {
-      fs.cpSync(path.join(candidate, '.agents', folder), path.join(root, '.agents', folder),
-        {recursive: true, filter: source => !['runtime', '__pycache__'].includes(path.basename(source))});
+test('p1-v004: adapter interrupted consent confirms, declines, headless and replays', async t => {
+  async function interruptedFixture(context, realOrphan = false) {
+    if (realOrphan) {
+      const g = await g1ArmedGate(context);
+      const claimInfo = g.claimPayload();
+      const before = await g.inspect();
+      const claimed = await g.submit('claim', claimInfo.payload,
+        `${g.workflow}:prep-real-${crypto.randomUUID().slice(0, 8)}`, before.revision);
+      assert.notEqual(claimed.response?.isError, true, JSON.stringify(claimed.response));
+      const attemptId = claimed.value.result.attempt_id;
+      const spawned = exitedHostWithChild(context);
+      injectExitedHost(g, attemptId, spawned.host);
+      const view = await g.inspect();
+      const attempt = view.attempts.find(item => item.attempt_id === attemptId);
+      assert.equal(attempt.probe.liveness.status, 'exited');
+      assert.equal(attempt.probe.scan.status, 'matched');
+      assert.ok(attempt.probe.scan.matches.some(row => row.ProcessId === spawned.child_pid));
+      return {g, attemptId, view, childPid: spawned.child_pid};
     }
-    gitIgnoreRuntime({root});
-    const runtime = path.join(root, '.agents/orchestration/runtime');
-    fs.mkdirSync(runtime, {recursive: true});
-    if (enabled) fs.writeFileSync(path.join(runtime, '.s-rollout.local'),
-      JSON.stringify({writer_enabled: true, mode: 'default'}));
-    const template = fs.readFileSync(path.join(root,
-      '.agents/orchestration/wf_quick_update/state-model.md'), 'utf8').replace(/\r\n/g, '\n');
-    const state = JSON.parse(template.match(/## Runtime state template[\s\S]*?```json\n([\s\S]*?)\n```/)[1]);
-    const workflow = enabled ? 'configured' : 'held';
-    state.workflow_id = workflow;
-    state.workflow_definition_version = 6;
-    state.metadata.updated_at = '2026-12-18T00:00:00Z';
-    const statePath = path.join(runtime, workflow + '.json');
-    fs.writeFileSync(statePath, JSON.stringify(state));
-    const sessionFile = path.join(root, 'main.jsonl');
-    fs.writeFileSync(sessionFile, '{}\n');
-    const ctx = {cwd: root, agent: {kind: 'main'}, sessionManager: {getSessionFile: () => sessionFile}};
-    const candidateFiles = ['workflow_definition.py', 'knowledge_bootstrap.py', 'knowledge_runtime.py',
-      'knowledge_activation.py', 'knowledge_candidate_validation.py', 'knowledge_core.py', 'knowledge_transition.py']
-      .map(name => path.join('.agents/scripts', name));
-    candidateFiles.push('.agents/orchestration/orchestration.config.json');
-    const candidateBytes = candidateFiles.map(name => fs.readFileSync(path.join(root, name)));
-    const guard = createCoreTaskGuard();
-    assert.equal(guard.bind(workflow, ctx).status, 'bound');
-    const retained = fs.readFileSync(statePath);
-    const knowledge = JSON.parse(retained).execution.project_knowledge;
-    assert.equal(knowledge.contract_profile, enabled ? 'knowledge-core/flex-v2' : undefined,
-      'the real child must resolve the selected worktree local default');
-    if (enabled) {
-      const retry = fs.readFileSync(path.join(root, knowledge.retry_policy_ref.ref));
-      assert.equal(hash(retry), knowledge.retry_policy_ref.sha256);
-      assert.deepEqual(JSON.parse(retry), knowledge.retry_policy);
-      assert.equal(JSON.parse(retry).workflow_id, workflow);
-    } else {
-      assert.equal(fs.existsSync(path.join(runtime, workflow + '-evidence/core-retry-policy.json')), false);
-    }
-    const evidence = path.join(runtime, workflow + '-evidence');
-    const evidenceBytes = fs.readdirSync(evidence).sort().map(name =>
-      [name, hash(fs.readFileSync(path.join(evidence, name)))]);
-    assert.equal(guard.bind(workflow, ctx).status, 'already_bound');
-    assert.deepEqual(fs.readFileSync(statePath), retained);
-    assert.deepEqual(fs.readdirSync(evidence).sort().map(name =>
-      [name, hash(fs.readFileSync(path.join(evidence, name)))]), evidenceBytes);
-    assert.deepEqual(candidateFiles.map(name => fs.readFileSync(path.join(root, name))), candidateBytes);
-    snapshots.push(knowledge);
-  }
-  assert.notEqual(snapshots[0].contract_profile, snapshots[1].contract_profile);
-});
-
-test('fresh explicit bind calls bootstrap and admits only current support role', t=>{
-  const f=fixture(t);
-  gitIgnoreRuntime(f);
-  fs.unlinkSync(path.join(f.root,f.bindingRef));
-  f.state.current_state='QUICK_ANALYSIS';
-  f.state.active_agent='req_analyzer';
-  delete f.state.execution.project_knowledge.intent;
-  delete f.state.execution.project_knowledge.outstanding_boundary;
-  const policy=f.state.execution.project_knowledge.policy;
-  delete f.state.execution.project_knowledge.policy;
-  f.put(f.stateRef,f.state);
-  let boot=0;
-  const guard=createCoreTaskGuard(()=>assert.fail('must not claim'),()=>{boot++;f.state.execution.project_knowledge.policy=policy;f.put(f.stateRef,f.state);},root=>path.join(root,f.bindingRef));
-  assert.equal(guard.bind(f.workflow,f.ctx).status,'bound');
-  assert.equal(guard.bind(f.workflow,f.ctx).status,'already_bound');
-  assert.equal(boot,1);
-  assert.equal(guard.before({...f.event,input:{agent:'req_analyzer',task:'analysis'}},f.ctx),undefined);
-  assert.equal(guard.before({...f.event,input:{agent:'worker',task:'write'}},f.ctx).block,true);
-  const restarted=createCoreTaskGuard(()=>assert.fail('must not claim'));
-  assert.equal(restarted.before({...f.event,input:{agent:'req_analyzer',task:'analysis'}},f.ctx),undefined);
-});
-
-test('claim publication failure remains blocked', t => {
-  const f = fixture(t);
-  const guard = createCoreTaskGuard(() => { throw new Error('CAS refused'); });
-  assert.equal(guard.before(f.event, f.ctx).block, true);
-});
-
-test('binding release requires the selected workflow, verified terminal history and no outstanding work',t=>{
-  const f=fixture(t);
-  let audits=0;
-  const guard=createCoreTaskGuard(()=>assert.fail('must not claim'),()=>assert.fail('must not bootstrap'),
-    root=>path.join(root,f.bindingRef),()=>{audits++},(root,workflow,expected,diagnostic)=>{
-      assert.equal(diagnostic.state_sha256,expected);
-      assert.equal(diagnostic.binding.sha256,hash(fs.readFileSync(path.join(root,f.bindingRef))));
-      fs.unlinkSync(path.join(root,f.bindingRef));
-    });
-  guard.bind(f.workflow,f.ctx);
-  assert.throws(()=>guard.release(f.workflow,f.ctx),/terminal/);
-  f.state.current_state='DEFERRED';f.state.status='deferred';
-  assert.throws(()=>guard.release(f.workflow,f.ctx));
-  delete f.state.execution.project_knowledge.outstanding_boundary;
-  f.put(f.stateRef,f.state);
-  const other=path.join(f.root,'other.jsonl');fs.writeFileSync(other,'{}\n');
-  assert.throws(()=>guard.release(f.workflow,{...f.ctx,sessionManager:{getSessionFile:()=>other}}),/select the workflow/);
-  assert.equal(guard.release(f.workflow,f.ctx).status,'released');
-  assert.equal(audits,1);
-  assert.equal(fs.existsSync(path.join(f.root,f.bindingRef)),false);
-  assert.equal(guard.before({...f.event,input:{agent:'implementer',task:'DIRECT'}},f.ctx),undefined);
-});
-
-test('VP-023 binding selection preserves legacy and sentinel records', async t => {
-  for (const mode of ['own', 'same-workflow legacy', 'foreign legacy', 'malformed own']) {
-    await t.test(mode, t => {
-      const f = fixture(t);
-      gitIgnoreRuntime(f);
-      const own = path.join(f.root, f.bindingRef);
-      const legacy = path.join(f.root, LEGACY_BINDING);
-      const value = JSON.parse(fs.readFileSync(own, 'utf8'));
-      if (mode !== 'own' && mode !== 'malformed own') fs.unlinkSync(own);
-      f.put(LEGACY_BINDING, ['same-workflow legacy', 'malformed own'].includes(mode) ? value : {...value, workflow_id:'wf-other'});
-      const oldLegacy = fs.readFileSync(legacy);
-      const sentinel = path.join(f.root, '.agents/orchestration/runtime', f.workflow + '-core-update.guard');
-      fs.writeFileSync(sentinel, 'sentinel');
-      const guard = createCoreTaskGuard(undefined, undefined, undefined, () => {}, (root, workflow, expected, diagnostic) => {
-        assert.equal(diagnostic.binding.ref, mode === 'same-workflow legacy' ? LEGACY_BINDING : f.bindingRef);
-        fs.unlinkSync(path.join(root, diagnostic.binding.ref));
-      });
-      if (mode === 'malformed own') {
-        fs.writeFileSync(own, '{');
-        assert.throws(() => guard.bind(f.workflow, f.ctx));
-        assert.deepEqual(fs.readFileSync(legacy), oldLegacy);
-      } else {
-        assert.equal(guard.bind(f.workflow, f.ctx).status, 'bound');
-        f.state.current_state = 'DEFERRED';
-        f.state.status = 'deferred';
-        delete f.state.execution.project_knowledge.outstanding_boundary;
-        f.put(f.stateRef, f.state);
-        assert.equal(guard.release(f.workflow, f.ctx).status, 'released');
-        if (mode !== 'same-workflow legacy') assert.deepEqual(fs.readFileSync(legacy), oldLegacy);
+    const rowsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'consent-rows-'));
+    context.after(() => fs.rmSync(rowsDir, {recursive: true, force: true}));
+    const rowsFile = path.join(rowsDir, 'rows.json');
+    const scripts = path.join(REPO_ROOT, '.agents/scripts');
+    fs.writeFileSync(path.join(rowsDir, 'sitecustomize.py'), String.raw`
+import json, os, sys
+sys.path.insert(0, os.environ['KNOWLEDGE_TEST_SCRIPTS'])
+import knowledge_operations as _ops
+import knowledge_process as _process
+_rows_file = os.environ['KNOWLEDGE_TEST_ROWS']
+def _rows():
+    with open(_rows_file, encoding='utf-8') as handle:
+        spec = json.load(handle)
+    real = _process.process_rows()
+    if spec.get('mode') != 'exited':
+        return real
+    parent = os.getppid()
+    row = next(item for item in real if item['ProcessId'] == parent)
+    start = int(row['CreationDate'])
+    return [
+        {'ProcessId': parent, 'ParentProcessId': 1, 'CreationDate': str(start + 10000)},
+        {'ProcessId': int(spec['child']), 'ParentProcessId': parent,
+         'CreationDate': str(start + 5000)},
+    ]
+_ops._BridgeHost.rows = staticmethod(_rows)
+if sys.platform == 'darwin':
+    _real_scan = _process.scan_descendants
+    def _test_scan(identity, *, rows=None, domain=None):
+        if rows is None:
+            return _real_scan(identity, rows=rows, domain=domain)
+        try:
+            snapshot = {row['ProcessId']: row for row in rows()}
+            _process.require_domain(identity, domain=domain)
+            pid = identity['pid']
+            start = _process._ticks(identity['start_utc_ticks'])
+            current = _process._ticks(snapshot[pid]['CreationDate']) if pid in snapshot else None
+            if current == start:
+                return {'status': 'not_detected', 'matches': []}
+            matches = [row for row in snapshot.values() if row.get('ParentProcessId') == pid]
+            matches.sort(key=lambda row: (int(row['CreationDate']), row['ProcessId']))
+            return {'status': 'matched' if matches else 'not_detected', 'matches': matches}
+        except Exception:
+            return {'status': 'unknown', 'matches': []}
+    _process.scan_descendants = _test_scan
+`);
+    fs.writeFileSync(rowsFile, JSON.stringify({mode: 'live'}));
+    const saved = {PYTHONPATH: process.env.PYTHONPATH, KNOWLEDGE_TEST_SCRIPTS: process.env.KNOWLEDGE_TEST_SCRIPTS,
+      KNOWLEDGE_TEST_ROWS: process.env.KNOWLEDGE_TEST_ROWS};
+    process.env.PYTHONPATH = [rowsDir, saved.PYTHONPATH].filter(Boolean).join(path.delimiter);
+    process.env.KNOWLEDGE_TEST_SCRIPTS = scripts;
+    process.env.KNOWLEDGE_TEST_ROWS = rowsFile;
+    let g;
+    try {
+      g = await g1ArmedGate(context);
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
       }
-      assert.equal(fs.readFileSync(sentinel, 'utf8'), 'sentinel');
+    }
+    const claimInfo = g.claimPayload();
+    const before = await g.inspect();
+    const claimed = await g.submit('claim', claimInfo.payload,
+      `${g.workflow}:prep-${crypto.randomUUID().slice(0, 8)}`, before.revision);
+    assert.notEqual(claimed.response?.isError, true, JSON.stringify(claimed.response));
+    const attemptId = claimed.value.result.attempt_id;
+    const childPid = 9001;
+    fs.writeFileSync(rowsFile, JSON.stringify({mode: 'exited', child: childPid}));
+    const view = await g.inspect();
+    const attempt = view.attempts.find(item => item.attempt_id === attemptId);
+    assert.equal(attempt.probe.liveness.status, 'exited');
+    assert.equal(attempt.probe.scan.status, 'matched');
+    assert.ok(attempt.probe.scan.matches.some(row => row.ProcessId === childPid));
+    return {g, attemptId, view, childPid};
+  }
+  if (process.platform === 'win32') {
+    await t.test('Windows real orphaned-child observation', async t => {
+      const real = await interruptedFixture(t, true);
+      await real.g.shutdown();
     });
   }
+  const interrupted = (f, operationId, revision = f.view.revision) => f.g.tools.get('submit').execute(
+    operationId, {workflow_id: f.g.workflow, expected_revision: revision, operation_id: operationId,
+      action: 'interrupted', payload: {attempt_id: f.attemptId}},
+    undefined, () => {}, f.g.ctx);
+  const accepted = await interruptedFixture(t);
+  const dialogs = [];
+  accepted.g.ctx.hasUI = true;
+  accepted.g.ctx.ui = {notify: () => {},
+    confirm: async (title, detail) => { dialogs.push({title, detail}); return true; },
+    select: async () => { throw Error('unexpected select'); }};
+  const operationId = `${accepted.g.workflow}:adapter-consent`;
+  const submitted = await interrupted(accepted, operationId);
+  assert.notEqual(submitted?.isError, true, JSON.stringify(submitted));
+  const committed = g1ToolValue(submitted);
+  assert.equal(committed.status, 'committed');
+  assert.equal(committed.result.outcome, 'interrupted');
+  assert.equal(dialogs.length, 1);
+  assert.match(dialogs[0].title, /descendant/i);
+  const decision = JSON.parse(fs.readFileSync(path.join(accepted.g.root, committed.result.consent.ref), 'utf8'));
+  assert.equal(decision.decision, 'proceed');
+  assert.equal(decision.attempt_id, accepted.attemptId);
+  assert.ok(decision.matches.some(row => row.ProcessId === accepted.childPid));
+  const replay = await interrupted(accepted, operationId);
+  assert.notEqual(replay?.isError, true, JSON.stringify(replay));
+  assert.deepEqual(g1ToolValue(replay).result, committed.result);
+  assert.equal(dialogs.length, 1, 'existing operation replay must not ask for consent again');
+  const conflict = await interrupted(accepted, operationId, 'b'.repeat(64));
+  assert.equal(conflict?.isError, true);
+  assert.equal(g1ToolValue(conflict).code, 'operation_conflict');
+  assert.equal(dialogs.length, 1);
+  await accepted.g.shutdown();
+
+  const declined = await interruptedFixture(t);
+  let declinedDialogs = 0;
+  declined.g.ctx.hasUI = true;
+  declined.g.ctx.ui = {notify: () => {},
+    confirm: async () => { declinedDialogs += 1; return false; }};
+  const refusal = await interrupted(declined, `${declined.g.workflow}:adapter-declined`);
+  assert.equal(refusal?.isError, true, JSON.stringify(refusal));
+  assert.match(g1ToolValue(refusal).message ?? JSON.stringify(g1ToolValue(refusal)),
+    /not confirmed|Stop the listed/i);
+  assert.equal(declinedDialogs, 1);
+  const declinedEvidence = path.join(declined.g.root,
+    `.agents/orchestration/runtime/${declined.g.workflow}-evidence`);
+  assert.equal(fs.readdirSync(declinedEvidence)
+    .filter(name => name.startsWith('core-host-decision-')).length, 0);
+  assert.equal((await declined.g.inspect()).attempts.find(item => item.attempt_id === declined.attemptId).status, 'open');
+  await declined.g.shutdown();
+
+  const headless = await interruptedFixture(t);
+  headless.g.ctx.hasUI = false;
+  delete headless.g.ctx.ui;
+  const blocked = await interrupted(headless, `${headless.g.workflow}:adapter-headless`);
+  assert.equal(blocked?.isError, true, JSON.stringify(blocked));
+  assert.match(g1ToolValue(blocked).message ?? JSON.stringify(g1ToolValue(blocked)),
+    /interactive main host|Stop the listed descendants/i);
+  const headlessEvidence = path.join(headless.g.root,
+    `.agents/orchestration/runtime/${headless.g.workflow}-evidence`);
+  assert.equal(fs.readdirSync(headlessEvidence)
+    .filter(name => name.startsWith('core-host-decision-')).length, 0);
+  assert.equal((await headless.g.inspect()).attempts.find(item => item.attempt_id === headless.attemptId).status, 'open');
 });
 
-test('bound ordinary direct writes are refused without blocking unrelated artifact writes',t=>{
-  const f=fixture(t);
-  const guard=createCoreTaskGuard();
-  guard.bind(f.workflow,f.ctx);
-  for(const ref of [f.stateRef,f.bindingRef,LEGACY_BINDING,LEGACY_LEASE])
-    assert.equal(guard.guardWrite({toolName:'write',input:{path:ref}},f.ctx).block,true);
-  assert.equal(guard.guardWrite({toolName:'edit',input:{path:'src/a.py'}},f.ctx),undefined);
+test('synchronous admission veto after durable claim records positive no-start evidence', async t => {
+  const g = await g1ArmedGate(t);
+  const claimInfo = g.claimPayload();
+  const viewBefore = await g.inspect();
+  const operationId = `${g.workflow}:veto-claim`;
+  const claimed = await g.submit('claim', claimInfo.payload, operationId, viewBefore.revision);
+  assert.notEqual(claimed.response?.isError, true, JSON.stringify(claimed.response));
+  assert.equal(claimed.value.result.outcome, 'claimed');
+  const boundary = claimInfo.boundary;
+  const role = boundary.role;
+  const toolCallId = 'veto-call-1';
+  const marker = `Assignment\nKNOWLEDGE_CORE_BOUNDARY ${boundary.dispatch_id} ${claimInfo.active.sha256}`;
+  const taskEvent = {toolName: 'task', toolCallId,
+    input: {tasks: [{agent: role, task: marker}]}};
+  const verdict = await g.hooks.get('tool_call')(taskEvent, g.ctx);
+  assert.notEqual(verdict?.block, true, JSON.stringify(verdict));
+  const wrongAgent = role === 'tester' ? 'implementer' : 'tester';
+  const spawn = await g.hooks.get('before_subagent_spawn')({
+    parentToolCallId: toolCallId, itemIndex: 0, agent: wrongAgent, invocationKind: 'task'
+  }, g.ctx);
+  assert.equal(spawn?.block, true);
+  assert.match(spawn.reason, /role|index|kind|reservation|differs|consumed/i);
+  const prefix = '.agents/orchestration/runtime/' + g.workflow +
+    '-evidence/core-lifecycle-' + claimInfo.active.sha256;
+  const vetoFile = path.join(g.root, prefix + '-vetoed.json');
+  assert.equal(fs.existsSync(vetoFile), true, 'pre-spawn veto must be recorded durably');
+  assert.equal(fs.existsSync(path.join(g.root, prefix + '-admitted.json')), false);
+  const veto = JSON.parse(fs.readFileSync(vetoFile, 'utf8'));
+  assert.deepEqual(veto.claim, claimInfo.payload.claim);
+  assert.equal(veto.tool_call_id, toolCallId);
+  assert.equal(veto.index, 0);
+  assert.equal(typeof veto.reason, 'string');
+  assert.ok(veto.reason.length > 0);
+  const beforeReplay = fs.readdirSync(path.dirname(vetoFile)).sort();
+  const again = await g.hooks.get('before_subagent_spawn')({
+    parentToolCallId: toolCallId, itemIndex: 0, agent: wrongAgent, invocationKind: 'task'
+  }, g.ctx);
+  assert.equal(again?.block, true);
+  assert.deepEqual(fs.readdirSync(path.dirname(vetoFile)).sort(), beforeReplay,
+    'exactly one veto record is written for the consumed reservation');
+  const recovered = await g.tools.get('operation').execute('veto-lookup',
+    {operation_id: operationId}, undefined, () => {}, g.ctx);
+  assert.notEqual(recovered?.isError, true, JSON.stringify(recovered));
+  assert.equal(g1ToolValue(recovered).status, 'committed');
+  const view = await g.inspect();
+  const attempt = view.attempts.find(item => item.attempt_id === claimed.value.result.attempt_id);
+  assert.equal(attempt.status, 'rejected');
+  assert.equal(attempt.disposition?.disposition, 'not_started');
+  assert.equal(view.outstanding_attempt_ids.includes(claimed.value.result.attempt_id), false);
 });
 
-test('F04 bound runtime artifacts require exact claimed dispatch allocation',t=>{
-  const f=fixture(t);
-  gitIgnoreRuntime(f);
-  const prefix='.agents/orchestration/runtime/'+f.workflow+'-evidence/';
-  const guard=createCoreTaskGuard();
-  guard.bind(f.workflow,f.ctx);
-  const main=ref=>guard.guardWrite({toolName:'write',input:{path:ref}},f.ctx);
-  const sessionFile=path.join(f.root,'artifact-child.jsonl');
-  fs.writeFileSync(sessionFile,'{}\n');
-  const child={...f.ctx,agent:{kind:'sub',depth:1,id:'artifact-child',name:'implementer'},
-    sessionManager:{getSessionFile:()=>sessionFile}};
-  const check=(ref,ctx=child)=>guard.guardWrite({toolName:'write',input:{path:ref}},ctx);
-  // CR-01: no claim is necessary for orchestrator-owned preparation evidence.
-  for(const ref of ['request.json','baseline.json','preflight.json','boundary.json','decision.json'])
-    assert.equal(main(prefix+ref),undefined);
-  assert.equal(main(f.stateRef)?.block,true);
-  assert.equal(main(prefix+'core-stop-fence-forged.json')?.block,true);
-  assert.equal(main('.agents/orchestration/runtime/foreign-evidence/request.json')?.block,true);
-  assert.match(check(prefix+'implementation-report.json')?.reason??'',/dispatch identity unavailable/);
-  const previous=JSON.parse(fs.readFileSync(path.join(f.root,f.boundary.ref),'utf8'));
-  const scratch=prefix+'dispatch-'+hash(Buffer.from('d1'))+'/';
-  const allocate={contract:'knowledge-core-dispatch-artifact-allocation/v1',
-    workflow_id:f.workflow,dispatch_id:'d1',state:'IMPLEMENTATION',role:'implementer',
-    exact_paths:[prefix+'implementation-report.json'],scratch_namespace:scratch};
-  const pinned=f.put(f.boundary.ref,{...previous,
-    native_owner:hash(Buffer.from(fs.realpathSync.native(f.sessionFile))),
-    artifact_allocation:allocate});
-  const claim=f.put(prefix+'claim.json',{contract:'knowledge-core-dispatch-claim/v1',
-    workflow_id:f.workflow,boundary:pinned,dispatch_id:'d1',intent_digest:'a'.repeat(64)});
-  f.state.execution.project_knowledge.outstanding_boundary=pinned;
-  f.state.execution.project_knowledge.dispatch_claim=claim;
-  f.put(f.stateRef,f.state);
-  assert.equal(check(prefix+'implementation-report.json')?.block,true);
-  const parentRef=prefix+'core-parent-live.json';
-  f.put(parentRef,{contract:'knowledge-core-parent/v1',workflow_id:f.workflow,
-    owner:hash(Buffer.from(fs.realpathSync.native(f.sessionFile))),state:'IMPLEMENTATION',
-    role:'implementer',entry:hash(Buffer.from(JSON.stringify(f.state.history.at(-1)))),
-    id:child.agent.id,session_sha256:hash(Buffer.from(fs.realpathSync.native(sessionFile))),
-    claim,boundary:pinned});
-  assert.equal(main(prefix+'ordinary-evidence.json'),undefined);
-  assert.equal(main(prefix+'return.json'),undefined);
-  assert.equal(check(prefix+'implementation-report.json'),undefined);
-  assert.equal(check(prefix+'implementation-report.json',{...child,
-    sessionManager:f.ctx.sessionManager})?.block,true);
-  assert.equal(check(prefix+'implementation-report.json',{...child,
-    agent:{kind:'sub',depth:2,id:child.agent.id+'.nested',parentId:child.agent.id,name:'worker'}})?.block,true);
-  assert.equal(check(scratch+'diagnostic.json'),undefined);
-  assert.match(check(prefix+'compile-validation.json')?.reason??'',/not allocated/);
-  assert.match(check(prefix+'dispatch-other/diagnostic.json')?.reason??'',/not allocated/);
-  assert.match(check(prefix+'core-transition-forged.json')?.reason??'',/guarded publication/);
-  assert.equal(check('.agents/orchestration/runtime/foreign-evidence/compile-validation.json')?.block,true);
-  assert.equal(check(prefix+'implementation-report.json',{...child,
-    agent:{...child.agent,name:'tester'}})?.block,true);
-  // Re-pin every surrounding pointer so the test reaches the actual immutable
-  // allocation comparison instead of merely failing on a stale boundary hash.
-  const originalParent=JSON.parse(fs.readFileSync(path.join(f.root,parentRef),'utf8'));
-  const originalClaim=JSON.parse(fs.readFileSync(path.join(f.root,claim.ref),'utf8'));
-  for(const altered of [
-    {...allocate,role:'tester'},
-    {...allocate,exact_paths:[...allocate.exact_paths,prefix+'compile-validation.json'].sort()},
-    {...allocate,scratch_namespace:prefix+'dispatch-other/'}
-  ]) {
-    const badBoundary=f.put(f.boundary.ref,{...previous,
-      native_owner:hash(Buffer.from(fs.realpathSync.native(f.sessionFile))),artifact_allocation:altered});
-    const badClaim=f.put(claim.ref,{...originalClaim,boundary:badBoundary});
-    f.state.execution.project_knowledge.outstanding_boundary=badBoundary;
-    f.state.execution.project_knowledge.dispatch_claim=badClaim;
-    f.put(f.stateRef,f.state);
-    f.put(parentRef,{...originalParent,boundary:badBoundary,claim:badClaim});
-    assert.match(check(prefix+'implementation-report.json')?.reason??'',/mismatched immutable artifact allocation/);
+test('s_native_publication: held guard refuses native start without fallback; released start, writer receipt and terminal link exactly', async t => {
+  const source = sArmedSource(t, 'pre', 's_armed_implementation');
+  const g = await g1ArmedGate(t, source);
+  const profile = g.read(g.stateRef).execution.project_knowledge.contract_profile;
+  assert.equal(profile, 'knowledge-core/flex-v2', 'S native test must exercise the S profile');
+  fs.writeFileSync(path.join(g.root, '.agents/orchestration/runtime/.s-rollout.local'),
+    JSON.stringify({writer_enabled: true, mode: 'default'}) + '\n');
+  const info = g.claimPayload();
+  const before = await g.inspect();
+  const claimed = await g.submit('claim', info.payload, `${g.workflow}:s-native-claim`, before.revision);
+  assert.notEqual(claimed.response?.isError, true, JSON.stringify(claimed.response));
+  const boundary = info.boundary;
+  const role = boundary.role;
+  const toolCallId = 's-native-call';
+  const taskEvent = {toolName: 'task', toolCallId,
+    input: {tasks: [{agent: role,
+      task: `Assignment\nKNOWLEDGE_CORE_BOUNDARY ${boundary.dispatch_id} ${info.active.sha256}`}]}};
+  const verdict = await g.hooks.get('tool_call')(taskEvent, g.ctx);
+  assert.notEqual(verdict?.block, true, JSON.stringify(verdict));
+  const spawn = await g.hooks.get('before_subagent_spawn')({
+    parentToolCallId: toolCallId, itemIndex: 0, agent: role, invocationKind: 'task'
+  }, g.ctx);
+  assert.equal(spawn, undefined);
+  const childSession = path.join(g.sessions, 's-native-child.jsonl');
+  const workerSession = path.join(g.sessions, 's-native-worker.jsonl');
+  fs.writeFileSync(childSession, '{"type":"session"}\n');
+  fs.writeFileSync(workerSession, '{"type":"session"}\n');
+  const startedEvent = {parentToolCallId: toolCallId, index: 0, agent: role,
+    id: 's-native-child', sessionFile: childSession, status: 'started'};
+  const terminalEvent = {...startedEvent, status: 'completed'};
+  const holder = holdPublication(path.join(g.root, g.stateRef));
+  let released = false;
+  t.after(() => { if (!released) holder.kill(); });
+  await holder.ready;
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  try { await g.events.get('task:subagent:lifecycle')(startedEvent); }
+  finally { console.warn = originalWarn; }
+  const dir = path.join(g.root, `.agents/orchestration/runtime/${g.workflow}-evidence`);
+  const startedRef = path.join(dir, `core-lifecycle-${info.active.sha256}-started.json`);
+  const parentMarker = path.join(dir, 'core-parent-live.json');
+  assert.equal(fs.existsSync(startedRef), false,
+    'held guard must refuse native start without fallback');
+  assert.equal(fs.existsSync(parentMarker), false);
+  released = true;
+  await holder.release();
+  await g.events.get('task:subagent:lifecycle')(startedEvent);
+  assert.equal(fs.existsSync(startedRef), true);
+  assert.equal(fs.existsSync(parentMarker), true);
+  const parentAgent = {kind: 'sub', depth: 1, name: role, id: 's-native-child'};
+  const envelope = {delegation_id: 'worker1', parent: {id: 's-native-child', role},
+    child: {role: 'worker'}, runtime_state_ref: g.stateRef,
+    mutation_boundary: {write_intent: 'production', ownership: 'approved_production',
+      baseline_required: true, workspace_baseline_ref: boundary.baseline.ref,
+      allowed_paths: [boundary.allowed_paths[0]]}};
+  assert.equal(coreNestedReason(g.root, parentAgent, childSession, envelope), undefined);
+  const childId = 's-native-child.worker1';
+  const nested = await reserveCoreWriter(g.root, parentAgent, childSession, envelope,
+    childId, 'nested-call', 0);
+  assert.ok(path.isAbsolute(nested));
+  const workerStarted = {id: childId, parentToolCallId: 'nested-call', index: 0,
+    agent: 'worker', sessionFile: workerSession, status: 'started'};
+  assert.equal(await releaseCoreWriter(g.root, workerStarted), false);
+  const workerCompleted = {...workerStarted, status: 'completed'};
+  assert.equal(await releaseCoreWriter(g.root, workerCompleted), true);
+  const markerName = fs.readdirSync(dir).find(name =>
+    /^core-writer-[a-f0-9]{64}\.json$/.test(name));
+  assert.ok(markerName, 'delegated writer reservation marker must exist');
+  const markerPath = path.join(dir, markerName);
+  assert.ok(fs.existsSync(markerPath), 'writer reservation remains after terminal receipt');
+  const markerHash = hash(fs.readFileSync(markerPath));
+  const receipt = JSON.parse(fs.readFileSync(
+    path.join(dir, `core-writer-terminal-${markerHash}.json`), 'utf8'));
+  assert.equal(receipt.status, 'completed');
+  assert.equal(receipt.reservation.child_id, childId);
+  await g.events.get('task:subagent:lifecycle')(terminalEvent);
+  const terminalRef = path.join(dir, `core-lifecycle-${info.active.sha256}-terminal.json`);
+  assert.equal(fs.existsSync(terminalRef), true);
+  assert.equal(fs.existsSync(parentMarker), false);
+  const terminalBytes = fs.readFileSync(terminalRef);
+  await g.events.get('task:subagent:lifecycle')(terminalEvent);
+  assert.deepEqual(fs.readFileSync(terminalRef), terminalBytes);
+});
+
+test('p1-v001: another main session inspects and continues workflow by ID without binding tools or touching unrelated work', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'core-p1-v001-'));
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  fs.mkdirSync(path.join(root, '.git/info'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.git/info/exclude'), '.agents/orchestration/runtime/\n');
+  fs.mkdirSync(path.join(root, '.agents'), { recursive: true });
+  fs.cpSync(path.join(REPO_ROOT, '.agents/scripts'), path.join(root, '.agents/scripts'), {
+    recursive: true, filter: source => !source.includes('__pycache__')
+  });
+  fs.cpSync(path.join(REPO_ROOT, '.agents/orchestration'), path.join(root, '.agents/orchestration'), {
+    recursive: true,
+    filter: source => path.relative(path.join(REPO_ROOT, '.agents/orchestration'), source)
+      .split(path.sep)[0] !== 'runtime'
+  });
+  const projectKnowledge = path.join(REPO_ROOT, '.agents/project-knowledge.json');
+  if (fs.existsSync(projectKnowledge))
+    fs.copyFileSync(projectKnowledge, path.join(root, '.agents/project-knowledge.json'));
+  const runtimeDir = path.join(root, '.agents/orchestration/runtime');
+  fs.mkdirSync(runtimeDir, { recursive: true });
+  const model = fs.readFileSync(path.join(REPO_ROOT, '.agents/orchestration/wf_quick_update/state-model.md'), 'utf8');
+  const template = JSON.parse(/## Runtime state template[\s\S]*?```json\r?\n([\s\S]*?)\r?\n```/.exec(model)[1]);
+  const fresh = id => ({ ...JSON.parse(JSON.stringify(template)), workflow_id: id,
+    metadata: { ...template.metadata, updated_at: '2026-12-19T00:00:00Z' } });
+  for (const id of ['P1_W', 'P1_X']) {
+    fs.mkdirSync(path.join(runtimeDir, `${id}-evidence`), { recursive: true });
+    fs.writeFileSync(path.join(runtimeDir, `${id}.json`), JSON.stringify(fresh(id)));
   }
-  f.put(f.boundary.ref,{...previous,
-    native_owner:hash(Buffer.from(fs.realpathSync.native(f.sessionFile))),artifact_allocation:allocate});
-  f.put(claim.ref,originalClaim);
-  f.state.execution.project_knowledge.outstanding_boundary=pinned;
-  f.state.execution.project_knowledge.dispatch_claim=claim;
-  f.put(f.stateRef,f.state);
-  f.put(parentRef,originalParent);
-  assert.equal(check(prefix+'implementation-report.json'),undefined);
-  f.put(prefix+'implementation-report.json',{});
-  execFileSync('git',['add','-f','--',prefix+'implementation-report.json'],{cwd:f.root});
-  assert.match(check(prefix+'implementation-report.json')?.reason??'',/ignored and untracked/);
-  execFileSync('git',['rm','--cached','-q','--',prefix+'implementation-report.json'],{cwd:f.root});
-  fs.writeFileSync(path.join(f.root,'.git/info/exclude'),'');
-  assert.match(check(prefix+'implementation-report.json')?.reason??'',/ignored and untracked/);
-  f.put(f.boundary.ref,{...previous,artifact_allocation:{...allocate,dispatch_id:'foreign'}});
-  assert.equal(check(scratch+'diagnostic.json')?.block,true);
-  fs.unlinkSync(path.join(f.root,parentRef));
-  assert.equal(check(prefix+'implementation-report.json')?.block,true);
-  assert.equal(main(prefix+'decision.json')?.block,true); // no ignored membership
-  fs.writeFileSync(path.join(f.root,'.git/info/exclude'),'.agents/orchestration/runtime/\n');
-  delete f.state.execution.project_knowledge.dispatch_claim;
-  delete f.state.execution.project_knowledge.outstanding_boundary;
-  f.put(f.stateRef,f.state);
-  assert.equal(main(prefix+'decision.json'),undefined);
+  const sessionRoot = path.join(root, 'sessions');
+  fs.mkdirSync(sessionRoot, { recursive: true });
+  const mainA = path.join(sessionRoot, 'main-a.jsonl');
+  const mainB = path.join(sessionRoot, 'main-b.jsonl');
+  fs.writeFileSync(mainA, '{"type":"session"}\n');
+  fs.writeFileSync(mainB, '{"type":"session"}\n');
+  const runtimeW = path.join(runtimeDir, 'P1_W.json');
+  const runtimeX = path.join(runtimeDir, 'P1_X.json');
+  const beforeW = fs.readFileSync(runtimeW);
+  const beforeX = fs.readFileSync(runtimeX);
+  fs.unlinkSync(mainA);
+  assert.equal(fs.existsSync(mainA), false, 'main A transcript/session file is absent');
+  const zod = (() => {
+    const make = () => {
+      const node = {};
+      for (const name of ['string', 'number', 'boolean', 'array', 'record', 'any', 'unknown',
+        'literal', 'enum', 'nativeEnum', 'bigint', 'date', 'null', 'undefined'])
+        node[name] = () => make();
+      node.object = shape => ({ shape, ...make() });
+      node.union = options => ({ options, ...make() });
+      node.intersection = options => ({ options, ...make() });
+      for (const name of ['regex', 'min', 'max', 'int', 'nonempty', 'optional', 'nullable',
+        'default', 'describe', 'refine', 'transform'])
+        node[name] = () => node;
+      return node;
+    };
+    return make();
+  })();
+  const { default: gate } = await import('../../.omp/extensions/advisor-reconciliation-gate.mjs');
+  const registered = [], hooks = new Map(), events = new Map();
+  gate({ zod, on: (name, callback) => hooks.set(name, callback),
+    events: { on: (name, callback) => events.set(name, callback) },
+    registerTool: tool => registered.push(tool) });
+  const tools = new Map(registered.map(tool => [tool.name, tool]));
+  for (const name of ['inspect', 'submit', 'operation'])
+    assert.ok(tools.has(name), `required main operation tool '${name}' must be registered`);
+  for (const name of ['advisor_checkpoint_bind', 'knowledge_core_bind', 'knowledge_core_release', 'workflow_session_detach'])
+    assert.equal(tools.has(name), false, `binding tool '${name}' must not be registered`);
+  const ctxB = { cwd: root, agent: { kind: 'main' }, sessionManager: { getSessionFile: () => mainB } };
+  t.after(async () => {
+    try { await hooks.get('session_shutdown')?.({}, ctxB); }
+    finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
+  const value = result => result?.details ?? JSON.parse(result?.content?.find(part => part?.type === 'text')?.text);
+  const inspected = await tools.get('inspect').execute('p1-v001-inspect', { workflow_id: 'P1_W' },
+    undefined, () => {}, ctxB);
+  assert.notEqual(inspected?.isError, true, JSON.stringify(inspected));
+  const view = value(inspected);
+  assert.equal(view.workflow_id, 'P1_W');
+  assert.equal(view.revision, hash(beforeW));
+  const operationId = 'P1_W:continuation-1';
+  const submitted = await tools.get('submit').execute('p1-v001-submit', {
+    workflow_id: 'P1_W', expected_revision: view.revision, operation_id: operationId,
+    action: 'bootstrap-publish', payload: {}
+  }, undefined, () => {}, ctxB);
+  assert.notEqual(submitted?.isError, true, JSON.stringify(submitted));
+  const outcome = value(submitted);
+  assert.equal(outcome.status, 'committed');
+  assert.equal(outcome.operation_id, operationId);
+  assert.notEqual(outcome.revision, view.revision);
+  const afterW = fs.readFileSync(runtimeW);
+  assert.equal(hash(afterW), outcome.revision);
+  assert.notEqual(Buffer.compare(afterW, beforeW), 0);
+  assert.deepEqual(fs.readFileSync(runtimeX), beforeX);
+  const reopened = value(await tools.get('inspect').execute('p1-v001-reopen', { workflow_id: 'P1_W' },
+    undefined, () => {}, ctxB));
+  assert.equal(reopened.revision, outcome.revision);
+  const lookup = value(await tools.get('operation').execute('p1-v001-lookup',
+    { operation_id: operationId }, undefined, () => {}, ctxB));
+  assert.equal(lookup.status, 'committed');
+  assert.equal(lookup.revision, outcome.revision);
+  assert.deepEqual(lookup.result, outcome.result);
+  const replay = value(await tools.get('submit').execute('p1-v001-replay', {
+    workflow_id: 'P1_W', expected_revision: view.revision, operation_id: operationId,
+    action: 'bootstrap-publish', payload: {}
+  }, undefined, () => {}, ctxB));
+  assert.equal(replay.revision, outcome.revision);
+  assert.deepEqual(replay.result, outcome.result);
+  assert.deepEqual(fs.readFileSync(runtimeW), afterW);
 });
 
-// Ordinary testers have native admission/start records, but are never delegation parents.
-function ordinaryTesterFixture(t, stage, {legacy = false, alterAllocation = a => a} = {}) {
+test('p1-v002: wrong role, out-of-scope write and unmarked writer are denied with a remedy', t => {
   const f = fixture(t);
-  gitIgnoreRuntime(f);
-  const prefix = '.agents/orchestration/runtime/' + f.workflow + '-evidence/';
-  const did = 'tester-' + stage, token = 'fixture-cycle-' + stage;
-  const names = stage === 'PRE_IMPLEMENT_TESTING'
-    ? ['base-spec-test-manifest.json', 'pre-test-report.md'] : ['test-report.json'];
-  const allocation = alterAllocation({
-    contract: 'knowledge-core-dispatch-artifact-allocation/' + (legacy ? 'v1' : 'v2'),
-    workflow_id: f.workflow, dispatch_id: did, state: stage, role: 'tester',
-    exact_paths: [...names, ...(legacy ? [] : ['cycle-state.json'])].map(n => prefix + n).sort(),
-    scratch_namespace: prefix + 'dispatch-' + hash(Buffer.from(did)) + '/'
+  const guard = createCoreTaskGuard(() => assert.fail('must not claim'));
+  const originalTask = f.event.input.tasks[0].task;
+  const wrongRole = guard.before({
+    ...f.event, toolCallId: 'p1-v002-role',
+    input: { tasks: [{ agent: 'tester', task: originalTask }] }
+  }, f.ctx);
+  assert.equal(wrongRole?.block, true);
+  assert.match(wrongRole.reason, /role|phase|approv|scope|attempt|inspect|correct|amend/i);
+  const unmarked = guard.before({
+    toolName: 'task', toolCallId: 'p1-v002-unmarked',
+    input: { tasks: [{ agent: 'implementer', task: 'edit src/a.py' }] }
+  }, f.ctx);
+  assert.equal(unmarked?.block, true, 'unmarked writer must require an active approved attempt');
+  assert.match(unmarked.reason, /role|phase|approv|scope|attempt|inspect|correct|amend/i);
+  const child = { ...f.ctx, agent: { kind: 'sub', name: 'implementer', id: 'attempt-p1-v002' } };
+  const outside = guard.guardWrite({ toolName: 'edit', input: { path: path.join(f.root, 'src/b.py') } }, child);
+  assert.equal(outside?.block, true, 'edit outside approved allowed_paths must be refused');
+  assert.match(outside.reason, /scope|path|approv|allowed|attempt|inspect|amend/i);
+  const alias = guard.guardWrite({
+    toolName: 'edit',
+    input: { path: 'src/../.agents/orchestration/runtime/wf-test.json' }
+  }, f.ctx);
+  assert.equal(alias?.block, true, 'alias escape into runtime must be refused');
+});
+
+test('p1-v002: non-main host bridge entrypoints and knowledge_operations imports are denied with a remedy', t => {
+  const f = fixture(t);
+  const guard = createCoreTaskGuard(() => assert.fail('must not claim'));
+  const child = { ...f.ctx, agent: { kind: 'sub', name: 'implementer', id: 'attempt-host-bridge' } };
+  const deniedCommands = [
+    'python .agents/scripts/knowledge_runtime.py --host-server',
+    'python .agents/scripts/knowledge_runtime.py --host-operation inspect',
+    'python .agents/scripts/knowledge_runtime.py --host-operation=inspect',
+    "python -c 'import knowledge_operations'",
+    'python -c "from knowledge_operations import main"',
+    'python -c "__import__(\'knowledge_operations\')"',
+    'python -m tester_stage open --workflow-id wf-test',
+    'python .agents/scripts/tester_stage.py close --workflow-id wf-test',
+    'python -m tester_stage abandon --workflow-id wf-test',
+    'python .agents/scripts/knowledge_operations.py --root .',
+    'python .agents/scripts/knowledge_snapshot.py',
+    'python .agents/scripts/knowledge_transition.py',
+    'python .agents/scripts/knowledge_activation.py',
+    'python .agents/scripts/knowledge_recovery_control.py',
+    'python .agents/scripts/knowledge_return_correction.py',
+    'python .agents/scripts/knowledge_finalization.py',
+    'python .agents/scripts/knowledge_worktree.py',
+    'python .agents/scripts/runtime_state_publication.py',
+    'python -m knowledge_operations',
+    'python -m knowledge_runtime --host-server',
+    "PYTHONPATH=. python -c 'import knowledge_snapshot'",
+    'python -c "import tester_stage"',
+    "bash -c 'python .agents/scripts/knowledge_runtime.py --host-server'",
+    "python - <<'EOF'\nimport knowledge_operations\nEOF",
+  ];
+  for (const command of deniedCommands) {
+    const verdict = guard.guardWrite({ toolName: 'bash', input: { command } }, child);
+    assert.equal(verdict?.block, true, command + ' must be denied');
+    assert.match(verdict.reason, /main|request approval|amend scope|correct role|inspect unresolved|remedy/i,
+      'denial must name a remedy: ' + verdict.reason);
+  }
+  for (const tool of ['authorize_scope', 'create_workflow', 'put_evidence', 'inspect', 'submit', 'operation',
+    'tester_stage', 'tester-stage', 'record_decision', 'native_event', 'delegated_writer',
+    'knowledge_dispatch_arm']) {
+    const verdict = guard.guardWrite({ toolName: tool, input: { workflow_id: 'wf-test' } }, child);
+    assert.equal(verdict?.block, true, tool + ' host bridge must be denied');
+    assert.match(verdict.reason, /main host operation|child bridge access/);
+  }
+  const patch = '*** Begin Patch\n*** Update File: .agents/scripts/knowledge_operations.py\n@@\n'
+    + "+text = 'python .agents/scripts/knowledge_runtime.py --host-server'\n"
+    + '+import knowledge_operations\n*** End Patch';
+  assert.equal(bridgeDenied('edit', { path: '.agents/scripts/knowledge_operations.py', input: patch }), false,
+    'an authorized source patch containing host text is not a bridge invocation');
+  assert.equal(bridgeDenied('write', { path: 'docs/operations.md',
+    content: 'python .agents/scripts/knowledge_runtime.py --host-server\nimport knowledge_operations' }), false,
+    'documentation mentioning host text is not a bridge invocation');
+  assert.equal(bridgeDenied('read', { path: '.agents/scripts/knowledge_operations.py',
+    query: '--host-server import knowledge_operations' }), false);
+  assert.equal(bridgeDenied('grep', { pattern: 'from knowledge_operations import', path: '.agents/scripts' }), false);
+  for (const command of [
+    'git diff -- .agents/scripts/knowledge_operations.py',
+    'git commit -m "import knowledge_operations; --host-server"',
+    'rg "from knowledge_operations import" docs .agents/scripts',
+    'echo "python .agents/scripts/knowledge_runtime.py --host-server"',
+    'python .agents/scripts/knowledge_runtime.py --help',
+    'python .agents/scripts/tester_stage.py summary --workflow-id wf-test',
+    "python -c 'print(\"import knowledge_operations\")'",
+    "python -c '# import knowledge_operations\nprint(1)'",
+  ]) {
+    assert.equal(bridgeDenied('bash', { command }), false, command + ' is documentation or read-only inspection');
+  }
+});
+
+test('p1-v004: unknown callbacks and substituted attempts cannot fabricate terminal acceptance', t => {
+  const f = fixture(t);
+  const guard = createCoreTaskGuard(() => assert.fail('must not claim'));
+  const directory = path.join(f.root, '.agents', 'orchestration', 'runtime', f.workflow + '-evidence');
+  fs.mkdirSync(directory, { recursive: true });
+  const terminal = path.join(directory, 'core-lifecycle-' + f.boundary.sha256 + '-terminal.json');
+  const original = Buffer.from(JSON.stringify({
+    contract: 'knowledge-core-native-terminal/v1', child_id: 'actual-child',
+    session_sha256: 'a'.repeat(64), status: 'completed'
+  }) + '\n');
+  fs.writeFileSync(terminal, original);
+  const child = path.join(f.root, 'foreign-child.jsonl');
+  fs.writeFileSync(child, '{}\n');
+  guard.lifecycle({
+    parentToolCallId: 'unknown', index: 0, agent: 'implementer',
+    id: 'foreign-child', sessionFile: child, status: 'completed'
   });
-  f.state.current_state = stage;
-  f.state.active_agent = 'tester';
-  const decision = f.put(prefix + 'tester-entry.json', {
-    contract: 'orchestrator-transition-decision/v1', workflow_id: f.workflow,
-    from_state: 'IMPLEMENTATION', to_state: stage, event: 'fixture-ready', guard: 'fixture-guard'
-  });
-  f.state.history = [{sequence: 1, from_state: 'IMPLEMENTATION', to_state: stage,
-    event: 'fixture-ready', guard: 'fixture-guard', ordinary_decision: decision}];
-  f.state.execution.dispatch_return = {status: 'waiting', cycle_token: token};
-  f.state.execution.stage_clock = {state: stage, returned_at: null};
-  const envelope = {workflow_id: f.workflow, current_state: stage, agent: 'tester', cycle_token: token};
-  f.put(prefix + 'tester-dispatch-envelope.json', envelope);
-  const original = JSON.parse(fs.readFileSync(path.join(f.root, f.boundary.ref), 'utf8'));
-  const boundary = f.put(f.boundary.ref, {...original, dispatch_id: did, state: stage, role: 'tester',
-    entry_sequence: 1, tester_cycle_token: token, artifact_allocation: allocation,
-    native_owner: hash(Buffer.from(fs.realpathSync.native(f.sessionFile)))});
-  const k = f.state.execution.project_knowledge;
-  k.outstanding_boundary = boundary;
+  assert.deepEqual(fs.readFileSync(terminal), original,
+    'an unknown callback must not rewrite retained terminal evidence');
+  assert.equal(fs.readdirSync(directory).filter(name => name.endsWith('-terminal.json')).length, 1);
+});
+
+test('p1-v007: core guard exposes attempt lifecycle without session bind, release or detach authority', t => {
+  const guard = createCoreTaskGuard();
+  for (const name of ['before', 'guardWrite', 'lifecycle']) {
+    assert.equal(typeof guard[name], 'function', `${name} remains available`);
+  }
+  assert.equal(guard.bind, undefined, 'session bind must be removed from the core guard');
+  assert.equal(guard.release, undefined, 'session release must be removed from the core guard');
+  assert.equal(guard.detachProof, undefined, 'session detach proof must be removed from the core guard');
+});
+
+test('p1-v011: completion audit retains terminal checks without session release authority', t => {
+  const f = fixture(t);
+  const guard = createCoreTaskGuard(() => assert.fail('must not claim'));
+  assert.equal(guard.release, undefined, 'session release must not be a completion prerequisite');
+  f.state.current_state = 'CANCELLED';
+  f.state.status = 'cancelled';
+  delete f.state.execution.project_knowledge.outstanding_boundary;
   f.put(f.stateRef, f.state);
-  const guard = createCoreTaskGuard((root, workflow, expected, request) => {
-    assert.equal(expected, hash(fs.readFileSync(path.join(root, f.stateRef))));
-    k.dispatch_claim = JSON.parse(fs.readFileSync(path.join(root, request.ref), 'utf8')).claim;
-    f.put(f.stateRef, f.state);
+  const verdict = guard.before({
+    toolName: 'task', toolCallId: 'p1-v011',
+    input: { tasks: [{ agent: 'implementer', task: 'ordinary work' }] }
+  }, f.ctx);
+  assert.equal(verdict?.block, true, 'unapproved dispatch must not pass through a completed boundary');
+});
+
+test('wrong role in TESTING is diagnosed before tester-open precondition', async t => {
+  const g = await g1ClaimedGate(t, testingArmedSource(t));
+  assert.equal(g.info.boundary.role, 'tester');
+  assert.equal(g.read(g.stateRef).current_state, 'TESTING');
+  const marker = `Assignment\nKNOWLEDGE_CORE_BOUNDARY ${g.info.boundary.dispatch_id} ${g.info.active.sha256}`;
+  const wrongRole = 'implementer';
+  const event = {toolName: 'task', toolCallId: 'wrong-role-testing',
+    input: {tasks: [{agent: wrongRole, task: marker}]}};
+  const verdict = await g.hooks.get('tool_call')(event, g.ctx);
+  assert.equal(verdict?.block, true, 'wrong role with a valid claim must be refused');
+  assert.match(verdict.reason, /role|wrong/i);
+  const valid = {...event, toolCallId: 'correct-role-testing',
+    input: {tasks: [{agent: g.info.boundary.role, task: marker}]}};
+  assert.equal((await g.hooks.get('tool_call')(valid, g.ctx))?.block, undefined,
+    'the unchanged correct dispatch must succeed after reserving the claim');
+  assert.equal(await g.hooks.get('before_subagent_spawn')({parentToolCallId: valid.toolCallId,
+    itemIndex: 0, agent: g.info.boundary.role, invocationKind: 'task'}, g.ctx), undefined);
+});
+
+test('missing marker, wrong role or mixed task fail closed for the bound workflow', async t => {
+  const g = await g1ClaimedGate(t);
+  const info = g.info;
+  const marker = `Assignment\nKNOWLEDGE_CORE_BOUNDARY ${info.boundary.dispatch_id} ${info.active.sha256}`;
+  const unmarked = await g.hooks.get('tool_call')({toolName: 'task', toolCallId: 'unmarked',
+    input: {tasks: [{agent: info.boundary.role, task: 'ordinary work'}]}}, g.ctx);
+  assert.equal(unmarked?.block, true, 'unmarked writer must fail with a valid claim');
+  const wrongRole = info.boundary.role === 'implementer' ? 'tester' : 'implementer';
+  const wrong = await g.hooks.get('tool_call')({toolName: 'task', toolCallId: 'wrong-role',
+    input: {tasks: [{agent: wrongRole, task: marker}]}}, g.ctx);
+  assert.equal(wrong?.block, true, 'wrong role must fail with a valid claim');
+  const mixed = await g.hooks.get('tool_call')({toolName: 'task', toolCallId: 'mixed',
+    input: {tasks: [{agent: info.boundary.role, task: marker},
+      {agent: info.boundary.role, task: marker}]}}, g.ctx);
+  assert.equal(mixed?.block, true, 'mixed/duplicate tasks must fail closed');
+  const valid = await g.hooks.get('tool_call')({toolName: 'task', toolCallId: 'valid-marker',
+    input: {tasks: [{agent: info.boundary.role, task: marker}]}}, g.ctx);
+  assert.equal(valid?.block, undefined, 'valid reservation dispatch must succeed');
+});
+
+test('missing arm and marker cannot bypass bound candidate; wrong marker digest is refused', async t => {
+  const g = await g1ClaimedGate(t);
+  const info = g.info;
+  const wrong = await g.hooks.get('tool_call')({toolName: 'task', toolCallId: 'wrong-digest',
+    input: {tasks: [{agent: info.boundary.role,
+      task: `Assignment\nKNOWLEDGE_CORE_BOUNDARY ${info.boundary.dispatch_id} ${'0'.repeat(64)}`}]}}, g.ctx);
+  assert.equal(wrong?.block, true, 'wrong marker digest must be refused despite a valid claim');
+  assert.match(wrong.reason, /marker|digest|boundary|match/i);
+  const valid = await g.hooks.get('tool_call')({toolName: 'task', toolCallId: 'correct-digest',
+    input: {tasks: [{agent: info.boundary.role,
+      task: `Assignment\nKNOWLEDGE_CORE_BOUNDARY ${info.boundary.dispatch_id} ${info.active.sha256}`}]}}, g.ctx);
+  assert.equal(valid?.block, undefined, 'unchanged correct marker dispatch must succeed');
+});
+
+test('claim publication failure remains blocked', async t => {
+  const g = await g1ArmedGate(t);
+  const info = g.claimPayload();
+  const view = await g.inspect();
+  const holder = holdPublication(path.join(g.root, g.stateRef));
+  let released = false;
+  t.after(() => { if (!released) holder.kill(); });
+  await holder.ready;
+  let result;
+  try {
+    result = await g.tools.get('submit').execute('held-claim', {
+      workflow_id: g.workflow, expected_revision: view.revision,
+      operation_id: `${g.workflow}:held-claim`, action: 'claim', payload: info.payload
+    }, undefined, () => {}, g.ctx);
+  } finally {
+    released = true;
+    await holder.release();
+  }
+  assert.equal(result?.isError, true, 'claim must not commit while publication guard is held');
+  const after = await g.inspect();
+  assert.deepEqual(after.attempts, []);
+  assert.equal(after.revision, view.revision);
+});
+
+test('core task consumes one claim independent of advisor ledger', async t => {
+  const g = await g1ArmedGate(t);
+  const info = g.claimPayload();
+  const view = await g.inspect();
+  const operationId = `${g.workflow}:single-claim`;
+  const first = await g.submit('claim', info.payload, operationId, view.revision);
+  assert.notEqual(first.response?.isError, true, JSON.stringify(first.response));
+  assert.equal(first.value.result.outcome, 'claimed');
+  const replay = await g.submit('claim', info.payload, operationId, view.revision);
+  assert.notEqual(replay.response?.isError, true, JSON.stringify(replay.response));
+  assert.deepEqual(replay.value.result, first.value.result);
+  const after = await g.inspect();
+  assert.equal(after.attempts.length, 1);
+});
+
+test('retired_profile: every retired pin is rejected before claim exactly like an unknown identity', async t => {
+  const RETIRED_PROFILES = ['knowledge-core/b1-v1', 'knowledge-core/b2-v1',
+    'knowledge-core/b3-v1', 'knowledge-core/b4-v1', 'knowledge-core/flex-v1'];
+  const REASON = 'unsupported explicit core contract profile; compatible reader required';
+  const g = await g1ArmedGate(t);
+  const state = g.read(g.stateRef);
+  const k = state.execution.project_knowledge;
+  const saved = structuredClone(k);
+  const evidenceDir = path.join(g.root, `.agents/orchestration/runtime/${g.workflow}-evidence`);
+  const inventory = () => fs.readdirSync(evidenceDir).sort();
+  const rows = ['unknown', ...RETIRED_PROFILES].map(profile =>
+    [profile + ' bare', {contract_profile: profile}]);
+  rows.push(['b3 retry accounting', {contract_profile: 'knowledge-core/b3-v1', retry_policy: {}}]);
+  rows.push(['b4 populated window', {contract_profile: 'knowledge-core/b4-v1', retry_policy: {},
+    plan_control_window: {ref: `.agents/orchestration/runtime/${g.workflow}-evidence/window.json`,
+      sha256: 'a'.repeat(64)}}]);
+  rows.push(['flex-v1 open record', {contract_profile: 'knowledge-core/flex-v1',
+    tester_open: {ref: `.agents/orchestration/runtime/${g.workflow}-evidence/open.json`,
+      sha256: 'a'.repeat(64)}}]);
+  const initialClaims = () => inventory().filter(name => /claim|request|admission/.test(name));
+  const baselineClaims = initialClaims();
+  let control, controlBytes;
+  for (const [label, fields] of rows) {
+    for (const key of Object.keys(k)) delete k[key];
+    Object.assign(k, structuredClone(saved), fields);
+    g.write(g.stateRef, state);
+    const before = fs.readFileSync(path.join(g.root, g.stateRef));
+    const files = inventory();
+    const inspected = await g.tools.get('inspect').execute('retired-profile-inspect',
+      {workflow_id: g.workflow}, undefined, () => {}, g.ctx);
+    assert.equal(inspected?.isError, true, `${label} must be rejected before claim`);
+    const detail = g1ToolValue(inspected);
+    const text = detail.message ?? detail.code ?? JSON.stringify(detail);
+    assert.match(text, new RegExp(REASON, 'i'), label);
+    if (control === undefined) { control = structuredClone(detail); controlBytes = before; }
+    assert.deepEqual(detail, control, `${label} refusal must match unknown control exactly`);
+    assert.deepEqual(fs.readFileSync(path.join(g.root, g.stateRef)), before,
+      `${label} must leave runtime bytes unchanged`);
+    const persisted = JSON.parse(before).execution.project_knowledge;
+    assert.equal('dispatch_claim' in persisted, false, label);
+    assert.equal('correction_claim' in persisted, false, label);
+    assert.equal('admission' in persisted, false, label);
+    assert.deepEqual(inventory(), files, `${label} must not create evidence files`);
+    assert.deepEqual(initialClaims(), baselineClaims, `${label} must not create claim or admission files`);
+  }
+  assert.ok(controlBytes);
+});
+
+test('unprofiled guard refuses retry accounting before claim', async t => {
+  const g = await g1ArmedGate(t);
+  const state = g.read(g.stateRef);
+  state.execution.project_knowledge.retry_policy = {
+    contract: 'knowledge-core-retry-policy/v2', workflow_id: g.workflow,
+    workflow_name: state.workflow_name, knowledge_policy: state.execution.project_knowledge.policy,
+    effective: {max_execution_attempts: 2}};
+  g.write(g.stateRef, state);
+  const info = g.claimPayload();
+  const inspected = await g.tools.get('inspect').execute('unprofiled-retry-inspect',
+    {workflow_id: g.workflow}, undefined, () => {}, g.ctx);
+  if (inspected?.isError) {
+    assert.match(g1ToolValue(inspected).message ?? JSON.stringify(g1ToolValue(inspected)),
+      /retry|S profile|profile/i);
+    return;
+  }
+  const view = g1ToolValue(inspected);
+  const result = await g.submit('claim', info.payload, `${g.workflow}:unprofiled-retry`, view.revision);
+  assert.equal(result.response?.isError, true);
+  assert.match(g1ToolValue(result.response).message ?? JSON.stringify(g1ToolValue(result.response)),
+    /retry|S profile|profile/i);
+});
+
+test('unprofiled lane never admits tester-retirement evidence', async t => {
+  const g = await g1ArmedGate(t);
+  const state = g.read(g.stateRef);
+  state.execution.project_knowledge.tester_open = {ref: '.agents/orchestration/runtime/x.json', sha256: 'a'.repeat(64)};
+  g.write(g.stateRef, state);
+  const info = g.claimPayload();
+  const inspected = await g.tools.get('inspect').execute('unprofiled-retirement-inspect',
+    {workflow_id: g.workflow}, undefined, () => {}, g.ctx);
+  if (inspected?.isError) {
+    assert.match(g1ToolValue(inspected).message ?? JSON.stringify(g1ToolValue(inspected)),
+      /tester|retirement|S profile|profile/i);
+    return;
+  }
+  const view = g1ToolValue(inspected);
+  const result = await g.submit('claim', info.payload, `${g.workflow}:unprofiled-retirement`, view.revision);
+  assert.equal(result.response?.isError, true);
+  assert.match(g1ToolValue(result.response).message ?? JSON.stringify(g1ToolValue(result.response)),
+    /tester|retirement|S profile|profile/i);
+});
+
+test('operator recovery command and records are agent-refused but compile-only call is not', async t => {
+  const g = await g1ArmedGate(t);
+  const script = path.join(REPO_ROOT, '.agents/scripts/knowledge_operator_recovery.py');
+  const statePath = path.join(g.root, g.stateRef);
+  const before = fs.readFileSync(statePath);
+  const diagnosed = cp.spawnSync(g1Python, [script, '--root', g.root, '--workflow-id', g.workflow],
+    {cwd: g.root, encoding: 'utf8', timeout: 60000});
+  assert.equal(diagnosed.status, 0, diagnosed.stderr);
+  assert.equal(JSON.parse(diagnosed.stdout).transition_authorized, false);
+  assert.deepEqual(fs.readFileSync(statePath), before);
+  const compile = await g.hooks.get('tool_call')({toolName: 'bash',
+    input: {command: `python -m py_compile ${script}`}}, g.ctx);
+  assert.equal(compile?.block, undefined, 'compile-only inspection remains usable');
+  const record = `.agents/orchestration/runtime/${g.workflow}-evidence/core-operator-retirement-${'a'.repeat(64)}.json`;
+  const write = await g.hooks.get('tool_call')({toolName: 'write', input: {path: record}}, g.ctx);
+  assert.equal(write?.block, true, 'direct operator record write must be agent-refused');
+});
+
+test('F04 bound runtime artifacts require exact claimed dispatch allocation', async t => {
+  const g = await g1ArmedGate(t);
+  const runtimeArtifact = `.agents/orchestration/runtime/${g.workflow}-evidence/unallocated-write.md`;
+  const direct = await g.hooks.get('tool_call')({toolName: 'write', input: {path: runtimeArtifact}}, g.ctx);
+  assert.equal(direct?.block, true, 'runtime artifact write outside exact claimed allocation must be refused');
+  assert.match(direct.reason, /role|scope|allocation|runtime|approved/i);
+});
+
+test('VP-030 conflicting lifecycle events preserve native records', async t => {
+  const g = await g1ArmedGate(t);
+  const info = g.claimPayload();
+  const view = await g.inspect();
+  const claimed = await g.submit('claim', info.payload, `${g.workflow}:vp030-claim`, view.revision);
+  assert.notEqual(claimed.response?.isError, true, JSON.stringify(claimed.response));
+  const boundary = info.boundary;
+  const toolCallId = 'vp030-call';
+  const taskEvent = {toolName: 'task', toolCallId, input: {tasks: [{agent: boundary.role,
+    task: `Assignment\nKNOWLEDGE_CORE_BOUNDARY ${boundary.dispatch_id} ${info.active.sha256}`}]}};
+  assert.notEqual((await g.hooks.get('tool_call')(taskEvent, g.ctx))?.block, true);
+  assert.equal(await g.hooks.get('before_subagent_spawn')({
+    parentToolCallId: toolCallId, itemIndex: 0, agent: boundary.role, invocationKind: 'task'
+  }, g.ctx), undefined);
+  const dir = path.join(g.root, `.agents/orchestration/runtime/${g.workflow}-evidence`);
+  const startedRef = path.join(dir, `core-lifecycle-${info.active.sha256}-started.json`);
+  const terminalRef = path.join(dir, `core-lifecycle-${info.active.sha256}-terminal.json`);
+  const childSession = path.join(g.sessions, 'vp030-child.jsonl');
+  fs.writeFileSync(childSession, '{"type":"session"}\n');
+  const started = {parentToolCallId: toolCallId, index: 0, agent: boundary.role,
+    id: 'vp030-child', sessionFile: childSession, status: 'started'};
+  await g.events.get('task:subagent:lifecycle')(started);
+  const startedBytes = fs.readFileSync(startedRef);
+  await g.events.get('task:subagent:lifecycle')({...started, status: 'completed'});
+  const terminalBytes = fs.readFileSync(terminalRef);
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  try {
+    await g.events.get('task:subagent:lifecycle')({...started, id: 'foreign-child', status: 'completed'});
+    await g.events.get('task:subagent:lifecycle')({...started, status: 'started'});
+  } finally {
+    console.warn = originalWarn;
+  }
+  assert.deepEqual(fs.readFileSync(terminalRef), terminalBytes,
+    'conflicting lifecycle event must preserve terminal evidence');
+  assert.deepEqual(fs.readFileSync(startedRef), startedBytes,
+    'start after terminal must not rewrite original start evidence');
+});
+
+test('native started parent permits scoped nested delegation and records a delegated-writer receipt', async t => {
+  const g = await g1ClaimedGate(t);
+  const {info} = g;
+  const boundary = info.boundary;
+  assert.equal(boundary.role, 'implementer');
+  const toolCallId = 'delegated-parent-call';
+  const marker = `Assignment\nKNOWLEDGE_CORE_BOUNDARY ${boundary.dispatch_id} ${info.active.sha256}`;
+  const taskEvent = {toolName: 'task', toolCallId,
+    input: {tasks: [{agent: 'implementer', task: marker}]}};
+  assert.notEqual((await g.hooks.get('tool_call')(taskEvent, g.ctx))?.block, true);
+  assert.equal(await g.hooks.get('before_subagent_spawn')({
+    parentToolCallId: toolCallId, itemIndex: 0, agent: 'implementer', invocationKind: 'task'
+  }, g.ctx), undefined);
+  const parentSession = path.join(g.sessions, 'delegated-parent.jsonl');
+  const workerSession = path.join(g.sessions, 'delegated-worker.jsonl');
+  fs.writeFileSync(parentSession, '{"type":"session"}\n');
+  fs.writeFileSync(workerSession, '{"type":"session"}\n');
+  const parentId = 'delegated-parent';
+  const startedParent = {parentToolCallId: toolCallId, index: 0, agent: 'implementer',
+    id: parentId, sessionFile: parentSession, status: 'started'};
+  await g.events.get('task:subagent:lifecycle')(startedParent);
+  const dir = path.join(g.root, `.agents/orchestration/runtime/${g.workflow}-evidence`);
+  assert.equal(fs.existsSync(path.join(dir, 'core-parent-live.json')), true);
+  const parentAgent = {kind: 'sub', depth: 1, name: 'implementer', id: parentId};
+  const allowed = [boundary.allowed_paths[0]];
+  const envelope = {delegation_id: 'worker1', parent: {id: parentId, role: 'implementer'},
+    child: {role: 'worker'}, runtime_state_ref: g.stateRef,
+    mutation_boundary: {write_intent: 'production', ownership: 'approved_production',
+      baseline_required: true, workspace_baseline_ref: boundary.baseline.ref,
+      allowed_paths: allowed}};
+  assert.equal(coreNestedReason(g.root, parentAgent, parentSession, envelope), undefined);
+  const outOfScope = {...envelope, delegation_id: 'worker2',
+    mutation_boundary: {...envelope.mutation_boundary,
+      allowed_paths: ['.agents/not-parent-allowed.json']}};
+  assert.match(coreNestedReason(g.root, parentAgent, parentSession, outOfScope) ?? '',
+    /scope|path|allowed|parent/i);
+  const childId = `${parentId}.worker1`;
+  const nested = await reserveCoreWriter(g.root, parentAgent, parentSession, envelope,
+    childId, 'nested-call', 0);
+  assert.ok(path.isAbsolute(nested));
+  assert.notEqual(nested, g.root);
+  const nestedFile = path.join(nested, allowed[0]);
+  fs.mkdirSync(path.dirname(nestedFile), {recursive: true});
+  fs.writeFileSync(nestedFile, 'delegated write\n');
+  assert.equal(fs.readFileSync(nestedFile, 'utf8'), 'delegated write\n');
+  const workerStarted = {id: childId, parentToolCallId: 'nested-call', index: 0,
+    agent: 'worker', sessionFile: workerSession, status: 'started'};
+  assert.equal(await releaseCoreWriter(g.root, workerStarted), false);
+  assert.equal(await releaseCoreWriter(g.root, {...workerStarted, status: 'completed'}), true);
+  const markerName = fs.readdirSync(dir).find(name => /^core-writer-[a-f0-9]{64}\.json$/.test(name));
+  assert.ok(markerName, 'delegated writer reservation marker must exist');
+  const markerHash = hash(fs.readFileSync(path.join(dir, markerName)));
+  const receipt = JSON.parse(fs.readFileSync(
+    path.join(dir, `core-writer-terminal-${markerHash}.json`), 'utf8'));
+  assert.equal(receipt.status, 'completed');
+  assert.equal(receipt.reservation.child_id, childId);
+  assert.equal(receipt.handback.disposition, 'integrated');
+  assert.equal(fs.existsSync(path.join(dir, 'core-delegated-writer-live.json')), false,
+    'completed receipt releases the live delegated-writer marker');
+});
+
+test('ordinary implementer nested task and spawn remain admitted for none and support artifacts', async t => {
+  const g = await g1ClaimedGate(t);
+  const boundary = g.info.boundary;
+  assert.equal(boundary.role, 'implementer');
+  const toolCallId = 'ordinary-nested-parent-call';
+  const marker = `Assignment\nKNOWLEDGE_CORE_BOUNDARY ${boundary.dispatch_id} ${g.info.active.sha256}`;
+  const taskEvent = {toolName: 'task', toolCallId,
+    input: {tasks: [{agent: 'implementer', task: marker}]}};
+  assert.notEqual((await g.hooks.get('tool_call')(taskEvent, g.ctx))?.block, true);
+  assert.equal(await g.hooks.get('before_subagent_spawn')({
+    parentToolCallId: toolCallId, itemIndex: 0, agent: 'implementer', invocationKind: 'task'
+  }, g.ctx), undefined);
+  const parentSession = path.join(g.sessions, 'ordinary-parent.jsonl');
+  fs.writeFileSync(parentSession, '{"type":"session"}\n');
+  const parentId = 'ordinary-parent';
+  await g.events.get('task:subagent:lifecycle')({parentToolCallId: toolCallId, index: 0,
+    agent: 'implementer', id: parentId, sessionFile: parentSession, status: 'started'});
+  const parentAgent = {kind: 'sub', depth: 1, name: 'implementer', id: parentId};
+  const parentCtx = {cwd: g.root, agent: parentAgent,
+    sessionManager: {getSessionFile: () => parentSession}};
+  const nestedControl = (name, intent) => {
+    const mutation = intent === 'none'
+      ? {ownership: 'workspace_write', write_intent: 'none', baseline_required: false, allowed_paths: []}
+      : {ownership: 'workspace_write', write_intent: 'support_artifacts', baseline_required: true,
+         workspace_baseline_ref: g.stateRef,
+         allowed_paths: ['.agents/orchestration/runtime/nested-support/' + name]};
+    const envelope = {protocol: 'nested-delegation/v1', delegation_id: name,
+      parent: {id: parentId, role: 'implementer'}, child: {role: 'explorer'},
+      source: {kind: 'request', reference: 'ordinary nested control'},
+      context: {repository_root: g.root, requirements: ['bounded repository inspection'],
+        artifact_refs: [g.stateRef]},
+      mutation_boundary: mutation, handoff: {context_preflight: true, evidence_refs: true}};
+    return {envelope, item: {name, agent: 'explorer',
+      solutionSpace: 'Bounded repository inspection and exact evidence',
+      task: ['Assignment', 'References', 'Scope and constraints', 'Completion and verification', 'Handoff',
+        ENVELOPE_BEGIN, JSON.stringify(envelope), ENVELOPE_END].join('\n')}};
+  };
+  for (const intent of ['none', 'support_artifacts']) {
+    const name = 'control-' + intent.replace('_', '-');
+    const {envelope, item} = nestedControl(name, intent);
+    assert.equal(coreNestedReason(g.root, parentAgent, parentSession, envelope), undefined,
+      intent + ' must remain allowed for an ordinary implementer');
+    const callId = 'ordinary-nested-' + intent;
+    const ng = nestedGuardHarness();
+    assert.equal(ng.toolCall({toolName: 'task', toolCallId: callId,
+      input: {context: 'shared ordinary context', tasks: [item]}}, parentCtx), undefined,
+      intent + ' nested task must pass for an ordinary implementer');
+    assert.equal(await ng.beforeSpawn({agent: 'explorer', invocationKind: 'task',
+      spawnKey: nestedChildId(parentId, name), parentToolCallId: callId, itemIndex: 0}, parentCtx), undefined,
+      intent + ' nested spawn must pass for an ordinary implementer');
+    assert.equal(await g.hooks.get('tool_call')({toolName: 'task', toolCallId: 'gate-' + intent,
+      input: {context: 'shared ordinary context', tasks: [item]}}, parentCtx), undefined,
+      intent + ' core task hook must admit an ordinary implementer');
+    assert.equal(await g.hooks.get('before_subagent_spawn')({parentToolCallId: 'gate-' + intent,
+      itemIndex: 0, agent: 'explorer', invocationKind: 'task'}, parentCtx), undefined,
+      intent + ' core spawn hook must admit an ordinary implementer');
+  }
+});
+
+test('explicit S profile accepted by the native guard only with its typed v2 retry pin and S-only fields', async t => {
+  const g = await g1ArmedGate(t, sArmedSource(t, 'pre', 's_armed_implementation'));
+  enableSRollout(g);
+  const state = g.read(g.stateRef);
+  const k = state.execution.project_knowledge;
+  assert.equal(k.contract_profile, 'knowledge-core/flex-v2');
+  const saved = structuredClone(k);
+  const boundary = g.claimPayload();
+  const rows = [
+    ['non-object retry policy', {retry_policy: 'v2'}, /retry/i],
+    ['malformed retry policy ref', {retry_policy_ref: {ref: 'rel.json', sha256: 'a'.repeat(64)}}, /retry|pointer|policy/i],
+    ['malformed retry extension', {retry_extensions: [{ref: 'rel.json', sha256: 'a'.repeat(64)}]}, /retry|pointer|extension/i],
+    ['malformed correction head', {correction_head: {ref: 'rel.json', sha256: 'a'.repeat(64)}}, /correction|pointer|head/i],
+    ['deferred obligations without head', {deferred_obligations: []}, /deferred|correction/i],
+  ];
+  for (const [label, fields, pattern] of rows) {
+    for (const key of Object.keys(k)) delete k[key];
+    Object.assign(k, structuredClone(saved), fields);
+    g.write(g.stateRef, state);
+    const before = fs.readFileSync(path.join(g.root, g.stateRef));
+    const inspected = await g.tools.get('inspect').execute('s-profile-inspect',
+      {workflow_id: g.workflow}, undefined, () => {}, g.ctx);
+    let detail;
+    if (inspected?.isError) detail = g1ToolValue(inspected);
+    else {
+      const view = g1ToolValue(inspected);
+      const result = await g.submit('claim', boundary.payload,
+        `${g.workflow}:bad-s-${crypto.randomUUID().slice(0, 8)}`, view.revision);
+      assert.equal(result.response?.isError, true, `${label} must refuse claim`);
+      detail = g1ToolValue(result.response);
+    }
+    assert.match(detail.message ?? JSON.stringify(detail), pattern, label);
+    const afterState = JSON.parse(fs.readFileSync(path.join(g.root, g.stateRef), 'utf8'));
+    const beforeState = JSON.parse(before);
+    delete afterState.operation_head; delete beforeState.operation_head;
+    assert.deepEqual(afterState, beforeState, `${label} must leave business state unchanged`);
+    assert.equal('dispatch_claim' in afterState.execution.project_knowledge, false, label);
+  }
+  for (const key of Object.keys(k)) delete k[key];
+  Object.assign(k, structuredClone(saved));
+  g.write(g.stateRef, state);
+  const accepted = await g.submit('claim', boundary.payload,
+    `${g.workflow}:typed-s-claim`, (await g.inspect()).revision);
+  assert.notEqual(accepted.response?.isError, true, JSON.stringify(accepted.response));
+  assert.equal(accepted.value.result.outcome, 'claimed');
+});
+
+for (const [stage, capture] of [['PRE_IMPLEMENT_TESTING', 's_armed_pre_implement_testing'],
+  ['TESTING', 's_armed_testing']]) {
+  test(`tester_guard VP-001 ${stage} ordinary native lifecycle grants only its phase allocation`, async t => {
+    const g = await sClaimedGate(t, 'pre', capture);
+    const boundary = g.info.boundary;
+    assert.equal(boundary.role, 'tester');
+    const marker = `Assignment\nKNOWLEDGE_CORE_BOUNDARY ${boundary.dispatch_id} ${g.info.active.sha256}`;
+    const toolCallId = `tester-${stage}`;
+    assert.notEqual((await g.hooks.get('tool_call')({toolName: 'task', toolCallId,
+      input: {tasks: [{agent: 'tester', task: marker}]}}, g.ctx))?.block, true);
+    assert.equal(await g.hooks.get('before_subagent_spawn')({
+      parentToolCallId: toolCallId, itemIndex: 0, agent: 'tester', invocationKind: 'task'
+    }, g.ctx), undefined);
+    const childSession = path.join(g.sessions, `tester-${stage}.jsonl`);
+    fs.writeFileSync(childSession, '{"type":"session"}\n');
+    const started = {parentToolCallId: toolCallId, index: 0, agent: 'tester',
+      id: `tester-${stage}`, sessionFile: childSession, status: 'started'};
+    await g.events.get('task:subagent:lifecycle')(started);
+    const childCtx = {...g.ctx, agent: {kind: 'sub', depth: 1, id: started.id, name: 'tester'},
+      sessionManager: {getSessionFile: () => childSession}};
+    const allowed = boundary.allowed_paths[0];
+    assert.equal((await g.hooks.get('tool_call')({toolName: 'write',
+      input: {path: allowed}}, childCtx))?.block, undefined, 'allocated tester write must succeed');
+    const forbidden = await g.hooks.get('tool_call')({toolName: 'edit',
+      input: {path: 'src/forbidden.py'}}, childCtx);
+    assert.equal(forbidden?.block, true, 'tester write outside phase allocation must be refused');
+    assert.match(forbidden.reason, /scope|path|allocation|writer|role/i);
+    const bash = await g.hooks.get('tool_call')({toolName: 'bash',
+      input: {command: 'echo forbidden'}}, childCtx);
+    assert.equal(bash?.block, true);
+    const nestedEnvelope = {delegation_id: 'worker1', parent: {id: started.id, role: 'tester'},
+      child: {role: 'worker'}, runtime_state_ref: g.stateRef,
+      mutation_boundary: {write_intent: 'production', ownership: 'approved_production',
+        baseline_required: true, workspace_baseline_ref: boundary.baseline.ref,
+        allowed_paths: [boundary.allowed_paths[0]]}};
+    const nestedReason = coreNestedReason(g.root, {kind: 'sub', depth: 1, name: 'tester',
+      id: started.id}, childSession, nestedEnvelope);
+    assert.ok(nestedReason, 'tester cannot delegate nested work');
+    assert.match(nestedReason, /scope|implementer|delegated|role|writer|parent/i);
   });
-  const event = {toolName: 'task', toolCallId: 'ordinary-tester-call',
-    input: {tasks: [{agent: 'tester', task: 'KNOWLEDGE_CORE_BOUNDARY ' + did + ' ' + boundary.sha256}]}};
-  assert.equal(guard.before(event, f.ctx), undefined, 'ordinary tester admission');
-  const sessionFile = path.join(f.root, 'ordinary-tester.jsonl');
-  fs.writeFileSync(sessionFile, '{}\n');
-  const native = {parentToolCallId: event.toolCallId, index: 0, agent: 'tester',
-    id: 'ordinary-tester', sessionFile};
-  const child = {...f.ctx, agent: {kind: 'sub', depth: 1, id: native.id, name: 'tester'},
-    sessionManager: {getSessionFile: () => sessionFile}};
-  const lifecycle = phase => prefix + 'core-lifecycle-' + boundary.sha256 + '-' + phase + '.json';
-  const check = (ref, ctx = child, toolName = 'write') => guard.guardWrite({toolName, input: {path: ref}}, ctx);
-  return {...f, k, guard, prefix, boundary, allocation, names, native, child, check, lifecycle, envelope};
 }
 
-for (const stage of ['PRE_IMPLEMENT_TESTING', 'TESTING']) {
-  test(`tester_guard VP-001 ${stage} ordinary native lifecycle grants only its phase allocation`, t => {
-    const f = ordinaryTesterFixture(t, stage);
-    const report = f.prefix + f.names.at(-1);
-    assert.equal(f.check(report)?.block, true, 'no authority before native start');
-    f.guard.lifecycle({...f.native, status: 'started'});
-    assert.ok(fs.existsSync(path.join(f.root, f.lifecycle('started'))));
-    assert.equal(fs.existsSync(path.join(f.root, f.prefix + 'core-parent-live.json')), false,
-      'tester must not acquire delegation-parent authority');
-    for (const name of [...f.names, 'cycle-state.json']) {
-      for (const tool of ['write', 'edit'])
-        assert.equal(f.check(f.prefix + name, f.child, tool), undefined, tool + ' ' + name);
-    }
-    for (const name of ['raw-return.json', 'stdout.log'])
-      assert.equal(f.check(f.allocation.scratch_namespace + name), undefined, 'own scratch ' + name);
-    for (const ref of [
-      f.prefix + 'raw-return.json', f.prefix + 'stdout.log', f.prefix + 'ordinary-evidence.json',
-      f.prefix + (stage === 'TESTING' ? 'pre-test-report.md' : 'test-report.json'),
-      f.prefix + 'dispatch-other/stdout.log', '.agents/orchestration/runtime/wf-other-evidence/test-report.json',
-      '.agents/orchestration/runtime/wf-other-evidence/dispatch-other/stdout.log',
-      f.stateRef, f.bindingRef, LEGACY_BINDING, LEGACY_LEASE,
-      f.prefix + 'core-parent-live.json', f.lifecycle('started'), f.prefix + 'core-transition-forged.json'
-    ]) assert.equal(f.check(ref)?.block, true, 'refuse ' + ref);
-    for (const agent of [
-      {...f.child.agent, id: 'foreign'}, {...f.child.agent, name: 'implementer'},
-      {...f.child.agent, depth: 2}, {...f.child.agent, depth: 0},
-      {...f.child.agent, id: f.child.agent.id + '.nested', parentId: f.child.agent.id, depth: 2}
-    ]) assert.equal(f.check(report, {...f.child, agent})?.block, true, JSON.stringify(agent));
-    assert.equal(f.check(report, {...f.child, sessionManager: f.ctx.sessionManager})?.block, true,
-      'matching child ID cannot substitute another session');
-    const baseline = structuredClone(f.state);
-    for (const [label, alter] of [
-      ['wrong stage', s => {s.current_state = 'IMPLEMENTATION';}],
-      ['wrong active role', s => {s.active_agent = 'implementer';}],
-      ['changed entry', s => {s.history.push({...s.history[0], sequence: 2});}],
-      ['wrong ordinary entry', s => {s.history[0].guard = 'foreign';}],
-      ['stale cycle', s => {s.execution.dispatch_return.cycle_token = 'next-cycle';}],
-      ['ended stage', s => {s.execution.stage_clock.returned_at = '2026-12-17T00:00:00Z';}],
-      ['delivered', s => {s.execution.dispatch_return.last_verdict = 'delivered';}],
-      ['not waiting', s => {s.execution.dispatch_return.status = 'received';}],
-      ['foreign claim', s => {s.execution.project_knowledge.dispatch_claim =
-        f.put(f.prefix + 'foreign-claim.json', {contract: 'knowledge-core-dispatch-claim/v1',
-          workflow_id: f.workflow, boundary: f.boundary, dispatch_id: 'other', intent_digest: 'a'.repeat(64)});}],
-      ['cleared claim', s => {delete s.execution.project_knowledge.dispatch_claim;}],
-      ['cleared boundary', s => {delete s.execution.project_knowledge.outstanding_boundary;}],
-      ['terminal workflow', s => {s.current_state = 'DONE'; s.status = 'completed';}]
-    ]) {
-      const state = structuredClone(baseline);
-      alter(state);
-      f.put(f.stateRef, state);
-      assert.equal(f.check(report)?.block, true, label);
-    }
-    const rolled = structuredClone(baseline);
-    rolled.execution.dispatch_return.cycle_token = 'next-cycle';
-    f.put(f.stateRef, rolled);
-    f.put(f.prefix + 'tester-dispatch-envelope.json', {...f.envelope, cycle_token: 'next-cycle'});
-    assert.equal(f.check(report)?.block, true, 'old started boundary cannot acquire a coherent new cycle');
-    f.put(f.stateRef, baseline);
-    f.put(f.prefix + 'tester-dispatch-envelope.json', {...f.envelope, cycle_token: 'stale-envelope'});
-    assert.equal(f.check(report)?.block, true, 'stale envelope');
-    f.put(f.prefix + 'tester-dispatch-envelope.json', f.envelope);
-    f.put(f.lifecycle('vetoed'), {contract: 'knowledge-core-native-veto/v1'});
-    assert.equal(f.check(report)?.block, true, 'vetoed dispatch');
-    fs.unlinkSync(path.join(f.root, f.lifecycle('vetoed')));
-    assert.equal(f.check(report), undefined, 'restored live fixture remains authorized');
-    f.guard.lifecycle({...f.native, status: 'completed'});
-    assert.equal(JSON.parse(fs.readFileSync(path.join(f.root, f.lifecycle('terminal')), 'utf8')).status, 'completed');
-    assert.equal(f.check(report)?.block, true, 'completed child loses allocation');
-    assert.equal(f.check(f.allocation.scratch_namespace + 'stdout.log')?.block, true, 'terminal scratch');
-  });
+test('tester_guard VP-003 correction retains scoped writes and forbids nested execution without a linked worktree', async t => {
+  const g = await sCorrectionGate(t);
+  const boundary = g.info.boundary;
+  assert.equal(boundary.role, 'tester');
+  const marker = `Assignment\nKNOWLEDGE_CORE_CORRECTION ${boundary.parent_dispatch_id} ${boundary.index} ${g.info.active.sha256}`;
+  const toolCallId = 'correction-tester-call';
+  assert.notEqual((await g.hooks.get('tool_call')({toolName: 'task', toolCallId,
+    input: {tasks: [{agent: 'tester', task: marker}]}}, g.ctx))?.block, true);
+  assert.equal(await g.hooks.get('before_subagent_spawn')({
+    parentToolCallId: toolCallId, itemIndex: 0, agent: 'tester', invocationKind: 'task'
+  }, g.ctx), undefined);
+  const childSession = path.join(g.sessions, 'correction-child.jsonl');
+  fs.writeFileSync(childSession, '{"type":"session"}\n');
+  const started = {parentToolCallId: toolCallId, index: 0, agent: 'tester',
+    id: 'correction-child', sessionFile: childSession, status: 'started'};
+  await g.events.get('task:subagent:lifecycle')(started);
+  const childCtx = {...g.ctx, agent: {kind: 'sub', depth: 1, id: started.id, name: 'tester'},
+    sessionManager: {getSessionFile: () => childSession}};
+  const allowed = boundary.allowed_paths[0];
+  assert.equal((await g.hooks.get('tool_call')({toolName: 'write',
+    input: {path: allowed}}, childCtx))?.block, undefined, 'correction artifact write must succeed');
+  assert.equal((await g.hooks.get('tool_call')({toolName: 'edit',
+    input: {path: 'src/a.py'}}, childCtx))?.block, true, 'write outside correction scope must fail');
+  assert.equal((await g.hooks.get('tool_call')({toolName: 'bash',
+    input: {command: 'echo forbidden'}}, childCtx))?.block, true);
+  const nestedEnvelope = {delegation_id: 'worker1', parent: {id: started.id, role: 'tester'},
+    child: {role: 'worker'}, runtime_state_ref: g.stateRef,
+    mutation_boundary: {write_intent: 'production', ownership: 'approved_production',
+      baseline_required: true, workspace_baseline_ref: boundary.baseline.ref,
+      allowed_paths: [boundary.allowed_paths[0]]}};
+  const nestedReason = coreNestedReason(g.root, {kind: 'sub', depth: 1, name: 'tester',
+    id: started.id}, childSession, nestedEnvelope);
+  assert.ok(nestedReason, 'nested execution without a linked worktree must be refused');
+  assert.match(nestedReason, /scope|implementer|delegated|role|writer|parent/i);
+  await g.events.get('task:subagent:lifecycle')({...started, status: 'completed'});
+  const terminal = fs.readFileSync(path.join(g.root,
+    `.agents/orchestration/runtime/${g.workflow}-evidence/core-lifecycle-${g.info.active.sha256}-terminal.json`));
+  await g.events.get('task:subagent:lifecycle')({...started, status: 'completed'});
+  assert.deepEqual(fs.readFileSync(path.join(g.root,
+    `.agents/orchestration/runtime/${g.workflow}-evidence/core-lifecycle-${g.info.active.sha256}-terminal.json`)),
+  terminal, 'correction lifecycle replay must retain the original terminal evidence');
+});
 
-  test(`tester_guard VP-002 ${stage} retained v1 grants original outputs but never sidecar`, t => {
-    const f = ordinaryTesterFixture(t, stage, {legacy: true});
-    f.guard.lifecycle({...f.native, status: 'started'});
-    for (const name of f.names) assert.equal(f.check(f.prefix + name), undefined, name);
-    assert.equal(f.check(f.allocation.scratch_namespace + 'raw-return.json'), undefined);
-    assert.match(f.check(f.prefix + 'cycle-state.json')?.reason ?? '', /not allocated/);
-  });
-}
 
 test('tester_guard VP-002 rejects repinned malformed and expanded allocations', async t => {
-  for (const [label, alterAllocation] of [
-    ['unknown version', a => ({...a, contract: 'knowledge-core-dispatch-artifact-allocation/v3'})],
-    ['v1 with sidecar', a => ({...a, contract: 'knowledge-core-dispatch-artifact-allocation/v1'})],
-    ['v2 missing sidecar', a => ({...a, exact_paths: a.exact_paths.filter(p => !p.endsWith('/cycle-state.json'))})],
-    ['extra root output', a => ({...a, exact_paths: [...a.exact_paths, '.agents/orchestration/runtime/wf-test-evidence/raw-return.json'].sort()})],
-    ['foreign scratch', a => ({...a, scratch_namespace: '.agents/orchestration/runtime/wf-test-evidence/dispatch-other/'})],
-    ['wrong dispatch', a => ({...a, dispatch_id: 'foreign'})],
-    ['extra key', a => ({...a, authority: true})],
-    ['missing allocation', () => null]
-  ]) await t.test(label, t => {
-    const f = ordinaryTesterFixture(t, 'TESTING', {alterAllocation});
-    f.guard.lifecycle({...f.native, status: 'started'});
-    assert.match(f.check(f.prefix + 'test-report.json')?.reason ?? '', /immutable artifact allocation/);
-  });
+  const source = sArmedSource(t, 'pre', 's_armed_testing');
+  const base = await g1ArmedGate(t, source);
+  enableSRollout(base);
+  const originalState = base.read(base.stateRef);
+  const active = originalState.execution.project_knowledge.outstanding_boundary;
+  const originalBoundary = base.read(active.ref);
+  const originalBytes = fs.readFileSync(path.join(base.root, active.ref));
+  const cases = [
+    ['unknown version', a => a.contract = 'knowledge-core-dispatch-artifact-allocation/v3'],
+    ['v1 with sidecar', a => a.contract = 'knowledge-core-dispatch-artifact-allocation/v1'],
+    ['v2 missing sidecar', a => { a.exact_paths = a.exact_paths.filter(p => !p.endsWith('/cycle-state.json')); }],
+    ['extra root output', a => { a.exact_paths = [...a.exact_paths,
+      `.agents/orchestration/runtime/${base.workflow}-evidence/raw-return.json`].sort(); }],
+    ['foreign scratch', a => a.scratch_namespace = `.agents/orchestration/runtime/${base.workflow}-evidence/dispatch-other/`],
+    ['wrong dispatch', a => a.dispatch_id = 'foreign'],
+    ['extra key', a => a.authority = true],
+    ['missing allocation', a => { a.artifact_allocation = null; }],
+  ];
+  for (const [label, alter] of cases) {
+    const boundary = structuredClone(originalBoundary);
+    if (!boundary.artifact_allocation) boundary.artifact_allocation = {};
+    alter(boundary.artifact_allocation);
+    if (label === 'missing allocation') delete boundary.artifact_allocation;
+    const repinned = base.write(active.ref, boundary);
+    const state = structuredClone(originalState);
+    state.execution.project_knowledge.outstanding_boundary = repinned;
+    base.write(base.stateRef, state);
+    const info = base.claimPayload();
+    const inspected = await base.tools.get('inspect').execute('alloc-inspect',
+      {workflow_id: base.workflow}, undefined, () => {}, base.ctx);
+    let detail;
+    if (inspected?.isError) detail = g1ToolValue(inspected);
+    else {
+      const view = g1ToolValue(inspected);
+      const result = await base.submit('claim', info.payload,
+        `${base.workflow}:alloc-${crypto.randomUUID().slice(0, 8)}`, view.revision);
+      assert.equal(result.response?.isError, true, `${label} must refuse claim`);
+      detail = g1ToolValue(result.response);
+    }
+    assert.match(detail.message ?? JSON.stringify(detail), /artifact allocation|artifact_allocation/i, label);
+    const after = base.read(base.stateRef);
+    assert.equal('dispatch_claim' in after.execution.project_knowledge, false, label);
+    assert.deepEqual(base.read(active.ref), boundary, `${label} must not rewrite repinned boundary`);
+    fs.writeFileSync(path.join(base.root, active.ref), originalBytes);
+    base.write(base.stateRef, originalState);
+    assert.deepEqual(fs.readFileSync(path.join(base.root, active.ref)), originalBytes);
+  }
 });
 
 test('tester_guard VP-002 Python producer and historical reader replay exact v1 and v2 pins', t => {
@@ -1334,7 +1751,7 @@ for stage in ("PRE_IMPLEMENT_TESTING", "TESTING"):
         rows.append({"stage": stage, "legacy": legacy, "allocation": allocation, "rejected": rejected})
 print(json.dumps(rows))
 `;
-  const rows = JSON.parse(execFileSync(process.env.PYTHON || 'python',
+  const rows = JSON.parse(execFileSync(g1Python,
     ['-B', '-c', script, path.join(REPO_ROOT, '.agents/scripts'), f.root], {encoding: 'utf8'}));
   assert.equal(rows.length, 4);
   for (const {stage, legacy, allocation, rejected} of rows) {
@@ -1351,1555 +1768,1687 @@ print(json.dumps(rows))
 });
 
 for (const stage of ['PRE_IMPLEMENT_TESTING', 'TESTING']) {
-test(`tester_guard CR-004 ${stage} tokenless unprofiled v1 tester refuses claim before durable publication`, t => {
-  const f = fixture(t);
-  gitIgnoreRuntime(f);
-  const script = String.raw`
-import hashlib, json, sys
-from contextlib import ExitStack
-from pathlib import Path
-from unittest.mock import patch
-sys.path.insert(0, sys.argv[1])
-import knowledge_core as core
-from knowledge_activation import publish_update
-from knowledge_bootstrap import canonical_bytes
-from check_knowledge_targets import CheckError
-root = Path(sys.argv[2])
-stage = sys.argv[3]
-wf = "wf-test"
-state_ref = ".agents/orchestration/runtime/" + wf + ".json"
-prefix = ".agents/orchestration/runtime/" + wf + "-evidence/"
-def put(name, value):
-    raw = canonical_bytes(value)
-    ref = prefix + name
-    (root / ref).write_bytes(raw)
-    return {"ref": ref, "sha256": hashlib.sha256(raw).hexdigest()}
-put("core-session-binding.json", {"contract": "knowledge-core-session-binding/v1", "workflow_id": wf,
-                                "state_ref": state_ref, "workspace": str(root.resolve()), "session_sha256": "a"*64})
-state = json.loads((root / state_ref).read_bytes())
-state.update(current_state=stage, active_agent="tester",
-             approval={"status": "approved", "approved_verification_scope": ["test.py"]})
-state["history"] = [{"sequence": 1, "from_state": "IMPLEMENTATION", "to_state": stage}]
-token = "cr004-open-current-cycle"
-state["execution"]["dispatch_return"] = {"status": "waiting", "cycle_token": token}
-state["execution"]["stage_clock"] = {"state": stage, "returned_at": None}
-put("tester-dispatch-envelope.json", {"workflow_id": wf, "current_state": stage,
-                                    "agent": "tester", "cycle_token": token})
-k = state["execution"]["project_knowledge"]
-intent = {"enabled": False, "staging_schedule": None, "approval_ref": "fixture-approval",
-          "planned_paths": ["test.py"]}
-k["intent"] = put("cr004-intent.json", intent)
-k["plan_check"] = put("cr004-plan.json", {})
-k["results"] = []
-dispatch = {"dispatch_id": "tester-retained", "agent": "tester"}
-dispatch_ref = put("cr004-dispatch.json", dispatch)
-preflight = {"outcome": "not_enabled", "findings": [], "pending": []}
-provenance = put("cr004-provenance.json", {"intent": k["intent"]})
-allocation = core.dispatch_artifact_allocation(wf, dispatch["dispatch_id"], stage, "tester", legacy=True)
-boundary = {"contract": "knowledge-core-boundary/v1", "workflow_id": wf,
-    "dispatch_id": dispatch["dispatch_id"], "dispatch": dispatch_ref, "state": stage, "role": "tester",
-    "intent_digest": k["intent"]["sha256"], "intent_provenance": provenance, "native_owner": "a"*64,
-    "entry_sequence": 1, "slot_id": core.logical_slot(state, k["intent"]["sha256"]),
-    "approval_snapshot": state["approval"], "attempt": 1, "staging_slot": None,
-    "allowed_paths": ["test.py"], "artifact_allocation": allocation,
-    "ownership": "test_only", "approval_ref": intent["approval_ref"],
-    "scope_digest": core.canonical_digest(sorted(intent["planned_paths"])),
-    "baseline": put("cr004-baseline.json", {}), "preflight": put("cr004-preflight.json", preflight)}
-active = put("cr004-boundary.json", boundary)
-k["outstanding_boundary"] = active
-claim = put("cr004-claim.json", {"contract": core.CLAIM, "workflow_id": wf, "boundary": active,
-    "dispatch_id": boundary["dispatch_id"], "intent_digest": boundary["intent_digest"]})
-before = canonical_bytes(state)
-(root / state_ref).write_bytes(before)
-assert "contract_profile" not in k and "tester_cycle_token" not in boundary
-assert core.matches_artifact_allocation(wf, boundary)
-assert core.require_open_tester(root, state, []) == token
-# Only unrelated approval/provenance, dispatch-registry and scope-capture layers are substituted.
-# Claim admission, cycle checks, allocation checks, evidence reads and CAS publication stay real.
-with ExitStack() as stack:
-    substitutes = [
-        ("knowledge_activation.candidate", lambda r, s: (s["execution"]["project_knowledge"], wf)),
-        ("knowledge_core.context", lambda r, s: (s["execution"]["project_knowledge"], intent, wf)),
-        ("knowledge_provenance.check_live", lambda *a: (provenance, "a"*64)),
-        ("knowledge_core.dispatch_identity", lambda *a, **kw: (dispatch, "tester", "test_only")),
-        ("knowledge_core.reconcile", lambda *a, **kw: preflight),
-        ("knowledge_core.trusted_controls", lambda *a: None),
-        ("knowledge_core.strict_v6_git_boundary", lambda *a: None),
-        ("check_knowledge_targets.baseline_matches", lambda *a: True),
-    ]
-    for name, replacement in substitutes:
-        stack.enter_context(patch(name, replacement))
-    refusal = None
-    outcome = None
-    try:
-        outcome = publish_update(root, state_ref, hashlib.sha256(before).hexdigest(),
-                                 "claim", {"boundary": active, "claim": claim})["outcome"]
-    except CheckError as exc:
-        refusal = str(exc)
-after = (root / state_ref).read_bytes()
-persisted = json.loads(after)["execution"]["project_knowledge"]
-assert (root / active["ref"]).read_bytes() == canonical_bytes(boundary)
-print(json.dumps({"refusal": refusal, "outcome": outcome, "state_unchanged": after == before,
-                  "durable_claim": persisted.get("dispatch_claim")}))
-`;
-  const result = JSON.parse(execFileSync(process.env.PYTHON || 'python',
-    ['-B', '-c', script, path.join(REPO_ROOT, '.agents/scripts'), f.root, stage], {encoding: 'utf8'}));
-  assert.ok(result.refusal, 'CR-004 claim wrongly allowed: ' + JSON.stringify(result));
-  assert.match(result.refusal, /token|cycle|opened/i, 'refusal must identify missing cycle authority');
-  assert.equal(result.state_unchanged, true, 'refused claim must preserve runtime state bytes');
-  assert.equal(result.durable_claim, null, 'refused claim must not publish durable dispatch_claim');
-});
+  test(`tester_guard CR-004 ${stage} tokenless unprofiled v1 tester refuses claim before durable publication`, async t => {
+    const source = testingArmedSource(t, stage, true);
+    assert.equal(source.meta.phase, stage);
+    assert.equal(source.meta.legacy_v1, true);
+    assert.equal(source.meta.contract_profile ?? null, null);
+    assert.equal(source.meta.tester_cycle_token_present, false);
+    const g = await g1ArmedGate(t, source);
+    const state = g.read(g.stateRef);
+    const k = state.execution.project_knowledge;
+    assert.equal('contract_profile' in k, false, 'capture must be unprofiled core');
+    assert.equal(state.current_state, stage);
+    assert.equal(state.active_agent, 'tester');
+    const active = k.outstanding_boundary;
+    const boundary = g.read(active.ref);
+    assert.equal(boundary.state, stage);
+    assert.equal(boundary.role, 'tester');
+    assert.deepEqual(boundary.artifact_allocation, source.meta.artifact_allocation);
+    assert.equal(boundary.artifact_allocation.contract,
+      'knowledge-core-dispatch-artifact-allocation/v1');
+    assert.equal(boundary.artifact_allocation.exact_paths.some(path => path.endsWith('/cycle-state.json')),
+      false);
+    assert.equal('tester_cycle_token' in boundary, false);
+    const beforeBoundary = fs.readFileSync(path.join(g.root, active.ref));
+    const info = g.claimPayload();
+    const inspected = await g.tools.get('inspect').execute('cr004-inspect',
+      {workflow_id: g.workflow}, undefined, () => {}, g.ctx);
+    let detail;
+    if (inspected?.isError) detail = g1ToolValue(inspected);
+    else {
+      const view = g1ToolValue(inspected);
+      const result = await g.submit('claim', info.payload,
+        `${g.workflow}:cr004-${crypto.randomUUID().slice(0, 8)}`, view.revision);
+      assert.equal(result.response?.isError, true, 'tokenless tester claim must refuse');
+      detail = g1ToolValue(result.response);
+    }
+    assert.match(detail.message ?? JSON.stringify(detail), /token|cycle|opened/i);
+    assert.doesNotMatch(detail.message ?? JSON.stringify(detail), /artifact allocation/i,
+      'refusal must be tokenless cycle authority, not allocation validity');
+    assert.deepEqual(fs.readFileSync(path.join(g.root, active.ref)), beforeBoundary);
+    const persisted = g.read(g.stateRef).execution.project_knowledge;
+    assert.equal(persisted.dispatch_claim, undefined);
+    const view = await g.inspect();
+    assert.equal(view.attempts.length, 0);
+  });
 }
 
-test('tester_guard VP-003 correction retains scoped writes and forbids nested execution without a linked worktree', t => {
-  const f = fixture(t);
-  gitIgnoreRuntime(f);
-  const prefix = '.agents/orchestration/runtime/' + f.workflow + '-evidence/';
-  const k = f.state.execution.project_knowledge;
-  // The unprofiled fixture uses only an occupant selector, not Harness enrollment or S.
-  f.put('.agents/orchestration/runtime/.knowledge-core-worktree-occupant.json', {workflow_id: f.workflow});
-  const parentClaim = f.put(prefix + 'parent-claim.json', {contract: 'knowledge-core-dispatch-claim/v1',
-    workflow_id: f.workflow, boundary: f.boundary, dispatch_id: 'd1', intent_digest: 'a'.repeat(64)});
-  k.dispatch_claim = parentClaim;
-  const report = prefix + 'ordinary-return.md';
-  const boundary = f.put(prefix + 'correction-boundary.json', {
-    contract: 'knowledge-core-correction-boundary/v1', workflow_id: f.workflow,
-    parent_boundary: f.boundary, parent_claim: parentClaim, parent_dispatch_id: 'd1',
-    dispatch_id: 'd1-c1', index: 1, role: 'implementer', state: 'IMPLEMENTATION',
-    intent_digest: 'a'.repeat(64), allowed_paths: [report],
-    native_owner: hash(Buffer.from(fs.realpathSync.native(f.sessionFile)))
-  });
-  k.correction_boundary = boundary;
-  f.put(f.stateRef, f.state);
-  const guard = createCoreTaskGuard((root, workflow, expected, request, operation) => {
-    assert.equal(operation, 'correction-claim');
-    k.correction_claim = JSON.parse(fs.readFileSync(path.join(root, request.ref), 'utf8')).claim;
-    f.put(f.stateRef, f.state);
-  });
-  const event = {toolName: 'task', toolCallId: 'correction-call', input: {tasks: [{
-    agent: 'implementer', task: 'KNOWLEDGE_CORE_CORRECTION d1 1 ' + boundary.sha256}]}};
-  assert.equal(guard.before({...event, input: {tasks: [{
-    ...event.input.tasks[0], agent: 'tester'}]}}, f.ctx)?.block, true, 'wrong correction role');
-  assert.equal(guard.before(event, f.ctx, {commit: false}), undefined);
-  assert.equal(guard.before(event, f.ctx), undefined);
-  assert.equal(guard.before(event, f.ctx)?.block, true, 'correction cannot be claimed twice');
-  const sessionFile = path.join(f.root, 'correction.jsonl');
-  fs.writeFileSync(sessionFile, '{}\n');
-  const native = {parentToolCallId: event.toolCallId, index: 0, agent: 'implementer', id: 'correction-child', sessionFile};
-  guard.lifecycle({...native, status: 'started'});
-  const child = {...f.ctx, agent: {kind: 'sub', depth: 1, id: native.id, name: 'implementer'},
-    sessionManager: {getSessionFile: () => sessionFile}};
-  assert.equal(guard.guardWrite({toolName: 'write', input: {path: report}}, child), undefined);
-  assert.equal(guard.guardWrite({toolName: 'edit', input: {path: 'src/a.py'}}, child)?.block, true);
-  assert.equal(guard.guardWrite({toolName: 'bash', input: {command: 'echo forbidden'}}, child)?.block, true);
-  assert.equal(guard.before({toolName: 'task', input: {agent: 'thinker', task: 'nested'}}, child)?.block, true);
-  const terminalFile = path.join(f.root, prefix + 'core-lifecycle-' + boundary.sha256 + '-terminal.json');
-  const warnings = quiet(() => guard.lifecycle({...native, id: 'foreign-child', status: 'completed'}));
-  assert.ok(warnings.some(w => w.includes('terminal child differs')));
-  assert.equal(fs.existsSync(terminalFile), false, 'foreign completion cannot terminate correction');
-  guard.lifecycle({...native, status: 'completed'});
-  const terminal = fs.readFileSync(terminalFile);
-  assert.equal(JSON.parse(terminal).status, 'completed');
-  delete k.correction_boundary;
-  delete k.correction_claim;
-  f.put(f.stateRef, f.state);
-  const restarted = createCoreTaskGuard();
-  restarted.attach(f.ctx);
-  const listing = fs.readdirSync(path.join(f.root, prefix)).sort();
-  restarted.lifecycle({...native, status: 'started'});
-  restarted.lifecycle({...native, status: 'completed'});
-  assert.deepEqual(fs.readdirSync(path.join(f.root, prefix)).sort(), listing, 'settled correction replay adds no evidence');
-  assert.deepEqual(fs.readFileSync(terminalFile), terminal);
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(f.root, f.stateRef), 'utf8'))
-    .execution.project_knowledge.dispatch_claim, parentClaim);
-});
-
-test('W01b durable stop fence refuses task claim and protected direct writes', t => {
-  const f=fixture(t),guard=createCoreTaskGuard(()=>assert.fail('stop must prevent claim'));
-  guard.bind(f.workflow,f.ctx);
-  const ref='.agents/orchestration/runtime/'+f.workflow+'-evidence/core-stop-fence-'+hash(f.workflow)+'.json';
-  f.put(ref,{contract:'knowledge-core-stop-fence/v1',workflow_id:f.workflow});
-  assert.match(guard.before(f.event,f.ctx,{commit:false})?.reason??'',/durable stop fence/);
-  assert.match(guard.before(f.event,f.ctx)?.reason??'',/durable stop fence/);
-  assert.match(guard.guardWrite({toolName:'edit',input:{path:ref}},f.ctx)?.reason??'',/guarded publication/);
-  assert.match(guard.guardWrite({toolName:'write',input:{path:'src/a.py'}},f.ctx)?.reason??'',/durable stop fence/);
-});
-
-test('VP-008 bind is refused while the session file is unavailable', t => {
-  const f = fixture(t), guard = createCoreTaskGuard();
-  fs.unlinkSync(f.sessionFile);
-  assert.throws(() => guard.bind(f.workflow, f.ctx), /session file unavailable/);
-});
-
-test('VP-009 appended bytes, a retargeted path and a restart follow the canonical-path identity', async t => {
-  const f = fixture(t), guard = createCoreTaskGuard();
-  guard.bind(f.workflow, f.ctx);
-  const protectedWrite = g => g.guardWrite({toolName:'write', input:{path:f.stateRef}}, f.ctx);
-  await t.test('appended bytes keep owner protection', () => {
-    fs.appendFileSync(f.sessionFile, '{}\n');
-    assert.equal(protectedWrite(guard)?.block, true);
-  });
-  await t.test('restart without rebind is unselected and release stays fail-closed', () => {
-    const restarted = createCoreTaskGuard();
-    assert.equal(restarted.before(f.event, f.ctx)?.block, true);
-    assert.throws(() => restarted.release(f.workflow, f.ctx));
-  });
-  await t.test('a retargeted session path is a different session and release is refused', t2 => {
-    const other = path.join(f.root, 'other.jsonl');
-    fs.writeFileSync(other, '{}\n');
-    fs.unlinkSync(f.sessionFile);
-    try { fs.symlinkSync(other, f.sessionFile); } catch { return t2.skip('symlink creation unavailable on this host'); }
-    assert.throws(() => guard.release(f.workflow, f.ctx), /select the workflow before release/);
-  });
-});
-
-test('VP-009 selected session remains fail-closed while its file is missing', async t => {
-  const f = fixture(t), guard = createCoreTaskGuard();
-  guard.bind(f.workflow, f.ctx);
-  fs.unlinkSync(f.sessionFile);
-  await t.test('unprotected source edit remains allowed', () => {
-    assert.equal(guard.guardWrite({toolName:'edit', input:{path:'src/a.py'}}, f.ctx), undefined);
-  });
-  await t.test('protected write is refused', () => {
-    const verdict = guard.guardWrite({toolName:'write', input:{path:f.stateRef}}, f.ctx);
-    assert.equal(verdict?.block, true);
-  });
-  await t.test('implementer task is refused with identity diagnostic', () => {
-    const verdict = guard.before(f.event, f.ctx);
-    assert.equal(verdict?.block, true);
-    assert.match(verdict.reason, /selected session identity unavailable/);
-  });
-  await t.test('release is refused', () => assert.throws(() => guard.release(f.workflow, f.ctx)));
-  fs.writeFileSync(f.sessionFile, '{}\n');
-  await t.test('restored identity retains owner protection', () => {
-    assert.equal(guard.guardWrite({toolName:'write', input:{path:f.stateRef}}, f.ctx)?.block, true);
-  });
-});
-
-test('native started parent permits scoped nested delegation and records a delegated-writer receipt',t=>{
-  const f=fixture(t);
-  execFileSync('git',['init','-q'],{cwd:f.root});
-  fs.writeFileSync(path.join(f.root,'.git/info/exclude'),'.agents/orchestration/runtime/\n');
-  const guard=createCoreTaskGuard((root,workflow,expected,request)=>{
-    f.state.execution.project_knowledge.dispatch_claim=JSON.parse(fs.readFileSync(path.join(root,request.ref),'utf8')).claim;
-    f.put(f.stateRef,f.state);
-  });
-  assert.equal(guard.before(f.event,f.ctx),undefined);
-  const sessionFile=path.join(f.root,'parent.jsonl');fs.writeFileSync(sessionFile,'{}\n');
-  const agent={kind:'sub',depth:1,name:'implementer',id:'actual-parent'};
-  const ctx={...f.ctx,agent,sessionManager:{getSessionFile:()=>sessionFile}};
-  const nested={toolName:'task',toolCallId:'nested-call',input:{tasks:[{agent:'worker'}]}};
-  const started={parentToolCallId:'call-1',index:0,agent:'implementer',id:agent.id,sessionFile,status:'started'};
-  const parentFile=path.join(f.root,'.agents/orchestration/runtime/'+f.workflow+'-evidence/core-parent-live.json');
-  const readParent=()=>fs.existsSync(parentFile)?JSON.parse(fs.readFileSync(parentFile,'utf8')):null;
-  guard.lifecycle({...started,parentToolCallId:'foreign'});
-  assert.equal(readParent(),null);
-  guard.lifecycle(started);
-  assert.equal(readParent().id,agent.id);
-  assert.equal(guard.before(nested,ctx),undefined);
-  const envelope={delegation_id:'worker1',parent:{id:agent.id,role:agent.name},child:{role:'worker'},runtime_state_ref:f.stateRef,
-    mutation_boundary:{write_intent:'production',ownership:'approved_production',baseline_required:true,
-      workspace_baseline_ref:'.agents/orchestration/runtime/wf-test-evidence/baseline.json',allowed_paths:['src/a.py']}};
-  assert.equal(coreNestedReason(f.root,agent,sessionFile,envelope),undefined);
-  assert.match(coreNestedReason(f.root,agent,sessionFile,{...envelope,mutation_boundary:{...envelope.mutation_boundary,allowed_paths:['src/other.py']}}),/not inside/);
-  const child={kind:'sub',depth:2,id:'actual-parent.worker1',parentId:agent.id,name:'worker'};
-  assert.equal(reserveCoreWriter(f.root,agent,sessionFile,envelope,child.id,'nested-call'),true);
-  assert.equal(coreNestedReason(f.root,child,null,envelope),undefined);
-  assert.equal(guard.guardWrite({toolName:'write',input:{path:f.stateRef}},ctx).block,true);
-  assert.equal(guard.guardWrite({toolName:'edit',input:{path:'src/a.py'}},{...ctx,agent:child}),undefined);
-  guard.lifecycle({...started,status:'completed'});
-  assert.equal(readParent(),null);
-  const terminal={agent:'worker',id:child.id,parentToolCallId:'nested-call',status:'completed'};
-  assert.equal(releaseCoreWriter(f.root,{...terminal,parentToolCallId:'foreign'}),false);
-  const markerRef='.agents/orchestration/runtime/'+f.workflow+'-evidence/core-writer-'+hash(Buffer.from(child.id))+'.json';
-  const markerHash=hash(fs.readFileSync(path.join(f.root,markerRef)));
-  assert.equal(releaseCoreWriter(f.root,terminal),true);
-  const receiptRef='.agents/orchestration/runtime/'+f.workflow+'-evidence/core-writer-terminal-'+markerHash+'.json';
-  const receipt=JSON.parse(fs.readFileSync(path.join(f.root,receiptRef),'utf8'));
-  assert.equal(receipt.status,'completed');
-  assert.equal(receipt.marker.sha256,markerHash);
-  assert.equal(receipt.reservation.child_id,child.id);
-});
-
-test('synchronous admission veto after durable claim records positive no-start evidence',t=>{
-  const f=fixture(t);
-  execFileSync('git',['init','-q'],{cwd:f.root});
-  fs.writeFileSync(path.join(f.root,'.git/info/exclude'),'.agents/orchestration/runtime/\n');
-  const guard=createCoreTaskGuard((root,workflow,expected,request)=>{
-    f.state.execution.project_knowledge.dispatch_claim=JSON.parse(fs.readFileSync(path.join(root,request.ref),'utf8')).claim;
-    f.put(f.stateRef,f.state);
-    throw new Error('simulated publication reply failure');
-  });
-  assert.equal(guard.before(f.event,f.ctx).block,true);
-  const prefix='.agents/orchestration/runtime/'+f.workflow+'-evidence/core-lifecycle-'+f.boundary.sha256;
-  const veto=JSON.parse(fs.readFileSync(path.join(f.root,prefix+'-vetoed.json'),'utf8'));
-  assert.deepEqual(veto.claim,f.state.execution.project_knowledge.dispatch_claim);
-  assert.equal(veto.tool_call_id,'call-1');
-  assert.equal(fs.existsSync(path.join(f.root,prefix+'-admitted.json')),false);
-  assert.equal(guard.before(f.event,f.ctx).block,true);
-});
-
-test('unprofiled guard refuses retry accounting before claim', t => {
-  const f=fixture(t);
-  const k=f.state.execution.project_knowledge;
-  const guard=createCoreTaskGuard(()=>{throw Error('must not claim invalid profile');});
-  k.retry_policy={contract:'knowledge-core-retry-policy/v2',workflow_id:f.workflow,
-    workflow_name:f.state.workflow_name,knowledge_policy:k.policy,effective:{max_execution_attempts:2}};
-  f.put(f.stateRef,f.state);
-  assert.equal(guard.before(f.event,f.ctx,{commit:false}).block,true);
-});
-
-const SUPPORT_TASK = {agent:'req_analyzer', task:'analysis'};
-function freshSupport(f) {
-  fs.unlinkSync(path.join(f.root,f.bindingRef));
-  f.state.current_state='QUICK_ANALYSIS';
-  f.state.active_agent='req_analyzer';
-  delete f.state.execution.project_knowledge.intent;
-  delete f.state.execution.project_knowledge.outstanding_boundary;
-  f.put(f.stateRef,f.state);
-}
-
-test('workflow-scoped keyless binding has no key pin and admits support role without recovery authority', t=>{
-  const f=fixture(t);
-  gitIgnoreRuntime(f);
-  freshSupport(f);
-  const saved=process.env.KNOWLEDGE_CORE_RECOVERY_PUBLIC_KEY;
-  delete process.env.KNOWLEDGE_CORE_RECOVERY_PUBLIC_KEY;
-  t.after(()=>{ if(saved!==undefined) process.env.KNOWLEDGE_CORE_RECOVERY_PUBLIC_KEY=saved; });
-  const guard=createCoreTaskGuard(()=>assert.fail('must not claim'),()=>{},root=>path.join(root,f.bindingRef));
-  assert.equal(guard.bind(f.workflow,f.ctx).status,'bound');
-  const bound=JSON.parse(fs.readFileSync(path.join(f.root,f.bindingRef),'utf8'));
-  assert.equal(bound.recovery_public_key_sha256,undefined);
-  assert.equal(guard.before({...f.event,input:SUPPORT_TASK},f.ctx),undefined);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(f.root,f.stateRef),'utf8')).execution.project_knowledge.recovery_authority,undefined);
-});
-
-test('workflow-scoped keyed binding pins the key digest', t=>{
-  const f=fixture(t);
-  gitIgnoreRuntime(f);
-  freshSupport(f);
-  const publicKey=crypto.generateKeyPairSync('ed25519').publicKey.export({format:'der',type:'spki'}).toString('base64');
-  const saved=process.env.KNOWLEDGE_CORE_RECOVERY_PUBLIC_KEY;
-  process.env.KNOWLEDGE_CORE_RECOVERY_PUBLIC_KEY=publicKey;
-  t.after(()=>{ if(saved===undefined) delete process.env.KNOWLEDGE_CORE_RECOVERY_PUBLIC_KEY; else process.env.KNOWLEDGE_CORE_RECOVERY_PUBLIC_KEY=saved; });
-  const guard=createCoreTaskGuard(()=>assert.fail('must not claim'),()=>{},root=>path.join(root,f.bindingRef));
-  assert.equal(guard.bind(f.workflow,f.ctx).status,'bound');
-  const bound=JSON.parse(fs.readFileSync(path.join(f.root,f.bindingRef),'utf8'));
-  assert.equal(bound.recovery_public_key_sha256,hash(Buffer.from(publicKey,'utf8')));
-});
-
-test('operator recovery command and records are agent-refused but compile-only call is not', t=>{
-  const f=fixture(t);
-  const guard=createCoreTaskGuard();
-  guard.bind(f.workflow,f.ctx);
-  const bash=command=>guard.guardWrite({toolName:'bash',input:{command}},f.ctx);
-  for(const sub of ['recover','commit'])
-    assert.equal(bash('python .agents/scripts/knowledge_operator_recovery.py '+sub+' --root . --workflow '+f.workflow)?.block,true,sub+' must be refused');
-  assert.equal(bash('python -m py_compile .agents/scripts/knowledge_operator_recovery.py'),undefined);
-  const record='.agents/orchestration/runtime/'+f.workflow+'-evidence/core-operator-retirement-'+'a'.repeat(64)+'.json';
-  assert.equal(guard.guardWrite({toolName:'write',input:{path:record}},f.ctx)?.block,true);
-});
-
-test('shared_checkout: unselected and detached mains cannot write workflow authority but may edit source', async t => {
-  for (const mode of ['unselected', 'detached']) {
-    const f=fixture(t);
-    gitIgnoreRuntime(f);
-    const sessionFile=path.join(f.root,'unselected-main.jsonl');
-    fs.writeFileSync(sessionFile,'{}\n');
-    const ctx=mode==='detached'?f.ctx:{...f.ctx,sessionManager:{getSessionFile:()=>sessionFile}};
-    if(mode==='detached') {
-      const original=createCoreTaskGuard();
-      const proof=original.detachProof(f.workflow,f.ctx);
-      publishSelection(f.root,f.sessionFile,f.workflow,'detach',[proof],null);
-    }
-    const lifecycle=f.put('.agents/orchestration/runtime/'+f.workflow+'-evidence/core-lifecycle-'+f.boundary.sha256+'-started.json',
-      {contract:'knowledge-core-native-start/v1',child_id:'retained-child'});
-    const guard=createCoreTaskGuard(()=>assert.fail('unselected caller cannot claim'));
-    assert.equal(guard.guardWrite({toolName:'edit',input:{path:'src/unrelated.py'}},ctx),undefined);
-    for(const ref of [f.stateRef,f.bindingRef,lifecycle.ref]) await t.test(mode+' '+path.basename(ref),()=>{
-      const before=fs.readFileSync(path.join(f.root,ref));
-      const verdict=guard.guardWrite({toolName:'write',input:{path:ref}},ctx);
-      assert.equal(verdict?.block,true,ref);
-      assert.match(verdict.reason,/protected runtime write refused|guarded publication/);
-      assert.deepEqual(fs.readFileSync(path.join(f.root,ref)),before);
-    });
+test('VP-035 correction marker, child limits and lifecycle replay retain original claim', async t => {
+  const g = await sCorrectionGate(t);
+  const boundary = g.info.boundary;
+  assert.equal(boundary.role, 'tester');
+  const initialKnowledge = g.read(g.stateRef).execution.project_knowledge;
+  const parentClaim = initialKnowledge.dispatch_claim;
+  assert.ok(parentClaim, 'correction capture has an established parent claim');
+  const parentBoundary = initialKnowledge.outstanding_boundary;
+  const correctionAttemptId = boundary.attempt_id;
+  assert.ok(correctionAttemptId, 'correction boundary carries the original attempt id');
+  const parentClaimBytes = () => fs.readFileSync(path.join(g.root, parentClaim.ref));
+  const initialParentClaimBytes = parentClaimBytes();
+  const correctionClaim = initialKnowledge.correction_claim;
+  assert.deepEqual(correctionClaim, g.info.payload.claim);
+  const marker = `Assignment\nKNOWLEDGE_CORE_CORRECTION ${boundary.parent_dispatch_id} ${boundary.index} ${g.info.active.sha256}`;
+  const toolCallId = 'vp035-call';
+  const wrongRole = boundary.role === 'tester' ? 'implementer' : 'tester';
+  const event = {toolName: 'task', toolCallId, input: {tasks: [{agent: boundary.role, task: marker}]}};
+  assert.equal((await g.hooks.get('tool_call')({...event, input: {tasks: [{agent: wrongRole, task: marker}]}}, g.ctx))?.block, true);
+  assert.equal((await g.hooks.get('tool_call')(event, g.ctx))?.block, undefined);
+  assert.equal((await g.hooks.get('tool_call')(event, g.ctx))?.block, true, 'correction marker can be consumed once');
+  assert.equal(await g.hooks.get('before_subagent_spawn')({parentToolCallId: toolCallId,
+    itemIndex: 0, agent: boundary.role, invocationKind: 'task'}, g.ctx), undefined);
+  const childSession = path.join(g.sessions, 'vp035-child.jsonl');
+  fs.writeFileSync(childSession, '{"type":"session"}\n');
+  const started = {parentToolCallId: toolCallId, index: 0, agent: boundary.role,
+    id: 'vp035-child', sessionFile: childSession, status: 'started'};
+  await g.events.get('task:subagent:lifecycle')(started);
+  const childCtx = {...g.ctx, agent: {kind: 'sub', depth: 1, id: started.id, name: boundary.role},
+    sessionManager: {getSessionFile: () => childSession}};
+  const allowed = boundary.allowed_paths[0];
+  assert.equal((await g.hooks.get('tool_call')({toolName: 'read',
+    input: {path: allowed}}, childCtx))?.block, undefined);
+  assert.equal((await g.hooks.get('tool_call')({toolName: 'write',
+    input: {path: allowed}}, childCtx))?.block, undefined);
+  assert.equal((await g.hooks.get('tool_call')({toolName: 'bash',
+    input: {command: 'echo forbidden'}}, childCtx))?.block, true);
+  assert.equal((await g.hooks.get('tool_call')({toolName: 'edit',
+    input: {path: 'src/a.py'}}, childCtx))?.block, true);
+  const correctionActor = {kind: 'sub', depth: 1, name: boundary.role, id: started.id};
+  for (const intent of ['none', 'support_artifacts', 'production']) {
+    const nestedBoundary = intent === 'none'
+      ? {write_intent: 'none', ownership: 'workspace_write', baseline_required: false, allowed_paths: []}
+      : intent === 'support_artifacts'
+      ? {write_intent: 'support_artifacts', ownership: 'workspace_write', baseline_required: true,
+         workspace_baseline_ref: boundary.baseline.ref,
+         allowed_paths: ['.agents/orchestration/runtime/nested-support/worker1']}
+      : {write_intent: 'production', ownership: 'approved_production', baseline_required: true,
+         workspace_baseline_ref: boundary.baseline.ref, allowed_paths: [allowed]};
+    const nestedEnvelope = {delegation_id: 'worker1', parent: {id: started.id, role: boundary.role},
+      ...(intent === 'production' ? {runtime_state_ref: g.stateRef} : {}),
+      child: {role: intent === 'production' ? 'worker' : 'explorer'}, mutation_boundary: nestedBoundary};
+    const reason = coreNestedReason(g.root, correctionActor, childSession, nestedEnvelope);
+    assert.match(reason ?? '', /correction_execution_forbidden|nested tasks are not allowed/,
+      'nested delegation is forbidden for correction child: ' + intent);
+    const nestedItem = {name: 'worker1', agent: nestedEnvelope.child.role, solutionSpace: 'bounded nested control',
+      task: ['Assignment', 'References', 'Scope and constraints', 'Completion and verification', 'Handoff'].join('\n')};
+    const taskVerdict = await g.hooks.get('tool_call')({toolName: 'task', toolCallId: 'vp035-nested-' + intent,
+      input: {context: 'shared nested context', tasks: [nestedItem]}}, childCtx);
+    assert.equal(taskVerdict?.block, true, 'nested task is refused for correction: ' + intent);
+    assert.match(taskVerdict.reason, /correction_execution_forbidden|nested tasks are not allowed/);
+    const spawnVerdict = await g.hooks.get('before_subagent_spawn')({parentToolCallId: 'vp035-nested-' + intent,
+      itemIndex: 0, agent: nestedEnvelope.child.role, invocationKind: 'task'}, childCtx);
+    assert.equal(spawnVerdict?.block, true, 'nested spawn is refused for correction: ' + intent);
+    assert.match(spawnVerdict.reason, /correction_execution_forbidden|nested tasks are not allowed/);
   }
-});
+  const dir = path.join(g.root, `.agents/orchestration/runtime/${g.workflow}-evidence`);
+  const terminalRef = path.join(dir, `core-lifecycle-${g.info.active.sha256}-terminal.json`);
+  await g.events.get('task:subagent:lifecycle')({...started, id: 'foreign-child', status: 'completed'});
+  assert.equal(fs.existsSync(terminalRef), false, 'foreign completion cannot terminate correction');
+  await g.events.get('task:subagent:lifecycle')({...started, status: 'completed'});
+  const terminalBytes = fs.readFileSync(terminalRef);
+  const listed = fs.readdirSync(dir).sort();
+  await g.events.get('task:subagent:lifecycle')({...started, status: 'completed'});
+  assert.deepEqual(fs.readFileSync(terminalRef), terminalBytes, 'terminal replay preserves bytes');
+  assert.deepEqual(fs.readdirSync(dir).sort(), listed, 'replay must not create replacement records');
+  const finalState = g.read(g.stateRef).execution.project_knowledge;
+  assert.deepEqual(finalState.dispatch_claim, parentClaim,
+    'correction lifecycle preserves the original parent claim');
+  assert.deepEqual(finalState.correction_claim, correctionClaim,
+    'correction lifecycle preserves the original correction claim');
 
-test('bind_takeover: active correction children stay scoped after restart without their original attachment', async t => {
-  const f=fixture(t);
-  gitIgnoreRuntime(f);
-  const prefix='.agents/orchestration/runtime/'+f.workflow+'-evidence/',k=f.state.execution.project_knowledge;
-  const parentClaim=f.put(prefix+'restart-parent-claim.json',{contract:'knowledge-core-dispatch-claim/v1',
-    workflow_id:f.workflow,boundary:f.boundary,dispatch_id:'d1',intent_digest:'a'.repeat(64)});
-  k.dispatch_claim=parentClaim;
-  const report=prefix+'restart-return.md';
-  const boundary=f.put(prefix+'restart-correction-boundary.json',{
-    contract:'knowledge-core-correction-boundary/v1',workflow_id:f.workflow,parent_boundary:f.boundary,
-    parent_claim:parentClaim,parent_dispatch_id:'d1',dispatch_id:'d1-c1',index:1,role:'implementer',
-    state:'IMPLEMENTATION',intent_digest:'a'.repeat(64),allowed_paths:[report],
-    native_owner:hash(Buffer.from(fs.realpathSync.native(f.sessionFile)))});
-  k.correction_boundary=boundary;
-  f.put(f.stateRef,f.state);
-  const initial=createCoreTaskGuard((root,workflow,expected,request)=>{
-    k.correction_claim=JSON.parse(fs.readFileSync(path.join(root,request.ref),'utf8')).claim;
-    f.put(f.stateRef,f.state);
-  });
-  const event={toolName:'task',toolCallId:'restart-correction',input:{tasks:[{
-    agent:'implementer',task:'KNOWLEDGE_CORE_CORRECTION d1 1 '+boundary.sha256}]}};
-  assert.equal(initial.before(event,f.ctx),undefined);
-  const sessionFile=path.join(f.root,'restart-correction.jsonl');
-  fs.writeFileSync(sessionFile,'{}\n');
-  initial.lifecycle({parentToolCallId:event.toolCallId,index:0,agent:'implementer',
-    id:'restart-correction-child',sessionFile,status:'started'});
-  const child={...f.ctx,agent:{kind:'sub',depth:1,id:'restart-correction-child',name:'implementer'},
-    sessionManager:{getSessionFile:()=>sessionFile}};
-  const otherWorkflow='wf-correction-independent',runtime='.agents/orchestration/runtime/';
-  const otherSession=path.join(f.root,'other-workflow-main.jsonl');
-  fs.writeFileSync(otherSession,'{}\n');
-  const otherState=structuredClone(f.state);
-  otherState.workflow_id=otherWorkflow;
-  delete otherState.history;
-  otherState.execution.project_knowledge={mode:'knowledge-v2',adoption_ref:'workflow-definition:6/default-knowledge-v2',
-    policy:f.put(runtime+otherWorkflow+'-evidence/knowledge-policy.json',{fixture:true})};
-  f.put(runtime+otherWorkflow+'.json',otherState);
-  f.put(runtime+otherWorkflow+'-evidence/core-session-binding.json',{
-    contract:'knowledge-core-session-binding/v1',workflow_id:otherWorkflow,state_ref:runtime+otherWorkflow+'.json',
-    workspace:fs.realpathSync(f.root),session_sha256:hash(Buffer.from(fs.realpathSync.native(otherSession)))});
-  const otherContext={...f.ctx,sessionManager:{getSessionFile:()=>otherSession}};
-  for(const mode of ['unattached','other workflow','original owner']) {
-    const restarted=createCoreTaskGuard(()=>assert.fail('nested correction cannot claim'));
-    if(mode==='other workflow') restarted.attach(otherContext);
-    if(mode==='original owner') restarted.attach(f.ctx);
-    await t.test(mode+' canonical artifact authority',()=>{
-      const verdict=restarted.guardWrite({toolName:'write',input:{path:report}},child);
-      if(mode==='original owner') assert.equal(verdict,undefined);
-      else {
-        assert.equal(verdict?.block,true);
-        assert.match(verdict.reason,/correction.*selected parent/i);
-      }
-    });
-    for(const operation of ['exec','outside write','nested task']) await t.test(mode+' '+operation,()=>{
-      const verdict=operation==='nested task'
-        ?restarted.before({toolName:'task',input:{agent:'thinker',task:'nested read-only escape'}},child)
-        :restarted.guardWrite(operation==='exec'
-          ?{toolName:'bash',input:{command:'echo forbidden'}}
-          :{toolName:'edit',input:{path:'src/outside-correction.py'}},child);
-      assert.equal(verdict?.block,true,mode+' '+operation);
-      assert.match(verdict.reason,/correction/i);
-    });
-  }
-  const missing={...child,sessionManager:{getSessionFile:()=>undefined}};
-  assert.equal(createCoreTaskGuard().guardWrite({toolName:'bash',input:{command:'echo forbidden'}},missing)?.block,true);
-});
-
-const EXACT_FOREIGN = 'Knowledge core candidate: foreign or retired owner; use knowledge_core_bind from an eligible main session';
-
-test('shared_checkout: two live workflows bind distinct actual main sessions in one checkout', t=>{
-  const {linked,owner,foreign,f,put}=occupiedLinkedFixture(t);
-  const other='wf-independent',dir='.agents/orchestration/runtime/';
-  const state=structuredClone(f.state);
-  state.workflow_id=other;
-  state.execution.project_knowledge={mode:'knowledge-v2',adoption_ref:'workflow-definition:6/default-knowledge-v2',
-    policy:put(dir+other+'-evidence/knowledge-policy.json',{fixture:true})};
-  delete state.history;
-  put(dir+other+'.json',state);
-  put(dir+other+'-evidence/core-session-binding.json',{
-    contract:'knowledge-core-session-binding/v1',workflow_id:other,state_ref:dir+other+'.json',
-    workspace:fs.realpathSync(linked),session_sha256:hash(Buffer.from(fs.realpathSync.native(foreign.sessionManager.getSessionFile())))
-  });
-  const first=createCoreTaskGuard(),second=createCoreTaskGuard();
-  assert.equal(first.bind(f.workflow,owner).status,'bound');
-  assert.equal(second.bind(other,foreign).status,'bound');
-  assert.equal(first.before(f.event,owner,{commit:false}),undefined);
-  assert.equal(second.guardWrite({toolName:'edit',input:{path:'independent.txt'}},foreign),undefined);
-  assert.throws(()=>first.bind(other,owner),/session_bound_to_other_workflow/);
-});
-
-test('shared_checkout: stale malformed and absent checkout controls do not veto bound task or write admission',t=>{
-  const {linked,owner,f}=occupiedLinkedFixture(t);
-  const guard=createCoreTaskGuard(()=>assert.fail('dry run must not claim'));
-  guard.bind(f.workflow,owner);
-  const refs=['.agents/orchestration/runtime/.knowledge-core-worktree-occupant.json',LEGACY_LEASE,
-    f.state.execution.project_knowledge.worktree_identity.ref];
-  for(const raw of [null,'{','{"workflow_id":"foreign"}']) {
-    for(const ref of refs) {
-      const target=path.join(linked,ref);
-      if(raw===null) fs.rmSync(target,{force:true}); else fs.writeFileSync(target,raw);
+  // After settlement clears the correction pointers, a fresh adapter has no
+  // in-memory call map and must correlate the late lifecycle by retained admission.
+  const settledState = g.read(g.stateRef);
+  delete settledState.execution.project_knowledge.correction_boundary;
+  delete settledState.execution.project_knowledge.correction_claim;
+  g.write(g.stateRef, settledState);
+  const parentTerminalRef = path.join(dir,
+    `core-lifecycle-${parentBoundary.sha256}-terminal.json`);
+  const parentTerminalBefore = fs.existsSync(parentTerminalRef)
+    ? fs.readFileSync(parentTerminalRef) : null;
+  const terminalsBefore = fs.readdirSync(dir)
+    .filter(name => name.endsWith('-terminal.json')).sort();
+  await g.shutdown();
+  const originalSpawn = cp.spawn;
+  const nativeRequests = [];
+  cp.spawn = (command, args, options) => {
+    const child = originalSpawn(command, args, options);
+    if (Array.isArray(args) && args.includes('--host-server') && child.stdin) {
+      const originalWrite = child.stdin.write.bind(child.stdin);
+      child.stdin.write = (chunk, ...rest) => {
+        try {
+          if (typeof chunk === 'string' && chunk.trim().startsWith('{')) {
+            const request = JSON.parse(chunk);
+            if (request.method === 'native-event') nativeRequests.push(request);
+          }
+        } catch {}
+        return originalWrite(chunk, ...rest);
+      };
     }
-    assert.equal(guard.before(f.event,owner,{commit:false}),undefined);
-    assert.equal(guard.guardWrite({toolName:'edit',input:{path:'src/a.py'}},owner),undefined);
-    for(const ref of refs) {
-      const target=path.join(linked,ref);
-      assert.equal(fs.existsSync(target)?fs.readFileSync(target,'utf8'):null,raw);
-    }
-  }
-});
-
-test('shared_checkout: unselected foreign session cannot claim another workflow but may edit independently', t => {
-  const {linked, foreign, f} = occupiedLinkedFixture(t);
-  const guard = createCoreTaskGuard(() => assert.fail('must not claim'));
-  const before = fs.readFileSync(path.join(linked, f.stateRef));
-  assert.equal(guard.guardWrite({toolName:'edit', input:{path:path.join(linked,'src/a.py')}}, foreign), undefined);
-  const marked = {toolName:'task', toolCallId:'foreign-call',
-    input:{tasks:[{agent:'implementer', task:'Assignment\nKNOWLEDGE_CORE_BOUNDARY d1 '+f.boundary.sha256}]}};
-  assert.equal(guard.before(marked, foreign, {commit:false})?.block, true);
-  assert.equal(guard.before(marked, foreign)?.block, true);
-  assert.deepEqual(fs.readFileSync(path.join(linked, f.stateRef)), before);
-});
-
-test('VP-011 owner transfer admits the effective owner and refuses the retired session', t => {
-  const f = enrolledFixture(t);
-  const runner = claimRunnerFor(f);
-  const guard = createCoreTaskGuard(runner);
-  assert.equal(guard.bind(f.workflow, f.original).status, 'bound');
-  const transfer = runFixture('transfer', {root:f.root, workflow:f.workflow, nextSession:f.nextSession});
-  assert.equal(transfer.rc, 0);
-  assert.equal(transfer.transfers, 1);
-  assert.equal(guard.bind(f.workflow, f.next).status, 'bound');
-  const state = f.readState();
-  const pointer = state.execution.project_knowledge.outstanding_boundary;
-  assert.equal(pointer.sha256, transfer.pointer.sha256);
-  assert.equal(guard.guardWrite({toolName:'bash', input:{command:'true'}}, f.next), undefined);
-  const ownerEvent = markedEvent(f, pointer, 'owner-call');
-  assert.equal(guard.before(ownerEvent, f.next, {commit:false}), undefined);
-  assert.equal(runner.count(), 0);
-  assert.equal(guard.before(ownerEvent, f.next), undefined);
-  assert.equal(runner.count(), 1);
-  assert.equal(guard.guardWrite({toolName:'bash', input:{command:'true'}}, f.original)?.reason, EXACT_FOREIGN);
-  const retired = guard.before(markedEvent(f, pointer, 'retired-call'), f.original);
-  assert.equal(retired?.block, true);
-  assert.equal(retired.reason, EXACT_FOREIGN);
-});
-
-test('one unselected event reconstructs the effective transferred owner', t => {
-  const f=enrolledFixture(t);
-  const transfer=runFixture('transfer',{root:f.root,workflow:f.workflow,nextSession:f.nextSession});
-  assert.equal(transfer.rc,0);
-  const guard=createCoreTaskGuard();
-  const event={toolName:'task',toolCallId:'reconstruct',input:{agent:'req_analyzer',task:'ordinary'}};
-  const write=guard.guardWrite(event,f.next);
-  const dry=guard.before(event,f.next,{commit:false});
-  const commit=guard.before(event,f.next);
-  const observed={write,dry,commit};
-  assert.equal(observed.write,undefined);
-  assert.equal(observed.dry?.block,true);
-  assert.equal(observed.commit?.block,true);
-});
-
-test('shared_checkout: one task event admits the effective owner without checkout verification', t => {
-  const plain = occupiedLinkedFixture(t);
-  const plainRunner = claimRunnerFor(plain.f);
-  const plainGuard = createCoreTaskGuard(plainRunner);
-  plainGuard.bind(plain.f.workflow, plain.owner);
-  const w = countSpawns(() => ({write: plainGuard.guardWrite(plain.f.event, plain.owner)}));
-  const d = countSpawns(() => ({dry: plainGuard.before(plain.f.event, plain.owner, {commit:false})}));
-  const c = countSpawns(() => ({commit: plainGuard.before(plain.f.event, plain.owner)}));
-  const plainCounts = {write:w.write, dry:d.dry, commit:c.commit,
-    counts:{git:w.counts.git+d.counts.git+c.counts.git, python:w.counts.python+d.counts.python+c.counts.python}};
-  assert.equal(plainCounts.write, undefined);
-  assert.equal(plainCounts.dry, undefined);
-  assert.equal(plainCounts.commit, undefined);
-  assert.equal(plainCounts.counts.python, 0);
-  assert.equal(plainRunner.count(), 1);
-
-  const f = enrolledFixture(t);
-  const runner = claimRunnerFor(f);
-  const guard = createCoreTaskGuard(runner);
-  guard.bind(f.workflow, f.original);
-  const transfer = runFixture('transfer', {root:f.root, workflow:f.workflow, nextSession:f.nextSession});
-  assert.equal(transfer.rc, 0);
-  guard.bind(f.workflow, f.next);
-  const pointer = f.readState().execution.project_knowledge.outstanding_boundary;
-  const event = markedEvent(f, pointer, 'enrolled-call');
-  const counts = countSpawns(() => {
-    const write = guard.guardWrite(event, f.next);
-    const dry = guard.before(event, f.next, {commit:false});
-    const commit = guard.before(event, f.next);
-    return {write, dry, commit};
-  });
-  assert.equal(counts.write, undefined);
-  assert.equal(counts.dry, undefined);
-  assert.equal(counts.commit, undefined);
-  assert.equal(runner.count(), 1);
-});
-
-test('malformed lineage fails closed with valid binding in a fresh process', async t => {
-  const moduleUrl=new URL('../scripts/knowledge-core-task-guard.mjs',import.meta.url).href;
-  const script=`import {createCoreTaskGuard} from ${JSON.stringify(moduleUrl)};
-    const [root,session,marker]=process.argv.slice(1);
-    const ctx={cwd:root,agent:{kind:'main'},sessionManager:{getSessionFile:()=>session}};
-    const guard=createCoreTaskGuard();
-    const attempt=fn=>{try {const result=fn();return {blocked:result?.block===true,reason:result?.reason??null};}
-      catch(e){return {blocked:true,reason:e.message};}};
-    const reconstruction=attempt(()=>guard.bind('wf-other',ctx));
-    const task=attempt(()=>guard.before({toolName:'task',toolCallId:'fresh',
-      input:{tasks:[{agent:'implementer',task:marker}]}},ctx,{commit:false}));
-    const write=attempt(()=>guard.guardWrite({toolName:'write',input:{path:'src/a.py'}},ctx));
-    console.log(JSON.stringify({reconstruction,task,write}));`;
-  const variants=[
-    ['transfers object',{owner_transfers:{}}],
-    ['transfers null',{owner_transfers:null}],
-    ['transfers string',{owner_transfers:'x'}],
-    ['transfers malformed pointer',{owner_transfers:[{}]}],
-    ['transfers outside',{owner_transfers:[{ref:'outside/x',sha256:'a'.repeat(64)}]}],
-    ['authority null',{recovery_authority:null}],
-    ['authority object',{recovery_authority:{}}],
-    ['authority malformed pointer',{recovery_authority:{ref:'x',sha256:'bad'}}]
-  ];
-  for(const [name,lineage] of variants) await t.test(name, t=>{
-    const f=fixture(t);
-    gitIgnoreRuntime(f);
-    Object.assign(f.state.execution.project_knowledge,lineage);
-    f.put(f.stateRef,f.state);
-    const marker=f.event.input.tasks[0].task;
-    const result=JSON.parse(execFileSync(process.execPath,
-      ['--input-type=module','-e',script,f.root,f.sessionFile,marker],{encoding:'utf8'}));
-    for(const surface of ['reconstruction','task','write']) {
-      assert.equal(result[surface].blocked,true,`${name} ${surface}: ${JSON.stringify(result[surface])}`);
-      assert.match(result[surface].reason,/invalid (owner transfer|recovery authority) lineage/,`${name} ${surface}`);
-    }
-  });
-});
-
-test('foreign binding reconstruction preserves malformed lineage errors', async t => {
-  const moduleUrl=new URL('../scripts/knowledge-core-task-guard.mjs',import.meta.url).href;
-  const script=`import {createCoreTaskGuard} from ${JSON.stringify(moduleUrl)};
-    const [root,session]=process.argv.slice(1);
-    const ctx={cwd:root,agent:{kind:'main'},sessionManager:{getSessionFile:()=>session}};
-    try {
-      const r=createCoreTaskGuard().before({toolName:'task',toolCallId:'foreign',
-        input:{agent:'implementer',task:'ordinary'}},ctx);
-      console.log(JSON.stringify({blocked:r?.block===true,reason:r?.reason??null}));
-    } catch(e) { console.log(JSON.stringify({blocked:true,reason:e.message})); }`;
-  const prefix='.agents/orchestration/runtime/wf-test-evidence/';
-  const pointer={ref:prefix+'authority.json',sha256:'a'.repeat(64)};
-  const cases=[
-    ['authority null',{recovery_authority:null},'invalid recovery authority lineage'],
-    ['authority zero',{recovery_authority:0},'invalid recovery authority lineage'],
-    ['authority empty',{recovery_authority:''},'invalid recovery authority lineage'],
-    ['authority false',{recovery_authority:false},'invalid recovery authority lineage'],
-    ['transfers null',{owner_transfers:null},'invalid owner transfer lineage'],
-    ['transfers zero',{owner_transfers:0},'invalid owner transfer lineage'],
-    ['transfer null',{owner_transfers:[null]},'invalid owner transfer lineage'],
-    ['transfer outside',{owner_transfers:[{ref:'outside/file',sha256:'a'.repeat(64)}]},'invalid owner transfer lineage'],
-    ['transfer bad digest',{owner_transfers:[{ref:prefix+'transfer.json',sha256:'bad'}]},'invalid owner transfer lineage'],
-    ['knowledge empty','', 'invalid project knowledge'],
-    ['knowledge zero',0, 'invalid project knowledge'],
-    ['empty lineage',{owner_transfers:[]},null],
-    ['valid authority',{recovery_authority:pointer},'advisor_fresh_enrollment_unverified'],
-    ['valid transfer',{owner_transfers:[pointer]},'advisor_fresh_enrollment_unverified']
-  ];
-  for(const [name,lineage,reason] of cases) await t.test(name, t => {
-    const f=fixture(t);
-    const binding=JSON.parse(fs.readFileSync(path.join(f.root,f.bindingRef),'utf8'));
-    f.put(f.bindingRef,{...binding,session_sha256:'f'.repeat(64)});
-    f.state.execution.project_knowledge=typeof lineage==='object' && lineage!==null
-      ? {...f.state.execution.project_knowledge,...lineage} : lineage;
-    f.state.execution.advisor_reconciliation={completion_profile:'advisor-completion/v1'};
-    f.put(f.stateRef,f.state);
-    const result=JSON.parse(execFileSync(process.execPath,
-      ['--input-type=module','-e',script,f.root,f.sessionFile],{encoding:'utf8'}));
-    assert.equal(result.blocked,reason!==null,JSON.stringify(result));
-    if(reason!==null) assert.match(result.reason,new RegExp(reason));
-    else assert.equal(result.reason,null);
-  });
-});
-
-test('same event revalidates each retained owner evidence dependency', async t=>{
-  for(const piece of ['authority','trust-choice','retirement','state snapshot','transfer']) await t.test(piece,t=>{
-    const f=enrolledFixture(t);
-    const transfer=runFixture('transfer',{root:f.root,workflow:f.workflow,nextSession:f.nextSession});
-    assert.equal(transfer.rc,0);
-    const state=f.readState(), k=state.execution.project_knowledge;
-    const authority=JSON.parse(fs.readFileSync(path.join(f.root,k.recovery_authority.ref),'utf8'));
-    const transferRecord=JSON.parse(fs.readFileSync(path.join(f.root,k.owner_transfers[0].ref),'utf8'));
-    const retirement=JSON.parse(fs.readFileSync(path.join(f.root,transferRecord.declaration.ref),'utf8'));
-    const refs={
-      authority:k.recovery_authority.ref,
-      'trust-choice':authority.trust_choice.ref,
-      retirement:transferRecord.declaration.ref,
-      transfer:k.owner_transfers[0].ref,
-      'state snapshot':'.agents/orchestration/runtime/'+f.workflow+'-evidence/core-owner-state-'+retirement.state_sha256+'.bin'
-    };
-    const guard=createCoreTaskGuard();
-    guard.bind(f.workflow,f.next);
-    const event={toolName:'bash',input:{command:'true'}};
-    assert.equal(guard.guardWrite(event,f.next),undefined);
-    fs.unlinkSync(path.join(f.root,refs[piece]));
-    const verdict=guard.guardWrite(event,f.next);
-    assert.equal(verdict?.block,true,`${piece}: ${JSON.stringify(verdict)}`);
-  });
-});
-
-test('terminal release audit is repeated after history evidence changes', t=>{
-  const f=fixture(t);
-  gitIgnoreRuntime(f);
-  const historyPath=path.join(f.root,f.state.history[0].ordinary_decision.ref);
-  const expected=fs.readFileSync(historyPath);
-  const audit=()=>assert.deepEqual(fs.readFileSync(historyPath),expected);
-  const guard=createCoreTaskGuard(()=>assert.fail('must not claim'),undefined,undefined,audit);
-  guard.bind(f.workflow,f.ctx);
-  f.state.current_state='CANCELLED'; f.state.status='cancelled';
-  delete f.state.execution.project_knowledge.outstanding_boundary;
-  f.put(f.stateRef,f.state);
-  fs.unlinkSync(path.join(f.root,f.bindingRef));
-  const ordinary={...f.event,input:{agent:'implementer',task:'ordinary'}};
-  assert.equal(guard.before(ordinary,f.ctx),undefined);
-  fs.writeFileSync(historyPath,'{}');
-  assert.equal(guard.before(ordinary,f.ctx)?.block,true);
-});
-
-test('shared_checkout: changed state and binding authority are rechecked rather than cached', t => {
-  const f = enrolledFixture(t);
-  const runner = claimRunnerFor(f);
-  const guard = createCoreTaskGuard(runner);
-  guard.bind(f.workflow, f.original);
-  const transfer = runFixture('transfer', {root:f.root, workflow:f.workflow, nextSession:f.nextSession});
-  assert.equal(transfer.rc, 0);
-  guard.bind(f.workflow, f.next);
-  const pointer = f.readState().execution.project_knowledge.outstanding_boundary;
-
-  assert.equal(guard.guardWrite({toolName:'bash', input:{command:'true'}}, f.next), undefined);
-  assert.equal(guard.guardWrite({toolName:'bash', input:{command:'true'}}, f.next), undefined);
-
-  const event = markedEvent(f, pointer, 'byte-call');
-  assert.equal(guard.guardWrite(event, f.next), undefined);
-  const changed = f.readState();
-  changed.metadata = {...changed.metadata, byte_change: 'between phases'};
-  f.writeState(changed);
-  const recheck = countSpawns(() => ({verdict: guard.before(event, f.next, {commit:false})}));
-  assert.equal(recheck.verdict, undefined);
-
-  const bindingPath = path.join(f.root, '.agents/orchestration/runtime/' + f.workflow + '-evidence/core-session-binding.json');
-  const binding = fs.readFileSync(bindingPath);
-  const broken = JSON.parse(binding.toString('utf8'));
-  broken.session_sha256 = 'f'.repeat(64);
-  fs.writeFileSync(bindingPath, canonical(broken));
-  const failedEvent = markedEvent(f, pointer, 'failed-call');
-  const firstTry = countSpawns(() => ({verdict: guard.guardWrite(failedEvent, f.next)}));
-  assert.equal(firstTry.verdict?.block, true);
-  assert.match(firstTry.verdict.reason, /foreign or retired owner|binding|lineage/i);
-  const secondTry = countSpawns(() => ({verdict: guard.before(failedEvent, f.next, {commit:false})}));
-  assert.equal(secondTry.verdict?.block, true);
-  assert.match(secondTry.verdict.reason, /foreign or retired owner|binding|lineage/i);
-  assert.equal(runner.count(), 0);
-  fs.writeFileSync(bindingPath, binding);
-});
-
-test('VP-012 enrolled workflow without a retained binding is refused', t => {
-  const f = enrolledFixture(t);
-  const armed = runFixture('arm', {root:f.root, workflow:f.workflow, nativeOwner:'current', ownerEpoch:0});
-  const runner = claimRunnerFor(f);
-  const guard = createCoreTaskGuard(runner);
-  guard.bind(f.workflow, f.original);
-  const before = fs.readFileSync(f.statePath);
-  fs.rmSync(path.join(f.root, '.agents/orchestration/runtime/' + f.workflow + '-evidence/core-session-binding.json'));
-  fs.rmSync(path.join(f.root, '.agents/orchestration/runtime/.knowledge-core-session-binding.json'), {force:true});
-  assert.equal(guard.guardWrite({toolName:'bash', input:{command:'true'}}, f.original)?.reason,
-    'Knowledge core candidate: original durable binding required');
-  assert.equal(guard.before(markedEvent(f, armed.pointer, 'no-binding-call'), f.original)?.reason,
-    'Knowledge core candidate: original durable binding required');
-  const third = path.join(f.root, 'third.jsonl');
-  fs.writeFileSync(third, '{}\n');
-  assert.throws(() => createCoreTaskGuard(() => assert.fail('must not claim')).bind(f.workflow, f.ctx(third)),
-    /original durable binding required for enrolled workflow/);
-  assert.deepEqual(fs.readFileSync(f.statePath), before);
-  assert.equal(runner.count(), 0);
-});
-
-test('VP-013 owner state change during admission is refused', t => {
-  const f = enrolledFixture(t);
-  const armed = runFixture('arm', {root:f.root, workflow:f.workflow, nativeOwner:'current', ownerEpoch:0});
-  const runner = claimRunnerFor(f);
-  const guard = createCoreTaskGuard(runner);
-  guard.bind(f.workflow, f.original);
-  const originalSpawn = cp.spawnSync;
-  const originalRead = fs.readFileSync;
-  let afterPython = false;
-  let flipped = false;
-  cp.spawnSync = (command, ...rest) => {
-    if (command === 'python' || command === 'python3') afterPython = true;
-    return originalSpawn(command, ...rest);
+    return child;
   };
   syncBuiltinESMExports();
-  fs.readFileSync = (file, ...args) => {
-    const buffer = originalRead(file, ...args);
-    if (afterPython && !flipped && path.resolve(String(file)) === path.resolve(f.statePath)) {
-      flipped = true;
-      const changed = JSON.parse(buffer.toString('utf8'));
-      changed.metadata = {...changed.metadata, changed: 'during admission'};
-      return Buffer.from(JSON.stringify(changed));
-    }
-    return buffer;
-  };
-  let verdict;
   try {
-    verdict = guard.before(markedEvent(f, armed.pointer, 'changed-call'), f.original);
+    const fresh = await loadG1Gate(g.root, g.ctx, t, null);
+    await fresh.events.get('task:subagent:lifecycle')({...started, status: 'completed'});
+    await fresh.shutdown();
   } finally {
-    fs.readFileSync = originalRead;
-    cp.spawnSync = originalSpawn;
+    cp.spawn = originalSpawn;
     syncBuiltinESMExports();
   }
-  assert.equal(verdict?.block, true);
-  assert.equal(verdict.reason, 'Knowledge core candidate: owner state changed during admission');
-  assert.equal(runner.count(), 0);
+  assert.ok(nativeRequests.some(request =>
+    request.params?.attempt_id === correctionAttemptId &&
+    request.params?.workflow_id === g.workflow &&
+    request.params?.event?.tool_call_id === toolCallId &&
+    request.params?.event?.role === boundary.role &&
+    request.params?.event?.child_id === started.id &&
+    request.params?.event?.status === 'completed'),
+  'fresh adapter must send the late event against the original correction attempt: ' +
+    JSON.stringify(nativeRequests.map(request => request.params)));
+  const parentTerminalAfter = fs.existsSync(parentTerminalRef)
+    ? fs.readFileSync(parentTerminalRef) : null;
+  assert.deepEqual(parentTerminalAfter, parentTerminalBefore,
+    'late correction replay must not create or rewrite a parent terminal');
+  assert.deepEqual(fs.readdirSync(dir)
+    .filter(name => name.endsWith('-terminal.json')).sort(), terminalsBefore,
+  'late correction replay must not add a terminal record');
+  assert.deepEqual(parentClaimBytes(), initialParentClaimBytes,
+    'late correction replay must preserve parent claim bytes');
+  assert.deepEqual(g.read(g.stateRef).execution.project_knowledge.dispatch_claim, parentClaim,
+    'late correction replay must preserve parent claim authority');
 });
 
-test('VP-014 armed boundary with a foreign native owner is refused', t => {
-  const f = enrolledFixture(t);
-  const armed = runFixture('arm', {root:f.root, workflow:f.workflow, nativeOwner:f.nextOwner, ownerEpoch:0});
-  const runner = claimRunnerFor(f);
-  const guard = createCoreTaskGuard(runner);
-  guard.bind(f.workflow, f.original);
-  const verdict = guard.before(markedEvent(f, armed.pointer, 'armed-call'), f.original);
-  assert.equal(verdict?.block, true);
-  assert.equal(verdict.reason, 'Knowledge core candidate: armed boundary differs from current authorized owner');
-  assert.equal(runner.count(), 0);
-});
-
-test('VP-015 owner epoch mismatch has one exact message and a matching control is admitted', t => {
-  const f = enrolledFixture(t);
-  const runner = claimRunnerFor(f);
-  const guard = createCoreTaskGuard(runner);
-  guard.bind(f.workflow, f.original);
-  const transfer = runFixture('transfer', {root:f.root, workflow:f.workflow, nextSession:f.nextSession});
-  assert.equal(transfer.rc, 0);
-  guard.bind(f.workflow, f.next);
-  let state = f.readState();
-  const pointer = state.execution.project_knowledge.outstanding_boundary;
-  const value = JSON.parse(fs.readFileSync(path.join(f.root, pointer.ref), 'utf8'));
-  const mismatched = f.write(pointer.ref, {...value, owner_epoch: 0});
-  state.execution.project_knowledge.outstanding_boundary = mismatched;
-  f.writeState(state);
-  const refusal = guard.before(markedEvent(f, mismatched, 'mismatch-call'), f.next);
-  assert.equal(refusal?.block, true);
-  assert.equal(refusal.reason, 'Knowledge core candidate: current outstanding boundary differs from dispatch');
-  assert.equal(runner.count(), 0);
-  const matching = f.write(pointer.ref, {...value, owner_epoch: 1});
-  state = f.readState();
-  state.execution.project_knowledge.outstanding_boundary = matching;
-  f.writeState(state);
-  assert.equal(guard.before(markedEvent(f, matching, 'control-call'), f.next), undefined);
-  assert.equal(runner.count(), 1);
-});
-
-// ---------------------------------------------------------------------------------------------
-// Genuine S native publication (VP-001, VP-003). The Python driver bootstraps a real isolated S delivery
-// (fixture-local writer switch only), pins this machine's main session path digest before arming, and captures
-// armed, unclaimed boundaries. Everything below runs through the committed guard callbacks and the real
-// activation-publish CLI; the Harness enrollment and claim-writing substitutes are never used.
-// ---------------------------------------------------------------------------------------------
-const SCRIPTS = path.join(REPO_ROOT, '.agents/scripts');
-const PY = process.env.PYTHON || 'python';
-const DRIVER = path.join(REPO_ROOT, '.agents/tests/test_knowledge_candidate_integration.py');
-const digestOf = file => hash(Buffer.from(fs.realpathSync.native(file)));
-const sBuilds = new Map();
-after(() => { for (const build of sBuilds.values()) fs.rmSync(build.base, {recursive: true, force: true}); });
-
-// kind: 'pre' (tester correction), 'IMPLEMENTATION' (mutation correction), 'CODE_REVIEW' (review correction).
-// Lifecycle builds run serially, one per requested kind.
-function sBuild(kind) {
-  if (!sBuilds.has(kind)) {
-    const base = fs.mkdtempSync(path.join(os.tmpdir(), 's-native-'));
-    sBuilds.set(kind, {base});
-    const out = execFileSync(PY, [DRIVER, 's-native-build', base, kind],
-      {cwd: path.dirname(DRIVER), encoding: 'utf8', maxBuffer: 1 << 29, timeout: 1200000});
-    Object.assign(sBuilds.get(kind), JSON.parse(out.trim().split('\n').at(-1)));
-  }
-  return sBuilds.get(kind);
-}
-
-// Child CLIs cannot see a Python patch of the release switch; this temporary sitecustomize (outside the
-// repository) flips the same constant in every interpreter the guard spawns, and is undone afterwards.
-function sWriterShim(t) {
-  const shim = fs.mkdtempSync(path.join(os.tmpdir(), 's-writer-'));
-  fs.writeFileSync(path.join(shim, 'sitecustomize.py'), 'import sys\nsys.path.insert(0, ' + JSON.stringify(SCRIPTS) +
-    ')\nimport workflow_definition\nworkflow_definition.S_PROFILE_WRITER_ENABLED = True\n');
-  const previous = process.env.PYTHONPATH;
-  process.env.PYTHONPATH = shim + (previous ? path.delimiter + previous : '');
-  t.after(() => {
-    if (previous === undefined) delete process.env.PYTHONPATH; else process.env.PYTHONPATH = previous;
-    fs.rmSync(shim, {recursive: true, force: true});
-  });
-}
-
-// The fixture workspace carries no scripts: an injected runner invokes the real CLI against it. It never writes state.
-function sRunner(root, workflow, expected, request, operation = 'claim') {
-  const result = cp.spawnSync(PY, [path.join(SCRIPTS, 'knowledge_runtime.py'), '--root', '.', '--state',
-    '.agents/orchestration/runtime/' + workflow + '.json', '--phase', 'activation-publish', '--publish-operation', operation,
-    '--expected-state-sha256', expected, '--core-request', request.ref], {cwd: root, encoding: 'utf8', timeout: 120000});
-  if (result.error || result.status !== 0) throw new Error('claim refused: ' + result.stdout + result.stderr);
-}
-
-function sFixture(t, kind, name, runner = sRunner) {
-  sWriterShim(t);
-  const build = sBuild(kind), cap = build.captures[name];
-  // A recovery-authorized capture pins its original binding bytes, including the workspace path, so it is restored there.
-  const recovered = kind.endsWith(':recovery');
-  const pinned = recovered ? JSON.parse(fs.readFileSync(path.join(cap.root, LEGACY_BINDING), 'utf8')).workspace : null;
-  if (recovered) {
-    // Only a direct, absent <tmpdir>/tmp*/ws child is ever created, and only that exclusively owned parent is removed.
-    const parent = path.dirname(pinned);
-    assert.equal(path.dirname(parent), fs.realpathSync.native(os.tmpdir()), 'pinned workspace must sit under the temp directory');
-    assert.ok(path.basename(pinned) === 'ws' && path.basename(parent).startsWith('tmp'), 'unexpected pinned workspace shape');
-    fs.mkdirSync(parent);
-    fs.mkdirSync(pinned);
-  }
-  const root = recovered ? pinned : fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 's-guard-')));
-  const sessions = fs.mkdtempSync(path.join(os.tmpdir(), 's-sessions-'));
-  fs.cpSync(cap.root, root, {recursive: true});
-  t.after(() => {
-    fs.rmSync(recovered ? path.dirname(root) : root, {recursive: true, force: true});
-    fs.rmSync(sessions, {recursive: true, force: true});
-  });
-  if (!recovered) {
-    const bindingFile = path.join(root, LEGACY_BINDING);
-    fs.writeFileSync(bindingFile, JSON.stringify({...JSON.parse(fs.readFileSync(bindingFile, 'utf8')), workspace: root}));
-  }
-  const workflow = build.workflow, dir = '.agents/orchestration/runtime/';
-  const f = {root, workflow, cap, build, sessions, stateRef: dir + workflow + '.json', evidenceRef: dir + workflow + '-evidence/',
-    owner: digestOf(build.main), ctx: {cwd: root, agent: {kind: 'main'}, sessionManager: {getSessionFile: () => build.main}}};
-  Object.assign(f, {
-    abs: ref => path.join(root, ref),
-    bytes: ref => fs.readFileSync(path.join(root, ref)),
-    exists: ref => fs.existsSync(path.join(root, ref)),
-    json: ref => JSON.parse(fs.readFileSync(path.join(root, ref), 'utf8')),
-    state: () => JSON.parse(fs.readFileSync(path.join(root, f.stateRef), 'utf8')),
-    stateBytes: () => fs.readFileSync(path.join(root, f.stateRef)),
-    listing: () => fs.readdirSync(path.join(root, f.evidenceRef)).sort(),
-    lifecycle: (boundary, phase) => f.evidenceRef + 'core-lifecycle-' + boundary.sha256 + '-' + phase + '.json',
-    pointer: ref => ({ref, sha256: hash(fs.readFileSync(path.join(root, ref)))}),
-    session: (id, transcript) => {
-      const file = path.join(sessions, id + '.jsonl');
-      fs.writeFileSync(file, transcript ? Buffer.from(transcript, 'base64') : '{}\n');
-      return file;
-    },
-    guard: () => createCoreTaskGuard(runner),
-    knowledge: () => f.state().execution.project_knowledge,
-    markerRef: f.evidenceRef + 'core-parent-live.json',
-    // Every immutable lifecycle/writer record by name, with its exact bytes.
-    retained: () => Object.fromEntries(f.listing().filter(n => /^core-(lifecycle|writer)/.test(n) && !n.includes('rejected'))
-      .map(n => [n, f.bytes(f.evidenceRef + n).toString('hex')])),
-    rejections: () => f.listing().filter(n => n.endsWith('-lifecycle-rejected.json')),
-  });
-  return f;
-}
-
-// console.warn carries the guard's non-throwing lifecycle diagnostics.
-function quiet(run) {
-  const warnings = [], original = console.warn;
-  console.warn = (...args) => warnings.push(args.join(' '));
-  try { run(); } finally { console.warn = original; }
-  return warnings;
-}
-
-const entryOf = state => hash(Buffer.from(JSON.stringify(state.history?.at(-1) ?? null)));
-const HOLDER = 'import sys\nfrom pathlib import Path\nsys.path.insert(0, sys.argv[1])\n' +
-  'from runtime_state_publication import publication_guard\nwith publication_guard(Path(sys.argv[2])):\n' +
-  '    print("held", flush=True)\n    sys.stdin.readline()\n';
-
-// A real second process holds the cooperating publication guard until released over a pipe (no sleeps).
-function holdPublication(statePath) {
-  const holder = cp.spawn(PY, ['-c', HOLDER, SCRIPTS, statePath], {stdio: ['pipe', 'pipe', 'pipe']});
-  let out = '', err = '';
-  holder.stderr.setEncoding('utf8');
-  holder.stderr.on('data', chunk => { err += chunk; });
-  holder.stdout.setEncoding('utf8');
-  const ready = new Promise((resolve, reject) => {
-    holder.stdout.on('data', chunk => { out += chunk; if (out.includes('held')) resolve(); });
-    holder.on('error', reject);
-    holder.on('exit', code => reject(new Error('holder exited early ' + code + ' ' + err)));
-  });
-  const release = async () => {
-    const exited = new Promise(resolve => holder.on('exit', resolve));
-    holder.stdin.write('release\n');
-    holder.stdin.end();
-    assert.equal(await exited, 0, err);
+function scopeDefaultFiles() {
+  return {
+    'src/app.py': 'value = 1\n',
+    'src/other.py': 'value = 2\n',
+    'src/a.py': 'a = 1\n',
+    'src/b.py': 'b = 1\n',
+    'src/c.py': 'c = 1\n',
+    'src/d.py': 'd = 1\n',
+    'src/e.py': 'e = 1\n',
+    '.agents/scripts/knowledge_operations.py': '# host operations\n',
+    'docs/note.md': '# note\n',
+    'docs/other.md': '# other\n',
+    'tests/test_probe.mjs': "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('probe', () => assert.equal(1, 1));\n",
+    'tests/test_other.mjs': "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('other', () => assert.equal(1, 1));\n",
+    '.agents/plans/pkg-progress/progress.md': '# progress\n',
+    '.agents/plans/pkg-progress/coordination-report-a.md': '# report\n',
+    '.agents/plans/pkg-mixed/progress.md': '# mixed\n',
+    '.agents/plans/pkg-other/progress.md': '# other\n',
+    '.agents/plans/pkg-a/spec.md': '# spec\n',
+    '.agents/plans/pkg-a/implementation-plan.md': '# implementation plan\n',
+    '.agents/plans/pkg-a/tasks.md': '# tasks\n',
+    '.agents/plans/pkg-a/verification-plan.md': '# verification plan\n',
+    '.agents/plans/pkg-b/spec.md': '# sibling spec\n',
   };
-  return {ready, release, kill: () => holder.kill()};
 }
 
-// The serialized bridge request exactly as the guard builds it. Used only to vary one targeted identity
-// beyond what the guard itself can reach; every row below is also checked for state and evidence invariance.
-function bridge(f, request) {
-  const code = 'import sys,json; from pathlib import Path; sys.path.insert(0,sys.argv[1]); from knowledge_worktree import ' +
-    'publish_flex_native; print(json.dumps(publish_flex_native(Path(sys.argv[2]),json.load(sys.stdin))))';
-  const body = {workflow_id: f.workflow, state_sha256: hash(f.stateBytes()), owner: f.owner, phase: null, ...request,
-    raw: JSON.stringify(request.value) + '\n'};
-  return cp.spawnSync(PY, ['-c', code, SCRIPTS, f.root], {input: JSON.stringify(body), encoding: 'utf8', cwd: f.root, timeout: 60000});
-}
-
-const taskEvent = (agent, text, id) => ({toolName: 'task', toolCallId: id,
-  input: {tasks: [{agent, task: 'Assignment\n' + text}]}});
-
-test('s_native_publication: held guard refuses native start without fallback; released start, writer receipt and terminal link exactly', async t => {
-  const f = sFixture(t, 'pre', 's_armed_implementation');
-  const {boundary, dispatch, role, scope} = f.cap;
-  assert.equal(role, 'implementer');
+test('CR-001: direct grants admit implementer, worker, tester verification and mixed read/write through every hook', async t => {
+  const f = scopeRoot(t, { files: scopeDefaultFiles() });
   const guard = f.guard();
-  assert.equal(guard.before(taskEvent(role, 'KNOWLEDGE_CORE_BOUNDARY ' + dispatch + ' ' + boundary.sha256, 'impl-call'), f.ctx), undefined);
-  // Genuine claim published by the real CLI, then durable native admission published by the serialized bridge.
-  const claim = f.knowledge().dispatch_claim, boundaryValue = f.json(boundary.ref);
-  assert.deepEqual(f.json(claim.ref), {contract: 'knowledge-core-dispatch-claim/v1', workflow_id: f.workflow, boundary,
-    dispatch_id: dispatch, intent_digest: boundaryValue.intent_digest});
-  const admission = f.pointer(f.lifecycle(boundary, 'admitted'));
-  assert.deepEqual(f.json(admission.ref), {contract: 'knowledge-core-native-admission/v1', workflow_id: f.workflow,
-    boundary, claim, dispatch_id: dispatch, role, state: 'IMPLEMENTATION', owner: f.owner, tool_call_id: 'impl-call', index: 0});
-  const childFile = f.session('impl-child', f.cap.transcript);
-  const started = {parentToolCallId: 'impl-call', index: 0, agent: role, id: 'impl-child', sessionFile: childFile, status: 'started'};
-  const stateAfterClaim = f.stateBytes();
+  const mainCtx = f.main();
+  const params = (items) => ({ mode: 'direct', root: f.root, items });
 
-  // Contention inside the serialized native publication, after durable admission and before the start callback.
-  const holder = holdPublication(f.abs(f.stateRef));
-  let released = false;
-  t.after(() => { if (!released) holder.kill(); });
-  await holder.ready;
-  const listing = f.listing(), retained = f.retained();
-  const warnings = quiet(() => guard.lifecycle(started));
-  assert.match(warnings.join('\n'), /serialized native publication refused[\s\S]*Cooperating publication guard is held/);
-  assert.deepEqual(f.stateBytes(), stateAfterClaim);
-  assert.deepEqual(f.retained(), retained);
-  assert.equal(f.exists(f.lifecycle(boundary, 'started')), false);
-  assert.equal(f.exists(f.markerRef), false);
-  const added = f.listing().filter(name => !listing.includes(name));
-  assert.equal(added.length, 1);
-  assert.match(added[0], /-lifecycle-rejected\.json$/);
-  const rejected = f.json(f.evidenceRef + added[0]);
-  assert.equal(rejected.status, 'started');
-  assert.deepEqual(rejected.claim, claim);
-  assert.match(rejected.reason, /^serialized native publication refused/);
-  assert.match(rejected.reason, /Cooperating publication guard is held/);
-  released = true;
-  await holder.release();
+  // Implementer production: before -> spawn -> started -> guardWrite, reused by the same child.
+  const implGrant = await guard.authorizeScope(mainCtx,
+    params([{ role: 'implementer', operation: 'production', targets: ['src/app.py'] }]));
+  assert.equal(typeof implGrant.id, 'string');
+  assert.deepEqual(implGrant.scope,
+    { mode: 'direct', root: f.root, items: [{ role: 'implementer', operation: 'production', targets: ['src/app.py'] }] });
+  const implCall = 'direct-impl';
+  const implBefore = guard.before({ toolName: 'task', toolCallId: implCall,
+    input: { tasks: scopeMarkedTasks(['implementer'], implGrant.id) } }, mainCtx);
+  assert.equal(implBefore?.block, undefined, JSON.stringify(implBefore));
+  assert.match(implBefore.input.tasks[0].task, new RegExp(`DIRECT_SCOPE ${implGrant.id} 0`));
+  assert.match(implBefore.input.tasks[0].task, /Approved scope/);
+  const implChild = await scopeStart(f, guard, implCall, 0, 'implementer', 'impl-child', mainCtx);
+  const implMapped = guard.guardWrite({ toolName: 'edit',
+    input: { path: 'src/app.py', content: 'value = 3\n' } }, implChild.ctx);
+  assert.equal(implMapped?.block, undefined, JSON.stringify(implMapped));
+  assert.equal(implMapped.input.path, path.join(f.root, 'src/app.py'));
+  const implReuse = guard.guardWrite({ toolName: 'write',
+    input: { path: path.join(f.root, 'src/app.py'), content: 'value = 4\n' } }, implChild.ctx);
+  assert.equal(implReuse?.block, undefined, JSON.stringify(implReuse));
+  expectScopeBlock(guard.guardWrite({ toolName: 'edit',
+    input: { path: 'src/other.py', content: 'value = 5\n' } }, implChild.ctx),
+  /outside the approved targets/, 'direct implementer changed target');
 
-  // Same callback after release (the claimed boundary is never redispatched).
-  assert.deepEqual(quiet(() => guard.lifecycle(started)), []);
-  const session = digestOf(childFile);
-  assert.deepEqual(f.json(f.lifecycle(boundary, 'started')), {contract: 'knowledge-core-native-start/v1', admission,
-    child_id: 'impl-child', session_sha256: session});
-  const marker = {contract: 'knowledge-core-parent/v1', workflow_id: f.workflow, owner: f.owner, state: 'IMPLEMENTATION', role,
-    entry: entryOf(f.state()), claim, boundary, id: 'impl-child', session_sha256: session, call_id: 'impl-call'};
-  assert.deepEqual(f.json(f.markerRef), marker);
+  // Mechanical worker.
+  const workerGrant = await guard.authorizeScope(mainCtx,
+    params([{ role: 'worker', operation: 'mechanical', targets: ['docs/note.md'] }]));
+  const workerCall = 'direct-worker';
+  const workerBefore = guard.before({ toolName: 'task', toolCallId: workerCall,
+    input: { tasks: scopeMarkedTasks(['worker'], workerGrant.id) } }, mainCtx);
+  assert.equal(workerBefore?.block, undefined, JSON.stringify(workerBefore));
+  const workerChild = await scopeStart(f, guard, workerCall, 0, 'worker', 'worker-child', mainCtx);
+  const workerWrite = guard.guardWrite({ toolName: 'write',
+    input: { path: 'docs/note.md', content: '# updated\n' } }, workerChild.ctx);
+  assert.equal(workerWrite?.block, undefined, JSON.stringify(workerWrite));
+  assert.equal(workerWrite.input.path, path.join(f.root, 'docs/note.md'));
+  expectScopeBlock(guard.guardWrite({ toolName: 'write',
+    input: { path: 'docs/other.md', content: '# denied\n' } }, workerChild.ctx),
+  /outside the approved targets/, 'worker changed target'); 
 
-  // Delegated writer while the parent is live: marker binds claim, parent, nested child and the allowed scope.
-  const parent = {kind: 'sub', depth: 1, name: role, id: 'impl-child'};
-  const envelope = {delegation_id: 'worker1', parent: {id: 'impl-child', role}, child: {role: 'worker'},
-    runtime_state_ref: f.stateRef, mutation_boundary: {write_intent: 'production', ownership: 'approved_production',
-      baseline_required: true, workspace_baseline_ref: boundaryValue.baseline.ref, allowed_paths: [scope[0]]}};
-  assert.equal(coreNestedReason(f.root, parent, childFile, envelope), undefined);
-  assert.match(coreNestedReason(f.root, parent, childFile, {...envelope,
-    mutation_boundary: {...envelope.mutation_boundary, allowed_paths: ['src/other.py']}}), /not inside/);
-  const writerChild = 'impl-child.worker1';
-  assert.equal(reserveCoreWriter(f.root, parent, childFile, envelope, writerChild, 'nested-call'), true);
-  const writerRef = f.evidenceRef + 'core-writer-' + hash(Buffer.from(writerChild)) + '.json';
-  const reservation = {contract: 'knowledge-core-delegated-writer/v1', workflow_id: f.workflow, parent_id: 'impl-child',
-    child_id: writerChild, parent_tool_call_id: 'nested-call', claim, allowed_paths: [scope[0]]};
-  assert.deepEqual(f.json(writerRef), reservation);
-  // Foreign claim, out-of-scope path and foreign terminal identities cannot delegate or settle a writer.
-  assert.notEqual(bridge(f, {operation: 'writer', value: {...reservation, child_id: 'impl-child.other',
-    claim: f.pointer(f.lifecycle(boundary, 'admitted'))}}).status, 0);
-  assert.notEqual(bridge(f, {operation: 'writer', value: {...reservation, child_id: 'impl-child.other',
-    allowed_paths: ['src/other.py']}}).status, 0);
-  assert.equal(releaseCoreWriter(f.root, {agent: 'worker', id: writerChild, parentToolCallId: 'foreign', status: 'completed'}), false);
-  const writerMarker = f.pointer(writerRef);
-  // The writer is released while the parent marker is still live (first writer-terminal publication needs it).
-  assert.equal(releaseCoreWriter(f.root, {agent: 'worker', id: writerChild, parentToolCallId: 'nested-call', status: 'completed'}), true);
-  assert.deepEqual(f.json(f.evidenceRef + 'core-writer-terminal-' + writerMarker.sha256 + '.json'),
-    {contract: 'knowledge-core-writer-terminal/v1', workflow_id: f.workflow, marker: writerMarker, reservation, status: 'completed'});
-  assert.equal(f.exists(f.markerRef), true);
+  // Tester verification: exact argv/targets and verify_scope execution.
+  const verifyTarget = 'tests/test_probe.mjs';
+  const verifyArgv = ['node', '--test', verifyTarget];
+  const verifyGrant = await guard.authorizeScope(mainCtx, params([
+    { role: 'tester', operation: 'verify', targets: [verifyTarget], argv: verifyArgv },
+  ]));
+  const verifyCall = 'direct-verify';
+  const verifyBefore = guard.before({ toolName: 'task', toolCallId: verifyCall,
+    input: { tasks: scopeMarkedTasks(['tester'], verifyGrant.id) } }, mainCtx);
+  assert.equal(verifyBefore?.block, undefined, JSON.stringify(verifyBefore));
+  const verifyChild = await scopeStart(f, guard, verifyCall, 0, 'tester', 'verify-child', mainCtx);
+  assert.equal(guard.guardWrite({ toolName: 'verify_scope',
+    input: { argv: verifyArgv, targets: [verifyTarget] } }, verifyChild.ctx), undefined);
+  const executed = await guard.verifyScope(verifyChild.ctx,
+    { argv: verifyArgv, targets: [verifyTarget] }, undefined);
+  assert.equal(typeof executed.stdout, 'string');
+  await assert.rejects(() => guard.verifyScope(verifyChild.ctx,
+    { argv: ['node', '--test', 'tests/test_other.mjs'], targets: [verifyTarget] }, undefined),
+  /exact live verification grant required/);
+  await assert.rejects(() => guard.verifyScope(verifyChild.ctx,
+    { argv: verifyArgv, targets: ['tests/test_other.mjs'] }, undefined),
+  /exact live verification grant required/);
+  expectScopeBlock(guard.guardWrite({ toolName: 'verify_scope',
+    input: { argv: ['node', '--test', verifyTarget, '--test-name-pattern=x'], targets: [verifyTarget] } }, verifyChild.ctx),
+  /approved edits or exact verification/, 'verify scope changed argv');
+  expectScopeBlock(guard.guardWrite({ toolName: 'write',
+    input: { path: verifyTarget, content: '// denied\n' } }, verifyChild.ctx),
+  /approved edits or exact verification/, 'verify write');
+  assert.equal(guard.lifecycle({ ...verifyChild.lifecycle, status: 'completed' }), undefined);
+  await assert.rejects(() => guard.verifyScope(verifyChild.ctx,
+    { argv: verifyArgv, targets: [verifyTarget] }, undefined),
+  /exact live verification grant required/);
+  expectScopeBlock(guard.guardWrite({ toolName: 'verify_scope',
+    input: { argv: verifyArgv, targets: [verifyTarget] } }, verifyChild.ctx),
+  /exact live (?:(?:tester )?verification grant required|approved edits or exact verification)/,
+  'verify after terminal');
 
-  // Terminal pins the exact admission and start; the marker disappears only now.
-  const done = {...started, status: 'completed'};
-  assert.deepEqual(quiet(() => guard.lifecycle(done)), []);
-  assert.deepEqual(f.json(f.lifecycle(boundary, 'terminal')), {contract: 'knowledge-core-native-terminal/v1', admission,
-    started: f.pointer(f.lifecycle(boundary, 'started')), child_id: 'impl-child', session_sha256: session, status: 'completed'});
-  assert.equal(f.exists(f.markerRef), false);
-  assert.deepEqual(f.stateBytes(), stateAfterClaim);
+  // Mixed DIRECT batch: reader and writer items keep their ordered identity.
+  const mixedGrant = await guard.authorizeScope(mainCtx, params([
+    { role: 'code_reviewer', operation: 'read', targets: [] },
+    { role: 'implementer', operation: 'production', targets: ['src/other.py'] },
+  ]));
+  const mixedCall = 'direct-mixed';
+  const mixedBefore = guard.before({ toolName: 'task', toolCallId: mixedCall,
+    input: { tasks: scopeMarkedTasks(['code_reviewer', 'implementer'], mixedGrant.id) } }, mainCtx);
+  assert.equal(mixedBefore?.block, undefined, JSON.stringify(mixedBefore));
+  assert.equal(mixedBefore.input.tasks.length, 2);
+  assert.match(mixedBefore.input.tasks[1].task, new RegExp(`DIRECT_SCOPE ${mixedGrant.id} 1`));
+  const reviewChild = await scopeStart(f, guard, mixedCall, 0, 'code_reviewer', 'review-child', mainCtx);
+  const mixedImpl = await scopeStart(f, guard, mixedCall, 1, 'implementer', 'mixed-impl-child', mainCtx);
+  assert.equal(guard.guardWrite({ toolName: 'read', input: { path: 'src/app.py' } }, reviewChild.ctx), undefined);
+  expectScopeBlock(guard.guardWrite({ toolName: 'write',
+    input: { path: 'src/other.py', content: 'denied\n' } }, reviewChild.ctx),
+  /approved edits or exact verification/, 'reader write denied');
+  const mixedWrite = guard.guardWrite({ toolName: 'edit',
+    input: { path: 'src/other.py', content: 'value = 6\n' } }, mixedImpl.ctx);
+  assert.equal(mixedWrite?.block, undefined, JSON.stringify(mixedWrite));
 
-  // Exact replay is byte-stable; a foreign or conflicting child never changes retained authority.
-  const frozen = f.retained(), frozenListing = f.listing();
-  assert.deepEqual(quiet(() => { guard.lifecycle(started); guard.lifecycle(done); }), []);
-  assert.deepEqual(f.retained(), frozen);
-  assert.deepEqual(f.listing(), frozenListing);
-  assert.match(quiet(() => guard.lifecycle({...done, id: 'foreign-child'})).join('\n'), /conflicting native lifecycle replay|differs/);
-  assert.deepEqual(f.retained(), frozen);
-  assert.equal(f.exists(f.markerRef), false);
+  // CR-002: an authorized writer may submit a host-source patch mentioning bridge text.
+  const scriptGrant = await guard.authorizeScope(mainCtx,
+    params([{ role: 'implementer', operation: 'production', targets: ['.agents/scripts/knowledge_operations.py'] }]));
+  const scriptCall = 'direct-host-source';
+  assert.equal(guard.before({ toolName: 'task', toolCallId: scriptCall,
+    input: { tasks: scopeMarkedTasks(['implementer'], scriptGrant.id) } }, mainCtx)?.block, undefined);
+  const scriptChild = await scopeStart(f, guard, scriptCall, 0, 'implementer', 'host-source-child', mainCtx);
+  const hostPatch = '*** Begin Patch\n*** Update File: .agents/scripts/knowledge_operations.py\n@@\n'
+    + "+import knowledge_operations\n+run('python .agents/scripts/knowledge_runtime.py --host-server')\n*** End Patch";
+  const scriptWrite = guard.guardWrite({ toolName: 'edit', input: { input: hostPatch } }, scriptChild.ctx);
+  assert.equal(scriptWrite?.block, undefined, JSON.stringify(scriptWrite));
 });
 
-test('s_native_publication: idle planner keeps unclaimed marker creation and cleanup', t => {
-  const f = sFixture(t, 'pre', 's_idle_planning');
-  const guard = f.guard(), before = f.stateBytes();
-  assert.equal(guard.before(taskEvent('planner', 'Draft the plan', 'plan-call'), f.ctx), undefined);
-  const childFile = f.session('plan-child');
-  const started = {parentToolCallId: 'plan-call', index: 0, agent: 'planner', id: 'plan-child', sessionFile: childFile, status: 'started'};
-  assert.deepEqual(quiet(() => guard.lifecycle(started)), []);
-  const state = f.state();
-  assert.deepEqual(f.json(f.markerRef), {contract: 'knowledge-core-parent/v1', workflow_id: f.workflow, owner: f.owner,
-    state: state.current_state, role: 'planner', entry: entryOf(state), claim: null, boundary: null, id: 'plan-child',
-    session_sha256: digestOf(childFile), call_id: 'plan-call'});
-  assert.deepEqual(quiet(() => guard.lifecycle({...started, status: 'completed'})), []);
-  assert.equal(f.exists(f.markerRef), false);
-  assert.deepEqual(f.stateBytes(), before);
-  assert.deepEqual(f.retained(), {});
-});
-
-const correctionEvent = c => taskEvent(c.role, 'KNOWLEDGE_CORE_CORRECTION ' + c.parentDispatch + ' ' + c.index + ' ' + c.boundary.sha256, c.child);
-const originalOf = k => k.outstanding_boundary ?? k.expected_review;
-
-// One genuine S correction through the committed guard: real claim and admission, native start (parent marker
-// for implementer and reviewer only), refused delegation, terminal, replay, then the real resolve and commit.
-async function correctionThroughGuard(t, kind, name, {marker}) {
-  const f = sFixture(t, kind, name), c = f.cap, guard = f.guard();
-  const k0 = f.knowledge(), parentBoundary = originalOf(k0), parentClaim = k0.dispatch_claim;
-  assert.ok(parentClaim && parentBoundary && c.boundary.sha256 === k0.correction_boundary.sha256);
-  assert.equal('correction_claim' in k0, false);
-  const parentRetained = f.retained();
-  assert.ok(Object.keys(parentRetained).some(n => n.includes(parentBoundary.sha256 + '-terminal')), 'parent completed through the guard');
-  const childBoundary = f.json(c.boundary.ref);
-  // Child constructors omit the original entry and epoch; the original parent frontier carries them.
-  assert.equal('entry_sequence' in childBoundary || 'owner_epoch' in childBoundary, false);
-  assert.deepEqual([childBoundary.parent_boundary, childBoundary.parent_claim], [parentBoundary, parentClaim]);
-
-  assert.equal(guard.before(correctionEvent(c), f.ctx), undefined);
-  const k1 = f.knowledge(), claim = k1.correction_claim;
-  assert.deepEqual(f.json(claim.ref), {contract: 'knowledge-core-dispatch-claim/v1', workflow_id: f.workflow,
-    boundary: c.boundary, dispatch_id: childBoundary.dispatch_id, intent_digest: childBoundary.intent_digest});
-  // The original parent claim and its completed evidence are untouched; only the child SHA names new lifecycle records.
-  assert.deepEqual([originalOf(k1), k1.dispatch_claim], [parentBoundary, parentClaim]);
-  const admission = f.pointer(f.lifecycle(c.boundary, 'admitted'));
-  assert.deepEqual(f.json(admission.ref), {contract: 'knowledge-core-native-admission/v1', workflow_id: f.workflow,
-    boundary: c.boundary, claim, dispatch_id: childBoundary.dispatch_id, role: c.role, state: childBoundary.state,
-    owner: f.owner, tool_call_id: c.child, index: 0});
-  const stateAfterClaim = f.stateBytes();
-  const added = Object.keys(f.retained()).filter(n => !(n in parentRetained));
-  assert.deepEqual(added, ['core-lifecycle-' + c.boundary.sha256 + '-admitted.json']);
-
-  const childFile = f.session(c.child, c.transcript);
-  const started = {parentToolCallId: c.child, index: 0, agent: c.role, id: c.child, sessionFile: childFile, status: 'started'};
-  assert.deepEqual(quiet(() => guard.lifecycle(started)), []);
-  const session = digestOf(childFile);
-  assert.deepEqual(f.json(f.lifecycle(c.boundary, 'started')),
-    {contract: 'knowledge-core-native-start/v1', admission, child_id: c.child, session_sha256: session});
-  if (marker) {
-    assert.deepEqual(f.json(f.markerRef), {contract: 'knowledge-core-parent/v1', workflow_id: f.workflow, owner: f.owner,
-      state: childBoundary.state, role: c.role, entry: entryOf(f.state()), claim, boundary: c.boundary, id: c.child,
-      session_sha256: session, call_id: c.child});
-  } else {
-    assert.equal(f.exists(f.markerRef), false, 'a tester correction never creates a parent marker');
+test('CR-001: coordination progress grants are reusable and deny source, runtime and other packages', async t => {
+  const f = scopeRoot(t, { files: scopeDefaultFiles() });
+  const guard = f.guard();
+  const mainCtx = f.main();
+  const progress = '.agents/plans/pkg-progress/progress.md';
+  const grant = await guard.authorizeScope(mainCtx, { mode: 'coordination', root: f.root,
+    package: '.agents/plans/pkg-progress',
+    items: [{ role: 'main', operation: 'coordination', targets: [progress] }] });
+  assert.equal(typeof grant.id, 'string');
+  for (const content of ['# progress one\n', '# progress two\n']) {
+    const allowed = guard.guardWrite({ toolName: 'write',
+      input: { path: progress, content } }, mainCtx);
+    assert.equal(allowed?.block, undefined, JSON.stringify(allowed));
+    assert.equal(allowed.input.path, path.join(f.root, progress));
   }
-
-  // No correction delegates: the nested spawn and any nested task are refused and write nothing.
-  const child = {kind: 'sub', depth: 1, name: c.role, id: c.child};
-  const childCtx = {cwd: f.root, agent: child, sessionManager: {getSessionFile: () => childFile}};
-  const envelope = {delegation_id: 'worker1', parent: {id: c.child, role: c.role}, child: {role: 'worker'},
-    runtime_state_ref: f.stateRef, mutation_boundary: {write_intent: 'production', ownership: 'approved_production',
-      baseline_required: true, workspace_baseline_ref: childBoundary.baseline?.ref ?? 'x', allowed_paths: [c.artifact]}};
-  if (marker) assert.throws(() => reserveCoreWriter(f.root, child, childFile, envelope, c.child + '.worker1', 'nested-call'), /Knowledge core delegation/);
-  else assert.equal(reserveCoreWriter(f.root, child, childFile, envelope, c.child + '.worker1', 'nested-call'), false);
-  assert.equal(f.listing().some(n => n.startsWith('core-writer-')), false);
-  assert.match(guard.before({toolName: 'task', toolCallId: 'nested-task', input: {agent: 'thinker', task: 'nested'}}, childCtx)?.reason ?? '',
-    /correction_execution_forbidden/);
-  assert.equal(guard.guardWrite({toolName: 'bash', input: {command: 'echo hi'}}, childCtx)?.block, true);
-  // An implementer or tester correction rewrites its one canonical artifact; a reviewer correction is return-only.
-  if (c.successor) assert.equal(guard.guardWrite({toolName: 'write', input: {path: f.abs(c.artifact)}}, childCtx)?.block, true);
-  else assert.equal(guard.guardWrite({toolName: 'write', input: {path: f.abs(c.artifact)}}, childCtx), undefined);
-
-  // The child leaves the corrected canonical artifact; terminal pins admission and start exactly.
-  const successorFile = path.join(f.sessions, 'corrected-return.json');
-  fs.writeFileSync(c.successor ? successorFile : f.abs(c.artifact), Buffer.from(c.corrected, 'base64'));
-  const done = {...started, status: 'completed'};
-  // The genuine terminal callback publishes the immutable terminal record and itself removes the exact marker.
-  assert.deepEqual(quiet(() => guard.lifecycle(done)), []);
-  assert.deepEqual(f.json(f.lifecycle(c.boundary, 'terminal')), {contract: 'knowledge-core-native-terminal/v1', admission,
-    started: f.pointer(f.lifecycle(c.boundary, 'started')), child_id: c.child, session_sha256: session, status: 'completed'});
-  assert.equal(f.exists(f.markerRef), false);
-  assert.deepEqual(f.stateBytes(), stateAfterClaim);
-  for (const ptr of [claim, c.boundary, admission, f.json(f.lifecycle(c.boundary, 'started')).admission,
-      f.json(f.lifecycle(c.boundary, 'terminal')).started, parentBoundary, parentClaim])
-    assert.equal(hash(f.bytes(ptr.ref)), ptr.sha256, ptr.ref);
-
-  // Exact replay is byte-stable; a foreign or conflicting child changes no retained authority.
-  const frozen = f.retained(), frozenListing = f.listing();
-  assert.deepEqual(quiet(() => { guard.lifecycle(started); guard.lifecycle(done); }), []);
-  assert.deepEqual([f.retained(), f.listing()], [frozen, frozenListing]);
-  assert.notDeepEqual(quiet(() => guard.lifecycle({...done, id: 'foreign-child'})), []);
-  assert.deepEqual(f.retained(), frozen);
-
-  // Real resolve and commit: settlement charges once, the original parent claim and evidence stay intact.
-  const settled = JSON.parse(execFileSync(PY, [DRIVER, 's-native-settle', f.root, childFile, ...(c.successor ? [successorFile] : [])],
-    {cwd: path.dirname(DRIVER), encoding: 'utf8', maxBuffer: 1 << 28}).trim().split('\n').at(-1));
-  assert.deepEqual([settled.outcome, settled.committed, settled.replay, settled.replay_stable, settled.slot_corrections],
-    ['corrected', 'correction_committed', 'correction_already_committed', true, 1]);
-  const k2 = f.knowledge();
-  assert.deepEqual([originalOf(k2), k2.dispatch_claim], [parentBoundary, parentClaim]);
-  assert.equal('correction_boundary' in k2 || 'correction_claim' in k2, false);
-  const [lineageDispatch, rows] = Object.entries(k2.correction_lineage)[0];
-  assert.equal(lineageDispatch, c.parentDispatch);
-  assert.deepEqual(rows.map(row => [row.index, row.boundary, row.resolution !== null]), [[1, c.boundary, true]]);
-  for (const [name, hex] of Object.entries(parentRetained)) assert.equal(f.bytes(f.evidenceRef + name).toString('hex'), hex, name);
-  // A restarted guard replays the settled callbacks from retained admission without new authority.
-  const restarted = f.guard(), settledBytes = f.stateBytes(), settledRetained = f.retained(), settledListing = f.listing();
-  restarted.attach(f.ctx);
-  assert.deepEqual(quiet(() => { restarted.lifecycle(started); restarted.lifecycle(done); }), []);
-  assert.deepEqual([f.stateBytes(), f.retained(), f.listing()], [settledBytes, settledRetained, settledListing]);
-  return {f, c};
-}
-
-test('s_native_correction: mutation correction publishes under its own identity through the guard', async t => {
-  await correctionThroughGuard(t, 'IMPLEMENTATION', 's_correction_armed_implementation', {marker: true});
-});
-
-test('s_native_correction: review correction publishes under its own identity through the guard', async t => {
-  await correctionThroughGuard(t, 'CODE_REVIEW', 's_correction_armed_code_review', {marker: true});
-});
-
-test('s_native_correction: tester correction publishes without a parent marker', async t => {
-  await correctionThroughGuard(t, 'pre', 's_correction_armed_pre_implement_testing', {marker: false});
-});
-
-test('s_native_correction: exclusive veto before start names its exact claim and owner and permits no start', t => {
-  // The guard publishes the owner's pre-start veto for an ordinary claim whose admission failed after the durable claim.
-  const ordinary = sFixture(t, 'pre', 's_armed_implementation', (...args) => {
-    sRunner(...args);
-    throw new Error('simulated publication reply failure');
-  });
-  const o = ordinary.cap, boundaryValue = ordinary.json(o.boundary.ref);
-  assert.equal(ordinary.guard().before(taskEvent(o.role, 'KNOWLEDGE_CORE_BOUNDARY ' + o.dispatch + ' ' + o.boundary.sha256, 'impl-call'),
-    ordinary.ctx).block, true);
-  const ordinaryClaim = ordinary.knowledge().dispatch_claim;
-  assert.deepEqual(ordinary.json(ordinary.lifecycle(o.boundary, 'vetoed')), {contract: 'knowledge-core-native-veto/v1',
-    workflow_id: ordinary.workflow, boundary: o.boundary, claim: ordinaryClaim, dispatch_id: o.dispatch, role: o.role,
-    state: boundaryValue.state, owner: ordinary.owner, tool_call_id: 'impl-call', index: 0,
-    reason: 'simulated publication reply failure'});
-  assert.equal(ordinary.exists(ordinary.lifecycle(o.boundary, 'admitted')) || ordinary.exists(ordinary.lifecycle(o.boundary, 'started')), false);
-
-  // A charged correction claim is vetoed through the same serialized bridge: exact claim and owner, no admission or start.
-  const f = sFixture(t, 'pre', 's_correction_armed_pre_implement_testing', (...args) => {
-    sRunner(...args);
-    throw new Error('simulated publication reply failure');
-  });
-  const c = f.cap, childBoundary = f.json(c.boundary.ref), guard = f.guard();
-  const parentClaim = f.knowledge().dispatch_claim;
-  assert.equal(guard.before(correctionEvent(c), f.ctx).block, true);
-  const claim = f.knowledge().correction_claim;
-  assert.ok(claim);
-  assert.equal(f.exists(f.lifecycle(c.boundary, 'admitted')), false);
-  const veto = {contract: 'knowledge-core-native-veto/v1', workflow_id: f.workflow, boundary: c.boundary, claim,
-    dispatch_id: childBoundary.dispatch_id, role: c.role, state: childBoundary.state, owner: f.owner, tool_call_id: c.child,
-    index: 0, reason: 'owner refused before native start'};
-  const published = bridge(f, {operation: 'lifecycle', phase: 'vetoed', value: veto});
-  assert.equal(published.status, 0, published.stderr);
-  assert.deepEqual(f.json(f.lifecycle(c.boundary, 'vetoed')), veto);
-  assert.deepEqual(f.knowledge().dispatch_claim, parentClaim);
-  const state = f.stateBytes(), retained = f.retained(), listing = f.listing();
-  const childFile = f.session(c.child, c.transcript);
-  const admitted = bridge(f, {operation: 'lifecycle', phase: 'admitted', value: {...veto, contract: 'knowledge-core-native-admission/v1',
-    reason: undefined}});
-  assert.notEqual(admitted.status, 0);
-  assert.match(admitted.stderr, /contradicts retained veto|identity differs/);
-  const started = bridge(f, {operation: 'lifecycle', phase: 'started', value: {contract: 'knowledge-core-native-start/v1',
-    admission: f.pointer(f.lifecycle(c.boundary, 'vetoed')), child_id: c.child, session_sha256: digestOf(childFile)}});
-  assert.notEqual(started.status, 0);
-  assert.deepEqual([f.stateBytes(), f.retained(), f.listing()], [state, retained, listing]);
-});
-
-test('s_native_correction: every invalid identity refuses without fallback, state change or authority', async t => {
-  const f = sFixture(t, 'IMPLEMENTATION', 's_correction_armed_implementation');
-  const c = f.cap, guard = f.guard();
-  assert.equal(guard.before(correctionEvent(c), f.ctx), undefined);
-  const original = f.stateBytes(), listing = f.listing(), retained = f.retained(), childBoundary = f.json(c.boundary.ref);
-  const value = () => {
-    const state = f.knowledge();
-    return {contract: 'knowledge-core-native-admission/v1', workflow_id: f.workflow, boundary: c.boundary, claim: state.correction_claim,
-      dispatch_id: childBoundary.dispatch_id, role: c.role, state: childBoundary.state, owner: f.owner, tool_call_id: c.child, index: 0};
-  };
-  const admit = extra => bridge(f, {operation: 'lifecycle', phase: 'admitted', value: value(), ...extra});
-
-  // Control: the exact admission replays byte-stably through the bridge.
-  const control = admit({});
-  assert.equal(control.status, 0, control.stderr);
-  assert.equal(JSON.parse(control.stdout).published, true);
-  assert.deepEqual([f.stateBytes(), f.retained(), f.listing()], [original, retained, listing]);
-
-  const rows = [
-    ['half pair: claim missing', s => { delete s.execution.project_knowledge.correction_claim; }, /exact armed and claimed tail/],
-    ['half pair: boundary missing', s => { delete s.execution.project_knowledge.correction_boundary; }, /exact armed and claimed tail/],
-    ['unresolved orphan without a correction pair', s => {
-      delete s.execution.project_knowledge.correction_boundary; delete s.execution.project_knowledge.correction_claim; },
-      /exact armed and claimed tail/],
-    ['both original boundaries', s => { const x = s.execution.project_knowledge; const o = originalOf(x);
-      x.outstanding_boundary = o; x.expected_review = o; }, /exactly one original boundary/],
-    ['neither original boundary', s => { const x = s.execution.project_knowledge;
-      delete x.outstanding_boundary; delete x.expected_review; }, /exactly one original boundary/],
-    ['wrong parent claim', s => { const x = s.execution.project_knowledge; x.dispatch_claim = x.correction_claim; },
-      /Persisted claim does not match outstanding boundary|differs/],
-    ['wrong parent pointer', s => { const x = s.execution.project_knowledge;
-      if (x.outstanding_boundary) x.outstanding_boundary = x.correction_boundary; else x.expected_review = x.correction_boundary; },
-      /Persisted claim does not match outstanding boundary|differs|frontier changed/],
-    ['child claim of the parent', s => { const x = s.execution.project_knowledge; x.correction_claim = x.dispatch_claim; },
-      /Native correction claim differs from charged child/],
-    ['dispatch identity', s => { const x = s.execution.project_knowledge;
-      x.correction_lineage = {['other-' + c.parentDispatch]: x.correction_lineage[c.parentDispatch]}; },
-      /Native correction differs from completed parent or charged lineage/],
-    ['index', s => { s.execution.project_knowledge.correction_lineage[c.parentDispatch][0].index = 2; }, /Invalid native correction row/],
-    ['correction head', s => { const x = s.execution.project_knowledge; x.correction_head = x.policy; },
-      /Native correction differs from completed parent or charged lineage/],
-    ['entry sequence of the original parent', s => { s.history = s.history.slice(0, -1); }, /Native lifecycle claim frontier changed/],
-    ['role and state', s => { s.current_state = 'CODE_REVIEW'; }, /Native lifecycle claim frontier changed/],
-    ['active agent', s => { s.active_agent = 'tester'; }, /Native lifecycle claim frontier changed/],
+  expectScopeBlock(guard.guardWrite({ toolName: 'write',
+    input: { path: 'src/app.py', content: 'value = 9\n' } }, mainCtx),
+  /coordination scope|one coordination|target/, 'coordination source denial');
+  expectScopeBlock(guard.guardWrite({ toolName: 'write',
+    input: { path: '.agents/orchestration/runtime/wf-x.json', content: '{}' } }, mainCtx),
+  /coordination scope|one coordination|target/, 'coordination runtime denial');
+  expectScopeBlock(guard.guardWrite({ toolName: 'write',
+    input: { path: '.agents/plans/pkg-other/progress.md', content: '# denied\n' } }, mainCtx),
+  /coordination scope|one coordination|target/, 'coordination other package denial');
+  const mixedPatch = '*** Begin Patch\n*** Update File: .agents/plans/pkg-progress/progress.md\n@@\n+x\n'
+    + '*** Update File: src/app.py\n@@\n+y\n*** End Patch';
+  expectScopeBlock(guard.guardWrite({ toolName: 'edit', input: { input: mixedPatch } }, mainCtx),
+    /coordination scope|one coordination|target/, 'coordination mixed patch denial');
+  const rejections = [
+    { mode: 'coordination', root: f.root, package: '.agents/plans/pkg-progress',
+      items: [{ role: 'main', operation: 'coordination', targets: ['.agents/plans/pkg-progress/notes.md'] }] },
+    { mode: 'coordination', root: f.root, package: '.agents/plans/pkg-progress',
+      items: [{ role: 'main', operation: 'coordination', targets: ['.agents/plans/pkg-other/progress.md'] }] },
+    { mode: 'coordination', root: f.root, package: '.agents/plans/pkg-progress',
+      items: [{ role: 'main', operation: 'coordination', targets: ['src/app.py'] }] },
+    { mode: 'coordination', root: f.root, package: '.agents/plans/pkg-progress',
+      items: [{ role: 'main', operation: 'coordination', targets: ['.agents/orchestration/runtime/wf-x.json'] }] },
   ];
-  for (const [label, mutate, expected] of rows) {
-    const state = JSON.parse(original.toString('utf8'));
-    mutate(state);
-    fs.writeFileSync(f.abs(f.stateRef), JSON.stringify(state));
-    const mutated = f.stateBytes();
-    const result = admit({});
-    assert.notEqual(result.status, 0, label);
-    assert.match(result.stderr, expected, label);
-    assert.deepEqual([f.stateBytes(), f.retained(), f.listing()], [mutated, retained, listing], label);
-    fs.writeFileSync(f.abs(f.stateRef), original);
-  }
-  // Stale CAS, foreign bound owner and a conflicting immutable admission.
-  for (const [label, extra, expected] of [
-      ['stale CAS', {state_sha256: 'f'.repeat(64)}, /Stale runtime state|stale|differs/i],
-      ['foreign bound owner', {owner: 'e'.repeat(64)}, /differs from bound owner/],
-      ['conflicting admission', {value: {...value(), tool_call_id: 'other-call'}}, /Retained evidence differs: .*admitted\.json/]]) {
-    const result = admit(extra);
-    assert.notEqual(result.status, 0, label);
-    assert.match(result.stderr, expected, label);
-    assert.deepEqual([f.stateBytes(), f.retained(), f.listing()], [original, retained, listing], label);
-  }
-  // Start without exact admission fields, a foreign child session and a substituted marker are refused too.
-  const start = extra => bridge(f, {operation: 'lifecycle', phase: 'started', value: {contract: 'knowledge-core-native-start/v1',
-    admission: f.pointer(f.lifecycle(c.boundary, 'admitted')), child_id: c.child, session_sha256: digestOf(f.session(c.child, c.transcript)),
-    ...extra}});
-  assert.notEqual(start({admission: {ref: f.lifecycle(c.boundary, 'admitted'), sha256: '0'.repeat(64)}}).status, 0);
-  assert.notEqual(start({session_sha256: 'bad'}).status, 0);
-  assert.deepEqual([f.stateBytes(), f.retained(), f.listing()], [original, retained, listing]);
+  for (const [index, request] of rejections.entries())
+    await assert.rejects(() => guard.authorizeScope(mainCtx, request), /package|report|protected|target|runtime/, 'coordination rejection ' + index);
 });
 
-// Evidence names other than the live marker and refusal diagnostics (written by any refused publication).
-const authorityListing = f => f.listing().filter(n => n !== 'core-parent-live.json' && !n.includes('rejected'));
+test('CR-001: create_workflow revokes coordination grants, rejects live DIRECT grants and replaces stale revisions', async t => {
+  const f = scopeRoot(t, { files: scopeDefaultFiles() });
+  const guard = f.guard();
+  const mainCtx = f.main();
+  const progress = '.agents/plans/pkg-progress/progress.md';
+  let confirms = 0;
+  const confirming = f.main({ ui: { confirm: async () => { confirms++; return true; } } });
+  const coordination = () => guard.authorizeScope(confirming, { mode: 'coordination', root: f.root,
+    package: '.agents/plans/pkg-progress',
+    items: [{ role: 'main', operation: 'coordination', targets: [progress] }] });
+  await coordination();
+  assert.equal(confirms, 1);
+  assert.equal(guard.guardWrite({ toolName: 'write',
+    input: { path: progress, content: '# used\n' } }, mainCtx)?.block, undefined);
+  let created = 0;
+  const result = await guard.createWorkflow(async () => { created++; return { created: true }; });
+  assert.deepEqual(result, { created: true });
+  assert.equal(created, 1);
+  expectScopeBlock(guard.guardWrite({ toolName: 'write',
+    input: { path: progress, content: '# after create\n' } }, mainCtx),
+  /approved writer role|coordination/, 'old coordination grant after create_workflow');
 
-// A started correction child whose terminal lifecycle was published through the bridge, so the genuine marker stays
-// in place for cleanup probes (the guard's own terminal callback would otherwise remove it).
-function terminalWithoutCallback(t, kind, name) {
-  const f = sFixture(t, kind, name), c = f.cap, guard = f.guard();
-  assert.equal(guard.before(correctionEvent(c), f.ctx), undefined);
-  const childFile = f.session(c.child, c.transcript);
-  const started = {parentToolCallId: c.child, index: 0, agent: c.role, id: c.child, sessionFile: childFile, status: 'started'};
-  assert.deepEqual(quiet(() => guard.lifecycle(started)), []);
-  const terminal = {contract: 'knowledge-core-native-terminal/v1', admission: f.pointer(f.lifecycle(c.boundary, 'admitted')),
-    started: f.pointer(f.lifecycle(c.boundary, 'started')), child_id: c.child, session_sha256: digestOf(childFile), status: 'completed'};
-  const published = bridge(f, {operation: 'lifecycle', phase: 'terminal', value: terminal});
-  assert.equal(published.status, 0, published.stderr);
-  return {f, c, childFile, started, guard};
-}
+  const direct = await guard.authorizeScope(confirming, { mode: 'direct', root: f.root,
+    items: [{ role: 'implementer', operation: 'production', targets: ['src/app.py'] }] });
+  const call = 'direct-live-create';
+  assert.equal(guard.before({ toolName: 'task', toolCallId: call,
+    input: { tasks: scopeMarkedTasks(['implementer'], direct.id) } }, mainCtx)?.block, undefined);
+  const child = await scopeStart(f, guard, call, 0, 'implementer', 'live-direct-child', mainCtx);
+  let requested = 0;
+  await assert.rejects(() => guard.createWorkflow(async () => { requested++; return {}; }),
+    /finish or expire live scopes/);
+  assert.equal(requested, 0);
+  guard.lifecycle({ ...child.lifecycle, status: 'completed' });
 
-// Every substitution below keeps the genuine invocation identifiers and echoes the substituted bytes exactly, so the
-// bridge's byte comparison cannot detect it; only the complete expected parent record can.
-for (const [kind, name] of [['IMPLEMENTATION', 's_correction_armed_implementation'], ['CODE_REVIEW', 's_correction_armed_code_review']]) {
-  test('s_native_correction: pending-correction parent cleanup refuses every substituted ' + kind + ' marker and keeps its bytes', t => {
-    const {f, c} = terminalWithoutCallback(t, kind, name);
-    const genuine = f.json(f.markerRef), genuineBytes = f.bytes(f.markerRef);
-    const parentClaim = f.knowledge().dispatch_claim;
-    assert.equal(genuine.role, c.role);
-    const variants = {
-      owner: {owner: 'e'.repeat(64)}, workflow_id: {workflow_id: 'wf-foreign'}, call_id: {call_id: 'foreign-call'},
-      id: {id: 'foreign-child'}, session_sha256: {session_sha256: 'd'.repeat(64)},
-      contract: {contract: 'knowledge-core-parent/v2'},
-      state: {state: genuine.state === 'TESTING' ? 'PLANNING' : 'TESTING'},
-      entry: {entry: 'e'.repeat(64)}, 'entry null': {entry: null},
-      'claim of the original parent': {claim: parentClaim}, 'claim cleared': {claim: null},
-      'boundary of the original parent': {boundary: f.knowledge().outstanding_boundary ?? f.knowledge().expected_review},
-      'extra field': {extra: 1},
-    };
-    for (const role of ['implementer', 'code_reviewer', 'tester', 'planner'])
-      if (role !== c.role) variants['role ' + role] = {role};
-    const state = f.stateBytes(), retained = f.retained(), listing = authorityListing(f);
-    for (const [label, change] of Object.entries(variants)) {
-      const value = {...genuine, ...change};
-      fs.writeFileSync(f.abs(f.markerRef), JSON.stringify(value) + '\n');
-      const bytes = f.bytes(f.markerRef);
-      assert.notDeepEqual(bytes, genuineBytes, label);
-      const result = bridge(f, {operation: 'parent-terminal', value});
-      assert.notEqual(result.status, 0, label + ' must be refused: ' + result.stdout);
-      assert.match(result.stderr, /Parent cleanup differs from correction invocation/, label);
-      assert.deepEqual(f.bytes(f.markerRef), bytes, label);
-      assert.deepEqual([f.stateBytes(), f.retained(), authorityListing(f)], [state, retained, listing], label);
+  // Workflow-scoped coordination: stale old grant is refused; re-issuing replaces it with a working one.
+  const wf = scopeWorkflow(f, { id: 'wf-coord', state: 'IMPLEMENTATION', agent: 'implementer' });
+  let revision = wf.revision;
+  const scopedParams = (rev) => ({ mode: 'coordination', root: f.root, workflow_id: 'wf-coord',
+    revision: rev, package: '.agents/plans/pkg-progress',
+    items: [{ role: 'main', operation: 'coordination', targets: [progress] }] });
+  const oldGrant = await guard.authorizeScope(confirming, scopedParams(revision));
+  const mutateRevision = (suffix) => {
+    const target = path.join(f.root, wf.ref);
+    const value = JSON.parse(fs.readFileSync(target, 'utf8'));
+    value.metadata.updated_at = '2026-12-20T00:00:0' + suffix + 'Z';
+    const raw = JSON.stringify(value, null, 2) + '\n';
+    fs.writeFileSync(target, raw);
+    revision = crypto.createHash('sha256').update(Buffer.from(raw)).digest('hex');
+    return revision;
+  };
+  mutateRevision('1');
+  expectScopeBlock(guard.guardWrite({ toolName: 'write',
+    input: { path: progress, content: '# stale old\n' } }, mainCtx),
+  /workflow conflict, revision or planning state changed/, 'stale coordination grant refused');
+  const newGrant = await guard.authorizeScope(confirming, scopedParams(revision));
+  assert.notEqual(newGrant.id, oldGrant.id);
+  assert.equal(guard.guardWrite({ toolName: 'write',
+    input: { path: progress, content: '# new grant\n' } }, mainCtx)?.block, undefined);
+
+  const report = '.agents/plans/pkg-progress/coordination-report-a.md';
+  const reportParams = (rev) => ({ mode: 'coordination', root: f.root, workflow_id: 'wf-coord',
+    revision: rev, package: '.agents/plans/pkg-progress',
+    items: [{ role: 'main', operation: 'coordination', targets: [report] }] });
+  const older = await guard.authorizeScope(confirming, reportParams(revision));
+  mutateRevision('2');
+  const replacement = await guard.authorizeScope(confirming, reportParams(revision));
+  assert.notEqual(replacement.id, older.id);
+  assert.equal(guard.guardWrite({ toolName: 'write',
+    input: { path: report, content: '# replaced\n' } }, mainCtx)?.block, undefined);
+});
+
+test('CR-001: req_analyzer and explorer support dispatch uses real adapters, analysis writes and denies production/runtime', async t => {
+  const f = scopeRoot(t, { files: scopeDefaultFiles() });
+  const guard = f.guard();
+  const mainCtx = f.main();
+  for (const role of ['req_analyzer', 'explorer']) {
+    const adapter = fs.readFileSync(path.join(f.root, '.omp/agents', role + '.md'), 'utf8');
+    assert.match(adapter, /^\s+- edit$/m, role + ' adapter declares edit');
+    assert.match(adapter, /^\s+- write$/m, role + ' adapter declares write');
+  }
+  const support = async (role, callId) => {
+    assert.equal(guard.before({ toolName: 'task', toolCallId: callId,
+      input: { tasks: [{ agent: role, task: 'Assignment' }] } }, mainCtx), undefined,
+    role + ' unmarked support dispatch must be admitted');
+    return await scopeStart(f, guard, callId, 0, role, role + '-support', mainCtx);
+  };
+  const analyzer = await support('req_analyzer', 'support-analyzer');
+  for (const ref of ['.analysis/brief.md', '.codegraph/index.json']) {
+    const allowed = guard.guardWrite({ toolName: 'write',
+      input: { path: ref, content: 'support\n' } }, analyzer.ctx);
+    assert.equal(allowed?.block, undefined, JSON.stringify(allowed));
+    assert.equal(allowed.input.path, path.join(f.root, ref));
+  }
+  expectScopeBlock(guard.guardWrite({ toolName: 'write',
+    input: { path: 'src/app.py', content: 'denied\n' } }, analyzer.ctx),
+  /wrong support path kind/, 'req_analyzer production write');
+  expectScopeBlock(guard.guardWrite({ toolName: 'write',
+    input: { path: '.agents/orchestration/runtime/wf.json', content: '{}' } }, analyzer.ctx),
+  /wrong support path kind/, 'req_analyzer runtime write');
+
+  const explorer = await support('explorer', 'support-explorer');
+  for (const ref of ['.analysis/findings.md', '.codegraph/notes.json']) {
+    assert.equal(guard.guardWrite({ toolName: 'edit',
+      input: { path: ref, content: 'support\n' } }, explorer.ctx)?.block, undefined, ref);
+  }
+  expectScopeBlock(guard.guardWrite({ toolName: 'write',
+    input: { path: 'src/app.py', content: 'denied\n' } }, explorer.ctx),
+  /wrong support path kind/, 'explorer production write');
+  expectScopeBlock(guard.guardWrite({ toolName: 'write',
+    input: { path: '.agents/orchestration/runtime/wf.json', content: '{}' } }, explorer.ctx),
+  /wrong support path kind/, 'explorer runtime write');
+  const nestedSession = f.session('nested-explorer');
+  const nestedCtx = scopeChildCtx(f, 'explorer', 'nested-explorer', nestedSession, 2);
+  const nestedAllowed = guard.guardWrite({ toolName: 'write',
+    input: { path: '.agents/orchestration/runtime/nested-support/note.md', content: 'support\n' } }, nestedCtx);
+  assert.equal(nestedAllowed?.block, undefined, JSON.stringify(nestedAllowed));
+  expectScopeBlock(guard.guardWrite({ toolName: 'write',
+    input: { path: '.agents/orchestration/runtime/nested-support/note.md', content: 'support\n' } }, explorer.ctx),
+  /wrong support path kind/, 'depth-1 explorer nested-support write');
+
+  // All-read unmarked batch is admitted from real adapter metadata and remains read-only.
+  assert.equal(guard.before({ toolName: 'task', toolCallId: 'support-readers',
+    input: { tasks: [{ agent: 'thinker', task: 'Assignment' }, { agent: 'uiux_designer', task: 'Assignment' }] } }, mainCtx), undefined);
+  const thinker = await scopeStart(f, guard, 'support-readers', 0, 'thinker', 'thinker-reader', mainCtx);
+  const designer = await scopeStart(f, guard, 'support-readers', 1, 'uiux_designer', 'designer-reader', mainCtx);
+  assert.equal(guard.guardWrite({ toolName: 'read', input: { path: 'src/app.py' } }, thinker.ctx), undefined);
+  expectScopeBlock(guard.guardWrite({ toolName: 'write',
+    input: { path: 'src/app.py', content: 'denied\n' } }, thinker.ctx),
+  /read-only agent|exact grant/, 'thinker write denied');
+  expectScopeBlock(guard.guardWrite({ toolName: 'write',
+    input: { path: 'docs/note.md', content: 'denied\n' } }, designer.ctx),
+  /read-only agent|exact grant/, 'uiux write denied');
+  const readerAdapter = path.join(f.root, '.omp/agents/thinker.md');
+  const readerText = fs.readFileSync(readerAdapter, 'utf8');
+  const readerEol = readerText.includes('\r\n') ? '\r\n' : '\n';
+  assert.equal(guard.before({ toolName: 'task', toolCallId: 'support-drift',
+    input: { tasks: [{ agent: 'thinker', task: 'Assignment' }] } }, mainCtx), undefined);
+  const readerDrift = readerText.replace(`  - glob${readerEol}`, `  - glob${readerEol}  - find${readerEol}`);
+  assert.notEqual(readerDrift, readerText, 'unmarked reader capability drift must change adapter');
+  fs.writeFileSync(readerAdapter, readerDrift);
+  expectScopeBlock(await guard.spawn({ parentToolCallId: 'support-drift', itemIndex: 0,
+    agent: 'thinker', invocationKind: 'task' }, mainCtx),
+  /reader capability changed/, 'unmarked reader capability drift');
+});
+
+test('CR-001: direct scope refuses forged, reused, mismatched, unstarted and post-terminal use across hooks', async t => {
+  const f = scopeRoot(t, { files: scopeDefaultFiles() });
+  const guard = f.guard();
+  const mainCtx = f.main();
+  const paramsFor = (target = 'src/a.py') => ({ mode: 'direct', root: f.root,
+    items: [{ role: 'implementer', operation: 'production', targets: [target] }] });
+  await assert.rejects(() => guard.authorizeScope(f.main({ hasUI: false }), paramsFor()),
+    /interactive main host required/);
+  await assert.rejects(() => guard.authorizeScope(f.main({ ui: { confirm: async () => false } }), paramsFor()),
+    /scope not confirmed/);
+  let prompts = 0;
+  await assert.rejects(() => guard.authorizeScope(
+    f.main({ ui: { confirm: async () => { prompts++; return 'yes'; } } }), paramsFor()),
+  /scope not confirmed/);
+  assert.equal(prompts, 1);
+  await assert.rejects(() => guard.authorizeScope(
+    { ...f.main(), agent: { kind: 'sub', name: 'implementer', id: 'forged-child', depth: 1 } }, paramsFor()),
+  /interactive main host required/);
+  await assert.rejects(() => guard.authorizeScope(f.main({ cwd: path.dirname(f.root) }), paramsFor()),
+    /interactive main host required/);
+  await assert.rejects(() => guard.authorizeScope(f.main(), { ...paramsFor(), root: '.' }),
+    /physical checkout root/);
+  await assert.rejects(() => guard.authorizeScope(f.main(), { ...paramsFor(), root: path.dirname(f.root) }),
+    /physical checkout root/);
+
+  expectScopeBlock(guard.before({ toolName: 'task', toolCallId: 'forged-id',
+    input: { tasks: scopeMarkedTasks(['implementer'], 'not-a-grant') } }, mainCtx),
+  /one unused grant|fresh matching|role/, 'forged grant id');
+
+  const grant = await guard.authorizeScope(mainCtx, paramsFor('src/a.py'));
+  expectScopeBlock(guard.before({ toolName: 'task', toolCallId: 'wrong-index',
+    input: { tasks: [{ agent: 'implementer', task: `Assignment\nDIRECT_SCOPE ${grant.id} 1` }] } }, mainCtx),
+  /wrong scope marker/, 'wrong marker index');
+  expectScopeBlock(guard.before({ toolName: 'task', toolCallId: 'wrong-role',
+    input: { tasks: [{ agent: 'worker', task: `Assignment\nDIRECT_SCOPE ${grant.id} 0` }] } }, mainCtx),
+  /wrong scope marker|role/, 'wrong marker role');
+  expectScopeBlock(guard.before({ toolName: 'task', toolCallId: 'mixed-managed',
+    input: { tasks: [{ agent: 'implementer',
+      task: `Assignment\nDIRECT_SCOPE ${grant.id} 0\nKNOWLEDGE_CORE_BOUNDARY d1 ${'a'.repeat(64)}` }] } }, mainCtx),
+  /unmixed scope|scope marker|role/, 'managed marker mixed with direct scope');
+  const call = 'direct-reject';
+  assert.equal(guard.before({ toolName: 'task', toolCallId: call,
+    input: { tasks: scopeMarkedTasks(['implementer'], grant.id) } }, mainCtx)?.block, undefined);
+  expectScopeBlock(guard.before({ toolName: 'task', toolCallId: call,
+    input: { tasks: [{ agent: 'implementer', task: 'Assignment' }] } }, mainCtx),
+  /task identity already consumed|fresh matching/, 'duplicate task toolCallId');
+  expectScopeBlock(guard.before({ toolName: 'task', toolCallId: 'reuse-grant',
+    input: { tasks: scopeMarkedTasks(['implementer'], grant.id) } }, mainCtx),
+  /one unused grant|complete batch/, 'reused grant id');
+
+  const freshBefore = async (target, callId) => {
+    const fresh = await guard.authorizeScope(mainCtx, paramsFor(target));
+    const before = guard.before({ toolName: 'task', toolCallId: callId,
+      input: { tasks: scopeMarkedTasks(['implementer'], fresh.id) } }, mainCtx);
+    assert.equal(before?.block, undefined, `${callId} before must pass: ${JSON.stringify(before)}`);
+    return fresh;
+  };
+  await freshBefore('src/b.py', 'spawn-role');
+  expectScopeBlock(await guard.spawn({ parentToolCallId: 'spawn-role', itemIndex: 0,
+    agent: 'worker', invocationKind: 'task' }, mainCtx),
+  /unreserved or substituted scoped spawn/, 'spawn role mismatch');
+  await freshBefore('src/c.py', 'spawn-index');
+  expectScopeBlock(await guard.spawn({ parentToolCallId: 'spawn-index', itemIndex: 1,
+    agent: 'implementer', invocationKind: 'task' }, mainCtx),
+  /unreserved or substituted scoped spawn/, 'spawn index mismatch');
+  await freshBefore('src/d.py', 'spawn-root');
+  expectScopeBlock(await guard.spawn({ parentToolCallId: 'spawn-root', itemIndex: 0,
+    agent: 'implementer', invocationKind: 'task' }, f.main({ cwd: path.dirname(f.root) })),
+  /unreserved or substituted scoped spawn/, 'spawn root mismatch');
+
+  const duplicateGrant = await freshBefore('src/e.py', 'spawn-duplicate');
+  const duplicateChild = await scopeStart(f, guard, 'spawn-duplicate', 0,
+    'implementer', 'duplicate-child', mainCtx);
+  expectScopeBlock(await guard.spawn({ parentToolCallId: 'spawn-duplicate', itemIndex: 0,
+    agent: 'implementer', invocationKind: 'task' }, mainCtx),
+  /unreserved or substituted scoped spawn|already/, 'duplicate spawn');
+  assert.equal(duplicateGrant.id.length > 0, true);
+  assert.ok(duplicateChild.ctx);
+
+  await freshBefore('src/other.py', 'missing-start');
+  assert.equal(await guard.spawn({ parentToolCallId: 'missing-start', itemIndex: 0,
+    agent: 'implementer', invocationKind: 'task' }, mainCtx), undefined);
+  const unstartedSession = f.session('unstarted-child');
+  expectScopeBlock(guard.guardWrite({ toolName: 'edit',
+    input: { path: 'src/other.py', content: 'value = 7\n' } },
+  scopeChildCtx(f, 'implementer', 'unstarted-child', unstartedSession)),
+  /approved child start|wrong role|scope/, 'guardWrite before lifecycle start');
+
+  await freshBefore('docs/note.md', 'bad-start');
+  assert.equal(await guard.spawn({ parentToolCallId: 'bad-start', itemIndex: 0,
+    agent: 'implementer', invocationKind: 'task' }, mainCtx), undefined);
+  const badSession = f.session('bad-start-child');
+  assert.throws(() => guard.lifecycle({ parentToolCallId: 'bad-start', index: 0,
+    status: 'started', agent: 'worker', id: 'bad-start-child', sessionFile: badSession }),
+  /unmatched scope start/);
+
+  for (const [index, status] of ['completed', 'aborted', 'failed'].entries()) {
+    const target = ['src/app.py', 'docs/note.md', 'docs/other.md'][index];
+    const terminalCall = 'terminal-' + status;
+    const terminalGrant = await freshBefore(target, terminalCall);
+    const child = await scopeStart(f, guard, terminalCall, 0,
+      'implementer', 'terminal-child-' + status, mainCtx);
+    assert.equal(guard.guardWrite({ toolName: 'edit',
+      input: { path: target, content: 'value = 8\n' } }, child.ctx)?.block, undefined);
+    if (status === 'completed') {
+      expectScopeBlock(guard.guardWrite({ toolName: 'edit',
+        input: { path: target, content: 'value = 8\n' } }, { ...child.ctx, cwd: path.dirname(f.root) }),
+      /approved child start|scope|wrong|role/, 'guardWrite changed root');
     }
-    // Control: the genuine marker is removed by the same request path, so the refusals above are due to the substitution.
-    fs.writeFileSync(f.abs(f.markerRef), genuineBytes);
-    const cleaned = bridge(f, {operation: 'parent-terminal', value: genuine});
-    assert.equal(cleaned.status, 0, cleaned.stderr);
-    assert.equal(JSON.parse(cleaned.stdout).published, true);
-    assert.equal(f.exists(f.markerRef), false);
-    assert.deepEqual([f.stateBytes(), f.retained(), authorityListing(f)], [state, retained, listing]);
-  });
+    assert.equal(guard.lifecycle({ ...child.lifecycle, status }), undefined);
+    expectScopeBlock(guard.guardWrite({ toolName: 'edit',
+      input: { path: target, content: 'value = 9\n' } }, child.ctx),
+    /approved child start|scope expired|revoked|approved writer/, status + ' post-terminal guardWrite');
+    expectScopeBlock(guard.before({ toolName: 'task', toolCallId: 'after-' + status,
+      input: { tasks: scopeMarkedTasks(['implementer'], terminalGrant.id) } }, mainCtx),
+    /one unused grant|complete batch|scope expired|revoked/, status + ' post-terminal grant reuse');
+  }
+});
 
-  test('s_native_correction: a ' + kind + ' marker substituted before the child terminal survives that callback unchanged', t => {
-    const f = sFixture(t, kind, name), c = f.cap, guard = f.guard();
-    const parentClaim = f.knowledge().dispatch_claim;
-    assert.equal(guard.before(correctionEvent(c), f.ctx), undefined);
-    const childFile = f.session(c.child, c.transcript);
-    const started = {parentToolCallId: c.child, index: 0, agent: c.role, id: c.child, sessionFile: childFile, status: 'started'};
-    assert.deepEqual(quiet(() => guard.lifecycle(started)), []);
-    const genuine = f.bytes(f.markerRef);
-    fs.writeFileSync(f.abs(f.markerRef), JSON.stringify({...JSON.parse(genuine), claim: parentClaim}) + '\n');
-    const substituted = f.bytes(f.markerRef);
-    const warnings = quiet(() => guard.lifecycle({...started, status: 'completed'})).join('\n');
-    assert.match(warnings, /Parent cleanup differs from correction invocation|Parent cleanup requires terminal correction lifecycle|Parent marker replaced/);
-    assert.deepEqual(f.bytes(f.markerRef), substituted);
-    // The terminal record itself is genuine and immutable; only the substituted marker was refused.
-    assert.equal(f.json(f.lifecycle(c.boundary, 'terminal')).status, 'completed');
-    // The genuine marker is removed once restored, by an explicit cleanup request.
-    fs.writeFileSync(f.abs(f.markerRef), genuine);
-    const cleaned = bridge(f, {operation: 'parent-terminal', value: JSON.parse(genuine)});
-    assert.equal(cleaned.status, 0, cleaned.stderr);
-    assert.equal(f.exists(f.markerRef), false);
-  });
+test('CR-001: direct scope capability drift and conflicting workflows are denied between hooks', async t => {
+  {
+    const f = scopeRoot(t, { files: scopeDefaultFiles() });
+    const guard = f.guard();
+    const mainCtx = f.main();
+    const grant = await guard.authorizeScope(mainCtx, { mode: 'direct', root: f.root, items: [
+      { role: 'code_reviewer', operation: 'read', targets: [] },
+      { role: 'implementer', operation: 'production', targets: ['src/app.py'] },
+    ] });
+    const call = 'capability-drift';
+    assert.equal(guard.before({ toolName: 'task', toolCallId: call,
+      input: { tasks: scopeMarkedTasks(['code_reviewer', 'implementer'], grant.id) } }, mainCtx)?.block, undefined);
+    const adapterPath = path.join(f.root, '.omp/agents/code_reviewer.md');
+    const adapterText = fs.readFileSync(adapterPath, 'utf8');
+    const eol = adapterText.includes('\r\n') ? '\r\n' : '\n';
+    const drifted = adapterText.replace(`  - yield${eol}`, `  - find${eol}  - yield${eol}`);
+    assert.notEqual(drifted, adapterText, 'capability drift must modify the adapter');
+    fs.writeFileSync(adapterPath, drifted);
+    expectScopeBlock(await guard.spawn({ parentToolCallId: call, itemIndex: 0,
+      agent: 'code_reviewer', invocationKind: 'task' }, mainCtx),
+    /reader capability changed/, 'reader capability drift');
+  }
+  const variants = [
+    { name: 'running', state: 'IMPLEMENTATION', agent: 'implementer', previous: 'QUICK_PLANNING', status: 'running' },
+    { name: 'idle', state: 'QUICK_ANALYSIS', agent: 'req_analyzer', previous: null, status: 'running' },
+    { name: 'blocked', state: 'BLOCKED', agent: 'main', previous: 'IMPLEMENTATION', status: 'blocked' },
+    { name: 'approval-waiting', state: 'PLAN_REVIEW', agent: 'main', previous: 'QUICK_PLANNING',
+      status: 'running', approvalRequired: true, approvalStatus: 'pending' },
+  ];
+  for (const variant of variants) {
+    const f = scopeRoot(t, { files: scopeDefaultFiles() });
+    const guard = f.guard();
+    const mainCtx = f.main();
+    const conflict = /settle every workflow|incomplete workflow inventory|workflow conflict|scope expired|revoked/;
+    const writeWorkflow = () => scopeWorkflow(f, { id: 'wf-' + variant.name.replaceAll('_', '-'),
+      state: variant.state, agent: variant.agent, previous: variant.previous, status: variant.status,
+      ...(variant.approvalRequired ? { approvalRequired: true, approvalStatus: variant.approvalStatus } : {}) });
+    const params = target => ({ mode: 'direct', root: f.root,
+      items: [{ role: 'implementer', operation: 'production', targets: [target] }] });
+
+    const beforeGrant = await guard.authorizeScope(mainCtx, params('src/a.py'));
+    const introducedBefore = writeWorkflow();
+    expectScopeBlock(guard.before({ toolName: 'task', toolCallId: 'conf-before-' + variant.name,
+      input: { tasks: scopeMarkedTasks(['implementer'], beforeGrant.id) } }, mainCtx),
+    conflict, variant.name + ' before');
+    fs.rmSync(path.join(f.root, introducedBefore.ref));
+
+    const spawnGrant = await guard.authorizeScope(mainCtx, params('src/b.py'));
+    assert.equal(guard.before({ toolName: 'task', toolCallId: 'conf-spawn-' + variant.name,
+      input: { tasks: scopeMarkedTasks(['implementer'], spawnGrant.id) } }, mainCtx)?.block, undefined);
+    const introducedSpawn = writeWorkflow();
+    expectScopeBlock(await guard.spawn({ parentToolCallId: 'conf-spawn-' + variant.name, itemIndex: 0,
+      agent: 'implementer', invocationKind: 'task' }, mainCtx),
+    conflict, variant.name + ' spawn');
+    fs.rmSync(path.join(f.root, introducedSpawn.ref));
+
+    const writeGrant = await guard.authorizeScope(mainCtx, params('src/c.py'));
+    const writeCall = 'conf-write-' + variant.name;
+    assert.equal(guard.before({ toolName: 'task', toolCallId: writeCall,
+      input: { tasks: scopeMarkedTasks(['implementer'], writeGrant.id) } }, mainCtx)?.block, undefined);
+    const child = await scopeStart(f, guard, writeCall, 0,
+      'implementer', 'conflict-child-' + variant.name, mainCtx);
+    writeWorkflow();
+    expectScopeBlock(guard.guardWrite({ toolName: 'edit',
+      input: { path: 'src/c.py', content: 'c = 99\n' } }, child.ctx),
+    conflict, variant.name + ' guardWrite');
+  }
+});
+
+test('CR-001: duplicate workflow IDs across linked roots and incomplete inventory are denied between hooks', async t => {
+  {
+    const f = scopeRoot(t, { files: scopeDefaultFiles() });
+    const guard = f.guard();
+    const mainCtx = f.main();
+    const wf = scopeWorkflow(f, { id: 'wf-linked', state: 'IMPLEMENTATION', agent: 'implementer' });
+    const progress = '.agents/plans/pkg-progress/progress.md';
+    const grant = await guard.authorizeScope(mainCtx, { mode: 'coordination', root: f.root,
+      workflow_id: 'wf-linked', revision: wf.revision, package: '.agents/plans/pkg-progress',
+      items: [{ role: 'main', operation: 'coordination', targets: [progress] }] });
+    assert.equal(typeof grant.id, 'string');
+    const linked = path.join(f.base, 'linked');
+    execFileSync('git', ['worktree', 'add', '--detach', linked], { cwd: f.root,
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    const linkedRuntime = path.join(linked, '.agents/orchestration/runtime');
+    fs.mkdirSync(linkedRuntime, { recursive: true });
+    fs.copyFileSync(path.join(f.root, wf.ref), path.join(linkedRuntime, 'wf-linked.json'));
+    expectScopeBlock(guard.guardWrite({ toolName: 'write',
+      input: { path: progress, content: '# duplicate id\n' } }, mainCtx),
+    /workflow conflict|duplicate|scope expired|revoked/, 'duplicate ID across linked roots');
+  }
+  {
+    const f = scopeRoot(t, { files: scopeDefaultFiles() });
+    const guard = f.guard();
+    const mainCtx = f.main();
+    const params = target => ({ mode: 'direct', root: f.root,
+      items: [{ role: 'implementer', operation: 'production', targets: [target] }] });
+    const beforeGrant = await guard.authorizeScope(mainCtx, params('src/a.py'));
+    const runtimeDir = path.join(f.root, '.agents/orchestration/runtime');
+    fs.mkdirSync(runtimeDir, { recursive: true });
+    fs.writeFileSync(path.join(runtimeDir, 'stray.txt'), 'incomplete\n');
+    expectScopeBlock(guard.before({ toolName: 'task', toolCallId: 'incomplete-before',
+      input: { tasks: scopeMarkedTasks(['implementer'], beforeGrant.id) } }, mainCtx),
+    /incomplete workflow inventory|settle every workflow|cannot inventory/, 'incomplete inventory before');
+    fs.rmSync(path.join(runtimeDir, 'stray.txt'));
+
+    const writeGrant = await guard.authorizeScope(mainCtx, params('src/b.py'));
+    const call = 'incomplete-write';
+    assert.equal(guard.before({ toolName: 'task', toolCallId: call,
+      input: { tasks: scopeMarkedTasks(['implementer'], writeGrant.id) } }, mainCtx)?.block, undefined);
+    const child = await scopeStart(f, guard, call, 0, 'implementer', 'incomplete-child', mainCtx);
+    fs.writeFileSync(path.join(runtimeDir, 'stray.txt'), 'incomplete\n');
+    expectScopeBlock(guard.guardWrite({ toolName: 'edit',
+      input: { path: 'src/b.py', content: 'b = 2\n' } }, child.ctx),
+    /incomplete workflow inventory|settle every workflow|cannot inventory/, 'incomplete inventory guardWrite');
+  }
+});
+
+test('CR-001: grant expiry follows monotonic time despite Date.now rollback or roll-forward and shutdown revokes grants', async t => {
+  const f = scopeRoot(t, { files: scopeDefaultFiles() });
+  let clock = 1000;
+  const guard = f.guard({ now: () => clock });
+  const mainCtx = f.main();
+  const day = 24 * 60 * 60 * 1000;
+  const ttl = 15 * 60 * 1000;
+  const paramsFor = (target) => ({ mode: 'direct', root: f.root,
+    items: [{ role: 'implementer', operation: 'production', targets: [target] }] });
+  const realNow = Date.now;
+  try {
+    // Date.now rolled forward/backward within the monotonic TTL does not expire the grant.
+    const g1 = await guard.authorizeScope(mainCtx, paramsFor('src/a.py'));
+    const call1 = 'expiry-valid';
+    Date.now = () => realNow() + day;
+    clock += 10;
+    assert.equal(guard.before({ toolName: 'task', toolCallId: call1,
+      input: { tasks: scopeMarkedTasks(['implementer'], g1.id) } }, mainCtx)?.block, undefined);
+    Date.now = () => realNow() - day;
+    clock += 10;
+    assert.equal(await guard.spawn({ parentToolCallId: call1, itemIndex: 0,
+      agent: 'implementer', invocationKind: 'task' }, mainCtx), undefined);
+    const session1 = f.session('expiry-valid-child');
+    assert.equal(guard.lifecycle({ parentToolCallId: call1, index: 0, status: 'started',
+      agent: 'implementer', id: 'expiry-valid-child', sessionFile: session1 }), undefined);
+    Date.now = () => realNow() - day;
+    clock += 10;
+    assert.equal(guard.guardWrite({ toolName: 'edit',
+      input: { path: 'src/a.py', content: 'value = 10\n' } },
+    scopeChildCtx(f, 'implementer', 'expiry-valid-child', session1))?.block, undefined);
+
+    // Expired at before even before any sweep, with Date.now rolled backward.
+    const g2 = await guard.authorizeScope(mainCtx, paramsFor('src/b.py'));
+    const issued2 = clock;
+    clock = issued2 + ttl;
+    Date.now = () => realNow() - day;
+    expectScopeBlock(guard.before({ toolName: 'task', toolCallId: 'expired-before',
+      input: { tasks: scopeMarkedTasks(['implementer'], g2.id) } }, mainCtx),
+    /scope expired or revoked|expired|revoked/, 'expired at before');
+
+    // Expired at spawn with Date.now rolled forward; before had succeeded inside TTL.
+    const g3 = await guard.authorizeScope(mainCtx, paramsFor('src/c.py'));
+    const issued3 = clock;
+    Date.now = () => realNow() + day;
+    clock = issued3 + 100;
+    assert.equal(guard.before({ toolName: 'task', toolCallId: 'expired-spawn',
+      input: { tasks: scopeMarkedTasks(['implementer'], g3.id) } }, mainCtx)?.block, undefined);
+    clock = issued3 + ttl;
+    Date.now = () => realNow() + day;
+    expectScopeBlock(await guard.spawn({ parentToolCallId: 'expired-spawn', itemIndex: 0,
+      agent: 'implementer', invocationKind: 'task' }, mainCtx),
+    /scope expired or revoked|expired|revoked/, 'expired at spawn');
+
+    // Expired at guardWrite with Date.now rolled backward; started child was live before expiry.
+    const g4 = await guard.authorizeScope(mainCtx, paramsFor('src/d.py'));
+    const issued4 = clock;
+    Date.now = () => realNow() + day;
+    clock = issued4 + 100;
+    const call4 = 'expired-write';
+    assert.equal(guard.before({ toolName: 'task', toolCallId: call4,
+      input: { tasks: scopeMarkedTasks(['implementer'], g4.id) } }, mainCtx)?.block, undefined);
+    const session4 = f.session('expired-write-child');
+    assert.equal(await guard.spawn({ parentToolCallId: call4, itemIndex: 0,
+      agent: 'implementer', invocationKind: 'task' }, mainCtx), undefined);
+    assert.equal(guard.lifecycle({ parentToolCallId: call4, index: 0, status: 'started',
+      agent: 'implementer', id: 'expired-write-child', sessionFile: session4 }), undefined);
+    Date.now = () => realNow() - day;
+    clock = issued4 + ttl;
+    expectScopeBlock(guard.guardWrite({ toolName: 'edit',
+      input: { path: 'src/d.py', content: 'd = 2\n' } },
+    scopeChildCtx(f, 'implementer', 'expired-write-child', session4)),
+    /scope expired or revoked|expired|revoked/, 'expired at guardWrite');
+
+    // Shutdown revokes a live started grant even before expiry.
+    const g5 = await guard.authorizeScope(mainCtx, paramsFor('src/e.py'));
+    const issued5 = clock;
+    Date.now = () => realNow() + day;
+    clock = issued5 + 100;
+    const call5 = 'shutdown-grant';
+    assert.equal(guard.before({ toolName: 'task', toolCallId: call5,
+      input: { tasks: scopeMarkedTasks(['implementer'], g5.id) } }, mainCtx)?.block, undefined);
+    const session5 = f.session('shutdown-child');
+    assert.equal(await guard.spawn({ parentToolCallId: call5, itemIndex: 0,
+      agent: 'implementer', invocationKind: 'task' }, mainCtx), undefined);
+    assert.equal(guard.lifecycle({ parentToolCallId: call5, index: 0, status: 'started',
+      agent: 'implementer', id: 'shutdown-child', sessionFile: session5 }), undefined);
+    guard.shutdown();
+    expectScopeBlock(guard.guardWrite({ toolName: 'edit',
+      input: { path: 'src/e.py', content: 'e = 2\n' } },
+    scopeChildCtx(f, 'implementer', 'shutdown-child', session5)),
+    /approved child start|scope expired|revoked|scope/, 'shutdown revokes live grant');
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test('CR-003: planner PLAN_SCOPE admits assigned slots and denies sibling, unassigned, progress, protected, alias and mixed edits without change', async t => {
+  const f = scopeRoot(t, { files: scopeDefaultFiles() });
+  const guard = f.guard();
+  const mainCtx = f.main();
+  const pkg = '.agents/plans/pkg-a';
+  const spec = pkg + '/spec.md';
+  const impl = pkg + '/implementation-plan.md';
+  const wf = scopeWorkflow(f, { id: 'wf-plan', state: 'QUICK_PLANNING', agent: 'planner',
+    previous: 'QUICK_ANALYSIS', artifacts: {
+      spec, implementation_plan: impl, tasks: pkg + '/tasks.md',
+      verification_plan: pkg + '/verification-plan.md',
+    } });
+  const planningParams = (overrides = {}) => ({ mode: 'planning', root: f.root,
+    workflow_id: 'wf-plan', revision: wf.revision, package: pkg,
+    items: [{ role: 'planner', operation: 'planning', targets: [spec, impl] }], ...overrides });
+  const grant = await guard.authorizeScope(mainCtx, planningParams());
+  assert.equal(typeof grant.id, 'string');
+  const call = 'plan-call';
+  const before = guard.before({ toolName: 'task', toolCallId: call,
+    input: { tasks: scopeMarkedTasks(['planner'], grant.id, 'PLAN_SCOPE') } }, mainCtx);
+  assert.equal(before?.block, undefined, JSON.stringify(before));
+  assert.match(before.input.tasks[0].task, new RegExp(`PLAN_SCOPE ${grant.id} 0`));
+  const child = await scopeStart(f, guard, call, 0, 'planner', 'plan-child', mainCtx);
+  const specBefore = fs.readFileSync(path.join(f.root, spec), 'utf8');
+  const tasksBefore = fs.readFileSync(path.join(f.root, pkg + '/tasks.md'), 'utf8');
+  const siblingBefore = fs.readFileSync(path.join(f.root, '.agents/plans/pkg-b/spec.md'), 'utf8');
+  const first = guard.guardWrite({ toolName: 'edit',
+    input: { path: spec, content: '# spec updated\n' } }, child.ctx);
+  assert.equal(first?.block, undefined, JSON.stringify(first));
+  assert.equal(first.input.path, path.join(f.root, spec));
+  const second = guard.guardWrite({ toolName: 'write',
+    input: { path: path.join(f.root, impl), content: '# impl\n' } }, child.ctx);
+  assert.equal(second?.block, undefined, JSON.stringify(second));
+  const third = guard.guardWrite({ toolName: 'edit',
+    input: { path: spec, content: '# spec again\n' } }, child.ctx);
+  assert.equal(third?.block, undefined, JSON.stringify(third));
+  expectScopeBlock(guard.guardWrite({ toolName: 'write',
+    input: { path: '.agents/plans/pkg-b/spec.md', content: '# hijack\n' } }, child.ctx),
+  /outside the approved targets/, 'planner sibling package write');
+  expectScopeBlock(guard.guardWrite({ toolName: 'write',
+    input: { path: pkg + '/tasks.md', content: '# hijack\n' } }, child.ctx),
+  /outside the approved targets/, 'planner unassigned slot write');
+  expectScopeBlock(guard.guardWrite({ toolName: 'write',
+    input: { path: pkg + '/progress.md', content: '# hijack\n' } }, child.ctx),
+  /outside the approved targets/, 'planner progress write');
+  expectScopeBlock(guard.guardWrite({ toolName: 'bash',
+    input: { command: 'echo hi' } }, child.ctx),
+  /approved edits or exact verification|delegation/, 'planner bash');
+  const mixedPatch = '*** Begin Patch\n*** Update File: ' + spec + '\n@@\n+# changed\n'
+    + '*** Update File: ' + pkg + '/tasks.md\n@@\n+# changed\n*** End Patch';
+  expectScopeBlock(guard.guardWrite({ toolName: 'edit',
+    input: { input: mixedPatch } }, child.ctx),
+  /outside the approved targets|approved edits/, 'planner mixed valid and invalid edit');
+  assert.equal(fs.readFileSync(path.join(f.root, spec), 'utf8'), specBefore);
+  assert.equal(fs.readFileSync(path.join(f.root, pkg + '/tasks.md'), 'utf8'), tasksBefore);
+  assert.equal(fs.readFileSync(path.join(f.root, '.agents/plans/pkg-b/spec.md'), 'utf8'), siblingBefore);
+  assert.equal(fs.existsSync(path.join(f.root, pkg + '/progress.md')), false);
+
+  const rejections = [
+    ['sibling package', { mode: 'planning', root: f.root, workflow_id: 'wf-plan', revision: wf.revision,
+      package: '.agents/plans/pkg-b', items: [{ role: 'planner', operation: 'planning',
+        targets: ['.agents/plans/pkg-b/spec.md'] }] }, /wrong planning package|outside the declared package|planning slot/],
+    ['sibling target', planningParams({ items: [{ role: 'planner', operation: 'planning',
+      targets: ['.agents/plans/pkg-b/spec.md'] }] }), /outside the declared package/],
+    ['unassigned slot', planningParams({ items: [{ role: 'planner', operation: 'planning',
+      targets: [pkg + '/notes.md'] }] }), /assign each planning slot once/],
+    ['progress', planningParams({ items: [{ role: 'planner', operation: 'planning',
+      targets: [pkg + '/progress.md'] }] }), /assign each planning slot once/],
+    ['protected name', planningParams({ items: [{ role: 'planner', operation: 'planning',
+      targets: [pkg + '/AGENTS.md'] }] }), /assign each planning slot once|protected/],
+    ['protected runtime', planningParams({ items: [{ role: 'planner', operation: 'planning',
+      targets: ['.agents/orchestration/runtime/x.md'] }] }), /protected|outside the declared package/],
+    ['case alias', planningParams({ items: [{ role: 'planner', operation: 'planning',
+      targets: [pkg + '/Spec.md'] }] }), /case-alias|outside|slot/],
+    ['duplicate slot aliases', planningParams({ items: [{ role: 'planner', operation: 'planning',
+      targets: [impl, pkg + '/plan.md'] }] }), /assign each planning slot once/],
+  ];
+  for (const [label, params, pattern] of rejections)
+    await assert.rejects(() => guard.authorizeScope(mainCtx, params), pattern, label);
+});
+
+const coordinationBuildCache = { base: null, built: null };
+after(() => { if (coordinationBuildCache.base) removeFixtureRoot(coordinationBuildCache.base); });
+
+function coordinationArmedSources() {
+  if (coordinationBuildCache.built) return coordinationBuildCache.built;
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'coordination-armed-')));
+  coordinationBuildCache.base = base;
+  const script = [
+    'import json, sys, tempfile',
+    'from pathlib import Path',
+    'sys.path.insert(0, sys.argv[2])',
+    'base = Path(sys.argv[1]).resolve()',
+    'base.mkdir(parents=True, exist_ok=True)',
+    'tempfile.tempdir = str(base)',
+    'from test_runtime_state_publication import armed_operations_fixture',
+    'class Dummy:',
+    '    def addCleanup(self, *args, **kwargs):',
+    '        pass',
+    '    def assertEqual(self, first, second, *args, **kwargs):',
+    '        if first != second:',
+    '            raise AssertionError(f"{first!r} != {second!r}")',
+    'out = {}',
+    'for capture in ("armed_implementation", "armed_code_review"):',
+    '    root, workflow, state_ref = armed_operations_fixture(Dummy(), capture=capture)',
+    '    out[capture] = {"root": str(root), "workflow": workflow, "stateRef": state_ref}',
+    'print(json.dumps(out))',
+  ].join('\n');
+  const output = execFileSync(g1Python, ['-B', '-c', script, base, path.dirname(g1Driver)],
+    { cwd: path.dirname(g1Driver), encoding: 'utf8', timeout: 1800000, maxBuffer: 1 << 29 });
+  const built = JSON.parse(output.trim().split('\n').at(-1));
+  assert.ok(built.armed_implementation?.root, 'armed_implementation fixture required');
+  assert.ok(built.armed_code_review?.root, 'armed_code_review fixture required');
+  coordinationBuildCache.built = built;
+  return built;
 }
 
-test('s_native_correction: a tester correction refuses cleanup of every marker, including a fabricated matching one', t => {
-  const {f, c, childFile} = terminalWithoutCallback(t, 'pre', 's_correction_armed_pre_implement_testing');
-  assert.equal(c.role, 'tester');
-  assert.equal(f.exists(f.markerRef), false, 'a tester correction never creates a parent marker');
-  const claim = f.knowledge().correction_claim, childBoundary = f.json(c.boundary.ref);
-  const fabricated = {contract: 'knowledge-core-parent/v1', workflow_id: f.workflow, owner: f.owner, state: childBoundary.state,
-    role: 'tester', entry: entryOf(f.state()), claim, boundary: c.boundary, id: c.child, session_sha256: digestOf(childFile),
-    call_id: c.child};
-  const state = f.stateBytes(), retained = f.retained(), listing = authorityListing(f);
-  for (const [label, value] of Object.entries({tester: fabricated, implementer: {...fabricated, role: 'implementer'},
-      'code reviewer': {...fabricated, role: 'code_reviewer'}, 'original parent claim': {...fabricated, claim: f.knowledge().dispatch_claim}})) {
-    fs.writeFileSync(f.abs(f.markerRef), JSON.stringify(value) + '\n');
-    const bytes = f.bytes(f.markerRef);
-    const result = bridge(f, {operation: 'parent-terminal', value});
-    assert.notEqual(result.status, 0, label + ' must be refused: ' + result.stdout);
-    assert.match(result.stderr, /Claimed role cannot hold a parent marker/, label);
-    assert.deepEqual(f.bytes(f.markerRef), bytes, label);
-    assert.deepEqual([f.stateBytes(), f.retained(), authorityListing(f)], [state, retained, listing], label);
-  }
-});
-
-// Rewrites the charged child boundary (and the claim that names it) with one targeted change, then repins the
-// correction pair and lineage tail to the new bytes so only that change can differ. Returns a restore function.
-function repinChild(f, mutate) {
-  const c = f.cap, oldClaim = f.knowledge().correction_claim;
-  const saved = {state: f.stateBytes(), boundary: f.bytes(c.boundary.ref), claim: f.bytes(oldClaim.ref), listing: f.listing()};
-  const child = f.json(c.boundary.ref);
-  mutate(child);
-  const boundaryBytes = Buffer.from(JSON.stringify(child) + '\n');
-  const boundary = {ref: c.boundary.ref, sha256: hash(boundaryBytes)};
-  const claimBytes = Buffer.from(JSON.stringify({...f.json(oldClaim.ref), boundary, intent_digest: child.intent_digest}) + '\n');
-  const claim = {ref: oldClaim.ref, sha256: hash(claimBytes)};
-  fs.writeFileSync(f.abs(boundary.ref), boundaryBytes);
-  fs.writeFileSync(f.abs(claim.ref), claimBytes);
-  const state = f.state(), k = state.execution.project_knowledge;
-  k.correction_boundary = boundary;
-  k.correction_claim = claim;
-  for (const rows of Object.values(k.correction_lineage)) for (const row of rows) if (row.resolution === null) row.boundary = boundary;
-  fs.writeFileSync(f.abs(f.stateRef), JSON.stringify(state));
-  return {boundary, claim, restore: () => {
-    fs.writeFileSync(f.abs(boundary.ref), saved.boundary);
-    fs.writeFileSync(f.abs(claim.ref), saved.claim);
-    fs.writeFileSync(f.abs(f.stateRef), saved.state);
-    for (const n of f.listing()) if (!saved.listing.includes(n)) fs.rmSync(f.abs(f.evidenceRef + n));
-  }};
+function coordinationInventory(root) {
+  const output = execFileSync(g1Python, ['-B',
+    path.join(REPO_ROOT, '.agents/scripts/knowledge_runtime.py'), '--inventory', '--root', root],
+  { cwd: root, encoding: 'utf8', timeout: 120000, maxBuffer: 1 << 28 });
+  const report = JSON.parse(output.trim().split('\n').at(-1));
+  assert.equal(report.complete, true, 'real inventory must be complete: ' + JSON.stringify(report));
+  return report;
 }
 
-test('s_native_correction: isolated, repinned child identities refuse inherited slot, intent and parent lifecycle drift', t => {
-  const f = sFixture(t, 'IMPLEMENTATION', 's_correction_armed_implementation');
-  const c = f.cap, guard = f.guard();
-  assert.equal(guard.before(correctionEvent(c), f.ctx), undefined);
-  const childBoundary = f.json(c.boundary.ref);
-  assert.ok(childBoundary.slot_id && childBoundary.intent_digest && childBoundary.parent_lifecycle?.status === 'completed');
-  const admit = r => bridge(f, {operation: 'lifecycle', phase: 'admitted', value: {contract: 'knowledge-core-native-admission/v1',
-    workflow_id: f.workflow, boundary: r.boundary, claim: r.claim, dispatch_id: childBoundary.dispatch_id, role: c.role,
-    state: childBoundary.state, owner: f.owner, tool_call_id: c.child, index: 0}});
-  const retained = f.retained();
+function coordinationRow(report, workflow) {
+  const rows = report.workflows.filter(row => row.workflow_id === workflow);
+  assert.equal(rows.length, 1, 'expected one inventory row for ' + workflow + ': ' + JSON.stringify(report));
+  return rows[0];
+}
 
-  // Control: a byte-different but semantically identical child, fully repinned, is accepted.
-  const control = repinChild(f, child => { child.__neutral = undefined; });
-  const bytes = f.stateBytes();
-  const accepted = admit(control);
-  assert.equal(accepted.status, 0, 'the repinning itself must be valid: ' + accepted.stderr);
-  assert.deepEqual(f.stateBytes(), bytes);
-  control.restore();
-  assert.deepEqual(f.retained(), retained);
+function coordinationState(root, workflow) {
+  const file = path.join(root, `.agents/orchestration/runtime/${workflow}.json`);
+  const raw = fs.readFileSync(file);
+  return { file, raw, value: JSON.parse(raw.toString('utf8')), revision: hash(raw) };
+}
 
-  const parentChain = childBoundary.parent_lifecycle;
-  for (const [label, mutate] of [
-      ['inherited slot differs', child => { child.slot_id = 'foreign-' + child.slot_id; }],
-      ['inherited slot missing', child => { delete child.slot_id; }],
-      ['intent digest differs', child => { child.intent_digest = 'a'.repeat(64); }],
-      ['intent digest missing', child => { delete child.intent_digest; }],
-      ['completed parent lifecycle: status rewritten', child => { child.parent_lifecycle = {...parentChain, status: 'started'}; }],
-      ['completed parent lifecycle: missing', child => { delete child.parent_lifecycle; }]]) {
-    const repinned = repinChild(f, mutate);
-    const mutated = f.stateBytes(), listing = f.listing();
-    const result = admit(repinned);
-    assert.notEqual(result.status, 0, label + ' must be refused: ' + result.stdout);
-    assert.match(result.stderr, /Native correction differs from completed parent or charged lineage/, label);
-    assert.deepEqual([f.stateBytes(), f.listing()], [mutated, listing], label);
-    repinned.restore();
-    assert.deepEqual(f.retained(), retained, label);
+function coordinationPackage(state) {
+  const dirs = [];
+  for (const slot of ['spec', 'tasks', 'implementation_plan', 'verification_plan']) {
+    const ref = state.artifacts?.[slot];
+    if (typeof ref === 'string' && ref.includes('/')) dirs.push(path.posix.dirname(ref));
+  }
+  if (!dirs.length) return '.agents/plans/coordination-fixture';
+  assert.ok(dirs.every(dir => dir === dirs[0]), 'fixture planning artifacts must share one package: ' + dirs.join(', '));
+  return dirs[0];
+}
+
+function coordinationProgress(root, progress) {
+  const file = path.join(root, progress);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  if (!fs.existsSync(file)) fs.writeFileSync(file, '# initial progress\n');
+  return fs.readFileSync(file);
+}
+
+function coordinationDigest(value) {
+  return crypto.createHash('sha256').update(JSON.stringify(canonicalValue(value))).digest('hex');
+}
+
+test('CR-001: managed coordination accepts own single claimed attempt for outstanding boundary and expected review', async t => {
+  const sources = coordinationArmedSources();
+  for (const [capture, field] of [
+    ['armed_implementation', 'outstanding_boundary'],
+    ['armed_code_review', 'expected_review'],
+  ]) {
+    const g = await g1ClaimedGate(t, sources[capture]);
+    const root = fs.realpathSync.native(g.root);
+    const workflow = g.workflow;
+    const state = coordinationState(root, workflow);
+    const k = state.value.execution.project_knowledge;
+    assert.ok(k.dispatch_claim, capture + ' must carry the real host claim pointer');
+    assert.equal(Object.keys(k.attempts ?? {}).length, 1, capture + ' must have one open attempt');
+    assert.ok(k[field], capture + ' must carry ' + field);
+    if (field === 'expected_review') assert.equal(state.value.active_agent, 'code_reviewer');
+    const report = coordinationInventory(root);
+    const row = coordinationRow(report, workflow);
+    assert.equal(row.revision, state.revision, capture + ' inventory revision must match state bytes');
+    assert.equal(row.settled, false, capture + ' claimed workflow is unsettled');
+    assert.deepEqual([...row.reasons].sort(),
+      ['nonterminal', 'outstanding_attempt', 'dispatch_claim', field].sort(),
+      capture + ' real inventory reasons must surface the own claim control');
+    const pkg = coordinationPackage(state.value);
+    const progress = pkg + '/progress.md';
+    const initial = coordinationProgress(root, progress);
+    const scopeCtx = { ...g.ctx, cwd: root, hasUI: true, ui: { confirm: async () => true, notify: () => {} } };
+    const response = await g.tools.get('authorize_scope').execute('coord-auth-' + capture, {
+      mode: 'coordination', root, workflow_id: workflow, revision: state.revision, package: pkg,
+      items: [{ role: 'main', operation: 'coordination', targets: [progress] }],
+    }, undefined, () => {}, scopeCtx);
+    assert.notEqual(response.isError, true, JSON.stringify(response));
+    const grant = g1ToolValue(response);
+    assert.equal(typeof grant.id, 'string');
+    const write = await g.hooks.get('tool_call')({ toolName: 'write', toolCallId: 'coord-write-' + capture,
+      input: { path: progress, content: '# updated progress\n' } }, scopeCtx);
+    assert.equal(write?.block, undefined, JSON.stringify(write));
+    assert.equal(write.input.path, path.join(root, progress));
+    assert.deepEqual(fs.readFileSync(path.join(root, progress)), initial);
+    await g.shutdown();
   }
 });
 
-test('s_native_correction: a recovery-authorized parent with a stale owner epoch refuses correction publication', t => {
-  const f = sFixture(t, 'IMPLEMENTATION:recovery', 's_correction_armed_implementation');
-  const c = f.cap, guard = f.guard();
-  assert.equal(guard.before(correctionEvent(c), f.ctx), undefined);
-  const k = f.knowledge(), parentBoundary = f.json((k.outstanding_boundary ?? k.expected_review).ref), childBoundary = f.json(c.boundary.ref);
-  // Fixture sanity: genuinely recovery-authorized, the original parent pins epoch 0 and no owner transfer exists.
-  assert.ok(k.recovery_authority);
-  assert.deepEqual([parentBoundary.owner_epoch, (k.owner_transfers ?? []).length], [0, 0]);
-  assert.equal('owner_epoch' in childBoundary, false);
-  const admit = () => bridge(f, {operation: 'lifecycle', phase: 'admitted', value: {contract: 'knowledge-core-native-admission/v1',
-    workflow_id: f.workflow, boundary: c.boundary, claim: f.knowledge().correction_claim, dispatch_id: childBoundary.dispatch_id,
-    role: c.role, state: childBoundary.state, owner: f.owner, tool_call_id: c.child, index: 0}});
-  const original = f.stateBytes(), retained = f.retained(), listing = f.listing();
-  // Control: the exact current epoch is admitted (byte-stable replay of the guard's own admission).
-  const control = admit();
-  assert.equal(control.status, 0, control.stderr);
-  assert.deepEqual([f.stateBytes(), f.retained(), f.listing()], [original, retained, listing]);
-  // The original parent boundary and its claim are rewritten and repinned so that only the pinned epoch differs.
-  const key = k.outstanding_boundary ? 'outstanding_boundary' : 'expected_review';
-  const repinParent = epoch => {
-    const parent = {...parentBoundary, owner_epoch: epoch};
-    const boundaryBytes = Buffer.from(JSON.stringify(parent) + '\n');
-    const boundary = {ref: k[key].ref, sha256: hash(boundaryBytes)};
-    const claimBytes = Buffer.from(JSON.stringify({...f.json(k.dispatch_claim.ref), boundary}) + '\n');
-    const claim = {ref: k.dispatch_claim.ref, sha256: hash(claimBytes)};
-    fs.writeFileSync(f.abs(boundary.ref), boundaryBytes);
-    fs.writeFileSync(f.abs(claim.ref), claimBytes);
-    const state = f.state();
-    state.execution.project_knowledge[key] = boundary;
-    state.execution.project_knowledge.dispatch_claim = claim;
-    fs.writeFileSync(f.abs(f.stateRef), JSON.stringify(state));
-    return f.stateBytes();
+test('CR-001: managed coordination refuses unmatched boundary, second attempt, lock, stop fence, pending effect and foreign workflow attempt without change', async t => {
+  const sources = coordinationArmedSources();
+  const g = await g1ClaimedGate(t, sources.armed_implementation);
+  const root = fs.realpathSync.native(g.root);
+  const workflow = g.workflow;
+  const state = coordinationState(root, workflow);
+  const pkg = coordinationPackage(state.value);
+  const progress = pkg + '/progress.md';
+  const progressFile = path.join(root, progress);
+  const initial = coordinationProgress(root, progress);
+  const scopeCtx = { ...g.ctx, cwd: root, hasUI: true, ui: { confirm: async () => true, notify: () => {} } };
+  const originalRaw = state.raw;
+  const stateFile = state.file;
+  const expectedReasons = ['nonterminal', 'outstanding_attempt', 'dispatch_claim', 'outstanding_boundary'].sort();
+  const params = revision => ({ mode: 'coordination', root, workflow_id: workflow, revision,
+    package: pkg, items: [{ role: 'main', operation: 'coordination', targets: [progress] }] });
+  const authorize = async label => {
+    const revision = coordinationState(root, workflow).revision;
+    return await g.tools.get('authorize_scope').execute('coord-negative-' + label,
+      params(revision), undefined, () => {}, scopeCtx);
   };
-  const snapshot = {state: original, boundary: f.bytes(k[key].ref), claim: f.bytes(k.dispatch_claim.ref)};
-  const restore = () => {
-    fs.writeFileSync(f.abs(k[key].ref), snapshot.boundary);
-    fs.writeFileSync(f.abs(k.dispatch_claim.ref), snapshot.claim);
-    fs.writeFileSync(f.abs(f.stateRef), snapshot.state);
-  };
-  // Control: repinning the current epoch is accepted, so the rewrite machinery itself is valid.
-  let mutated = repinParent(0);
-  let result = admit();
-  assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual([f.stateBytes(), f.retained(), f.listing()], [mutated, retained, listing]);
-  restore();
-  // A parent that pinned a different epoch than the current owner lineage is refused at the frontier.
-  for (const epoch of [1, 2, null]) {
-    mutated = repinParent(epoch);
-    result = admit();
-    assert.notEqual(result.status, 0, 'epoch ' + epoch + ' must be refused: ' + result.stdout);
-    assert.match(result.stderr, /Native lifecycle claim frontier changed/, 'epoch ' + epoch);
-    assert.deepEqual([f.stateBytes(), f.retained(), f.listing()], [mutated, retained, listing], 'epoch ' + epoch);
-    restore();
+  const writeAttempt = async label => await g.hooks.get('tool_call')({ toolName: 'write',
+    toolCallId: 'coord-negative-write-' + label, input: { path: progress, content: '# changed ' + label + '\n' } }, scopeCtx);
+  const assertUnchanged = label => assert.deepEqual(fs.readFileSync(progressFile), initial, label + ' must not change progress');
+  const runtimeDir = path.join(root, '.agents/orchestration/runtime');
+
+  // Own publication lock appears between grant and progress write.
+  const lockResponse = await authorize('lock');
+  assert.notEqual(lockResponse.isError, true, JSON.stringify(lockResponse));
+  const lockFile = path.join(runtimeDir, workflow + '-core-update.lock');
+  fs.writeFileSync(lockFile, 'fixture lock\n');
+  try {
+    const row = coordinationRow(coordinationInventory(root), workflow);
+    assert.equal(row.settled, false);
+    assert.ok(row.reasons.includes('publication_lock'), 'real inventory must report the own lock');
+    const write = await writeAttempt('lock');
+    assert.equal(write?.block, true, JSON.stringify(write));
+    assert.match(write.reason, /workflow conflict or unmatched coordination claim|publication_lock/);
+    assertUnchanged('lock');
+  } finally { fs.rmSync(lockFile, { force: true }); }
+
+  // Durable stop fence appears between grant and progress write.
+  const fenceResponse = await authorize('stop-fence');
+  assert.notEqual(fenceResponse.isError, true, JSON.stringify(fenceResponse));
+  const fenceName = 'core-stop-fence-' + hash(Buffer.from(workflow)) + '.json';
+  const fenceFile = path.join(runtimeDir, workflow + '-evidence', fenceName);
+  fs.mkdirSync(path.dirname(fenceFile), { recursive: true });
+  fs.writeFileSync(fenceFile, canonical({ contract: 'knowledge-core-stop-fence/v1', workflow_id: workflow }));
+  try {
+    const row = coordinationRow(coordinationInventory(root), workflow);
+    assert.equal(row.settled, false);
+    assert.ok(row.reasons.includes(fenceName), 'real inventory must report the stop fence');
+    const write = await writeAttempt('stop-fence');
+    assert.equal(write?.block, true, JSON.stringify(write));
+    assert.match(write.reason, /workflow conflict or unmatched coordination claim|stop-fence/);
+    assertUnchanged('stop-fence');
+  } finally { fs.rmSync(fenceFile, { force: true }); }
+
+  // A foreign workflow with an outstanding attempt appears between grant and progress write.
+  const foreignResponse = await authorize('foreign-attempt');
+  assert.notEqual(foreignResponse.isError, true, JSON.stringify(foreignResponse));
+  const foreignId = 'wf-foreign-outstanding';
+  const foreignAttemptId = 'd'.repeat(64);
+  const foreignEvidence = path.join(runtimeDir, foreignId + '-evidence');
+  fs.mkdirSync(foreignEvidence, { recursive: true });
+  const foreignAttemptRaw = canonical({ workflow_id: foreignId, attempt_id: foreignAttemptId, status: 'open' });
+  const foreignAttemptFile = path.join(foreignEvidence, 'fixture-attempt.json');
+  fs.writeFileSync(foreignAttemptFile, foreignAttemptRaw);
+  const foreignAttemptRef = `.agents/orchestration/runtime/${foreignId}-evidence/fixture-attempt.json`;
+  const foreign = structuredClone(state.value);
+  foreign.workflow_id = foreignId;
+  delete foreign.operation_head;
+  const foreignKnowledge = foreign.execution.project_knowledge;
+  for (const key of ['dispatch_claim', 'outstanding_boundary', 'expected_review', 'correction_boundary',
+    'correction_claim', 'plan_control_window', 'partial_recovery']) delete foreignKnowledge[key];
+  foreignKnowledge.attempts = { [foreignAttemptId]: { ref: foreignAttemptRef, sha256: hash(foreignAttemptRaw) } };
+  foreignKnowledge.results = [];
+  foreign.history = [];
+  const foreignFile = path.join(runtimeDir, foreignId + '.json');
+  fs.writeFileSync(foreignFile, canonical(foreign));
+  try {
+    const report = coordinationInventory(root);
+    const foreignRow = coordinationRow(report, foreignId);
+    assert.equal(foreignRow.settled, false);
+    assert.ok(foreignRow.reasons.includes('outstanding_attempt'),
+      'real inventory must report the foreign outstanding attempt');
+    const write = await writeAttempt('foreign-attempt');
+    assert.equal(write?.block, true, JSON.stringify(write));
+    assert.match(write.reason, /workflow conflict|unmatched coordination claim/);
+    assertUnchanged('foreign-attempt');
+  } finally {
+    fs.rmSync(foreignFile, { force: true });
+    fs.rmSync(foreignEvidence, { recursive: true, force: true });
+  }
+
+  // Unmatched boundary: exact new revision is supplied; ownClaim must still refuse.
+  const unmatched = structuredClone(state.value);
+  const attemptId = Object.keys(unmatched.execution.project_knowledge.attempts)[0];
+  const attemptPin = unmatched.execution.project_knowledge.attempts[attemptId];
+  const attemptValue = JSON.parse(fs.readFileSync(path.join(root, attemptPin.ref), 'utf8'));
+  unmatched.execution.project_knowledge.outstanding_boundary = attemptValue.claim;
+  fs.writeFileSync(stateFile, canonical(unmatched));
+  try {
+    const row = coordinationRow(coordinationInventory(root), workflow);
+    assert.deepEqual([...row.reasons].sort(), expectedReasons, 'unmatched boundary surfaces the same claim controls');
+    const response = await authorize('unmatched-boundary');
+    assert.equal(response.isError, true, JSON.stringify(response));
+    const detail = g1ToolValue(response);
+    assert.match(detail.message ?? JSON.stringify(detail), /workflow conflict or unmatched coordination claim/);
+    assertUnchanged('unmatched-boundary');
+  } finally { fs.writeFileSync(stateFile, originalRaw); }
+
+  // Second open attempt: add a matching committed claim record and an extra open
+  // attempt sorted before the genuine one so the genuine valid attempt is last.
+  const second = structuredClone(state.value);
+  const originalHead = second.operation_head;
+  assert.ok(originalHead?.ref, 'claimed fixture must carry an operation record head');
+  const originalRecord = JSON.parse(fs.readFileSync(path.join(root, originalHead.ref), 'utf8'));
+  const genuineAttemptId = Object.keys(second.execution.project_knowledge.attempts)[0];
+  assert.equal(Object.keys(second.execution.project_knowledge.attempts).length, 1,
+    'the genuine fixture must contain exactly one attempt');
+  const secondAttemptId = '0'.repeat(64);
+  assert.ok(secondAttemptId < genuineAttemptId,
+    'extra attempt id must sort before the genuine attempt after canonical serialization');
+  const secondAttemptRef = `.agents/orchestration/runtime/${workflow}-evidence/fixture-second-attempt.json`;
+  const secondAttemptRaw = canonical({ workflow_id: workflow, attempt_id: secondAttemptId, status: 'open' });
+  const secondAttemptFile = path.join(root, secondAttemptRef);
+  fs.writeFileSync(secondAttemptFile, secondAttemptRaw);
+  const secondRequest = { ...originalRecord.request, operation_id: workflow + ':fixture-second-claim' };
+  const secondRecord = { ...originalRecord, request: secondRequest, request_sha256: coordinationDigest(secondRequest),
+    status: 'committed', result: { attempt_id: secondAttemptId, outcome: 'claimed' }, error: null,
+    previous: originalHead };
+  const secondRecordRaw = canonical(secondRecord);
+  const secondRecordRef = `.agents/orchestration/runtime/${workflow}-evidence/fixture-second-claim-operation.json`;
+  const secondRecordFile = path.join(root, secondRecordRef);
+  fs.writeFileSync(secondRecordFile, secondRecordRaw);
+  second.execution.project_knowledge.attempts[secondAttemptId] = { ref: secondAttemptRef, sha256: hash(secondAttemptRaw) };
+  second.operation_head = { ref: secondRecordRef, sha256: hash(secondRecordRaw) };
+  fs.writeFileSync(stateFile, canonical(second));
+  const persistedOrder = Object.keys(JSON.parse(fs.readFileSync(stateFile, 'utf8'))
+    .execution.project_knowledge.attempts);
+  assert.deepEqual(persistedOrder, [secondAttemptId, genuineAttemptId],
+    'canonical state must present the extra attempt before the genuine one, leaving the genuine attempt last');
+  try {
+    const row = coordinationRow(coordinationInventory(root), workflow);
+    assert.deepEqual([...row.reasons].sort(), expectedReasons, 'second open attempt keeps the real inventory reason set');
+    const response = await authorize('second-attempt');
+    assert.equal(response.isError, true, JSON.stringify(response));
+    const detail = g1ToolValue(response);
+    assert.match(detail.message ?? JSON.stringify(detail), /workflow conflict or unmatched coordination claim/);
+    assertUnchanged('second-attempt');
+  } finally {
+    fs.writeFileSync(stateFile, originalRaw);
+    fs.rmSync(secondAttemptFile, { force: true });
+    fs.rmSync(secondRecordFile, { force: true });
+  }
+
+  // Pending effect: commit a pending operation receipt at the state head.
+  const pending = structuredClone(state.value);
+  const pendingHead = pending.operation_head;
+  const pendingBase = JSON.parse(fs.readFileSync(path.join(root, pendingHead.ref), 'utf8'));
+  const pendingRequest = { ...pendingBase.request, operation_id: workflow + ':fixture-pending-effect' };
+  const pendingRecord = { ...pendingBase, request: pendingRequest, request_sha256: coordinationDigest(pendingRequest),
+    status: 'pending', result: { attempt_id: null, effect: 'fixture-pending' }, error: null, previous: pendingHead };
+  const pendingRaw = canonical(pendingRecord);
+  const pendingRef = `.agents/orchestration/runtime/${workflow}-evidence/fixture-pending-effect.json`;
+  const pendingFile = path.join(root, pendingRef);
+  fs.writeFileSync(pendingFile, pendingRaw);
+  pending.operation_head = { ref: pendingRef, sha256: hash(pendingRaw) };
+  fs.writeFileSync(stateFile, canonical(pending));
+  try {
+    const row = coordinationRow(coordinationInventory(root), workflow);
+    assert.equal(row.settled, false);
+    assert.ok(row.reasons.includes('pending_publication'), 'real inventory must report the pending effect');
+    const response = await authorize('pending-effect');
+    assert.equal(response.isError, true, JSON.stringify(response));
+    const detail = g1ToolValue(response);
+    assert.match(detail.message ?? JSON.stringify(detail), /workflow conflict or unmatched coordination claim/);
+    assertUnchanged('pending-effect');
+  } finally {
+    fs.writeFileSync(stateFile, originalRaw);
+    fs.rmSync(pendingFile, { force: true });
   }
 });
 
+test('CR-001: authorize_scope and verify_scope are registered tools and refuse non-main authorization', async () => {
+  const { default: gate } = await import('../../.omp/extensions/advisor-reconciliation-gate.mjs');
+  const registered = [], hooks = new Map();
+  gate({ zod: g1ZodStub(), on: (name, fn) => hooks.set(name, fn),
+    events: { on: () => {} }, registerTool: tool => registered.push(tool) });
+  const tools = new Map(registered.map(tool => [tool.name, tool]));
+  assert.ok(tools.has('authorize_scope'), 'authorize_scope must be registered');
+  assert.ok(tools.has('verify_scope'), 'verify_scope must be registered');
+  const childCtx = { cwd: process.cwd(), agent: { kind: 'sub', name: 'implementer', id: 'child-1' },
+    hasUI: true, ui: { confirm: async () => true } };
+  const authorized = await tools.get('authorize_scope').execute('authorize-call',
+    { mode: 'direct', root: process.cwd(), items: [] }, undefined, () => {}, childCtx);
+  assert.equal(authorized.isError, true);
+  assert.match(authorized.details.message, /actual main host/);
+  const verified = await tools.get('verify_scope').execute('verify-call',
+    { argv: ['node', '--test', 'tests/test_probe.mjs'], targets: ['tests/test_probe.mjs'] },
+    undefined, () => {}, childCtx);
+  assert.equal(verified.isError, true);
+  assert.match(verified.details.message, /exact live (?:tester )?verification grant required/);
+});
+
+async function withSpawnSync(handler, run) {
+  const original = cp.spawnSync;
+  cp.spawnSync = function (command, args, options) {
+    const injected = handler(command, args, options, original);
+    return injected !== undefined ? injected : original(command, args, options);
+  };
+  syncBuiltinESMExports();
+  try { return await run(); }
+  finally {
+    cp.spawnSync = original;
+    syncBuiltinESMExports();
+  }
+}
+function assertBoundedSpawn(options) {
+  assert.equal(typeof options?.timeout, 'number', 'spawn timeout required');
+  assert.ok(options.timeout > 0 && options.timeout <= 10000, 'spawn timeout bounded: ' + options.timeout);
+  assert.equal(options.killSignal, 'SIGKILL');
+  assert.equal(typeof options.maxBuffer, 'number', 'spawn maxBuffer required');
+  assert.ok(options.maxBuffer > 0 && options.maxBuffer <= 4 * 1024 * 1024, 'spawn maxBuffer bounded: ' + options.maxBuffer);
+}
+const pythonInventory = (command, args) =>
+  (command === 'python' || command === 'python3') && Array.isArray(args) && args.includes('--inventory');
+const gitInventory = (command, args) =>
+  command === 'git' && Array.isArray(args) && args[0] === 'ls-files';
+const spawnUnavailable = program => ({ error: Object.assign(new Error('spawn ' + program + ' ENOENT'), { code: 'ENOENT' }),
+  status: null, signal: null, stdout: '', stderr: '' });
+const spawnFailed = () => ({ error: undefined, status: 2, signal: null, stdout: '', stderr: 'failed' });
+
+test('CR-012: explorer support writes cannot modify the host-owned sibling delegation record', async t => {
+  const f = scopeRoot(t, { files: scopeDefaultFiles() });
+  const guard = f.guard();
+  const mainCtx = f.main();
+  assert.equal(guard.before({ toolName: 'task', toolCallId: 'support-record-dispatch',
+    input: { tasks: [{ agent: 'explorer', task: 'Assignment' }] } }, mainCtx), undefined);
+  const explorer = await scopeStart(f, guard, 'support-record-dispatch', 0, 'explorer', 'support-record-explorer', mainCtx);
+  const nestedSession = f.session('support-record-nested');
+  const nested = scopeChildCtx(f, 'explorer', 'support-record-nested', nestedSession, 2);
+  const dir = '.agents/orchestration/runtime/nested-support/nd-core';
+  const nestedAllowed = guard.guardWrite({ toolName: 'write',
+    input: { path: dir + '/note.md', content: 'ok\n' } }, nested);
+  assert.equal(nestedAllowed?.block, undefined, JSON.stringify(nestedAllowed));
+  const records = [dir + '.delegation.json', dir + '.delegation.json.tmp', dir + '.Delegation.JSON'];
+  for (const ctx of [explorer.ctx, nested]) {
+    for (const record of records) {
+      const denied = guard.guardWrite({ toolName: 'write',
+        input: { path: record, content: '{"status":"finished"}\n' } }, ctx);
+      expectScopeBlock(denied, /nested delegation record is host-owned/, 'sibling record write ' + record);
+    }
+  }
+  expectScopeBlock(guard.guardWrite({ toolName: 'write',
+    input: { path: '.agents/orchestration/runtime/nested-support/note.md', content: 'support\n' } }, explorer.ctx),
+  /wrong support path kind/, 'depth-1 explorer nested-support directory write');
+});
+
+test('CR-014: failed task results without a lifecycle terminal revoke started children and unblock create_workflow', async t => {
+  const f = scopeRoot(t, { files: scopeDefaultFiles() });
+  const guard = f.guard();
+  const mainCtx = f.main();
+  const params = target => ({ mode: 'direct', root: f.root,
+    items: [{ role: 'implementer', operation: 'production', targets: [target] }] });
+  const variants = [
+    ['error', 'src/a.py', { error: 'task failed' }],
+    ['exit', 'src/b.py', { exitCode: 1 }],
+    ['status', 'src/c.py', { status: 'failed' }],
+    ['aborted', 'src/d.py', { aborted: true }],
+    ['cancelled', 'src/e.py', { cancelled: true }],
+  ];
+  for (const [label, target, failure] of variants) {
+    const grant = await guard.authorizeScope(mainCtx, params(target));
+    const call = 'cr014-' + label;
+    const before = guard.before({ toolName: 'task', toolCallId: call,
+      input: { tasks: scopeMarkedTasks(['implementer'], grant.id) } }, mainCtx);
+    assert.equal(before?.block, undefined, JSON.stringify(before));
+    const child = await scopeStart(f, guard, call, 0, 'implementer', 'cr014-child-' + label, mainCtx);
+    const live = guard.guardWrite({ toolName: 'edit',
+      input: { path: target, content: 'value = 1\n' } }, child.ctx);
+    assert.equal(live?.block, undefined, JSON.stringify(live));
+    // No lifecycle terminal event is emitted; the failed task result is the only signal.
+    guard.scopeResult({ toolCallId: call, details: { results: [
+      { id: child.ctx.agent.id, index: 0, role: 'implementer', ...failure },
+    ] } });
+    expectScopeBlock(guard.guardWrite({ toolName: 'edit',
+      input: { path: target, content: 'value = 2\n' } }, child.ctx),
+    /no matching approved child start|scope expired|revoked|approved child start/, label + ' failed task must revoke started child');
+    let created = 0;
+    const result = await guard.createWorkflow(async () => { created++; return { created: true }; });
+    assert.deepEqual(result, { created: true });
+    assert.equal(created, 1, label + ' create_workflow must not be blocked after revocation');
+  }
+});
+
+test('CR-014: per-item failure keeps successful siblings and whole-task failure revokes the batch', async t => {
+  const f = scopeRoot(t, { files: scopeDefaultFiles() });
+  const guard = f.guard();
+  const mainCtx = f.main();
+  const directBatch = targets => ({ mode: 'direct', root: f.root,
+    items: targets.map(target => ({ role: 'implementer', operation: 'production', targets: [target] })) });
+  const startBatch = async (label, grant, call) => {
+    const before = guard.before({ toolName: 'task', toolCallId: call,
+      input: { tasks: scopeMarkedTasks(['implementer', 'implementer'], grant.id) } }, mainCtx);
+    assert.equal(before?.block, undefined, JSON.stringify(before));
+    const first = await scopeStart(f, guard, call, 0, 'implementer', label + '-one', mainCtx);
+    const second = await scopeStart(f, guard, call, 1, 'implementer', label + '-two', mainCtx);
+    return [first, second];
+  };
+  // Per-item results: one failed item never revokes its successful sibling.
+  const mixedGrant = await guard.authorizeScope(mainCtx, directBatch(['src/a.py', 'src/b.py']));
+  const mixedCall = 'cr014-mixed';
+  const [first, second] = await startBatch('cr014-mixed', mixedGrant, mixedCall);
+  guard.scopeResult({ toolCallId: mixedCall, details: { results: [
+    { id: first.ctx.agent.id, index: 0, role: 'implementer', status: 'failed', error: 'item failed' },
+    { id: second.ctx.agent.id, index: 1, role: 'implementer', status: 'completed', exitCode: 0 },
+  ] } });
+  expectScopeBlock(guard.guardWrite({ toolName: 'edit',
+    input: { path: 'src/a.py', content: 'a = 2\n' } }, first.ctx),
+  /no matching approved child start|scope expired|revoked|approved child start/, 'failed item revoked');
+  const sibling = guard.guardWrite({ toolName: 'write',
+    input: { path: 'src/b.py', content: 'b = 2\n' } }, second.ctx);
+  assert.equal(sibling?.block, undefined, JSON.stringify(sibling));
+  assert.equal(sibling.input.path, path.join(f.root, 'src/b.py'));
+  let blockedCreate = 0;
+  await assert.rejects(() => guard.createWorkflow(async () => { blockedCreate++; return {}; }),
+    /finish or expire live scopes/);
+  assert.equal(blockedCreate, 0);
+  guard.lifecycle({ ...second.lifecycle, status: 'completed' });
+  let created = 0;
+  assert.deepEqual(await guard.createWorkflow(async () => { created++; return { created: true }; }), { created: true });
+  assert.equal(created, 1);
+
+  // Whole-task failure revokes every started item in the batch.
+  const batchGrant = await guard.authorizeScope(mainCtx, directBatch(['src/c.py', 'src/d.py']));
+  const batchCall = 'cr014-whole';
+  const [third, fourth] = await startBatch('cr014-whole', batchGrant, batchCall);
+  guard.scopeResult({ toolCallId: batchCall, isError: true, details: { results: [] } });
+  for (const [label, child, target] of [['first', third, 'src/c.py'], ['second', fourth, 'src/d.py']])
+    expectScopeBlock(guard.guardWrite({ toolName: 'edit',
+      input: { path: target, content: 'value = 3\n' } }, child.ctx),
+    /no matching approved child start|scope expired|revoked|approved child start/, 'whole-task failure revoked ' + label);
+  created = 0;
+  assert.deepEqual(await guard.createWorkflow(async () => { created++; return { created: true }; }), { created: true });
+  assert.equal(created, 1);
+
+  // A task-level failed status is also a whole-task failure when per-item results are absent.
+  const statusGrant = await guard.authorizeScope(mainCtx, directBatch(['src/app.py', 'src/other.py']));
+  const statusCall = 'cr014-status';
+  const [fifth, sixth] = await startBatch('cr014-status', statusGrant, statusCall);
+  guard.scopeResult({ toolCallId: statusCall, details: { results: [] }, status: 'failed' });
+  for (const [label, child, target] of [['first', fifth, 'src/app.py'], ['second', sixth, 'src/other.py']])
+    expectScopeBlock(guard.guardWrite({ toolName: 'edit',
+      input: { path: target, content: 'value = 4\n' } }, child.ctx),
+    /no matching approved child start|scope expired|revoked|approved child start/, 'status failure revoked ' + label);
+  created = 0;
+  assert.deepEqual(await guard.createWorkflow(async () => { created++; return { created: true }; }), { created: true });
+  assert.equal(created, 1);
+});
+
+test('CR-015: stalled, oversized and unavailable inventory and git subprocesses deny within the bound', async t => {
+  const f = scopeRoot(t, { files: scopeDefaultFiles() });
+  const guard = f.guard();
+  let prompts = 0;
+  const confirming = f.main({ ui: { confirm: async () => { prompts++; return true; } } });
+  const params = target => ({ mode: 'direct', root: f.root,
+    items: [{ role: 'implementer', operation: 'production', targets: [target] }] });
+
+  // Stalled inventory: real kill through production bounds returns ETIMEDOUT.
+  await withSpawnSync((command, args, options, original) => {
+    if (pythonInventory(command, args)) {
+      assertBoundedSpawn(options);
+      return original(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'],
+        { ...options, timeout: Math.min(options.timeout, 300) });
+    }
+  }, async () => {
+    const started = performance.now();
+    await assert.rejects(() => guard.authorizeScope(confirming, params('src/app.py')),
+      /incomplete workflow inventory: python ETIMEDOUT/);
+    assert.ok(performance.now() - started < 3000, 'stalled inventory denial must return within the bound');
+  });
+  // Oversized inventory output is bounded by maxBuffer and fails closed.
+  await withSpawnSync((command, args, options, original) => {
+    if (pythonInventory(command, args)) {
+      assertBoundedSpawn(options);
+      return original(process.execPath,
+        ['-e', `process.stdout.write("x".repeat(${options.maxBuffer + 1024}))`], options);
+    }
+  }, async () => {
+    const started = performance.now();
+    await assert.rejects(() => guard.authorizeScope(confirming, params('src/app.py')),
+      /incomplete workflow inventory: python ENOBUFS/);
+    assert.ok(performance.now() - started < 5000, 'oversized inventory denial must return within the bound');
+  });
+  await withSpawnSync((command, args) => {
+    if (pythonInventory(command, args)) return spawnUnavailable('python');
+  }, () => assert.rejects(() => guard.authorizeScope(confirming, params('src/app.py')),
+    /incomplete workflow inventory: python ENOENT/));
+  await withSpawnSync((command, args) => {
+    if (pythonInventory(command, args)) return spawnFailed();
+  }, () => assert.rejects(() => guard.authorizeScope(confirming, params('src/app.py')),
+    /incomplete workflow inventory: python failed/));
+  assert.equal(prompts, 0, 'inventory denials occur before operator confirmation');
+
+  const liveChild = async (target, label) => {
+    const grant = await guard.authorizeScope(confirming, params(target));
+    const call = 'cr015-' + label;
+    const before = guard.before({ toolName: 'task', toolCallId: call,
+      input: { tasks: scopeMarkedTasks(['implementer'], grant.id) } }, confirming);
+    assert.equal(before?.block, undefined, JSON.stringify(before));
+    return await scopeStart(f, guard, call, 0, 'implementer', 'cr015-child-' + label, confirming);
+  };
+  const gitCase = async (label, target, handler, pattern) => {
+    const child = await liveChild(target, label);
+    await withSpawnSync(handler, async () => {
+      const started = performance.now();
+      expectScopeBlock(guard.guardWrite({ toolName: 'edit',
+        input: { path: target, content: 'value = 1\n' } }, child.ctx), pattern, label);
+      assert.ok(performance.now() - started < 3000, label + ' denial must return within the bound');
+    });
+  };
+  await gitCase('git stalled', 'src/a.py', (command, args, options, original) => {
+    if (gitInventory(command, args)) {
+      assertBoundedSpawn(options);
+      return original(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'],
+        { ...options, timeout: Math.min(options.timeout, 300) });
+    }
+  }, /incomplete workflow inventory: git ETIMEDOUT/);
+  await gitCase('git oversized', 'src/b.py', (command, args, options, original) => {
+    if (gitInventory(command, args)) {
+      assertBoundedSpawn(options);
+      return original(process.execPath,
+        ['-e', `process.stdout.write("x".repeat(${options.maxBuffer + 1024}))`], options);
+    }
+  }, /incomplete workflow inventory: git ENOBUFS/);
+  await gitCase('git unavailable', 'src/c.py', (command, args) => {
+    if (gitInventory(command, args)) return spawnUnavailable('git');
+  }, /incomplete workflow inventory: git ENOENT/);
+  await gitCase('git failed', 'src/d.py', (command, args) => {
+    if (gitInventory(command, args)) return spawnFailed();
+  }, /incomplete workflow inventory: git failed/);
+});
+
+test('CR-015: scoped reads do not start inventory or mutation scans', async t => {
+  const f = scopeRoot(t, { files: scopeDefaultFiles() });
+  const guard = f.guard();
+  const mainCtx = f.main();
+  const grant = await guard.authorizeScope(mainCtx, { mode: 'direct', root: f.root, items: [
+    { role: 'code_reviewer', operation: 'read', targets: [] },
+    { role: 'implementer', operation: 'production', targets: ['src/app.py'] },
+  ] });
+  const call = 'cr015-reads';
+  const before = guard.before({ toolName: 'task', toolCallId: call,
+    input: { tasks: scopeMarkedTasks(['code_reviewer', 'implementer'], grant.id) } }, mainCtx);
+  assert.equal(before?.block, undefined, JSON.stringify(before));
+  const reader = await scopeStart(f, guard, call, 0, 'code_reviewer', 'cr015-reader', mainCtx);
+  const writer = await scopeStart(f, guard, call, 1, 'implementer', 'cr015-writer', mainCtx);
+  const original = cp.spawnSync;
+  const counts = { python: 0, git: 0 };
+  cp.spawnSync = function (command, args, ...rest) {
+    if (pythonInventory(command, args)) counts.python++;
+    else if (command === 'git' && Array.isArray(args) &&
+      ['ls-files', 'check-ignore', 'rev-parse'].includes(args[0])) counts.git++;
+    return original(command, args, ...rest);
+  };
+  syncBuiltinESMExports();
+  try {
+    assert.equal(guard.guardWrite({ toolName: 'read', input: { path: 'src/app.py' } }, reader.ctx), undefined);
+    assert.equal(guard.guardWrite({ toolName: 'grep', input: { pattern: 'value' } }, reader.ctx), undefined);
+    assert.equal(guard.guardWrite({ toolName: 'read', input: { path: 'src/app.py' } }, writer.ctx), undefined);
+    assert.deepEqual(counts, { python: 0, git: 0 }, 'scoped reads must not scan inventory or tracked mutations');
+    const write = guard.guardWrite({ toolName: 'edit',
+      input: { path: 'src/app.py', content: 'value = 5\n' } }, writer.ctx);
+    assert.equal(write?.block, undefined, JSON.stringify(write));
+    assert.ok(counts.python >= 1, 'write validation must run inventory');
+    assert.ok(counts.git >= 1, 'write validation must check tracked aliases');
+  } finally {
+    cp.spawnSync = original;
+    syncBuiltinESMExports();
+  }
+});
+
+test('CR-015: verify_scope revalidates live controls between hook admission and execution', async t => {
+  const f = scopeRoot(t, { files: scopeDefaultFiles() });
+  const guard = f.guard();
+  const mainCtx = f.main();
+  const target = 'tests/test_probe.mjs';
+  const argv = ['node', '--test', target];
+  const grant = await guard.authorizeScope(mainCtx, { mode: 'direct', root: f.root,
+    items: [{ role: 'tester', operation: 'verify', targets: [target], argv }] });
+  const call = 'cr015-verify';
+  const before = guard.before({ toolName: 'task', toolCallId: call,
+    input: { tasks: scopeMarkedTasks(['tester'], grant.id) } }, mainCtx);
+  assert.equal(before?.block, undefined, JSON.stringify(before));
+  const child = await scopeStart(f, guard, call, 0, 'tester', 'cr015-tester', mainCtx);
+  // The hook admits only the exact live request and does not scan controls.
+  const original = cp.spawnSync;
+  const counts = { python: 0 };
+  cp.spawnSync = function (command, args, ...rest) {
+    if (pythonInventory(command, args)) counts.python++;
+    return original(command, args, ...rest);
+  };
+  syncBuiltinESMExports();
+  try {
+    const hook = guard.guardWrite({ toolName: 'verify_scope', input: { argv, targets: [target] } }, child.ctx);
+    assert.equal(hook?.block, undefined, JSON.stringify(hook));
+    assert.equal(counts.python, 0, 'verify_scope hook must not scan controls');
+  } finally {
+    cp.spawnSync = original;
+    syncBuiltinESMExports();
+  }
+  const executed = await guard.verifyScope(child.ctx, { argv, targets: [target] }, undefined);
+  assert.equal(typeof executed.stdout, 'string');
+  // A live control introduced after the hook passes is caught at execution.
+  scopeWorkflow(f, { id: 'wf-live-change', state: 'IMPLEMENTATION', agent: 'implementer' });
+  await assert.rejects(() => guard.verifyScope(child.ctx, { argv, targets: [target] }, undefined),
+    /settle every workflow|workflow conflict|incomplete workflow inventory|scope expired|revoked/);
+});
+
+test('CR-012: active standalone nested support blocks planning, coordination and DIRECT grants until finished', async t => {
+  const files = { ...scopeDefaultFiles(), 'evidence/baseline.json': '{"baseline":true}\n',
+    '.agents/plans/pkg-a/progress.md': '# progress\n' };
+  const f = scopeRoot(t, { files });
+  const guard = f.guard();
+  const mainCtx = f.main();
+  const pkg = '.agents/plans/pkg-a';
+  const spec = pkg + '/spec.md';
+  const impl = pkg + '/implementation-plan.md';
+  const progress = pkg + '/progress.md';
+  const wf = scopeWorkflow(f, { id: 'wf-control', state: 'QUICK_PLANNING', agent: 'planner',
+    previous: 'QUICK_ANALYSIS', artifacts: { spec, implementation_plan: impl, tasks: pkg + '/tasks.md',
+      verification_plan: pkg + '/verification-plan.md' } });
+  const planner = { kind: 'sub', name: 'planner', id: 'planner-control', depth: 1 };
+  const name = 'nd-live';
+  const envelope = { protocol: 'nested-delegation/v1', delegation_id: name,
+    parent: { id: planner.id, role: planner.name }, child: { role: 'explorer' },
+    source: { kind: 'request', reference: 'standalone support allocation' },
+    context: { repository_root: '.', requirements: ['Bounded repository inspection'], artifact_refs: [] },
+    mutation_boundary: { ownership: 'workspace_write', write_intent: 'support_artifacts', baseline_required: true,
+      workspace_baseline_ref: 'evidence/baseline.json',
+      allowed_paths: ['.agents/orchestration/runtime/nested-support/' + name] },
+    handoff: { context_preflight: true, evidence_refs: true } };
+  const item = { name, agent: 'explorer', solutionSpace: 'Bounded repository inspection and exact evidence',
+    task: ['Assignment', 'References', 'Scope and constraints', 'Completion and verification', 'Handoff',
+      ENVELOPE_BEGIN, JSON.stringify(envelope), ENVELOPE_END].join('\n') };
+  const ng = nestedGuardHarness();
+  const parentCtx = { cwd: f.root, agent: planner };
+  const callId = 'cr012-support-call';
+  assert.equal(ng.toolCall({ toolName: 'task', toolCallId: callId,
+    input: { context: 'shared support context', tasks: [item] } }, parentCtx), undefined);
+  const spawn = await ng.beforeSpawn({ agent: 'explorer', invocationKind: 'task',
+    spawnKey: nestedChildId(planner.id, name), parentToolCallId: callId, itemIndex: 0 }, parentCtx);
+  assert.equal(spawn, undefined, JSON.stringify(spawn));
+  const recordFile = path.join(f.root, '.agents/orchestration/runtime/nested-support', name + '.delegation.json');
+  assert.equal(JSON.parse(fs.readFileSync(recordFile, 'utf8')).status, 'active');
+  // Real inventory reports the live standalone control on the checkout.
+  const live = coordinationInventory(f.root);
+  assert.equal(live.complete, true, JSON.stringify(live));
+  assert.equal(live.unsettled, true);
+  assert.equal(live.controls.length, 1, JSON.stringify(live.controls));
+  assert.equal(live.controls[0].delegation_id, name);
+  assert.equal(live.controls[0].reason, 'nested_support_active');
+  const planningParams = () => ({ mode: 'planning', root: f.root, workflow_id: 'wf-control', revision: wf.revision,
+    package: pkg, items: [{ role: 'planner', operation: 'planning', targets: [spec, impl] }] });
+  const coordinationParams = () => ({ mode: 'coordination', root: f.root, workflow_id: 'wf-control', revision: wf.revision,
+    package: pkg, items: [{ role: 'main', operation: 'coordination', targets: [progress] }] });
+  const directParams = () => ({ mode: 'direct', root: f.root,
+    items: [{ role: 'implementer', operation: 'production', targets: ['src/app.py'] }] });
+  for (const [label, request] of [['planning', planningParams()], ['coordination', coordinationParams()], ['direct', directParams()]])
+    await assert.rejects(() => guard.authorizeScope(mainCtx, request),
+      /workflow conflict: active checkout-level controls/, label + ' denied while support is active');
+  await ng.lifecycle({ id: nestedChildId(planner.id, name), parentToolCallId: callId, status: 'completed' });
+  assert.equal(JSON.parse(fs.readFileSync(recordFile, 'utf8')).status, 'finished');
+  const settled = coordinationInventory(f.root);
+  assert.equal(settled.complete, true, JSON.stringify(settled));
+  assert.deepEqual(settled.controls, []);
+  const planning = await guard.authorizeScope(mainCtx, planningParams());
+  assert.equal(typeof planning.id, 'string');
+  const coordination = await guard.authorizeScope(mainCtx, coordinationParams());
+  assert.equal(typeof coordination.id, 'string');
+  await assert.rejects(() => guard.authorizeScope(mainCtx, directParams()), /settle every workflow/);
+  fs.rmSync(path.join(f.root, wf.ref));
+  const direct = await guard.authorizeScope(mainCtx, directParams());
+  assert.equal(typeof direct.id, 'string');
+});
+
+test('CR-012: inventory without an array controls field denies DIRECT, planning and coordination', async t => {
+  const files = { ...scopeDefaultFiles(), '.agents/plans/pkg-a/progress.md': '# progress\n' };
+  const f = scopeRoot(t, { files });
+  const guard = f.guard();
+  const pkg = '.agents/plans/pkg-a';
+  const spec = pkg + '/spec.md';
+  const impl = pkg + '/implementation-plan.md';
+  const progress = pkg + '/progress.md';
+  const wf = scopeWorkflow(f, { id: 'wf-controls', state: 'QUICK_PLANNING', agent: 'planner',
+    previous: 'QUICK_ANALYSIS', artifacts: { spec, implementation_plan: impl, tasks: pkg + '/tasks.md',
+      verification_plan: pkg + '/verification-plan.md' } });
+  const baseReport = coordinationInventory(f.root);
+  assert.equal(Array.isArray(baseReport.controls), true);
+  const variants = [
+    ['missing', report => { const copy = { ...report }; delete copy.controls; return copy; }],
+    ['object', report => ({ ...report, controls: {} })],
+    ['string', report => ({ ...report, controls: 'none' })],
+    ['null', report => ({ ...report, controls: null })],
+  ];
+  const requests = [
+    ['direct', { mode: 'direct', root: f.root,
+      items: [{ role: 'implementer', operation: 'production', targets: ['src/app.py'] }] }],
+    ['planning', { mode: 'planning', root: f.root, workflow_id: 'wf-controls', revision: wf.revision, package: pkg,
+      items: [{ role: 'planner', operation: 'planning', targets: [spec, impl] }] }],
+    ['coordination', { mode: 'coordination', root: f.root, workflow_id: 'wf-controls', revision: wf.revision, package: pkg,
+      items: [{ role: 'main', operation: 'coordination', targets: [progress] }] }],
+  ];
+  for (const [label, mutate] of variants) {
+    const payload = JSON.stringify(mutate(baseReport));
+    let prompts = 0;
+    const confirming = f.main({ ui: { confirm: async () => { prompts++; return true; } } });
+    await withSpawnSync((command, args) => {
+      if (pythonInventory(command, args))
+        return { error: undefined, status: 0, signal: null, stdout: payload, stderr: '' };
+    }, async () => {
+      for (const [mode, request] of requests)
+        await assert.rejects(() => guard.authorizeScope(confirming, request),
+          /incomplete workflow inventory/, `${label} controls denied ${mode}`);
+      assert.equal(prompts, 0, 'denied before operator confirmation: ' + label);
+    });
+  }
+});

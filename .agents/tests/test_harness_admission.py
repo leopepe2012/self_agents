@@ -13,16 +13,29 @@ from unittest.mock import patch
 from pathlib import Path
 
 from harness_evidence_fixture import (NativeEvidenceFixture, PREFIX, STATE_REF, WORKFLOW,
-                                      OWNER, SCRIPTS, MODEL)
+                                      SCRIPTS, MODEL)
 from workflow_definition import default_live_enabled
 from check_knowledge_targets import CheckError, canonical_digest, digest_bytes
 from knowledge_core import logical_slot, pointer
 from knowledge_stage_evidence import artifact_pointer, tester_inputs, validate_tester_delivery
 from tester_stage import ENVELOPE_NAME, PLAN_SLOT, TOKEN_PREFIX
 from knowledge_bootstrap import canonical_bytes
-from knowledge_activation import publish_update
 from knowledge_recovery import admission_refusal, verify_admission_refusal
-from knowledge_transition import build_decision, publish
+from knowledge_transition import build_decision
+
+
+def publish_update(root, state_ref, expected, operation, request):
+    from knowledge_operations import _scaffold_authority
+    from knowledge_activation import publish_update as _impl
+    with _scaffold_authority(Path(root).resolve()):
+        return _impl(root, state_ref, expected, operation, request)
+
+
+def publish(root, ref, expected, request, **kwargs):
+    from knowledge_operations import _scaffold_authority
+    from knowledge_transition import publish as _impl
+    with _scaffold_authority(Path(root).resolve()):
+        return _impl(root, ref, expected, request, **kwargs)
 from runtime_state_publication import state_lock, lock_path
 from check_result_contract import build_report
 from test_check_result_contract import DATA_REL, build_dispatch, build_result, build_evidence
@@ -48,7 +61,8 @@ class HarnessAdmissionTests(NativeEvidenceFixture):
         self.intent_ref = self.store("fixture-intent", self.intent)
         self.records = []
         self.preflight = {"outcome": "passed"}
-        k = {"contract_profile": "knowledge-core/harness-v1", "worktree_identity": identity,
+        k = {"mode": "knowledge-v2", "adoption_ref": "workflow-definition:6/default-knowledge-v2",
+             "contract_profile": "knowledge-core/harness-v1", "worktree_identity": identity,
              "intent": self.intent_ref, "plan_check": self.store("fixture-plan-check", {}),
              "boundary_history": [], "results": []}
         state = {"workflow_id": WORKFLOW, "workflow_name": "wf_feature_development",
@@ -70,7 +84,7 @@ class HarnessAdmissionTests(NativeEvidenceFixture):
             return value, value["agent"], "approved_verification"
         self.provenance_ref = None
         def check_live(root, value, intent):
-            return self.provenance_ref, OWNER
+            return self.provenance_ref
         for target, side in (("knowledge_core.context", context), ("knowledge_transition.context", context),
                 ("knowledge_core.dispatch_identity", dispatch_identity),
                 ("knowledge_core.closed", lambda *a, **kw: self.records),
@@ -182,7 +196,12 @@ class HarnessAdmissionTests(NativeEvidenceFixture):
             request[key] = self.store("fixture-" + key, proposal[key])
         request["boundary"] = self.store("fixture-boundary", {**boundary, "baseline": request["baseline"],
                                                               "preflight": request["preflight"]})
-        result = publish_update(self.root, STATE_REF, digest_bytes((self.root / STATE_REF).read_bytes()), "arm", request)
+        from test_runtime_state_publication import submit_request
+        response = submit_request(self.root, WORKFLOW,
+                                  digest_bytes((self.root / STATE_REF).read_bytes()),
+                                  f"{WORKFLOW}:retry-arm", "arm", request)
+        self.assertEqual(response["status"], "committed")
+        result = response["result"]
         self.assertEqual(result["outcome"], "armed")
         self.assertEqual(self.knowledge()["outstanding_boundary"], request["boundary"])
         self.assertEqual(self.state()["testing"]["cycle"], 1)
@@ -328,6 +347,10 @@ class HarnessAdmissionTests(NativeEvidenceFixture):
         self.knowledge(unprofiled).pop("worktree_identity")
         request = self.request("unreserved-P")
         request["boundary"] = self.store("fixture-placeholder-boundary", {})
+        request["baseline"] = self.store("fixture-placeholder-baseline", {})
+        request["preflight"] = self.store("fixture-placeholder-preflight", {})
+        from knowledge_operations import OperationError
+        from test_runtime_state_publication import submit_request
         for label, candidate in (("profiled", profiled), ("unprofiled", unprofiled)):
             with self.subTest(profile=label):
                 self.persist(candidate)
@@ -337,8 +360,9 @@ class HarnessAdmissionTests(NativeEvidenceFixture):
                                      self.root, candidate, request)
                     capture.assert_not_called()
                 try:
-                    publish_update(self.root, STATE_REF, digest_bytes(before), "arm", request)
-                except CheckError as exc:
+                    submit_request(self.root, WORKFLOW, digest_bytes(before),
+                                   f"{WORKFLOW}:pending-refusal-{label}", "arm", request)
+                except OperationError as exc:
                     self.assertEqual(exc.code, "pending_schedule_missing", str(exc))
                 except Exception as exc:
                     self.fail(f"arm raised {type(exc).__name__} instead of pending_schedule_missing: {exc}")
@@ -367,22 +391,14 @@ class HarnessAdmissionTests(NativeEvidenceFixture):
                    "before_writer_dispatch_ids": [
                        *original_schedule["before_writer_dispatch_ids"], "P2"]}
         intent = self.store("fixture-intent-amended", self.intent)
-        provenance = self.store("fixture-provenance-amended",
-                                {"intent": intent, "native_owner": OWNER})
-        body = {"contract": CONTRACT, "workflow_id": WORKFLOW, "intent": intent,
-                "prior_schedule_digest": canonical_digest(original_schedule),
-                "new_schedule": amended, "previous_amendment": None,
-                "after_boundary_count": 0,
-                "boundary_prefix_digest": canonical_digest([]),
-                "entry_sequence": len(state.get("history", [])),
-                "history_digest": canonical_digest(state.get("history", [])),
-                "owner": {"native_owner": OWNER},
-                "reason": "fixture approved amendment"}
-        approval = self.store("fixture-amendment-approval",
-                              {"contract": APPROVAL, "confirmed": True,
-                               "approval_ref": "user-approval:fixture-amendment",
-                               "amendment": body})
-        amendment = self.store("fixture-amendment", {**body, "approval": approval})
+        bind_revision = "b" * 64
+        provenance = self.store("fixture-provenance-amended", {
+            "intent": intent,
+            "authorization": {
+                "operation_id": f"{WORKFLOW}:bind-{bind_revision}",
+                "revision": bind_revision,
+            },
+        })
         before = (self.root / STATE_REF).read_bytes()
         full_dispatch = build_dispatch(workflow_id=WORKFLOW, dispatch_id="P2",
             current_state="PRE_IMPLEMENT_TESTING", agent="tester", variant="tester.pre",
@@ -396,11 +412,29 @@ class HarnessAdmissionTests(NativeEvidenceFixture):
         knowledge["intent_provenance"] = [provenance]
         knowledge.pop("staging_amendments", None)
         self.persist(state)
-        with patch("knowledge_lifecycle.current_binding",
-                   return_value={"session_sha256": OWNER}):
-            published = publish_update(self.root, STATE_REF,
-                digest_bytes((self.root / STATE_REF).read_bytes()),
-                "amend-staging-schedule", {"amendment": amendment})
+        self.provenance_ref = provenance
+        revision = digest_bytes((self.root / STATE_REF).read_bytes())
+        body = {"contract": CONTRACT, "workflow_id": WORKFLOW, "intent": intent,
+                "prior_schedule_digest": canonical_digest(original_schedule),
+                "new_schedule": amended, "previous_amendment": None,
+                "after_boundary_count": 0,
+                "boundary_prefix_digest": canonical_digest([]),
+                "entry_sequence": len(state.get("history", [])),
+                "history_digest": canonical_digest(state.get("history", [])),
+                "intent_provenance": provenance,
+                "authorization": {
+                    "operation_id": f"{WORKFLOW}:amend-staging-schedule-{revision}",
+                    "revision": revision,
+                },
+                "reason": "fixture approved amendment"}
+        approval = self.store("fixture-amendment-approval",
+                              {"contract": APPROVAL, "confirmed": True,
+                               "approval_ref": "user-approval:fixture-amendment",
+                               "amendment": body})
+        amendment = self.store("fixture-amendment", {**body, "approval": approval})
+        published = publish_update(
+            self.root, STATE_REF, digest_bytes((self.root / STATE_REF).read_bytes()),
+            "amend-staging-schedule", {"amendment": amendment})
         self.assertEqual(published["outcome"], "staging_schedule_amended")
         self.assertEqual(published["publication_status"], "committed")
         self.assertEqual(self.knowledge()["staging_amendments"], [amendment])

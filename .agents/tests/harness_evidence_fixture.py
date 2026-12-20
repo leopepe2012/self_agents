@@ -16,7 +16,6 @@ from knowledge_provenance import store
 WORKFLOW = "w1"
 PREFIX = ".agents/orchestration/runtime/w1-evidence/"
 STATE_REF = ".agents/orchestration/runtime/w1.json"
-OWNER = "a"*64
 MODEL = "openai-codex/gpt-6-astra"
 
 
@@ -67,11 +66,12 @@ class NativeEvidenceFixture(unittest.TestCase):
             "workflow_id": WORKFLOW, "boundary": active, "dispatch_id": boundary["dispatch_id"],
             "intent_digest": boundary["intent_digest"]})
 
-    def chain(self, active, boundary, claim, *, status="completed", transcript=None, owner=OWNER):
+    def chain(self, active, boundary, claim, *, status="completed", transcript=None, attempt_id=None):
         did = boundary["dispatch_id"]
         admission_value = {"workflow_id": WORKFLOW, "boundary": active, "claim": claim,
             "dispatch_id": did, "role": boundary["role"], "state": boundary["state"],
-            "owner": owner, "tool_call_id": "call-" + did, "index": 0}
+            "attempt_id": boundary["attempt_id"] if attempt_id is None else attempt_id,
+            "tool_call_id": "call-" + did, "index": 0}
         if status == "vetoed":
             return self.save(lifecycle_ref(WORKFLOW, active, "vetoed"),
                 {**admission_value, "contract": "knowledge-core-native-veto/v1", "reason": "fixture veto"})

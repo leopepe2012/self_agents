@@ -262,6 +262,13 @@ def plan_check(root, state, request, *, retained_receipt=None):
     if revision is not None:
         output["verification_revision"]=revision
     from knowledge_plan_trace import live_projection
+    # Unversioned packages also need exact slot identities at approval, not
+    # just the implementation plan and a candidate-supplied list of paths.
+    from knowledge_plan_controls import PLAN_SLOTS
+    output["planning_slots"] = {
+        slot: {"path": name, "sha256": digest_bytes(evidence_bytes(root, name))}
+        for slot in PLAN_SLOTS if (name := state["artifacts"].get(slot))
+    }
     try:
         trace=live_projection(root,state,checked_plan=output)
         if previous and pointer(root,workflow,k["plan_check"]).get("planning_trace") and trace is None:
@@ -731,13 +738,12 @@ def extend_retry_budget(root, state, request, *, preview=False):
 
 def publish_update(root, state_ref, expected_sha, operation, request):
     """Preserve a rejection diagnostic without granting retry or transition authority."""
+    from knowledge_operations import require_publication
+    require_publication(root, state_ref, expected_sha, operation, request)
     try:
-        if operation in ("recover-owner","recover-owner-cleanup"):
-            from knowledge_owner_recovery import publish
-            return publish(root,state_ref,expected_sha,operation,request)
-        if operation in ("recover-lock","recover-binding"):
-            from knowledge_recovery_control import recover_lock,recover_binding
-            return {"recover-lock":recover_lock,"recover-binding":recover_binding}[operation](root,state_ref,expected_sha,request)
+        if operation == "recover-lock":
+            from knowledge_recovery_control import recover_lock
+            return recover_lock(root,state_ref,expected_sha,request)
         result = _publish_update(root,state_ref,expected_sha,operation,request)
         refusal = result.get("refusal") if isinstance(result, dict) else None
         if refusal is None:
@@ -758,6 +764,8 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
     The per-runtime state lock and expected digest prevent stale overwrite.
     Other workflows and source-file writers are not excluded.
     """
+    from knowledge_operations import require_publication
+    require_publication(root, state_ref, expected_sha, operation, request)
     raw = read_expected_state(root, state_ref, expected_sha)
     state = strict_json(raw, state_ref, "activation_integration_invalid")
     _, workflow = candidate(root, state)
@@ -767,7 +775,6 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
     target = root / state_ref
     with state_lock(target, expected_sha,operation=operation,boundary=request.get("boundary")) as guard:
         read_expected_state(root, state_ref, expected_sha)
-        from knowledge_owner_recovery import enroll
         from knowledge_result_lineage import ingest
         from knowledge_core import finalize_return
         from knowledge_delivery_revision import redeliver
@@ -787,7 +794,6 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
             "index-result": ingest,
             "finalize-return": lambda r,s,q: finalize_return(r,s,q,expected_sha=expected_sha),
             "redeliver": redeliver,
-            "enroll-recovery-authority": enroll,
             "bind": bind_fragment,
             "claim": claim_dispatch,
             "complete": completion_fragment,
@@ -854,6 +860,12 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
             if cycle != state["execution"]["review_cycle"] + 1:
                 reject("Review completion must advance the dispatch cycle exactly once")
             state["execution"]["review_cycle"] = cycle
+        from knowledge_operations import link_result
+        if operation == "bind":
+            from knowledge_operations import publish_approval
+            expected_sha = publish_approval(root, state, expected_sha, proposal,
+                                            plan=pointer(root, workflow, request["plan_check"]))
+        link_result(root, state, proposal)
         committed_bytes=canonical_bytes(state)
         temp = _temporary(target.parent, committed_bytes)
         try:

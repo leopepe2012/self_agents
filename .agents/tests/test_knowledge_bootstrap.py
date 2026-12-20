@@ -13,9 +13,28 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT / ".agents/scripts"
 sys.path.insert(0, str(SCRIPTS))
-from knowledge_bootstrap import canonical_bytes, fragment, propose, publish
+from knowledge_bootstrap import canonical_bytes, fragment, propose
 from workflow_definition import definition_error, default_live_enabled
 from check_knowledge_targets import CheckError
+from knowledge_operations import _scaffold_authority
+
+
+def publish(root, ref, expected):
+    from knowledge_bootstrap import publish as _impl
+    with _scaffold_authority(Path(root).resolve()):
+        return _impl(root, ref, expected)
+
+
+def publish_checked(root, ref, expected):
+    from knowledge_bootstrap import publish_checked as _impl
+    with _scaffold_authority(Path(root).resolve()):
+        return _impl(root, ref, expected)
+
+
+def transition_publish(root, ref, expected, request, **kwargs):
+    from knowledge_transition import publish as _impl
+    with _scaffold_authority(Path(root).resolve()):
+        return _impl(root, ref, expected, request, **kwargs)
 
 
 class BootstrapTests(unittest.TestCase):
@@ -73,6 +92,9 @@ class BootstrapTests(unittest.TestCase):
         return ref, hashlib.sha256(path.read_bytes()).hexdigest()
 
     def s_rollout_cli(self, root, ref, phase, *args):
+        if phase == "bootstrap-publish":
+            self.assertEqual(args, ("--expected-state-sha256", args[1]))
+            return publish_checked(root, ref, args[1])
         result = subprocess.run(
             [sys.executable, str(SCRIPTS / "knowledge_runtime.py"), "--root", str(root),
              "--state", ref, "--phase", phase, *args],
@@ -99,12 +121,8 @@ class BootstrapTests(unittest.TestCase):
 
     def s_rollout_live_update(self, root, ref, mutate):
         import copy
-        from knowledge_transition import publish as transition_publish
         state = json.loads((root / ref).read_bytes())
         workflow = state["workflow_id"]
-        binding = {"contract": "knowledge-core-session-binding/v1", "workflow_id": workflow,
-                   "state_ref": ref, "workspace": str(root.resolve()), "session_sha256": "a" * 64}
-        self.s_rollout_put(root, workflow, "core-session-binding.json", binding)
         candidate = copy.deepcopy(state)
         mutate(candidate)
         pointer = self.s_rollout_put(root, workflow, "ordinary-candidate.json", candidate)
@@ -156,7 +174,6 @@ class BootstrapTests(unittest.TestCase):
         from types import SimpleNamespace
         import stat
         import check_knowledge_targets as targets
-        from knowledge_bootstrap import publish_checked
         from workflow_definition import s_rollout
         default_control = b'{"writer_enabled":true,"mode":"default"}'
         root = self.s_rollout_workspace("maximum-control")
@@ -280,7 +297,6 @@ class BootstrapTests(unittest.TestCase):
                     self.assertEqual(result["project_knowledge"].get("contract_profile"), expected)
 
     def test_s_rollout_closed_preserves_pins_and_live_writer(self):
-        from knowledge_bootstrap import publish_checked
         root = self.s_rollout_workspace("drain")
         ordinary_ref, ordinary_sha = self.s_rollout_state(root, "ordinary")
         ordinary = publish_checked(root, ordinary_ref, ordinary_sha)["project_knowledge"]
@@ -313,7 +329,6 @@ class BootstrapTests(unittest.TestCase):
 
     def test_s_rollout_partial_retry_evidence_vetoes_same_id_after_close(self):
         from unittest.mock import patch
-        from knowledge_bootstrap import publish_checked
         root = self.s_rollout_workspace("partial")
         self.s_rollout_control(root)
         ref, digest = self.s_rollout_state(root, "partial")
@@ -338,6 +353,8 @@ class BootstrapTests(unittest.TestCase):
 
     def test_s_rollout_checked_retry_admission_and_control_drift(self):
         from unittest.mock import patch
+        from knowledge_operations import OperationError
+        from test_runtime_state_publication import submit_request
         import knowledge_bootstrap as bootstrap
         import check_knowledge_targets as targets
         for fault in ("tracked-retry", "early-drift", "late-drift"):
@@ -375,13 +392,15 @@ class BootstrapTests(unittest.TestCase):
                      patch.object(bootstrap, "_temporary", side_effect=stage):
                     if fault == "tracked-retry":
                         with self.assertRaisesRegex(
-                                CheckError, "Runtime evidence must be ignored and untracked") as refusal:
-                            bootstrap.publish_checked(root, ref, digest)
+                                OperationError, "Runtime evidence must be ignored and untracked") as refusal:
+                            submit_request(root, "race", digest, "race:tracked-retry",
+                                           "bootstrap-publish", {})
                         self.assertEqual(refusal.exception.code, "scope_evidence_invalid")
-                        self.assertEqual(refusal.exception.path, retry_ref)
+                        self.assertEqual(refusal.exception.__cause__.path, retry_ref)
                     else:
-                        with self.assertRaises((CheckError, ValueError)):
-                            bootstrap.publish_checked(root, ref, digest)
+                        with self.assertRaises(OperationError):
+                            submit_request(root, "race", digest, f"race:{fault}",
+                                           "bootstrap-publish", {})
                 self.assertEqual((root / ref).read_bytes(), before)
                 policy = retry_path.with_name("knowledge-policy.json")
                 if fault == "late-drift":
@@ -397,7 +416,7 @@ class BootstrapTests(unittest.TestCase):
                         self.assertFalse(retry_path.exists())
 
     def test_s_rollout_blocked_workflow_does_not_close_default(self):
-        from knowledge_transition import publish as transition_publish, build_decision
+        from knowledge_transition import build_decision
         root = self.s_rollout_workspace("blocked")
         control = self.s_rollout_control(root)
         control_raw = control.read_bytes()
@@ -450,7 +469,10 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(result["outcome"],"ready")
         saved=json.loads(self.path.read_text(encoding="utf-8"))
         self.assertEqual(saved["execution"]["advisor_reconciliation"],self.state["execution"]["advisor_reconciliation"])
-        self.assertFalse((self.root/self.state["execution"]["advisor_reconciliation"]["ledger_ref"]).exists())
+        ledger = json.loads((self.root/self.state["execution"]["advisor_reconciliation"]["ledger_ref"]).read_text(encoding="utf-8"))
+        self.assertEqual(ledger["contract"], "advisor-reconciliation/v1")
+        self.assertEqual(ledger["workflow_id"], "fixture")
+        self.assertEqual(ledger["mode"], "observe")
 
     def test_fresh_advisor_completion_profile_is_pinned_on_bootstrap(self):
         self.state["execution"]["advisor_reconciliation"] = {
@@ -871,7 +893,9 @@ def stop(parent, raw):
         os._exit(73)
     return result
 knowledge_bootstrap._temporary = stop
-knowledge_bootstrap.publish(Path(sys.argv[2]), ".agents/orchestration/runtime/w1.json", sys.argv[3])
+import knowledge_operations
+with knowledge_operations._scaffold_authority(Path(sys.argv[2]).resolve()):
+    knowledge_bootstrap.publish(Path(sys.argv[2]), ".agents/orchestration/runtime/w1.json", sys.argv[3])
 """
                 run = subprocess.run([sys.executable, "-c", script, str(SCRIPTS), str(linked), sha, stop_after],
                                      capture_output=True, text=True, timeout=30)
@@ -901,12 +925,20 @@ knowledge_bootstrap.publish(Path(sys.argv[2]), ".agents/orchestration/runtime/w1
                     return json.loads(p.stdout)
                 preview = cli("core-recover-lock", write_request("lock-preview.json", {}))
                 diagnostic = write_request("lock-diagnostic.json", preview["diagnostic"])
-                result = cli("activation-publish", write_request("lock-request.json", {"diagnostic": diagnostic}), "recover-lock")
-                self.assertEqual(result["outcome"], "publication_lock_recovered")
+                from test_knowledge_crash_recovery import _submit
+                payload = {"diagnostic": diagnostic}
+                operation_id = f"w1:cr019-recover-lock-{stop_after}"
+                result = _submit(linked, "w1", sha, operation_id, "recover-lock", payload)
+                self.assertEqual(result["result"]["outcome"], "publication_lock_recovered")
                 self.assertFalse(lock.exists())
                 self.assertEqual(guard.read_bytes(), retained_guard)
-                self.assertEqual(target.read_bytes(), before)
-                self.assertEqual(publish(linked, ref, sha)["outcome"], "ready")
+                recovered_state = json.loads(target.read_bytes())
+                before_state = json.loads(before)
+                recovered_state.pop("operation_head", None)
+                self.assertEqual(recovered_state, before_state)
+                self.assertEqual(_submit(linked, "w1", sha, operation_id, "recover-lock", payload), result)
+                recovered_sha = hashlib.sha256(target.read_bytes()).hexdigest()
+                self.assertEqual(publish(linked, ref, recovered_sha)["outcome"], "ready")
                 replay_sha = hashlib.sha256(target.read_bytes()).hexdigest()
                 self.assertEqual(publish(linked, ref, replay_sha)["outcome"], "already_initialized")
 
@@ -964,7 +996,6 @@ knowledge_bootstrap.publish(Path(sys.argv[2]), ".agents/orchestration/runtime/w1
     @unittest.skipUnless(default_live_enabled(), "Active v6 bootstrap profile parity")
     def test_checked_bootstrap_replay_uses_pinned_not_fresh_profile(self):
         from unittest.mock import patch
-        from knowledge_bootstrap import publish_checked
         from workflow_definition import HARNESS_CONTRACT_PROFILE
         for enrolled in (False, True):
             with self.subTest(enrolled=enrolled):

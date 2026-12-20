@@ -5,6 +5,9 @@ Replaces the manual per-dispatch bookkeeping for ``PRE_IMPLEMENT_TESTING`` and
 ``TESTING``. The script never authorizes a dispatch, asserts a test pass,
 accepts a report, or performs a transition; those stay orchestrator decisions.
 
+Default v6 stage changes require the private main-host tester-stage request.
+Importing this module grants no authority. Summary remains read-only.
+
 Runtime-state writes are limited to ``execution.stage_clock``,
 ``execution.dispatch_return``, ``metadata.updated_at`` and S's protected
 ``project_knowledge.tester_open`` / ``tester_abandonments`` records. Every write builds
@@ -74,6 +77,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -88,6 +92,8 @@ from validate_subagent_dispatch import FOUR, validate  # noqa: E402
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 RUNTIME_REL = ".agents/orchestration/runtime"
+_HOST_STAGE = ContextVar("tester_stage_host", default=None)
+_HOST_REQUIRED = "Use the main host tester-stage operation for v6 stage changes"
 PRE_STATE = "PRE_IMPLEMENT_TESTING"
 FINAL_STATE = "TESTING"
 PLAN_SLOT = {PRE_STATE: "pre_test_execution_plan", FINAL_STATE: "test_execution_plan"}
@@ -153,7 +159,12 @@ def load_state(root: Path, workflow_id: str) -> tuple[Path, dict[str, Any], str]
         raise Refusal(f"cannot parse runtime state: {exc}") from exc
     if not isinstance(state, dict):
         raise Refusal("runtime state must be a JSON object")
-    return state_path, state, hashlib.sha256(raw).hexdigest()
+    revision = hashlib.sha256(raw).hexdigest()
+    grant = _HOST_STAGE.get()
+    if requires_default(state) or grant is not None:
+        if grant != (state_path, revision) or state.get("workflow_id") != workflow_id:
+            raise Refusal(_HOST_REQUIRED)
+    return state_path, state, revision
 
 
 def tester_phase(state: dict[str, Any]) -> str:
@@ -205,9 +216,17 @@ def stage_candidate(root: Path, state_path: Path, candidate: dict[str, Any], *, 
 def commit_candidate(staged: Path, state_path: Path, expected_sha: str, *, before_replace=None, after_replace=None, abandon=None) -> list[str]:
     from check_knowledge_targets import CheckError
     operation=None
+    committed=False
     try:
         candidate=json.loads(staged.read_text(encoding="utf-8"))
         operation="tester-stage" if requires_default(candidate) else None
+        # Never let a replacement that omits the v6 discriminator downgrade
+        # the current state's authorization requirement.
+        if operation:
+            if _HOST_STAGE.get() != (state_path, expected_sha):
+                return [_HOST_REQUIRED]
+        elif requires_default(json.loads(state_path.read_bytes())):
+            return [_HOST_REQUIRED]
         with state_lock(state_path, expected_sha,operation=operation) as guard:
             if operation:
                 from knowledge_finalization import require_unprepared
@@ -224,10 +243,10 @@ def commit_candidate(staged: Path, state_path: Path, expected_sha: str, *, befor
             if before_replace is not None:
                 before_replace()
             replace_locked(staged, state_path, expected_sha)
+            committed=True
             if after_replace is not None:
                 after_replace()
     except (OSError,CheckError,ValueError,TypeError,KeyError) as exc:
-        staged.unlink(missing_ok=True)
         detail=f"runtime state write failed: {exc}"
         if operation:
             from knowledge_recovery import attach_publication_failure
@@ -238,6 +257,9 @@ def commit_candidate(staged: Path, state_path: Path, expected_sha: str, *, befor
             elif getattr(exc,"publication_diagnostic_error",None):
                 detail+="; diagnostic unavailable: "+exc.publication_diagnostic_error
         return [detail]
+    finally:
+        if not committed:
+            staged.unlink(missing_ok=True)
     return []
 
 
@@ -575,16 +597,18 @@ def verify_candidate_stage(root, state, *, opening, explicit):
         raise Refusal(str(exc)) from exc
 
 
-def s_open_frontier(root, state):
+def s_open_frontier(root, state, *, retained=None):
     from knowledge_core import context
     from knowledge_provenance import check_live
     from check_knowledge_targets import canonical_digest
     k, intent, _ = context(root, state)
-    provenance, owner = check_live(root, state, intent)
+    from knowledge_operations import authorization
+    provenance = check_live(root, state, intent)
     return {"entry_sequence": len(state["history"]), "history_digest": canonical_digest(state["history"]),
             "intent": k["intent"], "intent_provenance": provenance, "plan_check": k["plan_check"],
-            "approval": copy.deepcopy(state["approval"]), "native_owner": owner,
-            "owner_epoch": len(k.get("owner_transfers", []))}
+            "approval": copy.deepcopy(state["approval"]),
+            "authorization": (retained["authorization"] if retained is not None else
+                              authorization(root, state["workflow_id"], "tester-stage"))}
 
 
 def _abandonment_snapshots(workflow, returned, *, legacy_phase=None):
@@ -631,9 +655,11 @@ def validate_abandonments(root, state, records=None, *, historical=False):
     opened = k.get("tester_open")
     if opened is not None:
         fields = {"entry_sequence", "history_digest", "intent", "intent_provenance", "plan_check",
-                  "approval", "native_owner", "owner_epoch"}
+                  "approval", "authorization"}
         if not isinstance(opened,dict) or set(opened) != fields:
             raise ValueError("Malformed S open frontier")
+        from knowledge_operations import verify_authorization
+        verify_authorization(state["workflow_id"], opened["authorization"])
         entry = opened["entry_sequence"]
         if (type(entry) is not int or not 0 < entry <= len(state["history"])
                 or opened["history_digest"] != canonical_digest(state["history"][:entry])
@@ -689,18 +715,13 @@ def validate_abandonments(root, state, records=None, *, historical=False):
             raise ValueError("Abandonment frontier differs from retained provenance")
         provenance = pointer(root, state["workflow_id"], frontier["intent_provenance"], historical=historical)
         from knowledge_provenance import scope_identity
-        owner = provenance.get("native_owner")
-        epoch = 0
-        if k.get("recovery_authority"):
-            from knowledge_owner_recovery import owner_for_boundary
-            epoch = frontier.get("owner_epoch")
-            owner = owner_for_boundary(root,state["workflow_id"],k,epoch,count,historical=historical)
+        from knowledge_operations import verify_authorization
+        verify_authorization(state["workflow_id"], frontier.get("authorization"))
         if (provenance.get("intent") != frontier["intent"] or provenance.get("plan_check") != frontier["plan_check"]
                 or provenance.get("contract_profile") != k["contract_profile"]
                 or scope_identity(provenance["approval"]) != scope_identity(frontier["approval"])
                 or provenance["approval"].get("knowledge_approval_ref") != frontier["approval"].get("knowledge_approval_ref")
-                or provenance.get("entry_sequence", entry + 1) > entry
-                or frontier.get("native_owner") != owner or frontier.get("owner_epoch") != epoch):
+                or provenance.get("entry_sequence", entry + 1) > entry):
             raise ValueError("Retired authority differs from original approval")
         from knowledge_core import logical_slot
         logical_slot({**state, "current_state": row["phase"], "history": state["history"][:entry]},
@@ -737,7 +758,7 @@ def abandon_candidate(root, state, expected_sha, token, *, own_lock=None, guard=
     validate_abandonments(root, state)
     returned = block(state, "dispatch_return")
     clock = block(state, "stage_clock")
-    frontier = s_open_frontier(root, state)
+    frontier = s_open_frontier(root, state, retained=k.get("tester_open"))
     if (not token or returned.get("cycle_token") != token or returned.get("status") != "waiting"
             or returned.get("triage") != [] or clock.get("state") != phase or clock.get("returned_at") is not None
             or clock.get("checked_at") is not None or clock.get("escalations") != []
@@ -787,7 +808,7 @@ def abandon_stage(args):
                 and state["current_state"] == rows[-1]["phase"]
                 and len(state["history"]) == rows[-1]["entry_sequence"]
                 and len(state["execution"]["project_knowledge"].get("boundary_history",[])) == rows[-1]["boundary_count"]
-                and s_open_frontier(root,state) == rows[-1]["frontier"]):
+                and s_open_frontier(root,state,retained=rows[-1]["frontier"]) == rows[-1]["frontier"]):
             from knowledge_transition import settled_frontier
             settled_frontier(root, state)
             output.update(valid=True, outcome="already_abandoned", next_operation="open_or_explicit_cancel")
@@ -1422,6 +1443,27 @@ def build_parser() -> argparse.ArgumentParser:
     summary.add_argument("--workflow-id", action="append", default=[], help="Limit to this workflow. May be repeated.")
     summary.set_defaults(handler=summarize)
     return parser
+
+
+def run_host_stage(args: argparse.Namespace, host, revision: str) -> int:
+    """Bind the host's checked frontier only for this handler, including its CAS."""
+    from knowledge_operations import OperationError, _BridgeHost, _main, authorization, verify_authorization, require_dispatch
+
+    root = Path(args.root)
+    if not isinstance(host, _BridgeHost) or host.root != root or args.handler not in (open_stage, close_stage, abandon_stage):
+        raise Refusal(_HOST_REQUIRED)
+    require_dispatch(root, "tester-stage", host)
+    _main(root, host)
+    # Provenance alone is reproducible outside the adapter; it is not authority.
+    proof = authorization(root, args.workflow_id, "tester-stage")
+    verify_authorization(args.workflow_id, proof)
+    if proof["revision"] != revision:
+        raise OperationError("stale_revision", "Tester stage revision changed; reload and reconcile")
+    token = _HOST_STAGE.set((root / RUNTIME_REL / f"{args.workflow_id}.json", revision))
+    try:
+        return args.handler(args)
+    finally:
+        _HOST_STAGE.reset(token)
 
 
 def main(argv: list[str] | None = None) -> int:
