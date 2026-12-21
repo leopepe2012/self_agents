@@ -1,8 +1,0 @@
-TASK-005/R wave 3 post-fingerprint check; HEAD e0dd4c03df08d5a695a3d1b61416a9a101634984; sha256 over LF content
-B09 .agents/tests/test_knowledge_recovery.py post-ok
-B09 .agents/tests/test_knowledge_core.py post-ok
-B11 .agents/tests/test_knowledge_crash_recovery.py post-ok
-B12 .agents/tests/test_knowledge_round2.py post-ok
-B06c .agents/tests/test_tester_stage.py post-ok
-B08 .agents/tests/test_knowledge_core_task_guard.mjs post-ok
-B08 .omp/extensions/enforce-agent-boundaries.test.mjs post-ok

@@ -1,7 +1,0 @@
-# job=unit step=2 name=Test Claude runtime boundary guard
-# run:
-node .claude/hooks/enforce-agent-boundaries.test.js
-# ---
-enforce-agent-boundaries: all tests passed
-
-# exit=0

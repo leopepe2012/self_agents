@@ -1,8 +1,0 @@
-p1-v004 at main 01ed3c0 (pre-Phase-2 code and tests)
-# Subtest: p1-v004: adapter interrupted consent confirms, declines, headless and replays
-    # Subtest: Windows real orphaned-child observation
-      error: "Cannot read properties of undefined (reading 'find')"
-not ok 1 - p1-v004: adapter interrupted consent confirms, declines, headless and replays
-  error: '1 subtest failed'
-# pass 0
-# fail 2

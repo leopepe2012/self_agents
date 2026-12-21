@@ -1,9 +1,0 @@
-## 01ed3c0 (own committed tests)
-Ran 2 tests in 123.729s
-FAILED (failures=9, errors=2)
-## 626e1ca (own committed tests)
-Ran 2 tests in 123.456s
-FAILED (failures=9, errors=2)
-## 8403046 (own committed tests)
-Ran 2 tests in 123.129s
-FAILED (failures=9, errors=2)

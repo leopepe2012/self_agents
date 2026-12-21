@@ -1,7 +1,0 @@
-round2 p2_v01* + candidate p2/w04 after accept-text fix; HEAD baedd9bc3ea8c8a2d8fff77bc83a789638674a7f + working tree
-## round2
-Ran 11 tests in 380.585s
-OK
-## candidate
-Ran 4 tests in 160.831s
-OK

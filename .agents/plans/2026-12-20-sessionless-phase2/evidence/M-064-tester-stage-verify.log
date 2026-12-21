@@ -1,6 +1,0 @@
-head 8f5945c64da17c90ccfa330df417f40869bfdc31; tester_stage.py diff-vs-HEAD lines: 0
- .agents/tests/test_tester_stage.py | 8 +++-----
- 1 file changed, 3 insertions(+), 5 deletions(-)
-Ran 38 tests in 337.005s
-OK
-exit=0
